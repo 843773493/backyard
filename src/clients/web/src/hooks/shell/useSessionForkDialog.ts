@@ -1,18 +1,19 @@
-import { useRef, useState } from "react";
+import { t } from '../../../../shared/core/i18n/index.js';
+import { useEffect, useRef, useState } from "react";
 import { getSessionForkSourcePoint } from "../../api/session/sessions";
+import { HttpRequestError } from "../../api/http";
 import type {
-  Session,
   SessionForkMode,
   SessionForkRequest,
   SessionForkResult,
   SessionForkSourcePoint,
 } from "../../types/backend";
+import type { QuickForkDestination } from "../../types/frontend";
 import { errorMessage } from "../../utils/errorMessage";
 
 export interface SessionForkDialogState {
   sourceWorkspaceId: string;
   sourceSessionId: string;
-  sourceTitle: string | null;
   sourceThreadId: string | undefined;
   sourceAnchorItemId: string | null;
   mode: SessionForkMode;
@@ -21,31 +22,39 @@ export interface SessionForkDialogState {
   idempotencyKey: string;
   sourcePoint: SessionForkSourcePoint | null;
   frozenRequest: SessionForkRequest | null;
+  publishedTitle?: string;
   loading: boolean;
   submitting: boolean;
   error: string | null;
+  unsafeBoundary?: boolean;
+  targetAgentError?: string;
 }
 
 export type SessionForkDialogSelection = Pick<SessionForkDialogState, "mode" | "anchorMode" | "targetContainerUri">;
 
-interface SessionForkSourceSelection {
+export interface SessionForkSourceSelection {
   threadId?: string; turnId?: string; itemId?: string;
   sourceViewId?: string; sourceViewRevision?: number;
+  quickDestination?: QuickForkDestination;
 }
 
 export interface SessionForkDialogInput {
   apiPort: number;
-  sessionsByWorkspace: ReadonlyMap<string, Session[]>;
   forkSessionContext: (workspaceId: string, sourceSessionId: string, request: SessionForkRequest) => Promise<SessionForkResult>;
   readSessionSelectionIntent: () => number;
-  onForkCreated?: (workspaceId: string, result: SessionForkResult, selectionIntent: number) => Promise<void>;
+  onForkCreated?: (workspaceId: string, result: SessionForkResult, selectionIntent: number, notice?: string) => Promise<void>;
   invalidateSessionCatalog: (workspaceId: string) => void;
+}
+
+function unsafeForkBoundary(error: unknown): boolean {
+  return error instanceof HttpRequestError && error.status === 409
+    && typeof error.detail === "object" && error.detail !== null && "code" in error.detail
+    && error.detail.code === "tool-protocol-boundary-conflict";
 }
 
 /** 管理 fork 来源读取、复制范围选择和提交对话框的状态流。 */
 export function useSessionForkDialog({
   apiPort,
-  sessionsByWorkspace,
   forkSessionContext,
   readSessionSelectionIntent,
   onForkCreated,
@@ -53,71 +62,126 @@ export function useSessionForkDialog({
 }: SessionForkDialogInput) {
   const [forkDialog, setForkDialog] = useState<SessionForkDialogState | null>(null);
   const dialogRequestVersion = useRef(0);
+  // 命令只在原对话框存续期间持有身份检查，不复制 fork 状态或提交链。
+  const command = useRef<{ assertAccess?: () => void; complete: () => void }>();
+  useEffect(() => () => {
+    dialogRequestVersion.current += 1;
+    command.current?.complete();
+  }, []);
+
+  const publishFork = async (workspaceId: string, result: SessionForkResult, intent: number, notice?: string) => {
+    invalidateSessionCatalog(workspaceId);
+    await onForkCreated?.(workspaceId, result, intent, notice);
+  };
 
   const forkSession = async (
     workspaceId: string,
     sourceSessionId: string,
     sourceSelection: SessionForkSourceSelection = {},
+    invocation?: { assertAccess: () => void },
   ) => {
+    if (forkDialog?.submitting) throw new Error(t('navigation.fork.submittingWait'));
+    invocation?.assertAccess();
+    const { quickDestination, ...selection } = sourceSelection;
+    if (quickDestination) {
+      const initialIntent = readSessionSelectionIntent();
+      const point = await getSessionForkSourcePoint(apiPort, sourceSessionId, { ...selection, quick: true }, workspaceId);
+      invocation?.assertAccess();
+      if (!point.anchor_item_id || point.resource_mode !== "view_prefix_fork"
+        || (sourceSelection.sourceViewId && sourceSelection.sourceViewId !== point.source_view_id)
+        || (point.resource_anchor_mode === "inclusive" && sourceSelection.itemId && point.anchor_item_id !== sourceSelection.itemId)) {
+        throw new Error(t('navigation.fork.sourceReceiptMismatch'));
+      }
+      const shouldOpen = readSessionSelectionIntent() === initialIntent;
+      const operation = forkSessionContext(workspaceId, sourceSessionId, {
+        idempotency_key: crypto.randomUUID(),
+        source_uri: point.source_uri, source_view_id: point.source_view_id, source_view_revision: point.source_view_revision,
+        anchor_item_id: point.anchor_item_id, mode: point.resource_mode, anchor_mode: point.resource_anchor_mode,
+        target_container_uri: point.child_container_uri,
+        creation_kind: quickDestination === "child_thread" ? "new_child_thread" : "new_session_main",
+        branch_context: {},
+        relationship: "detached",
+        resources: point.resources.filter(resource => !resource.required_for_context)
+          .map(resource => ({ resource_uri: resource.resource_uri, action: "omit" })),
+      });
+      const intent = shouldOpen ? readSessionSelectionIntent() : -1;
+      await publishFork(workspaceId, await operation, intent,
+        point.resource_anchor_mode === "before" ? t('chat.itemMenu.forkAdjusted') : undefined);
+      return;
+    }
+    command.current?.complete();
+    const closed = new Promise<void>((complete) => { command.current = { assertAccess: invocation?.assertAccess, complete }; });
     const requestVersion = ++dialogRequestVersion.current;
     setForkDialog({
       sourceWorkspaceId: workspaceId, sourceSessionId,
-      sourceTitle: sessionsByWorkspace.get(workspaceId)
-        ?.find((session) => session.session_id === sourceSessionId)?.title ?? null,
       sourceThreadId: sourceSelection.threadId, sourceAnchorItemId: sourceSelection.itemId ?? null,
       mode: "view_prefix_fork", anchorMode: "inclusive", targetContainerUri: "",
       idempotencyKey: crypto.randomUUID(), sourcePoint: null, frozenRequest: null,
       loading: true, submitting: false, error: null,
     });
-    try {
-      const sourcePoint = await getSessionForkSourcePoint(apiPort, sourceSessionId, sourceSelection, workspaceId);
+    void getSessionForkSourcePoint(apiPort, sourceSessionId, selection, workspaceId).then((sourcePoint) => {
       if (dialogRequestVersion.current !== requestVersion) return;
+      command.current?.assertAccess?.();
       if (sourceSelection.sourceViewId !== undefined && (
         sourcePoint.source_view_id !== sourceSelection.sourceViewId
         || sourceSelection.itemId !== undefined && sourcePoint.anchor_item_id !== sourceSelection.itemId
-      )) throw new Error("来源回执与实际展示快照不一致");
+      )) throw new Error(t('navigation.fork.sourceReceiptMismatch'));
       setForkDialog((currentDialog) => currentDialog ? {
         ...currentDialog, sourcePoint,
         sourceAnchorItemId: sourcePoint.anchor_item_id ?? null,
         targetContainerUri: sourcePoint.child_container_uri, loading: false,
       } : null);
-    } catch (error) {
+    }).catch((error: unknown) => {
       if (dialogRequestVersion.current !== requestVersion) return;
       setForkDialog((currentDialog) => currentDialog
-        ? { ...currentDialog, loading: false, error: errorMessage(error) }
+        ? { ...currentDialog, loading: false, unsafeBoundary: unsafeForkBoundary(error), error: errorMessage(error) }
         : null);
-    }
+    });
+    await closed;
   };
 
   const updateForkDialogSelection = async (selectionChange: Partial<SessionForkDialogSelection>) => {
-    if (!forkDialog?.sourcePoint || forkDialog.submitting || forkDialog.frozenRequest) return;
-    const frozenSourcePoint = forkDialog.sourcePoint;
+    if (!forkDialog || forkDialog.submitting || forkDialog.frozenRequest) return;
+    const chooseSafeRange = forkDialog.unsafeBoundary && selectionChange.mode === "last_completed_turn_fork";
+    if (!forkDialog.sourcePoint && !chooseSafeRange) return;
+    if (selectionChange.mode === undefined && selectionChange.anchorMode === undefined) {
+      setForkDialog(current => current && { ...current, ...selectionChange });
+      return;
+    }
+    const frozenSourcePoint = chooseSafeRange ? null : forkDialog.sourcePoint;
     const previousDialog = forkDialog;
-    const nextDialog = { ...previousDialog, ...selectionChange, loading: true, error: null };
+    const nextDialog = { ...previousDialog, ...selectionChange, loading: true, error: null, unsafeBoundary: false };
     const requestVersion = ++dialogRequestVersion.current;
     setForkDialog(nextDialog);
     try {
+      command.current?.assertAccess?.();
       const sourcePoint = await getSessionForkSourcePoint(apiPort, previousDialog.sourceSessionId, {
         threadId: previousDialog.sourceThreadId,
         itemId: nextDialog.mode === "view_prefix_fork" ? previousDialog.sourceAnchorItemId ?? undefined : undefined,
-        sourceViewId: frozenSourcePoint.source_view_id,
-        sourceViewRevision: frozenSourcePoint.source_view_revision,
+        sourceViewId: frozenSourcePoint?.source_view_id,
+        sourceViewRevision: frozenSourcePoint?.source_view_revision,
         mode: nextDialog.mode, anchorMode: nextDialog.anchorMode,
       }, previousDialog.sourceWorkspaceId);
       if (dialogRequestVersion.current !== requestVersion) return;
-      if (sourcePoint.source_uri !== frozenSourcePoint.source_uri
+      command.current?.assertAccess?.();
+      if ((frozenSourcePoint && (sourcePoint.source_uri !== frozenSourcePoint.source_uri
         || sourcePoint.source_view_id !== frozenSourcePoint.source_view_id
-        || nextDialog.mode !== "view_prefix_fork" && sourcePoint.source_view_revision !== frozenSourcePoint.source_view_revision
+        || nextDialog.mode !== "view_prefix_fork" && sourcePoint.source_view_revision !== frozenSourcePoint.source_view_revision))
         || nextDialog.mode === "view_prefix_fork" && (sourcePoint.anchor_item_id ?? null) !== previousDialog.sourceAnchorItemId
         || nextDialog.mode === "full_rollout_copy" && sourcePoint.anchor_item_id != null
         || sourcePoint.resource_mode !== nextDialog.mode
         || sourcePoint.resource_anchor_mode !== nextDialog.anchorMode) {
-        throw new Error("附件候选回执与冻结的来源或当前复制范围不一致");
+        throw new Error(t('navigation.fork.attachmentReceiptMismatch'));
       }
-      setForkDialog({ ...nextDialog, sourcePoint, loading: false });
+      setForkDialog(current => current && {
+        ...current, sourcePoint, loading: false,
+        targetContainerUri: current.targetContainerUri || (frozenSourcePoint ? "" : sourcePoint.child_container_uri),
+      });
     } catch (error) {
       if (dialogRequestVersion.current !== requestVersion) return;
-      setForkDialog({ ...nextDialog, loading: false, error: errorMessage(error) });
+      setForkDialog(current => current && {
+        ...current, loading: false, unsafeBoundary: unsafeForkBoundary(error), error: errorMessage(error),
+      });
     }
   };
 
@@ -125,6 +189,8 @@ export function useSessionForkDialog({
     if (forkDialog?.submitting) return;
     dialogRequestVersion.current += 1;
     setForkDialog(null);
+    command.current?.complete();
+    command.current = undefined;
   };
 
   const submitForkDialog = async (request: SessionForkRequest) => {
@@ -134,25 +200,42 @@ export function useSessionForkDialog({
         || forkDialog.sourcePoint.resource_mode !== forkDialog.mode
         || forkDialog.sourcePoint.resource_anchor_mode !== forkDialog.anchorMode))) return;
     const submittedDialog = forkDialog;
-    const frozenRequest = submittedDialog.frozenRequest ?? request;
-    setForkDialog({ ...submittedDialog, frozenRequest, submitting: true, error: null });
+    let frozenRequest = submittedDialog.frozenRequest;
+    let publishedTitle = submittedDialog.publishedTitle;
     try {
-      const forkOperation = forkSessionContext(submittedDialog.sourceWorkspaceId, submittedDialog.sourceSessionId, frozenRequest);
+      command.current?.assertAccess?.();
+      frozenRequest ??= submittedDialog.targetAgentError ? { ...request, idempotency_key: crypto.randomUUID() } : request;
+      setForkDialog({ ...submittedDialog, frozenRequest, submitting: true, error: null, targetAgentError: undefined });
+      const operation = forkSessionContext(submittedDialog.sourceWorkspaceId, submittedDialog.sourceSessionId, frozenRequest);
       const selectionIntent = readSessionSelectionIntent();
-      const forkResult = await forkOperation;
-      invalidateSessionCatalog(submittedDialog.sourceWorkspaceId);
-      await onForkCreated?.(submittedDialog.sourceWorkspaceId, forkResult, selectionIntent);
-      const unavailableCopiedResources = forkResult.resources.filter((resource) =>
-        resource.owner_reference && resource.action !== "omit" && resource.availability === "unavailable");
-      if (unavailableCopiedResources.length > 0) {
-        setForkDialog({ ...submittedDialog, frozenRequest, submitting: false,
-          error: `目标已创建（${forkResult.thread_id}），运行资源关联失败或待核实：${unavailableCopiedResources.map((resource) =>
-            `${resource.owner_reference!.resource_id}：${resource.reason ?? "原 owner 尚未核实"}`).join("；")}` });
-      } else {
-        setForkDialog(null);
+      const forkResult = await operation;
+      if (publishedTitle === undefined) {
+        publishedTitle = forkResult.title;
+        await publishFork(submittedDialog.sourceWorkspaceId, forkResult, selectionIntent);
       }
+      const unavailable = forkResult.resources.filter(resource =>
+        resource.owner_reference && resource.action !== "omit" && resource.availability === "unavailable");
+      const pendingTasks = Object.values(forkResult.pending_persistent_tasks ?? {});
+      const warning = [
+        unavailable.length ? t('navigation.fork.createdResourcesUnavailable', forkResult.thread_id, unavailable.map(resource =>
+          `${resource.owner_reference!.resource_id}：${resource.reason ?? t('navigation.fork.ownerUnverified')}`).join(t('navigation.errorSeparator'))) : null,
+        pendingTasks.length ? t('navigation.fork.taskCopyFailed', pendingTasks.join(t('navigation.errorSeparator'))) : null,
+      ].filter(Boolean).join(t('navigation.errorSeparator'));
+      if (warning) {
+        setForkDialog({ ...submittedDialog, frozenRequest, publishedTitle, submitting: false, error: warning });
+        return;
+      }
+      setForkDialog(null);
+      command.current?.complete();
+      command.current = undefined;
     } catch (error) {
-      setForkDialog({ ...submittedDialog, frozenRequest, submitting: false, error: errorMessage(error) });
+      const selectionRejected = error instanceof HttpRequestError && error.status === 409
+        && typeof error.detail === "object" && error.detail !== null && "code" in error.detail
+        && error.detail.code === "fork_target_agent_unavailable";
+      setForkDialog({ ...submittedDialog, frozenRequest: selectionRejected ? null : frozenRequest,
+        publishedTitle,
+        submitting: false, error: selectionRejected ? null : errorMessage(error),
+        targetAgentError: selectionRejected ? errorMessage(error) : undefined });
     }
   };
 

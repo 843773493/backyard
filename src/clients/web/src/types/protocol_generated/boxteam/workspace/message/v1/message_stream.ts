@@ -5,6 +5,7 @@
 // source: boxteam/workspace/message/v1/message_stream.proto
 
 /* eslint-disable */
+import { ActivityTiming, ToolUi } from "../../../common/v1/tool_ui.js";
 
 export const protobufPackage = "boxteam.workspace.message.v1";
 
@@ -123,6 +124,7 @@ export enum ModelCallOutcome {
   MODEL_CALL_OUTCOME_UPSTREAM_ERROR = 3,
   MODEL_CALL_OUTCOME_EXECUTION_LOST = 4,
   MODEL_CALL_OUTCOME_USER_INTERRUPT = 5,
+  MODEL_CALL_OUTCOME_INTERRUPTED = 6,
   UNRECOGNIZED = -1,
 }
 
@@ -146,6 +148,9 @@ export function modelCallOutcomeFromJSON(object: any): ModelCallOutcome {
     case 5:
     case "MODEL_CALL_OUTCOME_USER_INTERRUPT":
       return ModelCallOutcome.MODEL_CALL_OUTCOME_USER_INTERRUPT;
+    case 6:
+    case "MODEL_CALL_OUTCOME_INTERRUPTED":
+      return ModelCallOutcome.MODEL_CALL_OUTCOME_INTERRUPTED;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -167,6 +172,8 @@ export function modelCallOutcomeToJSON(object: ModelCallOutcome): string {
       return "MODEL_CALL_OUTCOME_EXECUTION_LOST";
     case ModelCallOutcome.MODEL_CALL_OUTCOME_USER_INTERRUPT:
       return "MODEL_CALL_OUTCOME_USER_INTERRUPT";
+    case ModelCallOutcome.MODEL_CALL_OUTCOME_INTERRUPTED:
+      return "MODEL_CALL_OUTCOME_INTERRUPTED";
     case ModelCallOutcome.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -224,6 +231,7 @@ export enum ToolExecutionOutcome {
   TOOL_EXECUTION_OUTCOME_PROVIDER_ERROR = 2,
   TOOL_EXECUTION_OUTCOME_EXECUTION_LOST = 3,
   TOOL_EXECUTION_OUTCOME_OUTCOME_UNKNOWN = 4,
+  TOOL_EXECUTION_OUTCOME_CANCELLED = 5,
   UNRECOGNIZED = -1,
 }
 
@@ -244,6 +252,9 @@ export function toolExecutionOutcomeFromJSON(object: any): ToolExecutionOutcome 
     case 4:
     case "TOOL_EXECUTION_OUTCOME_OUTCOME_UNKNOWN":
       return ToolExecutionOutcome.TOOL_EXECUTION_OUTCOME_OUTCOME_UNKNOWN;
+    case 5:
+    case "TOOL_EXECUTION_OUTCOME_CANCELLED":
+      return ToolExecutionOutcome.TOOL_EXECUTION_OUTCOME_CANCELLED;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -263,6 +274,8 @@ export function toolExecutionOutcomeToJSON(object: ToolExecutionOutcome): string
       return "TOOL_EXECUTION_OUTCOME_EXECUTION_LOST";
     case ToolExecutionOutcome.TOOL_EXECUTION_OUTCOME_OUTCOME_UNKNOWN:
       return "TOOL_EXECUTION_OUTCOME_OUTCOME_UNKNOWN";
+    case ToolExecutionOutcome.TOOL_EXECUTION_OUTCOME_CANCELLED:
+      return "TOOL_EXECUTION_OUTCOME_CANCELLED";
     case ToolExecutionOutcome.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -391,6 +404,8 @@ export function activityOutcomeToJSON(object: ActivityOutcome): string {
 
 export interface StreamOpened {
   status: StreamStatus;
+  execution_id?: string | undefined;
+  started_at?: string | undefined;
 }
 
 export interface ModelStarted {
@@ -419,6 +434,7 @@ export interface ModelFailed {
   error_code: string;
   message: string;
   retryable?: boolean | undefined;
+  completion_reason?: string | undefined;
 }
 
 export interface BlockStarted {
@@ -426,6 +442,7 @@ export interface BlockStarted {
   block_index: number;
   carrier_type: string;
   projection: string;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface BlockDelta {
@@ -463,7 +480,12 @@ export interface ToolCall {
   updated_at: string | undefined;
   completed_at: string | undefined;
   tool_invocation_id?: string | undefined;
-  tool_attempt_id?: string | undefined;
+  tool_attempt_id?:
+    | string
+    | undefined;
+  /** 仅为 Provider 调用数组的来源顺序，不是 Item 身份或消息组 ordinal。 */
+  provider_call_index?: number | undefined;
+  model_call_id?: string | undefined;
 }
 
 export interface ToolCallDelta {
@@ -474,6 +496,7 @@ export interface ToolCallDelta {
   arguments_complete?: boolean | undefined;
   tool_invocation_id?: string | undefined;
   tool_attempt_id?: string | undefined;
+  provider_call_index?: number | undefined;
 }
 
 export interface ToolCallCompleted {
@@ -491,7 +514,13 @@ export interface ToolStarted {
   tool_call_id: string;
   tool_name: string;
   tool_invocation_id?: string | undefined;
-  tool_attempt_id?: string | undefined;
+  tool_attempt_id?:
+    | string
+    | undefined;
+  /** 原工具 callback 的开始观察；缺来源时不以镜像时间补造。 */
+  started_at: string | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface ToolCompleted {
@@ -504,7 +533,14 @@ export interface ToolCompleted {
   outcome: ToolExecutionOutcome;
   completion_reason: string;
   tool_invocation_id?: string | undefined;
-  tool_attempt_id?: string | undefined;
+  tool_attempt_id?:
+    | string
+    | undefined;
+  /** 原 owner 的真实完成观察，不是本事件的 emitted_at。 */
+  execution_completed_at: string | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
+  started_at: string | undefined;
 }
 
 export interface InterruptRequested {
@@ -519,11 +555,15 @@ export interface InterruptRejected {
 
 export interface StreamCompleted {
   status: StreamStatus;
+  terminal_commit_id?: number | undefined;
+  terminal_outcome?: string | undefined;
 }
 
 export interface StreamInterrupted {
   interrupt_request_id: string;
   status: StreamStatus;
+  terminal_commit_id?: number | undefined;
+  terminal_outcome?: string | undefined;
 }
 
 export interface StreamFailure {
@@ -531,6 +571,9 @@ export interface StreamFailure {
   message: string;
   after_interrupt_requested?: boolean | undefined;
   resumable?: boolean | undefined;
+  details?: { [key: string]: any } | undefined;
+  terminal_commit_id?: number | undefined;
+  terminal_outcome?: string | undefined;
 }
 
 export interface MessageBlockSnapshot {
@@ -551,6 +594,7 @@ export interface MessageBlockSnapshot {
   started_at: string | undefined;
   updated_at: string | undefined;
   completed_at: string | undefined;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface ToolExecutionSnapshot {
@@ -570,6 +614,9 @@ export interface ToolExecutionSnapshot {
   completed_at: string | undefined;
   tool_invocation_id?: string | undefined;
   tool_attempt_id?: string | undefined;
+  execution_completed_at: string | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
 }
 
 export interface ModelCallSnapshot {
@@ -672,6 +719,10 @@ export interface StreamSnapshot {
   interrupt_state?: InterruptState | undefined;
   recovery?: RecoveryState | undefined;
   workspace_id?: string | undefined;
+  terminal_commit_id?: number | undefined;
+  terminal_outcome?: string | undefined;
+  execution_id?: string | undefined;
+  started_at?: string | undefined;
 }
 
 export interface MessageStreamEvent {
@@ -691,6 +742,7 @@ export interface MessageStreamEvent {
   tool_invocation_id?: string | undefined;
   tool_attempt_id?: string | undefined;
   thread_id: string;
+  execution_id?: string | undefined;
   payload:
     | { $case: "stream_opened"; stream_opened: StreamOpened }
     | { $case: "model_started"; model_started: ModelStarted }
@@ -716,18 +768,28 @@ export interface MessageStreamEvent {
 }
 
 function createBaseStreamOpened(): StreamOpened {
-  return { status: 0 };
+  return { status: 0, execution_id: undefined, started_at: undefined };
 }
 
 export const StreamOpened: MessageFns<StreamOpened> = {
   fromJSON(object: any): StreamOpened {
-    return { status: isSet(object.status) ? streamStatusFromJSON(object.status) : 0 };
+    return {
+      status: isSet(object.status) ? streamStatusFromJSON(object.status) : 0,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+    };
   },
 
   toJSON(message: StreamOpened): unknown {
     const obj: any = {};
     if (message.status !== 0) {
       obj.status = streamStatusToJSON(message.status);
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
     }
     return obj;
   },
@@ -738,6 +800,8 @@ export const StreamOpened: MessageFns<StreamOpened> = {
   fromPartial<I extends Exact<DeepPartial<StreamOpened>, I>>(object: I): StreamOpened {
     const message = createBaseStreamOpened();
     message.status = object.status ?? 0;
+    message.execution_id = object.execution_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
     return message;
   },
 };
@@ -865,7 +929,15 @@ export const ModelRetrying: MessageFns<ModelRetrying> = {
 };
 
 function createBaseModelFailed(): ModelFailed {
-  return { model_call_id: "", attempt: 0, outcome: 0, error_code: "", message: "", retryable: undefined };
+  return {
+    model_call_id: "",
+    attempt: 0,
+    outcome: 0,
+    error_code: "",
+    message: "",
+    retryable: undefined,
+    completion_reason: undefined,
+  };
 }
 
 export const ModelFailed: MessageFns<ModelFailed> = {
@@ -877,6 +949,7 @@ export const ModelFailed: MessageFns<ModelFailed> = {
       error_code: isSet(object.error_code) ? globalThis.String(object.error_code) : "",
       message: isSet(object.message) ? globalThis.String(object.message) : "",
       retryable: isSet(object.retryable) ? globalThis.Boolean(object.retryable) : undefined,
+      completion_reason: isSet(object.completion_reason) ? globalThis.String(object.completion_reason) : undefined,
     };
   },
 
@@ -900,6 +973,9 @@ export const ModelFailed: MessageFns<ModelFailed> = {
     if (message.retryable !== undefined) {
       obj.retryable = message.retryable;
     }
+    if (message.completion_reason !== undefined) {
+      obj.completion_reason = message.completion_reason;
+    }
     return obj;
   },
 
@@ -914,12 +990,13 @@ export const ModelFailed: MessageFns<ModelFailed> = {
     message.error_code = object.error_code ?? "";
     message.message = object.message ?? "";
     message.retryable = object.retryable ?? undefined;
+    message.completion_reason = object.completion_reason ?? undefined;
     return message;
   },
 };
 
 function createBaseBlockStarted(): BlockStarted {
-  return { block_id: "", block_index: 0, carrier_type: "", projection: "" };
+  return { block_id: "", block_index: 0, carrier_type: "", projection: "", activity_timing: undefined };
 }
 
 export const BlockStarted: MessageFns<BlockStarted> = {
@@ -929,6 +1006,7 @@ export const BlockStarted: MessageFns<BlockStarted> = {
       block_index: isSet(object.block_index) ? globalThis.Number(object.block_index) : 0,
       carrier_type: isSet(object.carrier_type) ? globalThis.String(object.carrier_type) : "",
       projection: isSet(object.projection) ? globalThis.String(object.projection) : "",
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -946,6 +1024,9 @@ export const BlockStarted: MessageFns<BlockStarted> = {
     if (message.projection !== "") {
       obj.projection = message.projection;
     }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -958,6 +1039,9 @@ export const BlockStarted: MessageFns<BlockStarted> = {
     message.block_index = object.block_index ?? 0;
     message.carrier_type = object.carrier_type ?? "";
     message.projection = object.projection ?? "";
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };
@@ -1111,6 +1195,8 @@ function createBaseToolCall(): ToolCall {
     completed_at: undefined,
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
+    provider_call_index: undefined,
+    model_call_id: undefined,
   };
 }
 
@@ -1131,6 +1217,10 @@ export const ToolCall: MessageFns<ToolCall> = {
       completed_at: isSet(object.completed_at) ? globalThis.String(object.completed_at) : undefined,
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
+      provider_call_index: isSet(object.provider_call_index)
+        ? globalThis.Number(object.provider_call_index)
+        : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
     };
   },
 
@@ -1178,6 +1268,12 @@ export const ToolCall: MessageFns<ToolCall> = {
     if (message.tool_attempt_id !== undefined) {
       obj.tool_attempt_id = message.tool_attempt_id;
     }
+    if (message.provider_call_index !== undefined) {
+      obj.provider_call_index = Math.round(message.provider_call_index);
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
     return obj;
   },
 
@@ -1200,6 +1296,8 @@ export const ToolCall: MessageFns<ToolCall> = {
     message.completed_at = object.completed_at ?? undefined;
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
+    message.provider_call_index = object.provider_call_index ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
     return message;
   },
 };
@@ -1213,6 +1311,7 @@ function createBaseToolCallDelta(): ToolCallDelta {
     arguments_complete: undefined,
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
+    provider_call_index: undefined,
   };
 }
 
@@ -1226,6 +1325,9 @@ export const ToolCallDelta: MessageFns<ToolCallDelta> = {
       arguments_complete: isSet(object.arguments_complete) ? globalThis.Boolean(object.arguments_complete) : undefined,
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
+      provider_call_index: isSet(object.provider_call_index)
+        ? globalThis.Number(object.provider_call_index)
+        : undefined,
     };
   },
 
@@ -1252,6 +1354,9 @@ export const ToolCallDelta: MessageFns<ToolCallDelta> = {
     if (message.tool_attempt_id !== undefined) {
       obj.tool_attempt_id = message.tool_attempt_id;
     }
+    if (message.provider_call_index !== undefined) {
+      obj.provider_call_index = Math.round(message.provider_call_index);
+    }
     return obj;
   },
 
@@ -1267,6 +1372,7 @@ export const ToolCallDelta: MessageFns<ToolCallDelta> = {
     message.arguments_complete = object.arguments_complete ?? undefined;
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
+    message.provider_call_index = object.provider_call_index ?? undefined;
     return message;
   },
 };
@@ -1345,6 +1451,9 @@ function createBaseToolStarted(): ToolStarted {
     tool_name: "",
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
+    started_at: undefined,
+    ui: undefined,
+    activity_timing: undefined,
   };
 }
 
@@ -1356,6 +1465,9 @@ export const ToolStarted: MessageFns<ToolStarted> = {
       tool_name: isSet(object.tool_name) ? globalThis.String(object.tool_name) : "",
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -1376,6 +1488,15 @@ export const ToolStarted: MessageFns<ToolStarted> = {
     if (message.tool_attempt_id !== undefined) {
       obj.tool_attempt_id = message.tool_attempt_id;
     }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -1389,6 +1510,11 @@ export const ToolStarted: MessageFns<ToolStarted> = {
     message.tool_name = object.tool_name ?? "";
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };
@@ -1405,6 +1531,10 @@ function createBaseToolCompleted(): ToolCompleted {
     completion_reason: "",
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
+    execution_completed_at: undefined,
+    ui: undefined,
+    activity_timing: undefined,
+    started_at: undefined,
   };
 }
 
@@ -1421,6 +1551,12 @@ export const ToolCompleted: MessageFns<ToolCompleted> = {
       completion_reason: isSet(object.completion_reason) ? globalThis.String(object.completion_reason) : "",
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
+      execution_completed_at: isSet(object.execution_completed_at)
+        ? globalThis.String(object.execution_completed_at)
+        : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
     };
   },
 
@@ -1456,6 +1592,18 @@ export const ToolCompleted: MessageFns<ToolCompleted> = {
     if (message.tool_attempt_id !== undefined) {
       obj.tool_attempt_id = message.tool_attempt_id;
     }
+    if (message.execution_completed_at !== undefined) {
+      obj.execution_completed_at = message.execution_completed_at;
+    }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
     return obj;
   },
 
@@ -1474,6 +1622,12 @@ export const ToolCompleted: MessageFns<ToolCompleted> = {
     message.completion_reason = object.completion_reason ?? "";
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
+    message.execution_completed_at = object.execution_completed_at ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
+    message.started_at = object.started_at ?? undefined;
     return message;
   },
 };
@@ -1547,18 +1701,28 @@ export const InterruptRejected: MessageFns<InterruptRejected> = {
 };
 
 function createBaseStreamCompleted(): StreamCompleted {
-  return { status: 0 };
+  return { status: 0, terminal_commit_id: undefined, terminal_outcome: undefined };
 }
 
 export const StreamCompleted: MessageFns<StreamCompleted> = {
   fromJSON(object: any): StreamCompleted {
-    return { status: isSet(object.status) ? streamStatusFromJSON(object.status) : 0 };
+    return {
+      status: isSet(object.status) ? streamStatusFromJSON(object.status) : 0,
+      terminal_commit_id: isSet(object.terminal_commit_id) ? globalThis.Number(object.terminal_commit_id) : undefined,
+      terminal_outcome: isSet(object.terminal_outcome) ? globalThis.String(object.terminal_outcome) : undefined,
+    };
   },
 
   toJSON(message: StreamCompleted): unknown {
     const obj: any = {};
     if (message.status !== 0) {
       obj.status = streamStatusToJSON(message.status);
+    }
+    if (message.terminal_commit_id !== undefined) {
+      obj.terminal_commit_id = Math.round(message.terminal_commit_id);
+    }
+    if (message.terminal_outcome !== undefined) {
+      obj.terminal_outcome = message.terminal_outcome;
     }
     return obj;
   },
@@ -1569,12 +1733,14 @@ export const StreamCompleted: MessageFns<StreamCompleted> = {
   fromPartial<I extends Exact<DeepPartial<StreamCompleted>, I>>(object: I): StreamCompleted {
     const message = createBaseStreamCompleted();
     message.status = object.status ?? 0;
+    message.terminal_commit_id = object.terminal_commit_id ?? undefined;
+    message.terminal_outcome = object.terminal_outcome ?? undefined;
     return message;
   },
 };
 
 function createBaseStreamInterrupted(): StreamInterrupted {
-  return { interrupt_request_id: "", status: 0 };
+  return { interrupt_request_id: "", status: 0, terminal_commit_id: undefined, terminal_outcome: undefined };
 }
 
 export const StreamInterrupted: MessageFns<StreamInterrupted> = {
@@ -1582,6 +1748,8 @@ export const StreamInterrupted: MessageFns<StreamInterrupted> = {
     return {
       interrupt_request_id: isSet(object.interrupt_request_id) ? globalThis.String(object.interrupt_request_id) : "",
       status: isSet(object.status) ? streamStatusFromJSON(object.status) : 0,
+      terminal_commit_id: isSet(object.terminal_commit_id) ? globalThis.Number(object.terminal_commit_id) : undefined,
+      terminal_outcome: isSet(object.terminal_outcome) ? globalThis.String(object.terminal_outcome) : undefined,
     };
   },
 
@@ -1593,6 +1761,12 @@ export const StreamInterrupted: MessageFns<StreamInterrupted> = {
     if (message.status !== 0) {
       obj.status = streamStatusToJSON(message.status);
     }
+    if (message.terminal_commit_id !== undefined) {
+      obj.terminal_commit_id = Math.round(message.terminal_commit_id);
+    }
+    if (message.terminal_outcome !== undefined) {
+      obj.terminal_outcome = message.terminal_outcome;
+    }
     return obj;
   },
 
@@ -1603,12 +1777,22 @@ export const StreamInterrupted: MessageFns<StreamInterrupted> = {
     const message = createBaseStreamInterrupted();
     message.interrupt_request_id = object.interrupt_request_id ?? "";
     message.status = object.status ?? 0;
+    message.terminal_commit_id = object.terminal_commit_id ?? undefined;
+    message.terminal_outcome = object.terminal_outcome ?? undefined;
     return message;
   },
 };
 
 function createBaseStreamFailure(): StreamFailure {
-  return { code: "", message: "", after_interrupt_requested: undefined, resumable: undefined };
+  return {
+    code: "",
+    message: "",
+    after_interrupt_requested: undefined,
+    resumable: undefined,
+    details: undefined,
+    terminal_commit_id: undefined,
+    terminal_outcome: undefined,
+  };
 }
 
 export const StreamFailure: MessageFns<StreamFailure> = {
@@ -1620,6 +1804,9 @@ export const StreamFailure: MessageFns<StreamFailure> = {
         ? globalThis.Boolean(object.after_interrupt_requested)
         : undefined,
       resumable: isSet(object.resumable) ? globalThis.Boolean(object.resumable) : undefined,
+      details: isObject(object.details) ? object.details : undefined,
+      terminal_commit_id: isSet(object.terminal_commit_id) ? globalThis.Number(object.terminal_commit_id) : undefined,
+      terminal_outcome: isSet(object.terminal_outcome) ? globalThis.String(object.terminal_outcome) : undefined,
     };
   },
 
@@ -1637,6 +1824,15 @@ export const StreamFailure: MessageFns<StreamFailure> = {
     if (message.resumable !== undefined) {
       obj.resumable = message.resumable;
     }
+    if (message.details !== undefined) {
+      obj.details = message.details;
+    }
+    if (message.terminal_commit_id !== undefined) {
+      obj.terminal_commit_id = Math.round(message.terminal_commit_id);
+    }
+    if (message.terminal_outcome !== undefined) {
+      obj.terminal_outcome = message.terminal_outcome;
+    }
     return obj;
   },
 
@@ -1649,6 +1845,9 @@ export const StreamFailure: MessageFns<StreamFailure> = {
     message.message = object.message ?? "";
     message.after_interrupt_requested = object.after_interrupt_requested ?? undefined;
     message.resumable = object.resumable ?? undefined;
+    message.details = object.details ?? undefined;
+    message.terminal_commit_id = object.terminal_commit_id ?? undefined;
+    message.terminal_outcome = object.terminal_outcome ?? undefined;
     return message;
   },
 };
@@ -1672,6 +1871,7 @@ function createBaseMessageBlockSnapshot(): MessageBlockSnapshot {
     started_at: undefined,
     updated_at: undefined,
     completed_at: undefined,
+    activity_timing: undefined,
   };
 }
 
@@ -1695,6 +1895,7 @@ export const MessageBlockSnapshot: MessageFns<MessageBlockSnapshot> = {
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       completed_at: isSet(object.completed_at) ? globalThis.String(object.completed_at) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -1751,6 +1952,9 @@ export const MessageBlockSnapshot: MessageFns<MessageBlockSnapshot> = {
     if (message.completed_at !== undefined) {
       obj.completed_at = message.completed_at;
     }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -1776,6 +1980,9 @@ export const MessageBlockSnapshot: MessageFns<MessageBlockSnapshot> = {
     message.started_at = object.started_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
     message.completed_at = object.completed_at ?? undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };
@@ -1798,6 +2005,9 @@ function createBaseToolExecutionSnapshot(): ToolExecutionSnapshot {
     completed_at: undefined,
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
+    execution_completed_at: undefined,
+    ui: undefined,
+    activity_timing: undefined,
   };
 }
 
@@ -1820,6 +2030,11 @@ export const ToolExecutionSnapshot: MessageFns<ToolExecutionSnapshot> = {
       completed_at: isSet(object.completed_at) ? globalThis.String(object.completed_at) : undefined,
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
+      execution_completed_at: isSet(object.execution_completed_at)
+        ? globalThis.String(object.execution_completed_at)
+        : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
     };
   },
 
@@ -1873,6 +2088,15 @@ export const ToolExecutionSnapshot: MessageFns<ToolExecutionSnapshot> = {
     if (message.tool_attempt_id !== undefined) {
       obj.tool_attempt_id = message.tool_attempt_id;
     }
+    if (message.execution_completed_at !== undefined) {
+      obj.execution_completed_at = message.execution_completed_at;
+    }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
     return obj;
   },
 
@@ -1897,6 +2121,11 @@ export const ToolExecutionSnapshot: MessageFns<ToolExecutionSnapshot> = {
     message.completed_at = object.completed_at ?? undefined;
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
+    message.execution_completed_at = object.execution_completed_at ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
     return message;
   },
 };
@@ -2431,6 +2660,10 @@ function createBaseStreamSnapshot(): StreamSnapshot {
     interrupt_state: undefined,
     recovery: undefined,
     workspace_id: undefined,
+    terminal_commit_id: undefined,
+    terminal_outcome: undefined,
+    execution_id: undefined,
+    started_at: undefined,
   };
 }
 
@@ -2472,6 +2705,10 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
       interrupt_state: isSet(object.interrupt_state) ? InterruptState.fromJSON(object.interrupt_state) : undefined,
       recovery: isSet(object.recovery) ? RecoveryState.fromJSON(object.recovery) : undefined,
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      terminal_commit_id: isSet(object.terminal_commit_id) ? globalThis.Number(object.terminal_commit_id) : undefined,
+      terminal_outcome: isSet(object.terminal_outcome) ? globalThis.String(object.terminal_outcome) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
     };
   },
 
@@ -2534,6 +2771,18 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
     if (message.workspace_id !== undefined) {
       obj.workspace_id = message.workspace_id;
     }
+    if (message.terminal_commit_id !== undefined) {
+      obj.terminal_commit_id = Math.round(message.terminal_commit_id);
+    }
+    if (message.terminal_outcome !== undefined) {
+      obj.terminal_outcome = message.terminal_outcome;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
     return obj;
   },
 
@@ -2569,6 +2818,10 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
       ? RecoveryState.fromPartial(object.recovery)
       : undefined;
     message.workspace_id = object.workspace_id ?? undefined;
+    message.terminal_commit_id = object.terminal_commit_id ?? undefined;
+    message.terminal_outcome = object.terminal_outcome ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
     return message;
   },
 };
@@ -2591,6 +2844,7 @@ function createBaseMessageStreamEvent(): MessageStreamEvent {
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
     thread_id: "",
+    execution_id: undefined,
     payload: undefined,
   };
 }
@@ -2614,6 +2868,7 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       payload: isSet(object.stream_opened)
         ? { $case: "stream_opened", stream_opened: StreamOpened.fromJSON(object.stream_opened) }
         : isSet(object.model_started)
@@ -2708,6 +2963,9 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
     }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
     if (message.payload?.$case === "stream_opened") {
       obj.stream_opened = StreamOpened.toJSON(message.payload.stream_opened);
     } else if (message.payload?.$case === "model_started") {
@@ -2773,6 +3031,7 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.thread_id = object.thread_id ?? "";
+    message.execution_id = object.execution_id ?? undefined;
     switch (object.payload?.$case) {
       case "stream_opened": {
         if (object.payload?.stream_opened !== undefined && object.payload?.stream_opened !== null) {

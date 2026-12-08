@@ -17,7 +17,7 @@ from app.core.resource_uri import (
     resource_display_uri,
 )
 from app.core.trace_middleware import get_current_gateway_id, require_current_gateway_id
-from app.gateway.federation.errors import FederationError
+from app.protocol.federation import FederationError
 from app.schemas.internal_v2.text_mutation import (
     MAX_MUTATION_REQUEST_BYTES,
     CreateText,
@@ -57,7 +57,7 @@ from app.services.infrastructure.workspace_files.text_publication import (
     WorkspaceFileConflictError,
 )
 from app.services.infrastructure.workspace_files.text_transfer import (
-    mutation_file_versions,
+    mutation_file_uris,
     unconfirmed_text_mutation,
 )
 
@@ -73,7 +73,7 @@ class WorkspaceTextMutationOwner:
         if routed is None:
             return self._execute_local(request, authorize=authorize)
         # 源端只核声明 URI 和本次工具规则；绝不以本机路径参与对端解析。
-        for uri in mutation_file_versions(routed):
+        for uri in mutation_file_uris(routed):
             if authorize is not None:
                 authorize(uri)
         payload = TextMutationRequest.from_command(routed)
@@ -143,7 +143,7 @@ class WorkspaceTextMutationOwner:
             try:
                 result = execute_text_mutation(
                     paths=self._paths, target=request.target, declared=preparation.declared,
-                    expected_versions=request.expected_versions, prepare=preparation.prepare,
+                    prepare=preparation.prepare,
                     explanation=request.explanation, authorize=authorize, max_journal_bytes=max_journal_bytes,
                 )
             except ValueError as error:
@@ -165,7 +165,7 @@ class WorkspaceTextMutationOwner:
 
         result = execute_text_mutation(
             paths=self._paths, target=parent_uri, declared=[relative],
-            expected_versions={relative: request.expected_version}, prepare=prepare, authorize=authorize, max_journal_bytes=max_journal_bytes,
+            prepare=prepare, authorize=authorize, max_journal_bytes=max_journal_bytes,
         )
         result["target"] = uri
         return result
@@ -186,8 +186,8 @@ class WorkspaceTextMutationOwner:
 
 
 def _create(request: CreateText, before: FilePreimage | None) -> bytes:
-    if request.expected_version != "absent" or before is not None:
-        raise WorkspaceFileConflictError("创建文件必须明确要求 expected_version=absent")
+    if before is not None:
+        raise WorkspaceFileConflictError("创建目标已存在；修改现有文件请使用 edit_file 或 apply_patch")
     return request.content.encode("utf-8")
 
 

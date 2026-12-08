@@ -1,0 +1,62 @@
+.monaco-workbench .boxteam-debug-configurations {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.boxteam-debug-configurations .debug-config-tools {
+  display: grid;
+  gap: 6px;
+  padding: 6px 10px;
+}
+.boxteam-debug-configurations .debug-config-workspace.monaco-button {
+  justify-content: flex-start;
+  display: block;
+  text-align: start;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  position: relative;
+  padding-inline-end: 22px;
+}
+.boxteam-debug-configurations .debug-config-workspace::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 9px;
+  top: calc(50% - 5px);
+  width: 6px;
+  height: 6px;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  transform: rotate(45deg);
+}
+.boxteam-debug-configurations .debug-config-status,
+.boxteam-debug-configurations .debug-config-focus {
+  flex: none;
+  padding: 4px 10px;
+  overflow-wrap: anywhere;
+  color: var(--vscode-descriptionForeground);
+}
+.boxteam-debug-configurations .debug-config-status.debug-config-error { color: var(--vscode-errorForeground); }
+.boxteam-debug-configurations .debug-config-focus {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.boxteam-debug-configurations .debug-config-list { flex: 1; min-height: 0; }
+.boxteam-debug-configurations .debug-config-row {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  gap: 6px;
+  padding: 0 8px 0 12px;
+}
+.boxteam-debug-configurations .debug-config-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.boxteam-debug-configurations .debug-config-run { font-size: 11px; }
+.boxteam-debug-configurations.debug-config-compact .debug-config-run { display: none; }
+.boxteam-debug-configurations .debug-config-actions { flex: none; }

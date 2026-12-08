@@ -1,11 +1,12 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
-import { isTransientNetworkError } from "../../api/http";
+import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import { getSessionTurnBootstrap } from "../../api/session/sessionTurnHistory";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
-import { replaceSessionMetadata } from "../../state/session/sessions";
+import { mergeThreadSelection, replaceSessionMetadata } from "../../state/session/sessions";
 import {
   syncActiveJobConversation,
+  writePendingList,
   writePendingSnapshot,
 } from "../../state/conversations";
 import {
@@ -17,6 +18,7 @@ import {
   type SessionTurnTimeline,
 } from "../../state/session/turnTimeline";
 import type { SetAppState } from "../contentViewLoaderTypes";
+import type { SessionTurnBootstrap } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 import { timelineForScope } from "./turnLoadSupport";
 
@@ -35,6 +37,8 @@ export function partialBootstrapPollDelay(attempt: number): number {
 }
 
 export function useTurnBootstrap({
+  initialBootstrap,
+  resumeLoadedWindow,
   apiPort,
   sessionId,
   threadId,
@@ -48,6 +52,8 @@ export function useTurnBootstrap({
   setState,
   loadInitialTurns,
 }: {
+  initialBootstrap?: Promise<SessionTurnBootstrap>;
+  resumeLoadedWindow?: boolean;
   apiPort: number | null;
   sessionId: string | null;
   threadId?: string;
@@ -95,6 +101,7 @@ export function useTurnBootstrap({
       && previousManualReloadNonce !== manualReloadNonce
     );
     const shouldLoadInitialHistory = !hasReadyCachedTimeline || reloadRequested;
+    const reconcilingWindow = isInitialScope && resumeLoadedWindow && hasReadyCachedTimeline;
     const canReuseCachedTimeline = isNewScope
       && !isInitialScope
       && hasReadyCachedTimeline
@@ -142,13 +149,14 @@ export function useTurnBootstrap({
           status: "已从本地缓存恢复会话",
         };
       }
+      const previousTimeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
       const timeline = shouldLoadInitialHistory && !cachedTimeline?.restoredFromCache
-        // 重建历史窗口不能清空同一 Session 已确认的不可变 owner，否则跳转控件会重挂载。
+        // 清空历史窗口时保留已确认的 owner 与 epoch，供 bootstrap 识别真实回退。
         ? { ...createSessionTurnTimeline(sessionCacheKey),
-            threadId: timelineForScope(previous.turnTimelinesBySession, sessionCacheKey).threadId }
-        : isNewScope && !hasVisitedScope && !cachedTimeline?.restoredFromCache
+            threadId: previousTimeline.threadId, projectionEpoch: previousTimeline.projectionEpoch }
+        : isNewScope && !hasVisitedScope && !reconcilingWindow && !cachedTimeline?.restoredFromCache
           ? createSessionTurnTimeline(sessionCacheKey)
-          : timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          : previousTimeline;
       return {
         ...previous,
         turnTimelinesBySession: writeTurnTimelineCache(
@@ -162,18 +170,25 @@ export function useTurnBootstrap({
       };
     });
 
-    const requestBootstrap = async (pollAttempt: number): Promise<void> => {
+    const requestBootstrap = async (pollAttempt: number, suppliedBootstrap?: Promise<SessionTurnBootstrap>): Promise<void> => {
       try {
-        const bootstrap = await getSessionTurnBootstrap(
+        const bootstrap = await (suppliedBootstrap ?? getSessionTurnBootstrap(
           apiPort,
           sessionId,
           workspaceId,
           controller.signal,
           threadId,
-        );
+        ));
         if (controller.signal.aborted || generationRef.current !== targetGeneration) return;
-        if (threadId !== undefined && bootstrap.thread_id !== threadId) throw new Error("Turn bootstrap 的 thread owner 与请求不一致");
+        if (bootstrap.session.session_id !== sessionId || (threadId !== undefined && bootstrap.thread_id !== threadId)) {
+          throw new Error("Turn bootstrap 的 Session／Thread 归属与请求不一致");
+        }
         const projectionState = bootstrap.projection_state ?? "ready";
+        const reuseWindow = reconcilingWindow
+          && cachedTimeline.projectionEpoch === bootstrap.projection_epoch
+          && (bootstrap.latest_turn
+            ? cachedTimeline.historyViewRevision === bootstrap.latest_turn.source_view_revision
+            : cachedTimeline.historyViewRevision === null && cachedTimeline.eventCursor === (bootstrap.event_cursor ?? null));
         if (
           lastProjectionEpochRef.current !== null
           && lastProjectionEpochRef.current !== bootstrap.projection_epoch
@@ -192,12 +207,29 @@ export function useTurnBootstrap({
           ) {
             return previous;
           }
-          let next = replaceSessionMetadata(previous, bootstrap.session, workspaceId);
+          const sessionState = replaceSessionMetadata(previous, bootstrap.session, workspaceId);
+          let next = cloneMaps(sessionState);
+          const selection = bootstrap.thread_selection;
+          if (selection?.session_id === sessionId && selection.thread_id === bootstrap.thread_id) {
+            next.threadSelection = mergeThreadSelection(next.threadSelection, selection);
+          }
           const timeline = timelineForScope(next.turnTimelinesBySession, sessionCacheKey);
+          if (timeline.projectionEpoch !== null && bootstrap.projection_epoch > timeline.projectionEpoch) {
+            // 当前 view 变更后，旧终态不能再从实时覆盖层补进时间线。
+            // 当前最新 Turn 与仍待处理的消息继续由各自的权威快照接管。
+            const pending = next.pendingConversations.get(sessionCacheKey) ?? [];
+            writePendingList(next.pendingConversations, sessionId, pending.filter(conversation =>
+              conversation.threadId !== bootstrap.thread_id || conversation.pending || !conversation.jobId
+              || conversation.jobId === bootstrap.latest_turn?.job_id
+            ), sessionCacheKey);
+          }
           next.turnTimelinesBySession = writeTurnTimelineCache(
             next.turnTimelinesBySession,
             sessionCacheKey,
-            applyTurnBootstrap(timeline, targetGeneration, bootstrap),
+            // 版本相同的历史窗口可能停在较早的位置，不把最新摘要插入窗口中间。
+            applyTurnBootstrap(timeline, targetGeneration, reuseWindow
+              ? { ...bootstrap, latest_turn: null, older_cursor: timeline.beforeCursor }
+              : bootstrap),
           );
           if (activeJobId) {
             next.activeJobIdsBySession.set(sessionCacheKey, activeJobId);
@@ -212,19 +244,8 @@ export function useTurnBootstrap({
             );
           } else {
             next.activeJobIdsBySession.delete(sessionCacheKey);
-            if (activeJobCount === 0) {
-              writePendingSnapshot(
-                next.pendingConversations,
-                next.activeJobIdsBySession,
-                {
-                  session_id: sessionId,
-                  thread_id: bootstrap.thread_id,
-                  active_job_id: null,
-                  requests: [],
-                },
-                sessionCacheKey,
-              );
-            } else {
+            // bootstrap 不带队列水位；空队列必须由后续权威 pending 读取确认。
+            if (activeJobCount > 0) {
               syncActiveJobConversation(
                 next.pendingConversations,
                 sessionId,
@@ -240,69 +261,61 @@ export function useTurnBootstrap({
             : "最新 Turn 已加载";
           return next;
         });
-        if (activeJobCount > 0) {
-          const nextPendingIdentity = [
-            bootstrap.active_job_id ?? "none",
-            activeJobCount,
-            ...(bootstrap.active_jobs ?? []).map(
-              (job) => `${job.job_id}:${job.updated_at}`,
-            ),
-          ].join(":");
-          if (nextPendingIdentity !== pendingSnapshotIdentity) {
-            pendingSnapshotIdentity = nextPendingIdentity;
-            void listThreadPendingRequests(
-              apiPort,
-              sessionId,
-              workspaceId,
-              controller.signal,
-              threadId,
-            ).then((snapshot) => {
+        const nextPendingIdentity = [
+          bootstrap.active_job_id ?? "none",
+          activeJobCount,
+          ...(bootstrap.active_jobs ?? []).map(
+            (job) => `${job.job_id}:${job.updated_at}`,
+          ),
+        ].join(":");
+        if (nextPendingIdentity !== pendingSnapshotIdentity) {
+          pendingSnapshotIdentity = nextPendingIdentity;
+          void listThreadPendingRequests(
+            apiPort,
+            sessionId,
+            workspaceId,
+            controller.signal,
+            threadId,
+          ).then((snapshot) => {
+            if (
+              controller.signal.aborted
+              || generationRef.current !== targetGeneration
+            ) {
+              return;
+            }
+            setState((previous) => {
               if (
-                controller.signal.aborted
-                || generationRef.current !== targetGeneration
+                previous.currentSession?.session_id !== sessionId
+                || (
+                  workspaceId
+                  && previous.currentSessionWorkspaceId !== workspaceId
+                )
               ) {
-                return;
+                return previous;
               }
-              setState((previous) => {
-                if (
-                  previous.currentSession?.session_id !== sessionId
-                  || (
-                    workspaceId
-                    && previous.currentSessionWorkspaceId !== workspaceId
-                  )
-                ) {
-                  return previous;
-                }
-                const next = cloneMaps(previous);
-                // replay 新 Job 启动后可能已经离开 queued requests 列表，
-                // 但 bootstrap 仍提供 active_job_id。保留这段时间的乐观
-                // replay 会话，避免回退提示在首个 SSE 到达前被清掉。
-                const snapshotWithActiveJob = snapshot.active_job_id
-                  || !activeJobId
-                  ? snapshot
-                  : { ...snapshot, active_job_id: activeJobId };
-                writePendingSnapshot(
-                  next.pendingConversations,
-                  next.activeJobIdsBySession,
-                  snapshotWithActiveJob,
-                  sessionCacheKey,
-                );
-                return next;
-              });
-            }).catch((error: unknown) => {
-              if (controller.signal.aborted) return;
-              const message = isTransientNetworkError(error)
-                ? "本地服务连接暂时变化，已保留当前队列并自动重试"
-                : errorMessage(error);
-              setState((previous) => ({
-                ...previous,
-                status: `加载待处理消息失败: ${message}`,
-              }));
+              const next = cloneMaps(previous);
+              writePendingSnapshot(
+                next.pendingConversations,
+                next.activeJobIdsBySession,
+                snapshot,
+                sessionCacheKey,
+                next.pendingQueueVersions,
+              );
+              return next;
             });
-          }
+          }).catch((error: unknown) => {
+            if (controller.signal.aborted) return;
+            const message = isTransientNetworkError(error)
+              ? "本地服务连接暂时变化，已保留当前队列并自动重试"
+              : errorMessage(error);
+            setState((previous) => ({
+              ...previous,
+              status: `加载待处理消息失败: ${message}`,
+            }));
+          });
         }
         if (
-          shouldLoadInitialHistory
+          (shouldLoadInitialHistory || reconcilingWindow && !reuseWindow)
           && (
             !bootstrap.latest_turn
             || !invalidatedTurnIdsRef.current.has(bootstrap.latest_turn.turn_id)
@@ -355,8 +368,9 @@ export function useTurnBootstrap({
         setState((previous) => {
           const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
-          const hasVisibleContent = timeline.orderedTurnIds.length > 0
-            || timeline.internalExecutions.length > 0;
+          const unavailable = reconcilingWindow && error instanceof HttpRequestError && (error.status === 404 || error.status === 410);
+          const hasVisibleContent = !unavailable && (timeline.orderedTurnIds.length > 0
+            || timeline.internalExecutions.length > 0);
           return {
             ...previous,
             turnTimelinesBySession: writeTurnTimelineCache(
@@ -367,10 +381,10 @@ export function useTurnBootstrap({
                     ...timeline,
                     loadingBefore: false,
                     loadingAfter: false,
-                    error: timeline.restoredFromCache ? message : null,
+                    error: timeline.restoredFromCache || reconcilingWindow ? message : null,
                   }
                 : failTurnTimeline(
-                    timeline,
+                    unavailable ? createSessionTurnTimeline(sessionCacheKey, targetGeneration) : timeline,
                     targetGeneration,
                     isTransientNetworkError(error)
                       ? "会话服务暂时不可用，请稍后重试"
@@ -391,17 +405,20 @@ export function useTurnBootstrap({
         controller.abort();
       };
     }
-    void requestBootstrap(0);
+    // 宿主已有的同次权威响应只用于首次挂载；刷新和 partial 轮询仍读取后端。
+    void requestBootstrap(0, isInitialScope ? initialBootstrap : undefined);
     return () => {
       if (pollTimer !== null) globalThis.clearTimeout(pollTimer);
       controller.abort();
     };
   }, [
     apiPort,
+    initialBootstrap,
     generationRef,
     invalidatedTurnIdsRef,
     loadInitialTurns,
     manualReloadNonce,
+    resumeLoadedWindow,
     getCurrentTimeline,
     reloadNonce,
     sessionCacheKey,

@@ -12,6 +12,8 @@ from app.abstractions.session_subagent import SessionSubagentAccepted
 from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
+from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
+from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import TeamBoardDTO
 from app.services.business.message_display import project_message_for_display
 from app.services.business.team.service import TeamCoordinationService
@@ -36,8 +38,9 @@ class BoardStore:
     def list(self, session_id):
         return [board for (owner, _key), board in self.boards.items() if owner == session_id]
 
-    def recent_events(self, session_id, team_id, *, limit=20):
-        return [event for event in self.events if (event.session_id, event.team_id) == (session_id, team_id)][-limit:]
+    def recent_events(self, session_id, team_id, *, limit=20, membership_only=False):
+        return [event for event in self.events if (event.session_id, event.team_id) == (session_id, team_id)
+                and (not membership_only or event.type in {"member.joined", "member.left"})][-limit:]
 
     def latest_task_event(self, session_id, team_id, task_id):
         return next((event for event in reversed(self.events)
@@ -45,12 +48,13 @@ class BoardStore:
 
 
 class Factory:
-    def __init__(self):
+    def __init__(self, store):
+        self.store = store
         self.members = []
         self.control_store = self
 
     @contextmanager
-    def for_owner_session(self, session_id):
+    def for_owner_session(self, session_id, *, read_only=False):
         assert session_id == "ses_owner"
         yield self
 
@@ -61,6 +65,16 @@ class Factory:
     def list_collaboration_members(self, *, coordinator_session_id):
         assert coordinator_session_id == "ses_owner"
         return tuple(self.members)
+
+    def list_team_memberships(self):
+        return [{"delegation_id": row.delegation_id, "child_thread_id": row.child_thread_id,
+                 "team_id": json.loads(row.task_seed)["trusted_context"]["team_id"],
+                 "registered_revision": row.registered_revision}
+                for row in self.members if row.state == "published"]
+
+    def collaboration_assignment_revision(self, team_id, task_id):
+        return next(index for index, event in enumerate(self.store.events, start=1)
+                    if event.team_id == team_id and event.type == "task.assigned" and event.payload["task_id"] == task_id)
 
     def read_transaction(self):
         return nullcontext()
@@ -105,6 +119,7 @@ class Subagents:
             creation_idempotency_key=delegation_id,
             coordinator_thread_id=kwargs["parent_thread_id"], child_thread_id=child_thread_id,
             role=kwargs["collaboration_member"]["role"], state="published", registered_at=datetime.now(UTC),
+            registered_revision=len(self.factory.store.events),
             updated_at=datetime.now(UTC),
             task_seed=json.dumps({"trusted_context": kwargs["trusted_context"], "untrusted_instructions": kwargs["untrusted_instructions"]}),
         ))
@@ -128,18 +143,30 @@ class Fanout:
         job_id = f"notice_{len(self.calls)}"
         record = CollaborationFanoutRecord(revision, session_id, "hash", json.dumps({"boards": [board.model_dump(mode="json")]}),
                                            "lease", json.dumps(wakeup), None, "pending", ())
-        await self.finalizer(record, job_id)
+        await self.finalizer(record, dispatch_receipt(wakeup["target_thread_id"], job_id))
         return job_id
+
+
+def dispatch_receipt(thread_id, job_id):
+    return MessageRunAccepted(
+        message_id="dispatch-message", job_id=job_id, turn_id=f"turn-{job_id}",
+        status="queued", thread_id=thread_id,
+        dispatch=JobDispatchSnapshotDTO(
+            session_id="ses_owner", thread_id=thread_id, job_id=job_id, job_status="queued",
+            queued_jobs_ahead=0, queued_job_count=1, pending_job_count=1,
+        ),
+    )
 
 
 @pytest.fixture
 def team_case():
     store = BoardStore()
-    factory = Factory()
+    factory = Factory(store)
     subagents = Subagents(factory)
     fanout = Fanout(store)
     service = TeamCoordinationService(store=store, session_service=Sessions(), fanout=fanout,
-                                      session_subagent_service=subagents, thread_creation_factory=factory)
+                                      session_subagent_service=subagents, thread_creation_factory=factory,
+        saver=None, jobs=None, controls=None, communication=None)
     fanout.finalizer = service.finalize_wakeup
     return SimpleNamespace(service=service, store=store, factory=factory, subagents=subagents, fanout=fanout)
 
@@ -200,7 +227,8 @@ async def test_only_main_coordinator_can_create_or_assign_and_dependencies_must_
 async def test_restart_projection_uses_sqlite_readiness_and_never_json_activation(team_case):
     board, member = await create_reviewer(team_case)
     fresh = TeamCoordinationService(store=team_case.store, session_service=Sessions(), fanout=team_case.fanout,
-                                    session_subagent_service=team_case.subagents, thread_creation_factory=team_case.factory)
+                                    session_subagent_service=team_case.subagents, thread_creation_factory=team_case.factory,
+        saver=None, jobs=None, controls=None, communication=None)
     restored: TeamBoardDTO = await fresh.get_board(requester_session_id="ses_owner", requester_thread_id=member.member.thread_id, team_id=board.team_id)
     assert [item.thread_id for item in restored.members] == ["thr_main", member.member.thread_id]
     team_case.factory.members[0].state = "cancelled"
@@ -263,6 +291,9 @@ async def test_original_dispatch_recovery_clears_only_its_failure_after_long_eve
         await case.store.commit(current.model_copy(update={"version": current.version + 1, "tasks": [changed]}),
             case.store.events[-1].model_copy(update={"type": "task.updated",
                 "payload": {"task_id": task.task_id, "status": "failed", "summary": changed.summary}}))
+        await case.service._boards.set_task_dispatch_failure(session_id="ses_owner", team_id=board.team_id,
+            task_id=task.task_id, actor_thread_id="thr_main", error="迟到的调度失败")
+        assert case.store.get("ses_owner", board.team_id).tasks[0] == changed
     # 无关任务事件超过展示页，不能抹掉原任务的恢复因果。
     for index in range(25):
         current = case.store.get("ses_owner", board.team_id)
@@ -272,15 +303,17 @@ async def test_original_dispatch_recovery_clears_only_its_failure_after_long_eve
     record = CollaborationFanoutRecord(2, "ses_owner", "hash", json.dumps({"boards": [original.model_dump(mode="json")]}),
         "lease", json.dumps(wakeup), None, "pending", ())
     fresh = TeamCoordinationService(store=case.store, session_service=Sessions(), fanout=case.fanout,
-        session_subagent_service=case.subagents, thread_creation_factory=case.factory)
-    await fresh.finalize_wakeup(record, "original-job")
+        session_subagent_service=case.subagents, thread_creation_factory=case.factory,
+        saver=None, jobs=None, controls=None, communication=None)
+    receipt = dispatch_receipt(member.member.thread_id, "original-job")
+    await fresh.finalize_wakeup(record, receipt)
     restored = case.store.get("ses_owner", board.team_id).tasks[0]
     assert restored.assigned_job_id == "original-job"
     assert (restored.status, restored.summary, restored.error) == (
         ("failed", "用户已确认任务失败", "用户原因") if user_update else ("in_progress", None, None)
     )
     version = case.store.get("ses_owner", board.team_id).version
-    await fresh.finalize_wakeup(record, "original-job")
+    await fresh.finalize_wakeup(record, receipt)
     assert case.store.get("ses_owner", board.team_id).version == version
     with pytest.raises(RuntimeError, match="其它 Job"):
-        await fresh.finalize_wakeup(record, "replacement-job")
+        await fresh.finalize_wakeup(record, receipt.model_copy(update={"turn_id": "replacement-turn"}))

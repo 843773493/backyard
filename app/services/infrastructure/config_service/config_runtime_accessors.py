@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from typing import Any, Literal
 
+from app.domain.context_compaction import CompactionPolicy
+from app.domain.session_stop import SessionStopPolicy
+from app.services.infrastructure.compaction_policy.models import (
+    TrustedCatalogSource,
+    parse_trusted_catalog_sources,
+)
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
 )
@@ -12,6 +19,12 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 
 class ConfigRuntimeAccessorsMixin:
     _get_effective_config: Callable[[], dict[str, Any]]
+
+    def config_changes(self):
+        return self._event_cursor.changes()
+
+    def stream_config_events(self, *, after: int):
+        return self._event_cursor.stream(after=after)
 
     def list_config_events(
         self,
@@ -55,6 +68,30 @@ class ConfigRuntimeAccessorsMixin:
             raise ValueError("context.source_messages.grouping 必须是 aggregate 或 separate")
         return value
 
+    def get_compaction_policy(self) -> CompactionPolicy:
+        """读取当前冻结快照的策略；在途摘要不重新读取磁盘。"""
+        return CompactionPolicy.from_override(self.get_compaction_apply_override())
+
+    def get_browser_recording_max_bytes(self) -> int:
+        value = self._read_runtime_value(("browser", "recording_max_bytes"))
+        if type(value) is not int:
+            raise ValueError("runtime.browser.recording_max_bytes 必须是整数")
+        return value
+
+    def get_compaction_apply_override(self) -> float | None:
+        return self._get_effective_config()["context"].get("compaction", {}).get("apply_fraction")
+
+    def get_compaction_trusted_catalog_sources(
+        self,
+    ) -> tuple[TrustedCatalogSource, ...]:
+        raw_sources = self._read_runtime_value(
+            ("compaction", "catalog", "trusted_sources")
+        )
+        return parse_trusted_catalog_sources(raw_sources)
+
+    def is_automatic_compaction_enabled(self) -> bool:
+        return self._get_effective_config()["ui"]["auto_summarize"]
+
     def get_gateway_skill_update_policy(self) -> SourceUpdatePolicy:
         return SourceUpdatePolicy.model_validate(
             self._get_effective_config()["resources"]["skill_sources"]["gateway_updates"]
@@ -72,6 +109,12 @@ class ConfigRuntimeAccessorsMixin:
                 "runtime.agent.run.timeout_seconds 必须大于 0"
             )
         return float(value)
+
+    def get_session_stop_policy(self, profile: Literal["interrupt", "stop"]) -> SessionStopPolicy:
+        policy = SessionStopPolicy.model_validate(self._read_runtime_value(("session_stop", profile)))
+        if profile == "stop" and policy.jobs == "interrupt":
+            raise ValueError("stop 策略的 jobs 必须是 cancel 或 delete")
+        return policy
 
     def get_agent_run_mode(self) -> str:
         """返回 Agent 运行模式，决定是否向模型暴露团队面板工具。"""
@@ -275,7 +318,10 @@ class ConfigRuntimeAccessorsMixin:
         return {host_key: host, port_key: port}
 
     def get_gateway_connection_url(self) -> str:
-        value = self._read_runtime_value(("gateway", "connection", "url"))
+        # Launcher 绑定的地址属于当前实例，配置默认地址不能把回调发到另一套 Gateway。
+        value = os.environ.get("BOXTEAM_GATEWAY_URL")
+        if value is None:
+            value = self._read_runtime_value(("gateway", "connection", "url"))
         if not isinstance(value, str) or not value.strip():
             raise ValueError("runtime.gateway.connection.url 必须是非空字符串")
         return value

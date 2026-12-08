@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.canonical_params import CanonicalGatewayId
 
@@ -15,6 +15,16 @@ class GatewayManagementTargetDTO(BaseModel):
     connection_kind: Literal["local", "remote_gateway"]
     gateway_connection_id: str | None = None
     connection_error: str | None = None
+    source_owner: Literal["config", "manual"] | None = None
+    remote_gateway_port: int | None = Field(default=None, ge=1, le=65535)
+    host: str | None = None
+    port: int | None = None
+    username: str | None = None
+    ssh_config_host: str | None = None
+    private_key_path: str | None = None
+    configuration_revision: str | None = None
+    status: Literal["connected", "disconnected", "error"] | None = None
+    enabled: bool | None = None
 
 
 class GatewayManagementDirectoryDTO(BaseModel):
@@ -22,3 +32,4 @@ class GatewayManagementDirectoryDTO(BaseModel):
 
     local_gateway_id: CanonicalGatewayId
     items: list[GatewayManagementTargetDTO]
+    revision: int = Field(default=0, ge=0)

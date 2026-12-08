@@ -7,8 +7,11 @@ relocation 兜底文案，不依赖真实 Inspector 进程。
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +19,13 @@ from pathlib import Path
 import pytest
 
 from app.core import failures
-from app.schemas.internal_v2.node_debug import NodeDebugBreakpointDTO
+from app.schemas.internal_v2.node_debug import (
+    NodeDebugBreakpointDTO,
+    NodeDebugConfigurationDTO,
+)
+from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
+    portable_breakpoint,
+)
 from app.services.infrastructure.node_debug.breakpoint.source_reconciliation import (
     NodeDebugSourceReconciliation,
 )
@@ -119,7 +128,6 @@ class RecordingActionAppender:
 class PersistCall:
     session_id: str
     thread_id: str
-    runtime: NodeDebugRuntime | None
 
 
 class RecordingSessionState(NodeDebugSessionState):
@@ -129,22 +137,9 @@ class RecordingSessionState(NodeDebugSessionState):
         super().__init__(**kwargs)  # type: ignore[arg-type]
         self.persist_calls: list[PersistCall] = []
         self.pending_action_calls: list[tuple[str, str, str, str, str]] = []
-        self.set_pending_calls: list[tuple[tuple[str, str], list[str]]] = []
 
-    def persist_runtime_state(
-        self,
-        session_id: str,
-        thread_id: str,
-        runtime: NodeDebugRuntime | None,
-    ) -> None:
-        self.persist_calls.append(PersistCall(session_id, thread_id, runtime))
-
-    def set_pending_breakpoints(
-        self, owner: tuple[str, str], breakpoints: object
-    ) -> None:
-        items = list(breakpoints)  # type: ignore[arg-type]
-        self.set_pending_calls.append((owner, [item.path for item in items]))
-        super().set_pending_breakpoints(owner, items)
+    def write_session_manifest(self, session_id: str, thread_id: str) -> None:
+        self.persist_calls.append(PersistCall(session_id, thread_id))
 
     def append_pending_action(
         self,
@@ -194,6 +189,12 @@ def _breakpoint(
         relocation_message=relocation_message,
         created_at=datetime.now(UTC),
     )
+
+
+def _configuration(point: NodeDebugBreakpointDTO) -> NodeDebugConfigurationDTO:
+    now = datetime.now(UTC)
+    return NodeDebugConfigurationDTO(configuration_id=_CONFIGURATION_ID, name="配置",
+        script_path="entry.mjs", breakpoints=[portable_breakpoint(point)], created_at=now, updated_at=now)
 
 
 def _digest(path: Path) -> str:
@@ -315,7 +316,7 @@ async def test_breakpoint_invalidation_failure_degrades_without_blocking(
         monkeypatch.setattr(failures.logger, "error", failed_sink)
 
     with caplog.at_level(logging.ERROR):
-        await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
+        await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
 
     assert command.methods == ["Debugger.removeBreakpoint"]
     assert command.calls[0].params == {"breakpointId": "inspector-bp-1"}
@@ -333,8 +334,7 @@ async def test_breakpoint_invalidation_failure_degrades_without_blocking(
     if sink_fails:
         assert any("breakpoint-log-secret" in note for note in original.__notes__)
     else:
-        assert str(original) in caplog.text
-        assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
+        assert sum(str(original) in record.getMessage() for record in caplog.records) == 1
     # 失效清理失败不能阻断后续流程：断点对账动作与持久化都照常进行。
     assert "breakpoint_reconciled" in appender.actions()
     assert (
@@ -342,9 +342,9 @@ async def test_breakpoint_invalidation_failure_degrades_without_blocking(
     )
     assert runtime.inspector_breakpoint_ids == {}
     assert session_state.persist_calls == [
-        PersistCall(_SESSION_ID, _THREAD_ID, runtime)
+        PersistCall(_SESSION_ID, _THREAD_ID)
     ]
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
+    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
     assert command.methods == ["Debugger.removeBreakpoint"]
     assert appender.actions().count("breakpoint_invalidation_failed") == 1
 
@@ -365,7 +365,7 @@ async def test_invalidated_breakpoint_without_inspector_id_is_not_removed(
         socket=object(),
     )
 
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
+    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
 
     assert (
         runtime.breakpoints[stale.breakpoint_id].relocation_status == "pending_update"
@@ -391,7 +391,7 @@ async def test_relocation_message_falls_back_to_default_text(
     )
     runtime = _runtime(workspace_root, status="running", breakpoints=[unanchored])
 
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
+    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
 
     reconciled = appender.find("breakpoint_reconciled")
     assert reconciled.message == "断点状态已更新: entry.mjs:2"
@@ -420,7 +420,7 @@ async def test_missing_inspector_socket_skips_breakpoint_removal(
         socket=None,
     )
 
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
+    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
 
     assert command.calls == []
     assert "breakpoint_invalidation_failed" not in appender.actions()
@@ -441,7 +441,7 @@ async def test_source_change_marks_restart_and_appends_action(
     runtime = _runtime(workspace_root, status="paused")
     runtime.loaded_source_digests = {"entry.mjs": "digest-at-launch"}
 
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
+    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
 
     assert runtime.requires_restart is True
     assert runtime.source_changed_paths == {"entry.mjs"}
@@ -452,7 +452,7 @@ async def test_source_change_marks_restart_and_appends_action(
     assert changed.actor == "system"
     assert changed.result == "success"
     assert session_state.persist_calls == [
-        PersistCall(_SESSION_ID, _THREAD_ID, runtime)
+        PersistCall(_SESSION_ID, _THREAD_ID)
     ]
 
 
@@ -467,15 +467,15 @@ async def test_second_reconcile_does_not_repeat_source_changed_action(
     runtime = _runtime(workspace_root, status="starting")
     runtime.loaded_source_digests = {"entry.mjs": "digest-at-launch"}
 
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime)
+    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
+    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, None)
 
     assert appender.actions().count("source_changed") == 1
     assert len(session_state.persist_calls) == 1
     assert runtime.source_changed_paths == {"entry.mjs"}
 
 
-async def test_pending_branch_uses_pending_breakpoints_and_pending_actions(
+async def test_idle_observation_reads_configuration_and_records_anchor_update(
     workspace_root: Path,
     entry_source: Path,
     reconciler: NodeDebugSourceReconciliation,
@@ -489,15 +489,9 @@ async def test_pending_branch_uses_pending_breakpoints_and_pending_actions(
         breakpoint_id="node-bp-pending",
         source_line=None,
     )
-    session_state.set_pending_breakpoints((_SESSION_ID, _THREAD_ID), [unanchored])
-    session_state.set_pending_calls.clear()
+    configuration = _configuration(unanchored)
+    stored = await reconciler.reconcile(_SESSION_ID, _THREAD_ID, None, configuration)
 
-    await reconciler.reconcile(_SESSION_ID, _THREAD_ID, None)
-
-    assert session_state.set_pending_calls == [
-        ((_SESSION_ID, _THREAD_ID), ["entry.mjs"])
-    ]
-    stored = session_state.pending_breakpoints((_SESSION_ID, _THREAD_ID))
     assert stored[0].line == 2
     assert stored[0].source_line == "console.log(answer);"
     assert session_state.pending_action_calls == [
@@ -510,7 +504,7 @@ async def test_pending_branch_uses_pending_breakpoints_and_pending_actions(
         )
     ]
     assert appender.records == []
-    assert session_state.persist_calls == [PersistCall(_SESSION_ID, _THREAD_ID, None)]
+    assert session_state.persist_calls == []
 
 
 async def test_source_digests_cover_script_and_breakpoints(
@@ -534,8 +528,67 @@ async def test_source_digests_cover_script_and_breakpoints(
         ],
     )
 
-    assert reconciler.source_digests(runtime) == {
+    assert reconciler.observe_sources(list(runtime.breakpoints.values()), (runtime.relative_script_path,))[1] == {
         "entry.mjs": entry_digest,
         "helper.mjs": other_digest,
         "gone.mjs": None,
     }
+
+
+@pytest.mark.parametrize("live", [False, True])
+async def test_source_observation_yields_and_settles_before_unlock(
+    workspace_root: Path, entry_source: Path,
+    reconciler: NodeDebugSourceReconciliation,
+    session_state: RecordingSessionState,
+    monkeypatch: pytest.MonkeyPatch, live: bool,
+) -> None:
+    """慢读源码不占用事件循环；取消后须结算读取才能释放状态锁。"""
+    started, release = threading.Event(), threading.Event()
+    observe = reconciler.observe_sources
+
+    def slow_observe(
+        breakpoints: list[NodeDebugBreakpointDTO], loaded_paths: Iterable[str],
+    ) -> tuple[list[NodeDebugBreakpointDTO], dict[str, str | None]]:
+        started.set()
+        assert release.wait(2)
+        return observe(breakpoints, loaded_paths)
+
+    monkeypatch.setattr(reconciler, "observe_sources", slow_observe)
+    breakpoint = _breakpoint(path="entry.mjs", source_digest="stale")
+    runtime = _runtime(workspace_root, breakpoints=[breakpoint]) if live else None
+    configuration = _configuration(breakpoint) if not live else None
+    reading = asyncio.create_task(reconciler.reconcile(_SESSION_ID, _THREAD_ID, runtime, configuration))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        reading.cancel()
+        await asyncio.sleep(0)
+        assert not reading.done()
+        if runtime is not None:
+            assert runtime.state_lock.locked()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+    assert session_state.persist_calls == []
+    if runtime is not None:
+        assert not runtime.state_lock.locked()
+        assert list(runtime.breakpoints.values()) == [breakpoint]
+    else:
+        assert configuration.breakpoints == [portable_breakpoint(breakpoint)]
+
+
+async def test_runtime_staleness_cannot_invalidate_current_configuration(
+    workspace_root: Path, entry_source: Path, reconciler: NodeDebugSourceReconciliation,
+) -> None:
+    current = _breakpoint(path="entry.mjs", source_digest=_digest(entry_source), source_line="console.log(answer);")
+    stale_runtime = current.model_copy(update={"relocation_status": "pending_update", "relocation_message": "需要重启"})
+    for session_id, thread_id in [(_SESSION_ID, _THREAD_ID), (None, None)]:
+        runtime = _runtime(workspace_root, breakpoints=[stale_runtime])
+        runtime.loaded_source_digests = {"entry.mjs": "旧源码"}
+        configuration = _configuration(current)
+
+        observed = await reconciler.reconcile(session_id, thread_id, runtime, configuration)
+
+        assert observed == [current]
+        assert runtime.requires_restart
+        assert runtime.breakpoints[current.breakpoint_id] == stale_runtime

@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from contextvars import Token
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
-from typing import Any
+from threading import Lock
+from typing import Any, Literal
 
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ExtendedModelResponse, StateT
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, TypeAdapter
+from pydantic import JsonValue, TypeAdapter
 
 from app.agents.upstream_request_trace import (
     begin_upstream_capture,
@@ -21,56 +25,25 @@ from app.agents.upstream_request_trace import (
 )
 from app.core.bounded_json import bound_json_value
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.failures import execution_failure_message
+from app.core.failures import (
+    bounded_failure_text,
+    execution_failure_message,
+    failure_message,
+    report_failure,
+)
+from app.core.job_context import get_current_model_plan
 from app.core.path_utils import get_session_path_resolver, get_sessions_dir
-from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.itemized.execution_admission import (
+    DerivedExecutionReference,
+    ExecutionAdmission,
+)
 
 _JSON_VALUE_ADAPTER = TypeAdapter(JsonValue)
 LLM_LOG_MAX_PAYLOAD_BYTES = 256 * 1024
 LLM_LOG_MAX_FILES = 128
 LLM_LOG_MAX_TOTAL_BYTES = 64 * 1024 * 1024
-
-
-class _MessageLog(BaseModel):
-    """一条已转换为 JSON 值的 LangChain 消息。"""
-
-    model_config = ConfigDict(extra="allow")
-
-    type: str
-    content: JsonValue = ""
-    additional_kwargs: dict[str, JsonValue] = Field(default_factory=dict)
-    response_metadata: dict[str, JsonValue] = Field(default_factory=dict)
-    tool_calls: list[dict[str, JsonValue]] = Field(default_factory=list)
-    tool_call_id: str | None = None
-
-
-class _ToolLog(RootModel[dict[str, JsonValue]]):
-    """一项保持原有字段结构的 JSON 工具定义。"""
-
-
-class _LLMRequestLog(BaseModel):
-    timestamp: int = Field(description="同一次 handler 结束或失败后的日志组装 UTC epoch 毫秒，与完整日志共用 logged_at_ms；不是请求发出时刻。")
-    session_id: str
-    job_id: str | None = None
-    model_name: str | None = None
-    messages: list[_MessageLog]
-    tools: list[_ToolLog] | None = None
-    system_message: _MessageLog | None = None
-
-
-class _LLMResponseLog(BaseModel):
-    result: list[_MessageLog]
-    structured_response: JsonValue = None
-    error: JsonValue = None
-
-
-class _LLMFullLog(BaseModel):
-    timestamp: int = Field(description="同一次 handler 结束或失败后的日志组装 UTC epoch 毫秒，与请求记录共用 logged_at_ms；不是请求发出时刻。")
-    session_id: str
-    job_id: str | None = None
-    request: _LLMRequestLog
-    response: _LLMResponseLog
-    upstream: dict[str, JsonValue]
+_LOG_WRITE_LOCK = Lock()
 
 
 def _json_value(value: object) -> JsonValue:
@@ -87,12 +60,21 @@ def _json_object(value: object, *, label: str) -> dict[str, JsonValue]:
     return normalized
 
 
-def _serialize_message(message: BaseMessage) -> _MessageLog:
+def _serialize_message(message: BaseMessage) -> dict[str, JsonValue]:
+    # 消息模型已完成 JSON 转换，只补日志统一字段，不再套模型校验后重新展开。
     payload = message.model_dump(mode="json")
-    return _MessageLog.model_validate(payload)
+    return {
+        "type": payload["type"],
+        "content": payload.get("content", ""),
+        "additional_kwargs": payload.get("additional_kwargs", {}),
+        "response_metadata": payload.get("response_metadata", {}),
+        "tool_calls": payload.get("tool_calls", []),
+        "tool_call_id": payload.get("tool_call_id"),
+        **payload,
+    }
 
 
-def _serialize_tool(tool: BaseTool | dict[str, Any]) -> _ToolLog:
+def _serialize_tool(tool: BaseTool | dict[str, Any]) -> dict[str, JsonValue]:
     if isinstance(tool, BaseTool):
         payload: object = {
             "type": "tool",
@@ -104,7 +86,7 @@ def _serialize_tool(tool: BaseTool | dict[str, Any]) -> _ToolLog:
         payload = dict(tool)
     else:
         raise TypeError(f"不支持的模型工具定义类型: {type(tool).__name__}")
-    return _ToolLog(root=_json_object(payload, label="模型工具定义"))
+    return _json_object(payload, label="模型工具定义")
 
 
 def _response_messages(
@@ -123,6 +105,19 @@ def _response_messages(
             )
         return list(model_response.result)
     raise TypeError(f"不支持的模型响应类型: {type(response).__name__}")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCallLogRequest:
+    """日志只消费真实准入与请求值，不要求 Graph runtime。"""
+
+    admission: ExecutionAdmission
+    model: object
+    messages: Sequence[BaseMessage]
+    tools: Sequence[BaseTool | dict[str, Any]] = ()
+    system_message: BaseMessage | None = None
+    purpose: Literal["agent", "derived", "compaction"] = "agent"
+    derived_reference: DerivedExecutionReference | None = None
 
 
 class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
@@ -151,17 +146,23 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
         logs_dir.mkdir(exist_ok=True, parents=True)
         return logs_dir
 
+    def _log_request(self, request: ModelRequest[Any]) -> ModelCallLogRequest:
+        if request.runtime is None:
+            raise RuntimeError("模型请求缺少 runtime，无法关联 LLM 日志")
+        return ModelCallLogRequest(
+            self._execution_admission(request.runtime), request.model, request.messages,
+            request.tools, request.system_message,
+        )
+
     def _save_log(
         self,
-        session_id: str,
-        request: ModelRequest[Any],
+        request: ModelCallLogRequest,
         response: ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any] | None,
         upstream_attempts: list[dict[str, Any]],
         error: BaseException | None = None,
     ) -> None:
-        if request.runtime is None:
-            raise RuntimeError("模型请求缺少 runtime，无法关联 LLM 日志")
-
+        admission = request.admission
+        session_id = admission.session_id
         # handler 结束或失败后组装日志的 epoch 毫秒时刻。
         logged_at_ms = int(time.time() * 1000)
         serialized_tools = (
@@ -169,64 +170,65 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             if request.tools
             else []
         )
-        request_log = _LLMRequestLog(
-            timestamp=logged_at_ms,
-            session_id=session_id,
-            job_id=self._execution_admission(request.runtime).job_id,
-            model_name=(
+        job_id = admission.job_id
+        plan = get_current_model_plan()
+        request_log = {
+            "timestamp": logged_at_ms,
+            "session_id": session_id,
+            "job_id": job_id,
+            "thread_id": admission.thread_id,
+            "execution_id": admission.execution_id,
+            "turn_id": admission.turn_id,
+            "purpose": request.purpose,
+            "model_plan": None if plan is None else {
+                key: plan[key] for key in ("model_plan_id", "model_plan_name", "config_revision")
+            },
+            "derived_reference": asdict(request.derived_reference) if request.derived_reference is not None else None,
+            "model_name": (
                 getattr(request.model, "model_name", None)
                 or getattr(request.model, "model", None)
             ),
-            messages=[_serialize_message(message) for message in request.messages],
-            tools=serialized_tools or None,
-            system_message=(
+            "messages": [_serialize_message(message) for message in request.messages],
+            "tools": serialized_tools or None,
+            "system_message": (
                 _serialize_message(request.system_message)
                 if request.system_message is not None
                 else None
             ),
-        )
+        }
         response_messages = _response_messages(response) if response is not None else []
-        response_log = _LLMResponseLog(
-            result=[_serialize_message(message) for message in response_messages],
-            structured_response=_json_value(
+        response_log = {
+            "result": [_serialize_message(message) for message in response_messages],
+            "structured_response": _json_value(
                 getattr(response, "structured_response", None) if response is not None else None
             ),
-            error=execution_failure_message(error) if error is not None else None,
-        )
-        full_log = _LLMFullLog(
-            timestamp=logged_at_ms,
-            session_id=session_id,
-            job_id=request_log.job_id,
-            request=request_log,
-            response=response_log,
-            upstream={"attempts": _json_value(upstream_attempts)},
-        )
+            "error": execution_failure_message(error) if error is not None else None,
+        }
 
         log_filename_timestamp_ns = time.time_ns()
         log_file = (
             self._session_log_dir(session_id)
             / f"{log_filename_timestamp_ns}.json"
         )
-        payload = full_log.model_dump(mode="json")
         bounded_payload = {
-            "timestamp": payload["timestamp"],
-            "session_id": payload["session_id"],
-            "job_id": payload["job_id"],
+            "timestamp": logged_at_ms,
+            "session_id": session_id,
+            "job_id": job_id,
             "request": bound_json_value(
-                payload["request"], max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
+                request_log, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
             ),
             "response": bound_json_value(
-                payload["response"], max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
+                response_log, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
             ),
             "upstream": bound_json_value(
-                payload["upstream"], max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
+                {"attempts": _json_value(upstream_attempts)}, max_bytes=LLM_LOG_MAX_PAYLOAD_BYTES
             ),
         }
-        log_file.write_text(
-            json.dumps(bounded_payload, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        self._prune_session_logs(log_file.parent)
+        serialized_log = json.dumps(bounded_payload, ensure_ascii=False, separators=(",", ":"))
+        # 序列化可并发，写入和轮转共用锁，避免另一 writer 删掉正在统计的文件。
+        with _LOG_WRITE_LOCK:
+            log_file.write_text(serialized_log, encoding="utf-8")
+            self._prune_session_logs(log_file.parent)
 
     @staticmethod
     def _prune_session_logs(log_dir: Path) -> None:
@@ -244,14 +246,13 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
                 break
             try:
                 stale_file.unlink()
-            except OSError:
+            except OSError as error:
                 # 诊断日志清理失败不覆盖模型调用的真实结果，但必须留痕。
-                import logging
-
                 logging.getLogger(__name__).warning(
-                    "LLM 日志轮转失败: path=%s",
-                    stale_file,
-                    exc_info=True,
+                    "LLM 日志轮转失败: path=%s error=%s reason=%s",
+                    bounded_failure_text(str(stale_file)),
+                    type(error).__name__,
+                    failure_message(error),
                 )
             else:
                 remaining_file_count -= 1
@@ -262,47 +263,55 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        if request.runtime is None:
-            raise RuntimeError("模型请求缺少 runtime，无法确定日志会话")
-        session_id = self._execution_admission(request.runtime).session_id
+        log_request = self._log_request(request)
         capture_token = begin_upstream_capture()
         try:
             response = handler(request)
             upstream_attempts = end_upstream_capture(capture_token)
         except BaseException as error:
-            self._record_failed_call(session_id, request, capture_token, error)
+            record_upstream_error(error)
+            upstream_attempts = end_upstream_capture(capture_token)
+            try:
+                self._save_log(log_request, None, upstream_attempts, error)
+            except Exception as log_error:  # noqa: BLE001 — 日志落盘失败须透明，原模型故障仍是主因。
+                detail = f"LLM 请求日志写入失败: error={type(log_error).__name__}, reason={failure_message(log_error)}"
+                error.add_note(detail)
+                report_failure(error, detail=detail, diagnostic_logger=logging.getLogger(__name__))
             raise
         else:
-            self._save_log(session_id, request, response, upstream_attempts)
+            self._save_log(log_request, response, upstream_attempts)
             return response
-
-    def _record_failed_call(
-        self,
-        session_id: str,
-        request: ModelRequest[Any],
-        capture_token: Token[list[dict[str, Any]] | None],
-        error: BaseException,
-    ) -> None:
-        """归档失败的上游 attempt 与 LLM 日志；异常仍由调用方原样抛出。"""
-        record_upstream_error(error)
-        upstream_attempts = end_upstream_capture(capture_token)
-        self._save_log(session_id, request, None, upstream_attempts, error)
 
     async def awrap_model_call(
         self,
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
-        if request.runtime is None:
-            raise RuntimeError("模型请求缺少 runtime，无法确定日志会话")
-        session_id = self._execution_admission(request.runtime).session_id
+        return await self.alog_call(self._log_request(request), lambda: handler(request))
+
+    async def alog_call(
+        self,
+        request: ModelCallLogRequest,
+        handler: Callable[[], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any] | AIMessage | ExtendedModelResponse[Any]:
+        """Graph 与独立派生请求复用同一采集、错误和受保护写盘链。"""
         capture_token = begin_upstream_capture()
         try:
-            response = await handler(request)
+            response = await handler()
             upstream_attempts = end_upstream_capture(capture_token)
         except BaseException as error:
-            self._record_failed_call(session_id, request, capture_token, error)
+            record_upstream_error(error)
+            upstream_attempts = end_upstream_capture(capture_token)
+            # 原 handler 已失败，后续取消不能打断日志结算或替换它的异常。
+            try:
+                await run_cleanup_shielded(
+                    partial(run_sync_shielded, self._save_log, request, None, upstream_attempts, error)
+                )
+            except Exception as log_error:  # noqa: BLE001 — 日志落盘失败须透明，原模型故障仍是主因。
+                detail = f"LLM 请求日志写入失败: error={type(log_error).__name__}, reason={failure_message(log_error)}"
+                error.add_note(detail)
+                report_failure(error, detail=detail, diagnostic_logger=logging.getLogger(__name__))
             raise
         else:
-            self._save_log(session_id, request, response, upstream_attempts)
+            await run_sync_shielded(self._save_log, request, response, upstream_attempts)
             return response

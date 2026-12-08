@@ -1,4 +1,5 @@
 import { EditorPane } from '../../upstream/src/vs/workbench/browser/parts/editor/editorPane.js';
+import { t } from '../../../shared/core/i18n/index.js';
 import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/editorInput.js';
 import type { IEditorOpenContext } from '../../upstream/src/vs/workbench/common/editor.js';
 import type { IEditorOptions } from '../../upstream/src/vs/platform/editor/common/editor.js';
@@ -11,11 +12,12 @@ import type { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
 import type { PersistentTaskDTO } from '../../../web/src/api/persistentTasks.js';
-import { gateway } from '../agentApi.js';
+import { gateway } from '../workspace/agentApi.js';
 import { ReactSurface } from '../react/surface.js';
-import { TaskView } from '../react/taskView.js';
+import { TaskView } from '../sessions/taskView.js';
 import { productStyles } from '../react/productStyles.js';
 import { AutomationInput, type TaskPresentationAction } from './input.js';
+import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 
 export interface AutomationEditorOptions extends IEditorOptions { automationAction?: TaskPresentationAction; automationTask?: PersistentTaskDTO }
 
@@ -31,6 +33,7 @@ export class AutomationPane extends EditorPane {
   constructor(group: IEditorGroup,
     @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
     @IStorageService storage: IStorageService, @IEditorService private readonly editors: IEditorService,
+    @ILogService private readonly log: ILogService,
   ) { super(AutomationPane.ID, group, telemetry, themes, storage); }
   protected override createEditor(parent: HTMLElement): void {
     this.container = document.createElement('section');
@@ -40,11 +43,11 @@ export class AutomationPane extends EditorPane {
   override async setInput(input: EditorInput, options: AutomationEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
     this.clearInput();
     await super.setInput(input, options, context, token);
-    if (!(input instanceof AutomationInput)) throw new Error('自动化编辑器需要明确任务 owner');
+    if (!(input instanceof AutomationInput)) throw new Error(t('workbench.automation.ownerRequired'));
     await gateway.resolveWorkspace(input.owner);
     if (token.isCancellationRequested || this.input !== input) return;
     this.current = input;
-    this.surface = new ReactSurface(this.container, productStyles);
+    this.surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
     this.setOptions(options);
   }
   override setOptions(options: AutomationEditorOptions | undefined): void {

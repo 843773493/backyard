@@ -13,7 +13,7 @@ from typing import cast
 import httpx
 import pytest
 
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
 )
@@ -23,11 +23,15 @@ from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 复用正式工作台构建。
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    browser_backend as browser_backend,  # noqa: PLC0414 - request 指向本文件，资源独立隔离。
+    chat_backend as chat_backend,  # noqa: PLC0414 - request 指向本文件，资源独立隔离。
 )
+from tests.integration.clients.web.test_basic_chat_tool_loop import (
+    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+)
+from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -37,16 +41,18 @@ from tests.support.processes.gateway import (
 
 async def test_rejected_identity_and_correction_survive_workbench_refresh(
     request: pytest.FixtureRequest,
-    browser_backend: tuple[str, Path, ModelStreamReplay],
+    chat_backend: tuple[str, Path, ModelStreamReplay],
+    chat_backend_boxteam_home: Path,
     web_workbench_assets: Path,
 ) -> None:
-    backend_url, workspace, replay = browser_backend
+    backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    ports = integration_port_block_for_file(Path(request.node.path))
+    ports = integration_ports_for_file(Path(request.node.path))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium") or shutil.which("google-chrome")
     assert chromium, "Workbench 工具拒绝验收需要 Chromium"
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=backend_url, port=ports.port(20),
+        boxteam_home=chat_backend_boxteam_home,
         extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
     )
     try:
@@ -62,8 +68,8 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             session = created.json()["data"]
             assert session["workspace_id"] == active_owner["workspace_id"]
             session_id = session["session_id"]
-            selected = await client.patch(f"/api/v1/sessions/{session_id}", json={"provider_id": "primary"})
-            assert selected.status_code == 200 and selected.json()["data"]["current_provider_id"] == "primary"
+            selected = await patch_main_thread_selection(client, session_id, model_plan_id="default")
+            assert selected.status_code == 200 and selected.json()["data"]["model_plan_id"] == "default"
             main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
             assert main.status_code == 200, main.text
             thread_id = main.json()["data"]["thread_id"]
@@ -111,8 +117,8 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             assert result.returncode == 0, f"Workbench 验收失败：{context.artifacts_dir}\n{result.stdout}\n{result.stderr}"
             actual = json.loads(result_path.read_text())
             assert actual["owner"] == owner and actual["live"] == actual["restored"]
-            assert (actual["live"]["failed"], actual["live"]["completed"]) == (6, 1)
-            assert len(actual["live"]["partIds"]) == len(set(actual["live"]["partIds"])) == 8
+            assert (actual["live"]["failed"], actual["live"]["completed"]) == (3, 1)
+            assert len(actual["live"]["itemIds"]) == len(set(actual["live"]["itemIds"])) == 8
             assert actual["live"]["results"] == [
                 "ResourceIdentity resource_identity 不得携带路径/URI/credential 形态",
             ] * 3

@@ -11,22 +11,29 @@
 ```text
 测试辅助职责
 ├── 环境、路径与输入
-│   ├── paths.py / ports.py                正式输出根、测试文件端口块
+│   ├── paths.py / ports.py                正式输出根、测试运行端口租约
 │   ├── workspaces.py                      从只读模板准备独立工作区
+│   ├── gateway_config.py                  源码测试 Home 的配置与默认插件前提
+│   ├── developer_tools.py                 开发工具包构建、播种和 Workspace 绑定准备
 │   └── custom_tool_test_workspace.py      工具历史装具准备与阶段计时
 ├── 进程、连接与存储生命周期
 │   ├── processes/scope.py                    进程句柄登记及作用域释放
-│   ├── processes/workspace.py                Workspace后端、日志、端口预检与限频监听/HTTP就绪
-│   ├── processes/gateway.py                  Gateway进程、配置和就绪
+│   ├── processes/workspace.py                Workspace后端、现场路径登记、日志、端口预检与限频监听/HTTP就绪
+│   ├── processes/gateway.py                  Gateway进程、配置、就绪及受现场owner保护的Home重置
 │   ├── http_server.py                      本地HTTP测试服务的socket与线程生命周期
 │   ├── gateway_managed_backends.py        Gateway托管后端的显式进程替身
 │   └── session_catalog_owner.py           测试catalog连接的登记与释放
 ├── 会话与历史数据前提（`rollout/skill_catalog.py` 构造局部冻结输入，经正式 load 激活）
+│   ├── trace_storage.py                 SQLite Trace 故障注入及原始证据读取
 │   ├── canonical_id_at.py / graph_binding.py  确定性身份与图绑定
 │   ├── catalog_session_bundle.py          catalog、物理节点和会话控制数据的统一播种
 │   ├── job_thread_fixture.py              Job测试的Thread与执行绑定
 │   └── rollout/                            canonical历史与视图场景装具
+│       ├── context_registry.py             正式Session、执行准入和registry数据库fixture
+│       ├── workspace.py / execution.py    rollout 工作区、Runner 执行准入与持久状态观察
+│       ├── itemized_projection.py         投影 fixture、历史快照和结果观察
 │       ├── fixture_output.py               通过正式owner提交静态fixture输出
+│       ├── compaction_application.py        真实候选冻结、摘要生成和原子采用
 │       ├── view_mutations.py                隔离注入view成员索引损坏
 │       └── web_boundary_seeding.py           Web历史边界场景数据
 ├── 业务owner装配与显式替身
@@ -35,6 +42,19 @@
 │   ├── resource_owners/sessions.py        Terminal/Browser共享Session与Thread前提
 │   ├── resource_owners/terminal.py        Terminal owner及传输替身
 │   ├── resource_owners/browser.py         Browser owner及传输替身
+│   ├── resource_owners/workspace_lifespan.py 双工作区挂载和关闭顺序观察
+│   ├── resource_owners/operation_fixtures.py 共享资源 owner 和单调时钟
+│   ├── target_gateway_network.py          双 Gateway／Backend、loopback SSH 与请求观察
+│   ├── service_plugin_probe.py           真实插件探针、隔离 Gateway、安装来源和 attach 帧观察
+│   ├── service_plugin_command_probe.py   命令与运行观测共用的 Python／Node 探针包
+│   ├── service_plugin_stream_probe.py    HTTP 和 WebSocket 流探针及安装
+│   ├── browser_plugin_runtime.py        真实 Browser 插件运行时与 owner 装配
+│   ├── terminal_runtime/                 真实 Terminal 进程、诊断及状态观察装具
+│   ├── workspace_plugin_probe.py         双 Workspace 插件配置、探针包和生命周期
+│   ├── packaged_plugin_runtime.py        使用实际发行物的 Launcher／Gateway 装具
+│   ├── channel_gateway.py                真实通道插件与受控消息回放
+│   ├── skill_sources/                   跨后端与 Workbench 的 HTTP／插件 Skill 来源装具
+│   ├── federated_search.py                多 Workspace 搜索网络和输入
 │   ├── workspace_tool_runtime.py          工具运行时准入和多资源释放
 │   ├── message_service.py                 绑定权威main thread解析器的MessageService
 │   ├── node_debug_dependencies.py         Node调试的会话准入替身
@@ -47,22 +67,33 @@
 │   ├── e2e_control/backend_app.py            注入测试控制入口的Workspace ASGI
 │   ├── e2e_control/tool_observations.py      真实 canonical 工具提交观测
 │   ├── e2e_control/communication_backend_app.py  同一受控Backend的通信故障观测组合
+│   ├── e2e_control/mcp_stdio_server.py       受控外部 MCP 目录、通知及调用屏障
 │   └── e2e_control/gateway_app.py            将托管后端绑定到测试ASGI的Gateway入口
 ├── model_stream/                          流式模型回放与故障执行
 │   ├── config.py                           provider配置、回放生命周期与运行参数
 │   ├── frozen_provider.py                  冻结请求构造和检查点读取观测
+│   ├── compaction_model.py                 真实候选测试用固定摘要模型流
+│   ├── developer_tools.py                  调试及 MCP 结果用例共用的 Gateway 与模型回放
 │   └── crash_worker.py                     独立模型流故障执行入口
 ├── mcp/                                    MCP测试配置和协议替身
 │   ├── configuration.py                    MCP配置文件准备
+│   ├── gateway_scope.py                    Gateway 级 MCP 探针包及配置绑定
+│   ├── web_authorization.py                本地与联邦共用的浏览器授权场景
+│   ├── frozen_catalog.py                   隔离工作区与真实Provider上下文封存fixture
+│   ├── tool_discovery.py                   工具发现的发布目录、结果存储与调用上下文fixture
 │   └── session_doubles.py                  MCP会话及工厂替身
 ├── 通信目标与故障
 │   └── communication/
 │       ├── probe.py                       send/read/wait显式返回值probe
+│       ├── cases.py                       单端与联邦产品测试共用装具
 │       ├── federation.py                  联邦通信的多节点与SSH装配
-│       └── fault_backend.py               通信故障注入后端
+│       ├── workspace.py                   通信与联邦的工作区配置
+│       ├── fault_backend.py               通信故障注入后端
+│       └── legacy_gateway_app.py          省略新能力声明的隔离 Gateway 握手
 └── API等待、观察与断言
     ├── sealed_request_audit.py           Provider日志、真实transport与sealed registry/checkpoint只读核对
     ├── api_helpers.py / api_waiters.py    HTTP建会话、checkpoint样板与Job等待
+    ├── goal_control.py                   顺序Goal场景读取控制版本并冻结一次HTTP操作身份
     ├── session_navigation/
     │   ├── http_operations.py             真实HTTP导航operation提交及终态等待
     │   └── catalog_intents.py             直接调用catalog owner的intent准备与提交
@@ -112,8 +143,8 @@ socket 回调不在创建 Promise 时的同步异常边界内：回执解析或�
 
 ### 进程、端口与HTTP就绪
 
-- `ports.py`将integration和e2e的文件快照依次排序，先分配8800–65535中的完整96端口块，耗尽后使用1024–7999；不使用特权端口或8000–8799开发服务段。总容量由两段范围推导，不再给两层预留固定配额。两层共用同一缓存快照，超出总容量时从首个分配就明确失败，不能循环复用端口；显式`tests_root`指包含两层的测试根。文件池不替代独占闸门或原生端口租约，也不支持测试运行中修改文件树。
-- `TestFilePortBlock.port()` 同时校验偏移上限和块的实际末尾；调用方在本文件端口块内平移服务布局时不得延伸原末尾或重新分配到其他文件的范围。
+- `ports.py` 是 integration/e2e 服务端口的统一申请入口；允许范围为 8800–65535 和 1024–7999，排除特权端口、8000–8799 开发服务段及 WHATWG Fetch 禁用端口（如 10080）；连续池也不能夹入禁用端口。每次运行从范围内随机起点有界扫描，服务独立分配，不能用一个空闲基准端口加偏移推导其他服务。只跳过原生锁冲突或 EADDRINUSE，权限与租约记录错误立即传播；池耗尽明确失败，不重跑业务测试或终止未知占用者。
+- `integration_ports_for_file`／`e2e_ports_for_file` 返回本进程本文件共享的 `TestFilePorts`；`port(key)` 的整数或字符串仅是服务标识，同 key 返回同一实际端口，不表达端口差。只有 SSH 隧道池等连续需求使用 `port_range(key, count=...)`。同仓库 worktree 共用主 worktree 下的原生端口锁与既有 `E2EProcessLease`，锁及 Linux 非监听绑定在发布地址前取得，服务关闭后统一释放；各场景不得另写扫描、bind(0) 后释放或第二份租约。模块结束先清理进程再归还本文件端口，跨文件 fixture 的剩余租约在 session 结束结清。
 - `ensure_local_port_available`按显式`host`瞬时检查监听地址，缺省仍为IPv4回环；主机名逐一检查系统解析的地址，IPv6按Node默认双栈语义绑定。不预留端口或声明长期租约。Windows使用独占地址选项，避免REUSEADDR把重复绑定误报为空闲；Linux/macOS保留REUSEADDR处理已关闭连接。探针成功或冲突都关闭自己的socket，不能终止原监听者。
 - Workspace和Gateway启动装具在创建进程前持有日志文件，任何文件打开或创建进程失败都要立即关闭已打开的文件；创建成功后由返回的进程句柄接管，关闭进程时一并关闭日志。
 - 关闭进程和各日志是独立释放动作；一个释放失败或中断时仍尝试其余动作，再用BaseExceptionGroup保留全部原始错误。全部释放成功后再注销进程句柄。
@@ -138,4 +169,4 @@ socket 回调不在创建 Promise 时的同步异常边界内：回执解析或�
 
 ### 导航操作的等待边界
 
-- `session_navigation_http.py` 的30秒等待覆盖实际HTTP请求、轮询间隔和可选的删除settlement；期限只属于本次观察，不取消后端导航操作。传输层异常和调用方取消原样传播，不能翻译为operation超时；提交入口返回的是operation ID，等待入口返回终态回执。
+- `session_navigation/http_operations.py` 的30秒等待覆盖实际HTTP请求、轮询间隔和可选的删除settlement；期限只属于本次观察，不取消后端导航操作。传输层异常和调用方取消原样传播，不能翻译为operation超时；提交入口返回的是operation ID，等待入口返回终态回执。

@@ -101,7 +101,7 @@ try {
   );
   const historyItem = history.data.items.find((item) => item.turn_id === turnId);
   const apiCancelled = historyItem?.status === "cancelled";
-  const nonFinalResponsePart = historyItem?.response_parts?.find(
+  const nonFinalResponsePart = historyItem?.response_items?.find(
     (part) => part.text === "我已经开始分析这个问题，但回答在这里被用户中断……",
   );
   const apiNonFinalText =
@@ -119,7 +119,7 @@ try {
   const boundaryTurn = thread.locator(`.chat-turn[data-turn-id="${turnId}"]`);
   await boundaryTurn.waitFor({ state: "visible", timeout: 30_000 });
   await boundaryTurn
-    .getByRole("button", { name: /展开 Turn 中间消息/ })
+    .locator(".chat-turn-activity > .chat-thinking-toggle")
     .click();
   await waitUntil(
     async () => (await boundaryTurn.innerText()).includes(

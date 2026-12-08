@@ -1,10 +1,78 @@
+import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import ChatTurn, { areChatTurnPropsEqual, type ChatTurnProps } from "./ChatTurn";
+import OriginalChatTurn, { areChatTurnPropsEqual, type ChatTurnProps } from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
+import { ChatItemMenuContext, type ChatItemMenuRequest } from "../itemContextMenu";
 
 describe("ChatTurn memo 比较", () => {
+  test.each(["终态帧", "同序号失败详情"])("Job 已失败后立即显示后到的消息流%s", (phase) => {
+    const previous = conversation("error", "job_failed");
+    previous.displayMode = "live";
+    previous.turnRevision = 2;
+    previous.responseItems = [];
+    previous.assistantMessages = [];
+    previous.messageStream = {
+      connectionStatus: phase === "终态帧" ? "connected" : "terminal",
+      streamStatus: phase === "终态帧" ? "open" : "failed",
+      lastEventSeq: 2,
+      failure: null,
+      resumable: false,
+    };
+    const message = "自定义扩展工具 factory 必须返回 BaseTool";
+    const next = { ...previous, messageStream: {
+      ...previous.messageStream,
+      connectionStatus: "terminal" as const,
+      streamStatus: "failed" as const,
+      failure: { code: "execution_error", message, details: {}, afterInterruptRequested: false, resumable: false },
+    } };
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(<ChatTurn {...chatTurnProps(previous)} />); });
+    try {
+      expect(JSON.stringify(renderer.toJSON())).not.toContain(message);
+      act(() => { renderer.update(<ChatTurn {...chatTurnProps(next)} />); });
+      expect(JSON.stringify(renderer.toJSON())).toContain(message);
+    } finally { act(() => renderer.unmount()); }
+  });
+
+  test("同revision的执行证据或结果更新不会被正文复用挡住", () => {
+    const previous = conversation("done");
+    previous.turnRevision = 2;
+    previous.responseItems = [{id: "call", kind: "tool_call", projection: "summary", status: "completed",
+      tool_call_id: "call", source: {message_sequence: 1}}];
+    const execution = {session_id: "s", thread_id: "t", turn_stream_id: "stream", tool_invocation_id: "inv",
+      tool_attempt_id: "attempt", tool_execution_id: "attempt", started_seq: 1,
+      started_at: undefined, execution_completed_at: undefined, status: "running"};
+    for (const update of [{tool_execution: execution}, {tool_outcome: "failure" as const}]) {
+      const next = {...previous, responseItems: [{...previous.responseItems[0]!, ...update}]};
+      expect(areChatTurnPropsEqual(chatTurnProps(previous), chatTurnProps(next))).toBe(false);
+    }
+  });
+
+  test("同 revision 新增来源标记不会被复用挡住，标记位于真实用户消息前", () => {
+    const previous = conversation("done");
+    previous.turnId = "turn-context";
+    previous.threadId = "thread-context";
+    previous.turnRevision = 1;
+    const next = { ...previous, responseItems: [...previous.responseItems!, {
+      id: "context-first", kind: "context_notice" as const, projection: "summary" as const,
+      source: { message_sequence: 0 }, context_model_call_id: "call-context",
+      context_content_ref: { kind: "sealed_contribution", session_id: "session", thread_id: "thread",
+        assembly_id: "assembly", contribution_id: "prompt" },
+      context_anchor: "before_user_message", context_before_item_id: "root-context", context_anchor_ordinal: 0,
+    }] };
+    expect(areChatTurnPropsEqual(chatTurnProps(previous), chatTurnProps(next))).toBe(false);
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(<ChatTurn {...chatTurnProps(next)} />); });
+    try {
+      const nodes = renderer.root.findAll(node => typeof node.type === "string"
+        && (node.props["data-context-marker"] || node.props.className === "chat-user-row"));
+      expect(nodes.map(node => node.props["data-context-marker"] ?? "user")).toEqual(["context-first", "user"]);
+      expect(renderer.root.findAllByProps({ "data-context-marker": "context-first" })).toHaveLength(1);
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("历史回答点击携带展示 owner 与快照，同 Turn revision 更新绑定后不复用旧回调", () => {
     const value = conversation("done");
     value.turnId = "turn-visible-final";
@@ -13,7 +81,7 @@ describe("ChatTurn memo 比较", () => {
     value.sourceViewId = "view-display";
     value.sourceViewRevision = 8;
     value.userMessage = null;
-    value.responseParts![0].source = {
+    value.responseItems![0].source = {
       message_sequence: 2,
       item_id: "item-visible-final",
       logical_item_ordinal: 12,
@@ -23,22 +91,31 @@ describe("ChatTurn memo 比较", () => {
       clicks.push(selection);
     };
     let renderer: ReactTestRenderer;
+    let menu: ChatItemMenuRequest | undefined;
+    const render = (current: typeof value) => <ChatItemMenuContext.Provider value={request => { menu = request; }}>
+      <ChatTurn {...chatTurnProps(current)} onForkConversation={onForkConversation} />
+    </ChatItemMenuContext.Provider>;
+    const forkFromResponse = () => {
+      const source = { closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
+      renderer!.root.findByProps({ "aria-label": "模型回复" }).props.onKeyDown({
+        key: "ContextMenu", target: source, currentTarget: source, preventDefault() {}, stopPropagation() {},
+      });
+      menu!.actions.find(action => action.id === "forkItem")!.run();
+    };
     act(() => {
-      renderer = create(<ChatTurn {...chatTurnProps(value)} onForkConversation={onForkConversation} />);
+      renderer = create(render(value));
     });
     expect(renderer!.root.findAllByProps({ className: "chat-user-row" })).toHaveLength(0);
-    const responseActions = renderer!.root.findByProps({ className: "chat-response-actions" });
-    expect(responseActions.findAllByType("button")[0]?.props["data-fork-item-id"])
-      .toBe("item-visible-final");
+    expect(renderer!.root.findAllByProps({ "data-fork-item-id": "item-visible-final" })).toHaveLength(0);
     act(() => {
-      renderer!.root.findByProps({ "data-fork-item-id": "item-visible-final" }).props.onClick();
+      forkFromResponse();
     });
     const next = { ...value, sourceViewId: "view-next", sourceViewRevision: 9 };
     act(() => {
-      renderer!.update(<ChatTurn {...chatTurnProps(next)} onForkConversation={onForkConversation} />);
+      renderer!.update(render(next));
     });
     act(() => {
-      renderer!.root.findByProps({ "data-fork-item-id": "item-visible-final" }).props.onClick();
+      forkFromResponse();
     });
     expect(clicks).toEqual([
       { workspaceId: "gw_test", sessionId: "ses_web_replay", threadId: "thread-display",
@@ -62,6 +139,10 @@ describe("ChatTurn memo 比较", () => {
     first.turnId = "job_1";
     first.turnRevision = 4;
     first.turnItemsView = "full";
+    first.messageStream = {
+      connectionStatus: "terminal", streamStatus: "completed", lastEventSeq: 3,
+      failure: null, resumable: false,
+    };
     let renderer: ReactTestRenderer;
 
     act(() => {
@@ -71,6 +152,7 @@ describe("ChatTurn memo 比较", () => {
     reconstructed.turnId = "job_1";
     reconstructed.turnRevision = 4;
     reconstructed.turnItemsView = "full";
+    reconstructed.messageStream = { ...first.messageStream };
     act(() => {
       renderer!.update(<MemoProbe value={chatTurnProps(reconstructed)} />);
     });
@@ -110,10 +192,10 @@ describe("ChatTurn memo 比较", () => {
     previous.turnItemsView = "full";
     const next = {
       ...previous,
-      responseParts: [
-        ...previous.responseParts!,
+      responseItems: [
+        ...previous.responseItems!,
         {
-          part_id: "tool-call:call-1",
+          id: "tool-call:call-1",
           kind: "tool_call" as const,
           projection: "detail" as const,
           status: "completed" as const,
@@ -131,3 +213,5 @@ describe("ChatTurn memo 比较", () => {
     )).toBe(false);
   });
 });
+
+function ChatTurn(props: React.ComponentProps<typeof OriginalChatTurn>) { return <TranscriptTestView><OriginalChatTurn {...props} /></TranscriptTestView>; }

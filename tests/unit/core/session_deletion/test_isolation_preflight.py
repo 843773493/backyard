@@ -19,12 +19,12 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import (
@@ -85,7 +85,7 @@ async def test_preflight_preserves_original_gate_until_native_access_settles(
         if wait_kind == "pool" and queued is None:
             # 控制库的打开/关闭先完成，再占用隔离预检所需的worker。
             queued = loop.run_in_executor(None, pool_step.block)
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
         drained.set()
 
     service.set_session_drain_callback(drain)
@@ -132,10 +132,10 @@ async def test_preflight_preserves_original_gate_until_native_access_settles(
             loop.set_default_executor(executor)
         deleting = asyncio.create_task(service.delete(idempotency_key=key, root_node_id=node.node_id))
         if wait_kind == "native":
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         else:
             await asyncio.wait_for(drained.wait(), 2)
-            await _turns()
+            await yield_event_loop_turns()
             assert not native_step.calls and not cas_threads
         record = store.get_subtree_delete_record(key)
         assert record.state == "deleting" and record.drained_session_ids == ()
@@ -148,14 +148,14 @@ async def test_preflight_preserves_original_gate_until_native_access_settles(
         elif completion == "deadline":
             advance_delete_clock(31)
         gate_waiter = asyncio.create_task(same_gate())
-        await _turns()
+        await yield_event_loop_turns()
         assert not deleting.done() and not gate_entered.is_set() and service._key_lock(key).locked()
         async with service._session_gate.exclusive(peer.node_id):
             assert store.get_node(peer.node_id).state == "active"
         assert store.get_subtree_delete_record(key) == record
         if wait_kind == "pool":
             pool_step.release.set()
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         native_step.release.set()
         for blocker in blockers:
             blocker.execute("ROLLBACK")

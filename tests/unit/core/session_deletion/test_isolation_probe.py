@@ -18,12 +18,12 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import (
@@ -120,7 +120,7 @@ async def test_probe_settles_before_releasing_key_without_holding_session_gate(
         nonlocal queued
         if wait_kind == "pool" and queued is None:
             queued = loop.run_in_executor(None, pool_step.block)
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
             probe_queued.set()
         return await original_drain(*args, **kwargs)
 
@@ -136,11 +136,11 @@ async def test_probe_settles_before_releasing_key_without_holding_session_gate(
             loop.set_default_executor(executor)
         deleting = asyncio.create_task(service.delete(idempotency_key=key, root_node_id=node.node_id))
         if wait_kind == "native":
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         else:
             # catalog标记已提交，worker尚在唯一线程池排队。
             await probe_queued.wait()
-            await _turns()
+            await yield_event_loop_turns()
             assert not reads and not native_step.calls
         assert not deleting.done()
         record = store.get_subtree_delete_record(key)
@@ -155,7 +155,7 @@ async def test_probe_settles_before_releasing_key_without_holding_session_gate(
         elif completion == "deadline":
             advance_delete_clock(31)
         key_waiter = asyncio.create_task(same_key())
-        await _turns()
+        await yield_event_loop_turns()
         assert not deleting.done() and not key_entered.is_set() and service._key_lock(key).locked()
         # 前序探测尚未进入holder、Session gate或管理回调。
         async with asyncio.timeout(1):
@@ -166,7 +166,7 @@ async def test_probe_settles_before_releasing_key_without_holding_session_gate(
         assert store.get_subtree_delete_record(key) == record
         if wait_kind == "pool":
             pool_step.release.set()
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         native_step.release.set()
         if completion == "cancel":
             with pytest.raises(asyncio.CancelledError, match="取消原目标探测"):
@@ -180,7 +180,7 @@ async def test_probe_settles_before_releasing_key_without_holding_session_gate(
         assert key_entered.is_set() and len(native_step.calls) == 1
         assert native_step.calls[0] != loop_thread
         if completion != "done":
-            await _turns()
+            await yield_event_loop_turns()
             assert store.get_subtree_delete_record(key) == record
             assert management == before_management and renames == before_renames
             assert (physical / "session.json").read_bytes() == manifest

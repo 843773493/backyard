@@ -99,7 +99,7 @@ async def test_accept_write_failure_is_not_published_and_retry_is_durable(
     path = tmp_path / "control.json"
     inbox = await AgentControlInbox.open("stream_owner", session_id="ses_owner", state_path=path)
     if has_existing:
-        original = await inbox.accept(command_id="cmd_original", kind="steer", idempotency_key="idem_original")
+        original = await inbox.accept(command_id="cmd_original", kind="resume", idempotency_key="idem_original")
         assert inbox._pending.get_nowait() == original
     before = inbox.snapshot()
     body = path.read_bytes() if path.exists() else None

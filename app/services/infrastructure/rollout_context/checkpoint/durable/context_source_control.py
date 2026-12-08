@@ -168,11 +168,10 @@ class ContextSourceControlStorageMixin:
         session_id: str,
         thread_id: str,
     ) -> str | None:
-        """返回 durable Thread ID；没有 catalog Session 的合成 owner 返回 None。
+        """返回 durable Thread ID；没有 catalog Session 时返回 None。
 
-        只有「会话不在权威目录索引中」这一种情况会被识别为没有 durable owner
-        （例如工具清单检查用的 ``tools_inspection_session``：它从不落盘，也不是
-        目录损坏）。已登记 Session 下缺失的 Thread 必须显式失败，不能静默短路
+        只有「会话不在权威目录索引中」这一种情况会被识别为没有 durable owner。
+        已登记 Session 下缺失的 Thread 必须显式失败，不能静默短路
         为「该 Thread 没有控制状态」。物理节点/manifest 损坏时严格解析仍抛
         RuntimeError，本方法不吞掉这类错误。
         """
@@ -206,7 +205,7 @@ class ContextSourceControlStorageMixin:
         connection: sqlite3.Connection,
     ) -> None:
         """控制状态只允许访问 active 的 v2 rollout，且不触发恢复副作用。"""
-        self._storage._require_v2_readable(connection)
+        self._storage._require_rollout_readable(connection)
         row = connection.execute(
             "SELECT database_state FROM database_meta WHERE singleton_id = 1"
         ).fetchone()
@@ -564,15 +563,11 @@ class ContextSourceControlStorageMixin:
             else:
                 revision = runtime_state_revision(decision.revision, 1 if stored is None else stored.state_revision + 1)
                 if stored is not None and stored.latest_revision is not None:
-                    prior = connection.execute(
-                        "SELECT item_id FROM item_catalog WHERE source_revision=? "
-                        "AND json_extract(producer_ref_json,'$.producer_id')=? AND item_id GLOB 'item-rstate_*' "
-                        "ORDER BY item_sequence LIMIT 1", (stored.latest_revision, decision.source_id),
-                    ).fetchone()
+                    prior = self._storage.find_runtime_state_item_id(connection, decision.source_id, stored.latest_revision)
                     if prior is None:
                         raise RuntimeError("runtime-state-unavailable: 最新观察缺少canonical正文")
                     previous = self._storage._read_canonical_item_from_catalog(
-                        connection, session_id=owner.session_id, thread_id=owner.thread_id, checkpoint_ns="", item_id=prior[0],
+                        connection, session_id=owner.session_id, thread_id=owner.thread_id, checkpoint_ns="", item_id=prior,
                     )
                     if (previous.content_hash, previous.extensions) == (item.content_hash, item.extensions):
                         revision = stored.latest_revision

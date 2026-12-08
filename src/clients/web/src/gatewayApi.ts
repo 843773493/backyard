@@ -1,8 +1,13 @@
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "./api/workspaceIdentity";
-import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget } from "./api/workspaceIdentity";
+import { consumeRealtimeSubscription } from './api/stream/realtime';
+import { defineRealtimeEvent } from "../../../shared/realtime.js";
+import type { GatewayDiagnosticLog } from './types/backend';
+import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
+import { formatNumber, t } from "../../shared/core/i18n/index.js";
+import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
-  AddSshGatewayWorkspaceRequest,
+  AddRemoteGatewayConnectionRequest,
   ActivateGatewayWorkspaceResultDTO,
   APIResponse,
   GatewayInboundAccessList,
@@ -25,8 +30,6 @@ import type {
   GatewayUiAssetList,
   WorkspaceNavigationTree,
   CreateGatewayPortForwardRequest,
-  ChangeGatewayPortForwardLocalPortRequest,
-  ChangeGatewayPortForwardLabelRequest,
   GatewayPortForwardList,
   GatewayResourceList,
   WorkspaceFolderCreateRequest,
@@ -57,38 +60,169 @@ export async function getGatewayHealth(port: number, options: { signal?: AbortSi
   );
 }
 
+export async function listGatewayManagementTargets(port: number, signal?: AbortSignal): Promise<GatewayManagementDirectoryDTO> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(
+    port, "/api/gateway/management/gateways", { signal },
+  ));
+}
+
+export async function watchGatewayManagementTargets(port: number, onSnapshot: (data: GatewayManagementDirectoryDTO) => void, signal: AbortSignal): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({ path: '/api/gateway/management/gateways/events' }), {
+    signal, events: { snapshot: defineRealtimeEvent(data => {
+      const value = data as GatewayManagementDirectoryDTO;
+      if (!validateGatewayManagementDirectoryDTO(value)) throw new Error(t('gateway.connections.invalidDirectory'));
+      return value;
+    }, onSnapshot) },
+  });
+}
+
+export async function updateRemoteGatewayConnection(port: number, id: string, payload: UpdateRemoteGatewayRequest): Promise<GatewayManagementDirectoryDTO> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
+    `/api/gateway/remote-gateways/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS }));
+}
+
+export async function testRemoteGatewayConnection(port: number, payload: RemoteGatewayTestRequest, signal: AbortSignal): Promise<RemoteGatewayTestResultDTO> {
+  return unwrapApiData(await requestJson<APIResponse<RemoteGatewayTestResultDTO>>(port,
+    '/api/gateway/remote-gateways/test', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 40_000, signal }));
+}
+
+export async function resolveGatewaySshAlias(port: number, alias: string, signal: AbortSignal): Promise<SshConnectionOptionDTO> {
+  return unwrapApiData(await requestJson<APIResponse<SshConnectionOptionDTO>>(port,
+    `/api/gateway/ssh-connections/resolve?${new URLSearchParams({ host: alias })}`, { signal }));
+}
+
+export type GatewayLogTarget = GatewayRequestTarget & {
+  log_id?: string;
+  request_id?: string;
+  location?: GatewayDiagnosticLogLocateRequest;
+};
+
+export interface GatewayInstanceResources {
+  instance_id: string;
+  status: "disabled" | "unavailable" | "sample" | "failed";
+  sampled_at: string | null;
+  memory_bytes: number | null;
+  cpu_seconds: number | null;
+  cpu_percent: number | null;
+}
+
+export function watchGatewayInstanceResources(
+  port: number, target: GatewayRequestTarget, signal: AbortSignal,
+  onSnapshot: (snapshot: GatewayInstanceResources) => void, onDisconnected: () => void,
+): Promise<void> {
+  const query = target.gateway_connection_id
+    ? `?${new URLSearchParams({ gateway_connection_id: target.gateway_connection_id })}` : "";
+  return consumeRealtimeSubscription(port, () => ({
+    path: `/api/gateway/diagnostics/resources/stream${query}`,
+    headers: { "X-BoxTeam-Target-Gateway-Id": target.gateway_id },
+  }), { signal, onDisconnected, events: {
+    snapshot: defineRealtimeEvent(data => {
+      if (!validateGatewayInstanceResourcesDTO(data)) throw new Error(t("gateway.instanceResources.invalidSnapshot"));
+      return data as GatewayInstanceResources;
+    }, onSnapshot),
+  } });
+}
+
+function logRequest(target: GatewayLogTarget): { path: string; headers: Record<string, string> } {
+  const params = new URLSearchParams();
+  if (target.gateway_connection_id) params.set('gateway_connection_id', target.gateway_connection_id);
+  if (target.workspace_id) params.set('workspace_id', target.workspace_id);
+  if (target.log_id) params.set('log_id', target.log_id);
+  return { path: `/api/gateway/diagnostics/logs?${params}`, headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id } };
+}
+
+export async function listGatewayDiagnosticLogs(port: number, target: GatewayLogTarget, signal: AbortSignal): Promise<GatewayDiagnosticLog[]> {
+  const request = logRequest(target);
+  return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLog[]>>(port, request.path, { headers: request.headers, signal }));
+}
+
+export async function watchGatewayDiagnosticLog(port: number, target: GatewayLogTarget & { log_id: string },
+  onUpdate: (log: GatewayDiagnosticLog, append: boolean, baseline: boolean) => void, signal: AbortSignal,
+  onDisconnected?: () => void): Promise<void> {
+  const request = logRequest(target);
+  let baseline = true;
+  const decode = (data: unknown): GatewayDiagnosticLog => {
+    const value = data;
+    if (!validateGatewayDiagnosticLogDTO(value)) throw new Error('日志事件不符合公开合同');
+    const log = value as GatewayDiagnosticLog;
+    if (log.log_id !== target.log_id || log.source === 'workspace' && log.workspace_id !== target.workspace_id)
+      throw new Error(t('plugins.logOwnerMismatch'));
+    return log;
+  };
+  await consumeRealtimeSubscription(port, () => ({ ...request, path: request.path.replace('/logs?', '/logs/stream?') }), {
+    signal, onConnected: () => { baseline = true; }, onDisconnected, events: {
+      snapshot: defineRealtimeEvent(decode, log => { onUpdate(log, false, baseline); baseline = false; }),
+      append: defineRealtimeEvent(decode, log => { onUpdate(log, true, baseline); baseline = false; }),
+    },
+  });
+  if (!signal.aborted) throw new Error('日志观察流已结束');
+}
+
+export async function readGatewayDiagnosticLogHistory(
+  port: number, target: GatewayLogTarget, body: GatewayDiagnosticLogHistoryRequest, signal: AbortSignal,
+): Promise<GatewayDiagnosticLogWindowDTO> {
+  const params = new URLSearchParams();
+  if (target.gateway_connection_id) params.set('gateway_connection_id', target.gateway_connection_id);
+  return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogWindowDTO>>(
+    port, `/api/gateway/diagnostics/logs/history${params.size ? `?${params}` : ''}`,
+    { method: 'POST', body: JSON.stringify(body), headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id }, signal },
+  ));
+}
+
 export async function getGatewayDiagnostics(
   port: number,
   options: {
-    gatewayConnectionId?: string | null;
-    workspaceId?: string | null;
+    target?: GatewayRequestTarget;
     logId?: string | null;
     tailLines?: number;
+    includeTail?: boolean;
+    signal?: AbortSignal;
   } = {},
 ): Promise<GatewayDiagnostics> {
   const params = new URLSearchParams();
-  if (options.gatewayConnectionId) {
-    params.set("gateway_connection_id", options.gatewayConnectionId);
+  const target = options.target;
+  if (target?.gateway_connection_id) {
+    params.set("gateway_connection_id", target.gateway_connection_id);
   }
-  if (options.workspaceId) params.set("workspace_id", workspaceOwnerFromKey(options.workspaceId).workspaceId);
+  if (target?.workspace_id) params.set("workspace_id", target.workspace_id);
   if (options.logId) params.set("log_id", options.logId);
+  if (options.includeTail !== undefined) params.set("include_tail", String(options.includeTail));
   if (options.tailLines) params.set("tail_lines", String(options.tailLines));
   const query = params.toString();
   return unwrapApiData(
     await requestJson<APIResponse<GatewayDiagnostics>>(
       port,
       `/api/gateway/diagnostics${query ? `?${query}` : ""}`,
-      { headers: workspaceHeader(options.workspaceId), timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS },
+      { headers: target ? { "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
+          ...(target.workspace_id ? { "X-BoxTeam-Workspace-Id": target.workspace_id } : {}) } : {},
+        timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS, signal: options.signal },
     ),
   );
 }
 
+export async function queryGatewayDiagnosticLogs(
+  port: number, target: GatewayRequestTarget, request: GatewayDiagnosticLogQueryRequest, signal?: AbortSignal,
+): Promise<GatewayDiagnosticLogQueryResultDTO> {
+  const query = new URLSearchParams();
+  if (target.gateway_connection_id) query.set("gateway_connection_id", target.gateway_connection_id);
+  const suffix = query.size ? `?${query}` : "";
+  return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogQueryResultDTO>>(
+    port, `/api/gateway/diagnostics/query${suffix}`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-BoxTeam-Target-Gateway-Id": target.gateway_id },
+      body: JSON.stringify(request), signal,
+    },
+  ));
+}
+
 export async function locateGatewayDiagnosticLog(
-  port: number, reference: GatewayDiagnosticLogLocateRequest, options: { signal?: AbortSignal } = {},
+  port: number, reference: GatewayDiagnosticLogLocateRequest, options: { gatewayConnectionId?: string; signal?: AbortSignal } = {},
 ): Promise<GatewayDiagnosticLogLocationDTO> {
+  const query = new URLSearchParams();
+  if (options.gatewayConnectionId) query.set("gateway_connection_id", options.gatewayConnectionId);
+  const suffix = query.size ? `?${query}` : "";
   return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogLocationDTO>>(
-    port, "/api/gateway/diagnostics/locate", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reference), ...options,
+    port, `/api/gateway/diagnostics/locate${suffix}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reference), signal: options.signal,
     },
   ));
 }
@@ -107,15 +241,15 @@ export async function restartDevelopmentRuntime(
 
 export async function listGatewayWorkspaces(
   port: number,
-  options: { checkHealth?: boolean } = {},
+  options: { checkHealth?: boolean; signal?: AbortSignal } = {},
 ): Promise<GatewayWorkspaceList> {
-  const query = options.checkHealth === undefined
-    ? ""
-    : `?check_health=${String(options.checkHealth)}`;
+  const query = `?check_health=${String(options.checkHealth ?? false)}`;
   return unwrapApiData(
     await requestJson<APIResponse<GatewayWorkspaceList>>(
       port,
       `/api/gateway/workspaces${query}`,
+      // Gateway 在返回目录前会等托管工作区恢复，即使本次不发起健康探测。
+      { timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS, signal: options.signal },
     ),
   );
 }
@@ -131,93 +265,49 @@ export async function listGatewayResources(
   );
 }
 
-export async function listWorkspacePortForwards(
-  port: number,
-  workspaceId: string,
-): Promise<GatewayPortForwardList> {
-  return unwrapApiData(
-    await requestJson<APIResponse<GatewayPortForwardList>>(
-      port,
-      `${gatewayWorkspacePath(workspaceId)}/port-forwards`,
-      { headers: workspaceHeader(workspaceId) },
-    ),
-  );
+const portForwardsPath = "/api/gateway/port-forwards";
+
+export async function listPortForwards(port: number, inspectServices = false): Promise<GatewayPortForwardList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
+    inspectServices ? `${portForwardsPath}?inspect_services=true` : portForwardsPath));
 }
 
-export async function createWorkspacePortForward(
-  port: number,
-  workspaceId: string,
-  payload: CreateGatewayPortForwardRequest,
-): Promise<GatewayPortForwardList> {
-  return unwrapApiData(
-    await requestJson<APIResponse<GatewayPortForwardList>>(
-      port,
-      `${gatewayWorkspacePath(workspaceId)}/port-forwards`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: JSON.stringify(payload) },
-    ),
-  );
+export async function watchPortForwards(port: number, onSnapshot: (value: GatewayPortForwardList, baseline: boolean) => void, signal: AbortSignal): Promise<void> {
+  let baseline = true;
+  await consumeRealtimeSubscription(port, () => ({ path: `${portForwardsPath}/events` }), {
+    signal, onConnected: () => { baseline = true; },
+    events: { snapshot: defineRealtimeEvent(data => {
+      const value = data as GatewayPortForwardList | null;
+      if (!value || typeof value.gateway_id !== 'string' || !Number.isSafeInteger(value.revision) || !Array.isArray(value.items)) {
+        throw new Error(t('hostPorts.invalidSnapshot'));
+      }
+      return value;
+    }, value => {
+      onSnapshot(value, baseline);
+      baseline = false;
+    }) },
+  });
 }
 
-export async function deleteWorkspacePortForward(
-  port: number,
-  workspaceId: string,
-  forwardId: string,
-): Promise<GatewayPortForwardList> {
-  return unwrapApiData(
-    await requestJson<APIResponse<GatewayPortForwardList>>(
-      port,
-      `${gatewayWorkspacePath(workspaceId)}/port-forwards/${encodeURIComponent(forwardId)}`,
-      { headers: workspaceHeader(workspaceId), method: "DELETE" },
-    ),
-  );
+export async function listPortForwardHosts(port: number) {
+  return unwrapApiData(await requestJson<APIResponse<import("./types/gatewayProtocol").PortForwardHostsDTO>>(port, `${portForwardsPath}/hosts`));
 }
 
-export async function reconnectWorkspacePortForward(
-  port: number,
-  workspaceId: string,
-  forwardId: string,
-): Promise<GatewayPortForwardList> {
-  return unwrapApiData(
-    await requestJson<APIResponse<GatewayPortForwardList>>(
-      port,
-      `${gatewayWorkspacePath(workspaceId)}/port-forwards/${encodeURIComponent(forwardId)}/reconnect`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: "{}" },
-    ),
-  );
+export async function savePortForward(port: number, payload: CreateGatewayPortForwardRequest, forwardId?: string): Promise<GatewayPortForwardList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
+    `${portForwardsPath}${forwardId ? `/${encodeURIComponent(forwardId)}` : ''}`,
+    { method: forwardId ? "PUT" : "POST", body: JSON.stringify(payload) }));
 }
 
-export async function changeWorkspacePortForwardLocalPort(
-  port: number,
-  workspaceId: string,
-  forwardId: string,
-  payload: ChangeGatewayPortForwardLocalPortRequest,
-): Promise<GatewayPortForwardList> {
-  return unwrapApiData(
-    await requestJson<APIResponse<GatewayPortForwardList>>(
-      port,
-      `${gatewayWorkspacePath(workspaceId)}/port-forwards/${encodeURIComponent(forwardId)}/local-port`,
-      { headers: workspaceHeader(workspaceId), method: "PATCH", body: JSON.stringify(payload) },
-    ),
-  );
+export async function setPortForwardRunning(port: number, forwardId: string, enabled: boolean): Promise<GatewayPortForwardList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
+    `${portForwardsPath}/${encodeURIComponent(forwardId)}/${enabled ? 'start' : 'stop'}`,
+    { method: "POST" }));
 }
 
-export async function changeWorkspacePortForwardLabel(
-  port: number,
-  workspaceId: string,
-  forwardId: string,
-  payload: ChangeGatewayPortForwardLabelRequest,
-): Promise<GatewayPortForwardList> {
-  return unwrapApiData(
-    await requestJson<APIResponse<GatewayPortForwardList>>(
-      port,
-      `${gatewayWorkspacePath(workspaceId)}/port-forwards/${encodeURIComponent(forwardId)}/label`,
-      {
-        headers: workspaceHeader(workspaceId),
-        method: "PATCH",
-        body: JSON.stringify(payload),
-      },
-    ),
-  );
+export async function deletePortForward(port: number, forwardId: string): Promise<GatewayPortForwardList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayPortForwardList>>(port,
+    `${portForwardsPath}/${encodeURIComponent(forwardId)}`, { method: "DELETE" }));
 }
 
 export async function getWorkspaceNavigation(
@@ -344,12 +434,12 @@ export async function createGatewayDeviceConnection(
 
 export async function revokeGatewayDeviceConnection(
   port: number,
-  connectionId: string,
+  deviceConnectionId: string,
 ): Promise<GatewayDeviceConnectionList> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayDeviceConnectionList>>(
       port,
-      `/api/gateway/device-connections/${encodeURIComponent(connectionId)}`,
+      `/api/gateway/device-connections/${encodeURIComponent(deviceConnectionId)}`,
       { method: "DELETE" },
     ),
   );
@@ -390,9 +480,9 @@ export async function addManagedGatewayWorkspace(
   );
 }
 
-export async function addSshGatewayWorkspace(
+export async function addRemoteGatewayConnection(
   port: number,
-  payload: AddSshGatewayWorkspaceRequest,
+  payload: AddRemoteGatewayConnectionRequest,
 ): Promise<GatewayWorkspaceList> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayWorkspaceList>>(
@@ -405,6 +495,18 @@ export async function addSshGatewayWorkspace(
       },
     ),
   );
+}
+
+export async function setDefaultGatewayWorkspace(
+  port: number, workspaceId: string, expectedDefaultWorkspaceId: string,
+): Promise<GatewayWorkspaceList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayWorkspaceList>>(
+    port, `${gatewayWorkspacePath(workspaceId)}/default`, {
+      headers: workspaceHeader(workspaceId),
+      method: "PUT",
+      body: JSON.stringify({ expected_default_workspace_id: expectedDefaultWorkspaceId }),
+    },
+  ));
 }
 
 export async function removeGatewayWorkspace(
@@ -466,10 +568,17 @@ export async function reconnectGatewayWorkspace(
   );
 }
 
-export async function reconnectRemoteGatewayConnection(port: number, connectionId: string): Promise<GatewayWorkspaceList> {
+export async function reconnectRemoteGatewayConnection(port: number, gatewayConnectionId: string): Promise<GatewayWorkspaceList> {
   return unwrapApiData(await requestJson<APIResponse<GatewayWorkspaceList>>(
-    port, `/api/gateway/remote-gateways/${encodeURIComponent(connectionId)}/reconnect`,
+    port, `/api/gateway/remote-gateways/${encodeURIComponent(gatewayConnectionId)}/reconnect`,
     { method: "POST", timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+  ));
+}
+
+export async function removeRemoteGatewayConnection(port: number, gatewayConnectionId: string): Promise<GatewayWorkspaceList> {
+  return unwrapApiData(await requestJson<APIResponse<GatewayWorkspaceList>>(
+    port, `/api/gateway/remote-gateways/${encodeURIComponent(gatewayConnectionId)}`,
+    { method: "DELETE", timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
   ));
 }
 
@@ -558,12 +667,13 @@ export async function reorderGatewayWorkspaces(
   );
 }
 
-export async function listGatewayUiAssets(port: number): Promise<GatewayUiAsset[]> {
+export async function listGatewayUiAssets(port: number, signal?: AbortSignal): Promise<GatewayUiAsset[]> {
   return normalizePageResult<GatewayUiAsset>(
     unwrapApiData(
       await requestJson<APIResponse<GatewayUiAssetList>>(
         port,
         "/api/gateway/ui-assets",
+        { signal },
       ),
     ),
     "Gateway UI 资源列表",
@@ -573,19 +683,19 @@ export async function listGatewayUiAssets(port: number): Promise<GatewayUiAsset[
 /**
  * Gateway 背景图资源的上限，与后端 app/gateway/theme/assets.py 的 MAX_UI_ASSET_BYTES 一致。
  * 后端会先读完整个请求体再校验，数百 MB 的图片必然失败却要先传输一遍；空文件同样注定被拒。
- * 因此在发请求前按同一上限拦住并给出可读中文错误，绝不把注定失败的载荷发出去。
+ * 因此在发请求前按同一上限拦住并给出可读错误，绝不把注定失败的载荷发出去。
  */
 const MAX_GATEWAY_UI_ASSET_BYTES = 20 * 1024 * 1024;
 
 function assertUiAssetSize(file: File): void {
   if (file.size === 0) {
-    throw new Error("背景图片内容为空");
+    throw new Error(t("gateway.theme.assetEmpty"));
   }
   if (file.size > MAX_GATEWAY_UI_ASSET_BYTES) {
     const limitMiB = MAX_GATEWAY_UI_ASSET_BYTES / 1024 / 1024;
-    throw new Error(
-      `背景图片 ${(file.size / 1024 / 1024).toFixed(1)} MiB 超过 ${limitMiB} MiB 限制`,
-    );
+    throw new Error(t("gateway.theme.assetTooLarge",
+      formatNumber(file.size / 1024 / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+      formatNumber(limitMiB)));
   }
 }
 
@@ -623,6 +733,7 @@ export async function browseGatewayLocalDirectories(
   path?: string | null,
   gatewayConnectionId?: string | null,
   basePath?: string | null,
+  options?: { filesystemRoot?: boolean; showHidden?: boolean; workspaceAdd?: boolean; signal?: AbortSignal },
 ): Promise<GatewayDirectoryList> {
   const query = new URLSearchParams();
   if (path?.trim()) {
@@ -632,11 +743,14 @@ export async function browseGatewayLocalDirectories(
     query.set("gateway_connection_id", gatewayConnectionId);
   }
   if (basePath) query.set("base_path", basePath);
+  if (options?.filesystemRoot) query.set("filesystem_root", "true");
+  if (options?.showHidden === false) query.set("show_hidden", "false");
+  if (options?.workspaceAdd) query.set("workspace_add", "true");
   const suffix = query.toString();
   const requestPath = `/api/gateway/local-directories${suffix ? `?${suffix}` : ""}`;
   const requestListing = async () =>
     unwrapApiData(
-      await requestJson<APIResponse<GatewayDirectoryList>>(port, requestPath),
+      await requestJson<APIResponse<GatewayDirectoryList>>(port, requestPath, { signal: options?.signal }),
     );
   try {
     return await requestListing();
@@ -650,11 +764,13 @@ export async function browseGatewayLocalDirectories(
 
 export async function listGatewaySshConnections(
   port: number,
+  signal?: AbortSignal,
 ): Promise<SshConnectionOptionList> {
   return unwrapApiData(
     await requestJson<APIResponse<SshConnectionOptionList>>(
       port,
       "/api/gateway/ssh-connections",
+      { signal },
     ),
   );
 }

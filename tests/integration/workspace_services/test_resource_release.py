@@ -6,21 +6,10 @@ import asyncio
 import json
 from pathlib import Path
 
-import httpx
 import pytest
-from fastapi import FastAPI, HTTPException
 
 from app.api import resources as resource_api_module
-from app.api.deps import (
-    get_browser_resource_owner,
-    get_terminal_resource_owner,
-    get_workspace_resource_owner,
-    verify_local_token,
-)
-from app.api.resources import router
 from app.core.mounted_workspaces import MountedWorkspace
-from app.core.trace_middleware import TraceMiddleware
-from app.main import workspace_http_exception_handler
 from app.services.business.workspace_resources import owner as owner_module
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
@@ -28,39 +17,47 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
+)
+from tests.support.resource_owners.api import (
+    resource_api as resource_api,  # noqa: PLC0414
 )
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
-@pytest.fixture
-def resource_api():
-    def client(container, kind: str) -> httpx.AsyncClient:
-        app = FastAPI()
-        app.add_middleware(TraceMiddleware)
-        app.exception_handler(HTTPException)(workspace_http_exception_handler)
-        app.include_router(router, prefix="/api/v1")
-        app.dependency_overrides[verify_local_token] = lambda: "authenticated-test"
-        app.dependency_overrides[get_terminal_resource_owner] = lambda: container.terminal_resource_owner
-        app.dependency_overrides[get_browser_resource_owner] = lambda: container.browser_resource_owner
-        app.dependency_overrides[get_workspace_resource_owner] = lambda: (
-            container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
-        )
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://workspace.test")
-    return client
+@pytest.mark.parametrize("kind", ["terminal", "browser"])
+async def test_session_stop_preserves_resource_and_thread_association(
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_owner_mount: MountedWorkspace, kind: str,
+) -> None:
+    _client, root, _run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, session_id, _context):
+        owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
+        arguments = {"session_id": session_id, "retention_scope": "thread",
+                     "holder_id": "request:stop-create", "operation_id": "stop-create"}
+        resource = await (owner.create_terminal(**arguments) if kind == "terminal"
+                          else owner.create_browser(**arguments, url="about:blank"))
+        resource_id = resource["resource_id"]
+        result = await container.session_stop_service.stop(session_id)
+        assert result.status == "stopped"
+        stopped = await owner.get_resource(resource_id)
+        assert stopped["status"] in {"terminated", "closed", "stopped", "exited"}
+        assert stopped["reconciliation_status"] == "verified"
+        assert stopped["thread_associations"] == resource["thread_associations"]
+        assert (await container.session_service.get(session_id)).session_id == session_id
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original_delete(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, kind: str,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
-    _browser_client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, session_id, _context):
+    _browser_client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, session_id, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         resources = []
         for number in range(2):
@@ -103,8 +100,8 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
                 deadlines.append(context)
             return context
 
-        async def syncing(resource_id: str, revision: int, *, for_stop: bool) -> None:
-            await original_sync(resource_id, revision, for_stop=for_stop)
+        async def syncing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
+            await original_sync(resource_id, revision, for_stop=for_stop, **revision_options)
             if resource_id == rid and for_stop:
                 revision_entered.set()
                 await revision_release.wait()
@@ -173,11 +170,11 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_operation_close_deadline_preserves_live_resource_and_original_lease_for_retry(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, kind: str,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
-    _client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, context):
+    _client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         resources = []
         for index in range(2):
@@ -245,11 +242,11 @@ async def test_real_operation_close_deadline_preserves_live_resource_and_origina
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("stage", ["lock", "receipt"])
 async def test_real_management_command_total_deadline_preserves_facts_and_reconciles_without_replay(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, stage: str,
 ) -> None:
-    _client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    _client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             created = []
@@ -292,10 +289,10 @@ async def test_real_management_command_total_deadline_preserves_facts_and_reconc
                     acquired = True
                     entered.set()
 
-            async def syncing(resource_id: str, revision: int, *, for_stop: bool) -> None:
+            async def syncing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
                 if is_command():
                     sync_deadlines.append(deadlines[0].when())
-                await sync(resource_id, revision, for_stop=for_stop)
+                await sync(resource_id, revision, for_stop=for_stop, **revision_options)
 
             async def stopping(resource_id: str, *, reason: str | None = None):
                 stops.append(resource_id)
@@ -374,11 +371,11 @@ async def test_real_management_command_total_deadline_preserves_facts_and_reconc
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_list_total_deadline_preserves_live_resources_and_peer_access(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
-    _client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    _client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             created = []
@@ -405,9 +402,9 @@ async def test_real_list_total_deadline_preserves_live_resources_and_peer_access
                     deadlines.append(context)
                 return context
 
-            async def receiving():
+            async def receiving(**query):
                 nonlocal calls
-                result = await transport_list()
+                result = await transport_list(**query)
                 if is_listing():
                     calls += 1
                     entered.set()
@@ -456,11 +453,11 @@ async def test_real_list_total_deadline_preserves_live_resources_and_peer_access
 
 
 async def test_real_aggregate_list_uses_one_budget_across_both_resource_owners(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api,
 ) -> None:
-    _client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    _client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owners = [container.terminal_resource_owner, container.browser_resource_owner]
         async with resource_api(container, "browser") as client:
             created = []
@@ -485,8 +482,8 @@ async def test_real_aggregate_list_uses_one_budget_across_both_resource_owners(
                 return context
 
             def receiving(index: int, transport_list):
-                async def read():
-                    result = await transport_list()
+                async def read(**query):
+                    result = await transport_list(**query)
                     if asyncio.current_task().get_name() == "aggregate-list-under-test":
                         calls.append(index)
                         entered[index].set()

@@ -1,15 +1,17 @@
+import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
+import { pasteEditorText } from './file-preview.mjs';
 
 /** 只读实际存储，用于核对产品保存结果，不替设置服务写入。 */
 export async function readSavedSettings(page) {
   return page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
-      const request = indexedDB.open('boxteam-workbench-files', 1);
+      const request = indexedDB.open('vscode-web-db');
       request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
     });
     try {
       return await new Promise((resolve, reject) => {
-        const transaction = db.transaction('files'), request = transaction.objectStore('files').openCursor(), settings = {};
+        const transaction = db.transaction('vscode-userdata-store'), request = transaction.objectStore('vscode-userdata-store').openCursor(), settings = {};
         request.onsuccess = () => {
           const cursor = request.result;
           if (!cursor) return;
@@ -24,19 +26,34 @@ export async function readSavedSettings(page) {
   });
 }
 
-/** 整份 JSON 经真实粘贴与保存，避免把逐键自动补括号产生的无效文件当成成功。 */
-export async function writeWorkspaceSettings({ page, command }, settings) {
-  await command('workbench.action.openWorkspaceSettingsFile');
+export async function openSettingsFile({ page, command }, commandId) {
+  await page.waitForFunction(() => typeof globalThis.workbench?.commands?.executeCommand === 'function', undefined, { timeout: 30_000 });
+  await command(commandId);
   const dialog = page.getByRole('dialog', { name: /settings\.json$/ });
-  const body = dialog.locator('.monaco-editor [role="textbox"]');
-  await body.focus();
-  await body.press('ControlOrMeta+A');
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.evaluate(text => navigator.clipboard.writeText(text), JSON.stringify(settings, null, 2) + '\n');
-  await body.press('ControlOrMeta+V');
-  await expect(dialog.locator('.view-lines')).toContainText(Object.keys(settings).at(-1));
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+export function editSettingsFile(page, dialog, settings) {
+  return pasteEditorText(page, dialog.locator('.monaco-editor'), JSON.stringify(settings, null, 2));
+}
+
+export async function writeUserSettings(context, settings) {
+  const { page, command } = context;
+  const dialog = await openSettingsFile(context, 'workbench.action.openSettingsJson');
+  await editSettingsFile(page, dialog, settings);
   await command('workbench.action.files.save');
-  await expect.poll(async () => JSON.parse((await readSavedSettings(page))['/Workspace/.vscode/settings.json'])).toEqual(settings);
-  await command('workbench.action.closeActiveEditor');
+  await expect.poll(async () => JSON.parse((await readSavedSettings(page))['/User/settings.json'])).toEqual(settings);
+  await command('workbench.action.closeModalEditor');
   await expect(dialog).not.toBeVisible();
 }
+
+// 断言原文中的私有节点；继承值由产品预检结果验证。
+export const localModelOptions = (document, providerId, modelId) => {
+  const provider = document.settings.workspace.llm.providers[providerId];
+  let reference = modelId === undefined ? provider.config_ref : provider.models[modelId].config_ref;
+  if (reference === `context:provider/${providerId}`) reference = provider.config_ref;
+  assert(reference.startsWith('#/profiles/'), '本场景必须检查本来源的显式 profile');
+  const name = decodeURIComponent(reference.slice('#/profiles/'.length)).replaceAll('~1', '/').replaceAll('~0', '~');
+  return document.profiles[name].settings.model_options ?? {};
+};

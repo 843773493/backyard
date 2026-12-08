@@ -21,7 +21,8 @@ import psutil
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.gateway.runtime.workspace_process import resolve_backend_workspace_id
-from configs.installer import install_user_configuration
+from tests.harness.python.run_context import observe_test_path
+from tests.support.gateway_config import prepare_test_home
 from tests.support.processes.scope import (
     register_test_process,
     unregister_test_process,
@@ -29,6 +30,7 @@ from tests.support.processes.scope import (
 
 TEST_READY_TIMEOUT_SECONDS = 60
 TEST_LISTENER_POLL_SECONDS = 0.2
+TEST_LOCAL_CONTROL_TOKEN = "local-dev-token"
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,12 +352,8 @@ def start_backend_process(
     project_root = Path.cwd().resolve()
     python_executable = resolve_workspace_python_executable(project_root)
     boxteam_home = (boxteam_home or Path(workspace_root).resolve().parent / "boxteam-home").resolve()
-    install_user_configuration(
-        config_root=boxteam_home / "config",
-        profile="default",
-        project_root=project_root,
-        force=refresh_user_configuration,
-    )
+    observe_test_path(Path(workspace_root), "workspace")
+    prepare_test_home(boxteam_home, force=refresh_user_configuration)
     workspace_config_path = Path(workspace_root) / ".boxteam" / "workspace.jsonc"
     if not workspace_config_path.is_file():
         raise FileNotFoundError(
@@ -363,12 +361,13 @@ def start_backend_process(
         )
     env = os.environ.copy()
     env.pop("WORKSPACE_ROOT", None)
-    env["BOXTEAM_HOME"] = str(boxteam_home)
     env["PYTHONUNBUFFERED"] = "1"
+    env["BOXTEAM_RUNTIME_CONTROL_TOKEN"] = TEST_LOCAL_CONTROL_TOKEN
     for name in env_unset:
         env.pop(name, None)
     if env_overrides:
         env.update(env_overrides)
+    env["BOXTEAM_HOME"] = str(boxteam_home)
     backend_workspace_id = resolve_backend_workspace_id(
         project_root,
         Path(workspace_root),
@@ -382,7 +381,6 @@ def start_backend_process(
         [mount.to_payload()], separators=(",", ":"),
     )
     env["BOXTEAM_BACKEND_GENERATION"] = backend_generation or f"test_backend_{uuid4().hex}"
-
 
     cmd = [str(python_executable)]
     if debugpy_port is not None:

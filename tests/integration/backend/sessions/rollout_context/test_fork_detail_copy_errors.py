@@ -25,18 +25,18 @@ from tests.integration.backend.sessions.fork_execution_source import (
     fork_execution_message,
     fork_execution_source,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    projection_draft,
-    projection_plan,
-    projection_saver,
-    projection_workspace_root,
-)
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     _fork_request,
     _main_thread_node,
     _production_fork_context,
     fork_gateway_request_context,
     production_fork_container,
+)
+from tests.support.rollout.itemized_projection import (
+    projection_draft,
+    projection_plan,
+    projection_saver,
+    projection_workspace_root,
 )
 
 __all__ = [

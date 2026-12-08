@@ -46,6 +46,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -54,6 +55,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.atomic_fs import (
     atomic_write_bytes as _atomic_write_bytes,
 )
@@ -361,6 +363,7 @@ class SessionCreationService:
         record: SessionCreationRecord,
         *,
         fork_completion: ForkCompletionProof | None = None,
+        verify_workspace_copy: Callable[[Path], None] | None = None,
         on_published: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
     ) -> SessionCreationResult:
         """仅在准备 envelope 与 fork proof 完整时 CAS 发布 Session。"""
@@ -372,6 +375,8 @@ class SessionCreationService:
             def prepare_publication() -> SessionCreationRecord:
                 current = self._require_record_capability(record)
                 self._validate_fork_completion(current, fork_completion)
+                if (current.purpose == "workspace_copy") != (verify_workspace_copy is not None):
+                    raise ValueError("会话导入发布必须验证本次已完成的全部 Thread")
                 if current.state == "published":
                     validate_session_creation_envelope(current)
                     return current
@@ -383,6 +388,8 @@ class SessionCreationService:
                     )
                 metadata = self.read_prepared_session_metadata(current)
                 prepared = self._prepared_directory(current)
+                if verify_workspace_copy is not None:
+                    verify_workspace_copy(prepared)
                 target = self._date_bucket_dir(current.storage_relative_locator)
                 if prepared == self._staging_dir(current.session_id):
                     self._rename_staging_to_target(current, metadata)
@@ -406,6 +413,8 @@ class SessionCreationService:
                         current.session_creation_idempotency_key,
                         expected_purpose=current.purpose,
                     )
+                except ClientStateConflictError:
+                    raise
                 except RuntimeError as error:
                     raise RuntimeError(
                         "session creation publish CAS 失败；preparing record 与物理树"
@@ -448,6 +457,12 @@ class SessionCreationService:
                         f"key={current.session_creation_idempotency_key!r}"
                     )
                 self._quarantine_prepared(current)
+                if current.purpose == "workspace_copy":
+                    # 迁移副本已有独立失败回执，不保留可从源验证的整套临时正文。
+                    quarantined = self._orphaned_dir(current.session_id)
+                    if quarantined.exists():
+                        with _creation_access(current, "回收未发布的导入目录"):
+                            shutil.rmtree(quarantined)
                 return self._store.abort_creation_record(
                     current.session_creation_idempotency_key,
                     reason,
@@ -513,7 +528,7 @@ class SessionCreationService:
             raise ValueError(f"title 不能为空: {title!r}")
         if title_source not in ("default", "user", "auto"):
             raise ValueError(f"title_source 非法: {title_source!r}")
-        if purpose not in ("normal", "context_fork"):
+        if purpose not in ("normal", "context_fork", "workspace_copy"):
             raise ValueError(f"session creation purpose 非法: {purpose!r}")
         if parent_node_id is not None and not isinstance(parent_node_id, str):
             raise TypeError(
@@ -579,7 +594,7 @@ class SessionCreationService:
                 "SessionCreationRecord workspace 不属于当前 service: "
                 f"record={current.workspace_id!r}, service={self._workspace_id!r}"
             )
-        if current.purpose not in ("normal", "context_fork"):
+        if current.purpose not in ("normal", "context_fork", "workspace_copy"):
             raise RuntimeError(
                 "durable creation purpose 非法（record 被外部改动，fail closed）: "
                 f"purpose={current.purpose!r}"
@@ -614,7 +629,7 @@ class SessionCreationService:
         record: SessionCreationRecord,
         proof: ForkCompletionProof | None,
     ) -> None:
-        if record.purpose == "normal":
+        if record.purpose != "context_fork":
             if proof is not None:
                 raise ValueError("普通 Session creation 不接受 fork completion proof")
             return
@@ -742,10 +757,13 @@ class SessionCreationService:
         try:
             store = SessionControlStore(control_path)
             try:
+                metadata = json.loads(record.session_metadata_json)
                 store.initialize_main_thread(
                     record.main_thread_id,
                     datetime.fromisoformat(record.created_at),
                     graph_binding=record.graph_binding,
+                    agent_id=metadata["current_agent_id"],
+                    model_plan_id=metadata["current_model_plan_id"],
                 )
                 store.initialize_fence("active", 1)
                 store.verify_matches_catalog_main_thread(record.main_thread_id)
@@ -779,6 +797,8 @@ class SessionCreationService:
         required_entries = {_SESSION_MANIFEST_NAME, CONTROL_DATABASE_NAME, "threads"}
         control_sidecars = {f"{CONTROL_DATABASE_NAME}{suffix}" for suffix in ("-wal", "-shm")}
         allowed_entries = required_entries | control_sidecars
+        if record.purpose == "workspace_copy":
+            allowed_entries.add(".staging")  # 原 Thread 创建暂存入口。
         if not required_entries.issubset(entries) or set(entries) - allowed_entries:
             raise _creation_conflict(
                 record, stage, "条目集与预期不一致（外部改动或上次准备中断，fail closed）",
@@ -794,7 +814,7 @@ class SessionCreationService:
             raise _creation_conflict(record, stage, "threads 必须是普通目录", path=threads_root)
         with _creation_access(record, f"{stage}/threads/list"):
             thread_entries = sorted(entry.name for entry in threads_root.iterdir())
-        if thread_entries != [record.main_thread_id]:
+        if record.purpose != "workspace_copy" and thread_entries != [record.main_thread_id]:
             raise _creation_conflict(
                 record, stage, "prepared Session 必须只含冻结的 main thread",
                 path=threads_root, expected=record.main_thread_id, actual=thread_entries,
@@ -804,7 +824,7 @@ class SessionCreationService:
             raise _creation_conflict(record, stage, "main thread 必须是普通目录", path=main_thread)
         with _creation_access(record, f"{stage}/main-thread/list"):
             main_entries = {entry.name for entry in main_thread.iterdir()}
-        allowed_main_entries = {"rollout", ".rollout.write.lock", "debug"} if record.purpose == "context_fork" else set()
+        allowed_main_entries = {"rollout", ".rollout.write.lock", "debug"} if record.purpose != "normal" else set()
         if main_entries - allowed_main_entries:
             raise _creation_conflict(
                 record, stage, "prepared main thread 条目集与预期不一致",

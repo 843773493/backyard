@@ -6,13 +6,17 @@ import argparse
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import uvicorn
+from boxteam_plugin_sdk.http import (
+    verify_local_control_request,
+    verify_runtime_control_token,
+)
 from fastapi import FastAPI, HTTPException, Request
 
 from app.api import workspace as workspace_api
-from app.api import workspace_observation
+from app.api import workspace_file_transfers as transfers_api
 from app.api.deps import (
     get_config_service,
     get_session_service,
@@ -24,6 +28,8 @@ from app.api.deps import (
 from app.core.resource_uri import ParsedResourceUri, resource_display_uri
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.control.gateway_state import GatewayStateStore
+from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
+from app.gateway.server import realtime
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileWatchService,
@@ -32,9 +38,10 @@ from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.support.workspaces import prepare_test_workspace
 
 
-def make_app(output_root: Path) -> FastAPI:
+def make_app(output_root: Path, runtime_root: Path) -> FastAPI:
     gateway_id = "gateway_01900000000070008000000000000001"
-    state = GatewayStateStore(path=output_root / "runtime/gateway.sqlite")
+    state = GatewayStateStore(path=runtime_root / "gateway.sqlite")
+    uploads = WorkspaceUploadProcesses(runtime_root / "copyparty")
 
     class Bindings:
         """受控 Gateway 传输边界内仍复用唯一原生根持久化 owner。"""
@@ -87,8 +94,10 @@ def make_app(output_root: Path) -> FastAPI:
         for service in services.values():
             await service.start()
         try:
-            yield
+            with patch.object(realtime, "verify_gateway_token", verify_realtime_token):
+                yield
         finally:
+            await uploads.close()
             for gate in gates.values():
                 gate.set()
             for watcher in watchers.values():
@@ -101,7 +110,13 @@ def make_app(output_root: Path) -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_api.router, prefix="/api/v1")
-    app.include_router(workspace_observation.router, prefix="/api/v1")
+    app.include_router(transfers_api.router, prefix="/api/v1")
+    app.include_router(realtime.router)
+
+    def verify_realtime_token(token: str | None) -> str:
+        if token != "controlled-browser-token":
+            raise HTTPException(401, "invalid local token")
+        return token
 
     def route_for(request: Request) -> str:
         workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
@@ -115,9 +130,17 @@ def make_app(output_root: Path) -> FastAPI:
     def watch_service(request: Request):
         return watchers[route_for(request)]
 
+    async def up2k_endpoint(request: Request):
+        service = workspace_service(request)
+        url, password = await uploads.endpoint(service.workspace_id, Path(service.root_path))
+        return transfers_api.Up2kEndpoint(url, password, request.state.request_id)
+
     app.dependency_overrides[get_workspace_service] = workspace_service
     app.dependency_overrides[get_workspace_file_watch_service] = watch_service
     app.dependency_overrides[verify_local_token] = lambda: "controlled-browser-token"
+    app.dependency_overrides[verify_local_control_request] = lambda: None
+    app.dependency_overrides[verify_runtime_control_token] = lambda: "controlled-browser-token"
+    app.dependency_overrides[transfers_api._up2k_endpoint] = up2k_endpoint
     app.dependency_overrides[get_config_service] = lambda: config
     app.dependency_overrides[get_session_service] = lambda: Mock()
     app.dependency_overrides[get_workspace_activity_service] = lambda: Mock()
@@ -176,5 +199,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument("--runtime-root", type=Path, required=True)
     args = parser.parse_args()
-    uvicorn.run(make_app(args.output_root), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(make_app(args.output_root, args.runtime_root), host="127.0.0.1", port=args.port, log_level="warning")

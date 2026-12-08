@@ -10,17 +10,20 @@ from typing import TYPE_CHECKING, Any
 from langgraph.types import Command, StateSnapshot
 
 from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
+from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
+from app.core.execution_pause import ExecutionPause, current_execution_pause
 from app.core.turn_execution_scope import CancellationSignal, ScopeCancelledError
-from app.services.orchestration.agent_stream_helpers import is_tracked_chat_model_event
 from app.services.orchestration.event_stream.contracts import (
     AgentEventSource,
     AgentEventStreamTimeoutError,
 )
+from app.services.orchestration.event_stream.model_events import is_chat_model_run_name
 
 if TYPE_CHECKING:
-    from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
-# 仅限制首次可观察进展；模型 idle watchdog 只在调用方显式配置时启用。
+    from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
+
 DEFAULT_INITIAL_EVENT_TIMEOUT_SECONDS = 180.0
+DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = 60.0
 DEFAULT_TOOL_DISPATCH_TIMEOUT_SECONDS = 30.0
 
 
@@ -32,7 +35,7 @@ def _is_progress_event(event: dict[str, Any]) -> bool:
         isinstance(event_type, str)
         and event_type.startswith("on_chat_model_")
         and isinstance(name, str)
-        and is_tracked_chat_model_event(name)
+        and is_chat_model_run_name(name)
     ):
         return True
     return event_type in {"on_tool_start", "on_tool_end", "on_tool_error"} or (
@@ -50,7 +53,7 @@ def _is_model_start_event(event: dict[str, Any]) -> bool:
     return (
         event.get("event") == "on_chat_model_start"
         and isinstance(event.get("name"), str)
-        and is_tracked_chat_model_event(event["name"])
+        and is_chat_model_run_name(event["name"])
     )
 
 
@@ -58,8 +61,8 @@ def _is_model_end_event(event: dict[str, Any]) -> bool:
     return (
         event.get("event") == "on_chat_model_end"
         and isinstance(event.get("name"), str)
-        and is_tracked_chat_model_event(event["name"])
-    )
+        and is_chat_model_run_name(event["name"])
+    ) or (event.get("event") == "on_custom_event" and event.get("name") == MODEL_FAILED_CUSTOM_EVENT)
 
 
 def resolve_event_timeouts(
@@ -68,7 +71,7 @@ def resolve_event_timeouts(
 ) -> tuple[float | None, float, float]:
     """解析事件流的启动、模型空闲和工具分派超时。"""
     if model_timeout_seconds is None:
-        idle_model_timeout_seconds = None
+        idle_model_timeout_seconds = DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS
         initial_event_timeout_seconds = DEFAULT_INITIAL_EVENT_TIMEOUT_SECONDS
     else:
         if isinstance(model_timeout_seconds, bool) or model_timeout_seconds <= 0:
@@ -113,11 +116,12 @@ async def iter_agent_events(
         # 下一节点可能产生外部效果；必须先提交原 scheduler，重启才能证明续接点。
         durability="sync",
     ).__aiter__()
-    loop = asyncio.get_running_loop()
+    pause = current_execution_pause() or ExecutionPause()
     next_event_task: asyncio.Task[dict[str, Any]] | None = None
     timeout_triggered = False
-    first_progress_deadline: float | None = loop.time() + initial_event_timeout_seconds
+    first_progress_deadline: float | None = pause.clock() + initial_event_timeout_seconds
     model_deadline: float | None = None
+    model_wait_seconds = initial_event_timeout_seconds
     model_active = False
     tool_dispatch_deadline: float | None = None
     previous_pending_tool_call_ids: frozenset[str] = frozenset()
@@ -136,9 +140,7 @@ async def iter_agent_events(
         timeout_seconds = (
             effective_tool_dispatch_timeout_seconds
             if code == "tool_dispatch_timeout"
-            else idle_model_timeout_seconds
-            if idle_model_timeout_seconds is not None
-            else initial_event_timeout_seconds
+            else model_wait_seconds if code == "model_idle_timeout" else initial_event_timeout_seconds
         )
         raise AgentEventStreamTimeoutError(
             f"Agent 事件流等待{phase}超过 {timeout_seconds:.0f} 秒: "
@@ -164,13 +166,13 @@ async def iter_agent_events(
                     or previous_pending_tool_call_ids - pending_tool_call_ids
                 ):
                     tool_dispatch_deadline = (
-                        loop.time() + effective_tool_dispatch_timeout_seconds
+                        pause.clock() + effective_tool_dispatch_timeout_seconds
                     )
             else:
                 tool_dispatch_deadline = None
             previous_pending_tool_call_ids = pending_tool_call_ids
             deadlines = [
-                (model_deadline, "模型响应", "agent_event_timeout"),
+                (model_deadline, "模型响应", "model_idle_timeout"),
                 (
                     tool_dispatch_deadline,
                     "工具调用分派",
@@ -201,7 +203,7 @@ async def iter_agent_events(
                 elif next_event_task is not None and next_event_task.done():
                     event = next_event_task.result()
                 else:
-                    timeout = deadline - loop.time()
+                    timeout = deadline - pause.clock()
                     if timeout <= 0:
                         await raise_stream_timeout(phase, code=timeout_code)
                     if next_event_task is None:
@@ -211,14 +213,18 @@ async def iter_agent_events(
                     # 保证这里的等待超时只产生本地 tool_dispatch_timeout；
                     # 生成器任务在 finally 中单独收束，不能把清理取消冒泡成
                     # execution_lost。
-                    done, _ = await asyncio.wait(
-                        {next_event_task},
-                        timeout=timeout,
-                    )
-                    if not done:
-                        timeout_triggered = True
-                        await raise_stream_timeout(phase, code=timeout_code)
-                    event = next_event_task.result()
+                    timer = asyncio.create_task(pause.sleep_active(timeout))
+                    try:
+                        done, _ = await asyncio.wait(
+                            {next_event_task, timer}, return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if next_event_task not in done:
+                            timeout_triggered = True
+                            await raise_stream_timeout(phase, code=timeout_code)
+                        event = next_event_task.result()
+                    finally:
+                        timer.cancel()
+                        await asyncio.gather(timer, return_exceptions=True)
                 next_event_task = None
             except StopAsyncIteration:
                 next_event_task = None
@@ -236,18 +242,21 @@ async def iter_agent_events(
                         event_iterator = agent.astream_events(
                             resume, config=stream_config, version="v2", durability="sync",
                         ).__aiter__()
-                        first_progress_deadline = loop.time() + initial_event_timeout_seconds
+                        first_progress_deadline = pause.clock() + initial_event_timeout_seconds
                         model_deadline = tool_dispatch_deadline = None
                         model_active = False
                         previous_pending_tool_call_ids = frozenset()
                         continue
                 return
-            consumption_started = loop.time()
+            consumption_started = pause.clock()
             yield event
+            consumption_time = pause.clock() - consumption_started
+            if model_deadline is not None:
+                model_deadline += consumption_time
             if tool_dispatch_deadline is not None:
                 # 分派 watchdog 只累计事件源等待；processor 正在提交/发布
                 # 已到达事件时，不能把其处理耗时算作工具未分派的空闲。
-                tool_dispatch_deadline += loop.time() - consumption_started
+                tool_dispatch_deadline += consumption_time
             if _is_progress_event(event):
                 first_progress_deadline = None
             elif first_progress_deadline is not None and _is_agent_lifecycle_event(
@@ -256,21 +265,30 @@ async def iter_agent_events(
                 # LangGraph 在首个模型事件前可能先发出 chain/prompt/parser
                 # 生命周期事件。它们不是用户可见的模型进展，但说明 AgentLoop
                 # 没有卡死；把首事件 watchdog 作为“无事件空闲超时”续期。
-                first_progress_deadline = loop.time() + initial_event_timeout_seconds
+                first_progress_deadline = pause.clock() + initial_event_timeout_seconds
             if _is_model_start_event(event):
                 model_active = True
+                # 首段与普通非流式请求可有较长静默；收到首段之后才缩短读流空闲期限。
+                model_wait_seconds = max(initial_event_timeout_seconds, idle_model_timeout_seconds or 0.0)
                 model_deadline = (
-                    loop.time() + idle_model_timeout_seconds
+                    pause.clock() + model_wait_seconds
                     if idle_model_timeout_seconds is not None
                     else None
                 )
             elif _is_model_end_event(event):
                 model_active = False
                 model_deadline = None
-            elif model_deadline is not None:
-                # 这是模型空闲 watchdog，而不是从模型开始事件起算的固定
-                # 响应总预算。活跃的长推理/流式响应不应被 60 秒硬切。
-                model_deadline = loop.time() + idle_model_timeout_seconds
+            elif (
+                model_active
+                and idle_model_timeout_seconds is not None
+                and event.get("event") == "on_chat_model_stream"
+                and isinstance(name := event.get("name"), str)
+                and is_chat_model_run_name(name)
+            ):
+                chunk = event.get("data", {}).get("chunk")
+                if message_chunk_has_semantic_delta(getattr(chunk, "message", chunk)):
+                    model_wait_seconds = idle_model_timeout_seconds
+                    model_deadline = pause.clock() + model_wait_seconds
     except ScopeCancelledError as error:
         if cancellation_signal is None or not cancellation_signal.is_cancelled:
             raise

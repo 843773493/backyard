@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.http import verify_runtime_control_token
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -21,13 +22,14 @@ from pydantic import ValidationError
 import app.services.infrastructure.workspace_service as workspace_service_module
 from app.api import workspace as workspace_api
 from app.api.deps import get_workspace_service, verify_local_token
+from app.api.workspace_file_transfers import router as file_transfer_router
 from app.core import failures
 from app.core.exceptions import ForbiddenError
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes import native_directories
@@ -36,8 +38,8 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.file_tree_settings_service import (
-    FileTreeSettingsService,
+from app.services.infrastructure.file_tree_shortcut_store import (
+    FileTreeShortcutStore,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.workspace_files import paths as workspace_paths
@@ -466,9 +468,9 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
         resolver.initialize()
         session_id = "ses_01900000000070008000000000000002"
         seed_catalog_session_bundle(case.workspace / ".boxteam/sessions", session_id, title="目录重开")
-        settings = FileTreeSettingsService(workspace_root=case.workspace, path_resolver=resolver,
+        shortcut_store = FileTreeShortcutStore(workspace_root=case.workspace, path_resolver=resolver,
                                            file_paths=case.service.file_paths)
-        shortcut = await asyncio.to_thread(settings.add_session_shortcut, session_id,
+        shortcut = await asyncio.to_thread(shortcut_store.add_session_shortcut, session_id,
                                            path=str(case.external), label="未注册")
         assert shortcut.effective_shortcuts[0].path == uri
         listing = (await client.get("/api/v1/workspace/files", params={"path": uri})).json()["data"]
@@ -494,7 +496,7 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
         assert case.registry.targets() == registered
         case.service = case.make_service()
         await case.service.start()
-        reopened = await client.get("/api/v1/workspace/files/content", params={"path": settings.get(session_id).effective_shortcuts[0].path + "/created.txt"})
+        reopened = await client.get("/api/v1/workspace/files/content", params={"path": shortcut_store.read_session_shortcuts(session_id).effective_shortcuts[0].path + "/created.txt"})
         assert reopened.status_code == 200, reopened.text
         assert case.service.file_operations.status([operation_id], actor="local").operations[0] == receipt
         assert not (case.external / ".boxteam").exists()
@@ -643,9 +645,12 @@ async def test_private_tree_copy_upload_and_download_reject_before_publication(n
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_api.router, prefix="/api/v1")
+    app.include_router(file_transfer_router, prefix="/api/v1")
     app.dependency_overrides[get_workspace_service] = lambda: case.service
     app.dependency_overrides[verify_local_token] = lambda: "authenticated"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test") as client:
+    app.dependency_overrides[verify_runtime_control_token] = lambda: "authenticated"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test",
+                                 headers={"X-BoxTeam-Navigation-Actor": "local"}) as client:
         listing = (await client.get("/api/v1/workspace/files")).json()["data"]
         def intent():
             return WorkspaceFileMutationIntentDTO(client_operation_id=create_prefixed_id("op"),
@@ -659,9 +664,10 @@ async def test_private_tree_copy_upload_and_download_reject_before_publication(n
         for endpoint, payload in requests:
             response = await client.post(f"/api/v1/workspace/files/{endpoint}", json=payload)
             assert response.status_code == 403, response.text
-        uploaded = await client.post("/api/v1/workspace/files/upload",
-            data={"relative_paths": "nested-project/.boxteam/injected.txt", "intent": json.dumps(intent())},
-            files={"files": ("injected.txt", b"must not publish", "text/plain")})
+        uploaded = await client.post("/api/v1/workspace/files/transfers", json={
+            "intent": intent(), "client_id": create_prefixed_id("op"),
+            "files": [{"path": "nested-project/.boxteam/injected.txt", "size": 0, "hashes": []}],
+        })
         assert uploaded.status_code == 403, uploaded.text
         for target in (case.workspace, source):
             response = await client.get("/api/v1/workspace/files/download", params={"path": str(target)})
@@ -678,7 +684,7 @@ async def test_private_tree_copy_upload_and_download_reject_before_publication(n
         assert (await client.get("/api/v1/workspace/files/download", params={"path": str(ordinary)})).status_code == 200
     assert not (case.workspace / source.name).exists()
     assert not (case.workspace / "public.txt").exists()
-    assert not list((case.workspace / ".boxteam/navigation/workspace-files-staging").iterdir())
+    assert not list((case.workspace / ".boxteam/navigation/workspace-up2k").iterdir())
     assert (source / ".boxteam/secret.txt").read_text(encoding="utf-8") == "private source"
     original_scandir = os.scandir
     def public_scan(directory):

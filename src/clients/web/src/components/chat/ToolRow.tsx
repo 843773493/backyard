@@ -1,9 +1,15 @@
+import { useTranscriptDisclosure, useDisclosureFocus } from "./TranscriptViewContext";
+import { itemPresentationNode, nodeAttributes, nodeKey, responseNode, responseNodeMembers, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import { deriveToolRowDisplay } from "../../state/display/toolDisplay";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import MarkdownContent from "./MarkdownContent";
 import { errorMessage } from "../../utils/errorMessage";
+import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSearchLocation";
+import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
+import TooltipButton from "../overlays/TooltipButton";
 
 type ToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
@@ -15,65 +21,69 @@ function toolStatus(item: ToolItem): {
   if (item.active) {
     return {
       icon: "codicon-loading codicon-modifier-spin",
-      label: `正在运行 ${item.toolName}`,
+      label: t("chat.tool.running", item.toolName),
       className: "is-active",
     };
   }
   if (item.incomplete) {
     return {
       icon: "codicon-debug-stop",
-      label: `${item.toolName} 调用未完成`,
+      label: t("chat.tool.incomplete", item.toolName),
       className: "is-incomplete",
     };
   }
   if (item.outcomeUnknown) {
     return {
       icon: "codicon-warning",
-      label: `${item.toolName} 结果未知`,
+      label: t("chat.tool.unknown", item.toolName),
       className: "is-unknown",
     };
   }
   if (item.failed) {
     return {
       icon: "codicon-error",
-      label: `${item.toolName} 执行失败`,
+      label: t("chat.tool.failed", item.toolName),
       className: "is-failed",
     };
   }
+  if (item.declared) {
+    return { icon: "codicon-tools", label: t("chat.tool.declared", item.toolName), className: "is-declared" };
+  }
   return {
     icon: "codicon-check",
-    label: `已运行 ${item.toolName}`,
+    label: t("chat.tool.completed", item.toolName),
     className: "is-complete",
   };
-}
-
-function fallbackContent(item: ToolItem): string {
-  return [
-    item.inputText ? `**输入**\n\n\`\`\`json\n${item.inputText}\n\`\`\`` : "",
-    item.resultText ? `**输出**\n\n\`\`\`text\n${item.resultText}\n\`\`\`` : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 function ToolRow({
   item,
   showRawDetails,
-  onLoadDetails,
+  onLoadDetails, parentNode,
 }: {
   item: ToolItem;
   showRawDetails: boolean;
-  onLoadDetails?: (toolCallId: string) => Promise<void>;
+  onLoadDetails?: (itemId?: string) => Promise<void>;
+  parentNode?: TranscriptNodeKey;
 }): React.ReactNode {
-  const { message, tool, onMount } = React.useContext(MessageSearchLocationContext);
+  const { message, tool, item: locatedItem, onMount, close, watchDetailFailure } = React.useContext(MessageSearchLocationContext);
+  const navigationTarget = locatedItem ?? tool ?? message;
   const locatedToolId = tool && item.responseSources?.some(entry => entry.source?.item_id === tool.item_id) ? tool.item_id : undefined;
   const locatedItemId = message?.role === "tool" && item.responseSources?.some(entry => entry.source?.item_id === message.reference?.item_id)
     ? message.reference?.item_id : undefined;
-  const [open, setOpen] = React.useState(false);
-  React.useEffect(() => { if (locatedItemId || locatedToolId) setOpen(true); }, [locatedItemId, locatedToolId, message, tool]);
+  const key = itemPresentationNode(item, "header");
+  const [open, setOpen] = useTranscriptDisclosure(key);
+  const focus = useDisclosureFocus(open);
+  const exactId = locatedToolId ?? locatedItem?.item_id;
+  const exactSource = exactId ? item.responseSources?.find(entry => entry.source.item_id === exactId) : undefined;
+  const containsTarget = Boolean(locatedItemId || exactSource);
   const locateRef = React.useCallback((element: HTMLElement | null) => { if (element && locatedToolId && open) onMount(); }, [locatedToolId, open, onMount]);
   const [loading, setLoading] = React.useState(false);
+  const [downloading, setDownloading] = React.useState(false);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  React.useEffect(() => { if (containsTarget) { setError(null); setOpen(true); } }, [navigationTarget, containsTarget, setOpen]);
+  const fileReferences = useWorkspaceFileReferenceContext();
   const status = toolStatus(item);
   const hasMaterializedDetails = Boolean(
     locatedItemId
@@ -85,64 +95,81 @@ function ToolRow({
     || Object.keys(item.rawStart).length > 0
     || Object.keys(item.rawEnd).length > 0,
   );
-  const canLoadDetails = Boolean(item.toolCallId && onLoadDetails);
+  // 实时结果已有可展示正文，只有历史摘要才需要按来源补读。
+  const hasSummary = exactSource ? exactSource.projection === "summary"
+    : item.responseSources?.some(part => part.projection === "summary");
+  const canLoadDetails = Boolean(item.toolCallId && onLoadDetails && hasSummary);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
-  const display = deriveToolRowDisplay(item, open);
-  const handleClick = async () => {
-    if (loading) return;
-    if (!item.detailsLoaded && item.toolCallId && onLoadDetails) {
-      setLoading(true);
-      setError(null);
-      try {
-        await onLoadDetails(item.toolCallId);
-      } catch (loadError) {
-        setError(errorMessage(loadError));
-      } finally {
-        setLoading(false);
-      }
-      // 详情区是错误提示的唯一出口：加载失败也必须展开，否则用户点击后
-      // 只看到按钮停止转圈，失败被静默吞掉，表现为「点了没反应」。
-      setOpen(true);
-      return;
-    }
-    setOpen((current) => !current);
-  };
-  const content = open
-    ? display.detailsContent ?? fallbackContent(item)
-    : null;
+  const { previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
+  const downloadLabel = download ? t("chat.file.download", download.name) : "";
+  React.useEffect(() => {
+    if (!open || loading || error || !canLoadDetails || !onLoadDetails || locatedItemId) return;
+    setLoading(true);
+    const report = watchDetailFailure?.((exactSource ? [exactSource] : item.responseSources ?? []).map(part => responseNode(part)));
+    void onLoadDetails(exactSource?.source.item_id).catch(cause => { setError(errorMessage(cause)); report?.(cause); })
+      .finally(() => setLoading(false));
+  }, [open, exactSource, locatedItemId, canLoadDetails, onLoadDetails, error]);
+  const handleClick = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
 
+  const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
+  const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
   return (
-    <section ref={locateRef} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
-      <button
-        type="button"
-        className="chat-tool-summary"
-        aria-expanded={open}
-        aria-busy={loading}
-        disabled={!hasDetails}
-        onClick={() => void handleClick()}
-      >
-        <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
-        <span className="chat-tool-label">{status.label}</span>
-        <span className="chat-tool-preview">
-          {loading ? "正在加载工具详情…" : display.previewText}
-        </span>
-        {hasDetails ? (
-          <span
-            className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}
-            aria-hidden="true"
-          />
-        ) : null}
-      </button>
+    <section ref={element => { focus.root.current = element; locateRef(element); }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
+      <div className="chat-tool-actions">
+        <button ref={focus.header}
+          type="button"
+          className="chat-tool-summary" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
+          aria-expanded={open}
+          aria-busy={loading}
+          disabled={!hasDetails}
+          onClick={() => void handleClick()}
+        >
+          <span className={`codicon ${status.icon}`} aria-hidden="true" />
+          <span className="chat-tool-label">{status.label}</span>
+          {!download || !fileReferences ? <span className="chat-tool-preview">{previewText}</span> : null}
+          {hasDetails ? (
+            <span
+              className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}
+              aria-hidden="true"
+            />
+          ) : null}
+        </button>
+        {download && fileReferences ? <TooltipButton type="button" className="chat-file-reference chat-tool-download"
+          tooltip={downloadLabel} aria-label={downloadLabel}
+          disabled={downloading} aria-busy={downloading} onClick={async () => {
+            setDownloading(true);
+            setDownloadError(null);
+            try {
+              await fileReferences.download(download);
+            } catch (cause) {
+              setDownloadError(errorMessage(cause));
+            } finally {
+              setDownloading(false);
+            }
+          }}>
+          <span className="codicon codicon-cloud-download" aria-hidden="true" />
+          <span>{downloadLabel}</span>
+        </TooltipButton> : null}
+      </div>
+      {downloadError ? <div className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(downloadError)}</div> : null}
       {open ? (
         <div className="chat-tool-details">
+          {loading ? <span role="status">{t("chat.tool.loading")}</span> : null}
           {locatedItemId ? <MessageSearchLocation itemId={locatedItemId} /> : null}
           {error ? (
-            <div className="chat-inline-error" role="alert">{error}</div>
+            <div className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div>
           ) : null}
-          {content ? <MarkdownContent value={content} /> : null}
+          {detailsContent && (inputSource || detailsContent.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}
+            data-transcript-pending={inputSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
+            <MarkdownContent value={detailsContent.input} />
+          </div> : null}
+          {detailsContent && (resultSource || detailsContent.result) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}
+            data-transcript-pending={resultSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
+            <MarkdownContent value={detailsContent.result} />
+          </div> : null}
           {showRawDetails ? (
             <details className="chat-tool-raw">
-              <summary>原始数据</summary>
+              <summary>{t("chat.tool.raw")}</summary>
               <pre>{JSON.stringify({ start: item.rawStart, end: item.rawEnd }, null, 2)}</pre>
             </details>
           ) : null}

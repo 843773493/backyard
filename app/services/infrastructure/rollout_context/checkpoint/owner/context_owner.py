@@ -7,16 +7,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 
-from langchain_core.messages import BaseMessage, message_to_dict, messages_from_dict
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    message_to_dict,
+    messages_from_dict,
+)
 
-from app.agents.providers.wire_finalize import WIRE_PROJECTOR_ID, WIRE_PROJECTOR_VERSION
+from app.agents.providers.wire_finalize import (
+    WIRE_PROJECTOR_ID,
+    WIRE_PROJECTOR_VERSION,
+    ChatWireProfile,
+    ResponsesWireProfile,
+    finalize_provider_wire,
+)
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.identity.refs import ToolSetRef
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.owner.composition import (
     ContextPlanCompositionMixin,
 )
@@ -30,6 +42,7 @@ from app.services.infrastructure.rollout_context.checkpoint.owner.context_projec
     ContextProjectionInput,
     ContextProjectionOwnerMixin,
     ContextProjectionResult,
+    ProviderContextRequest,
 )
 from app.services.infrastructure.rollout_context.checkpoint.owner.resource_activation import (
     ResourceActivationOwnerMixin,
@@ -46,6 +59,7 @@ from app.services.mapping.itemized.projection import (
     ProjectionEvidence,
     build_projection_evidence,
 )
+from app.services.mapping.itemized.provider_request import project_ai_message_content
 from app.services.mapping.itemized.resource_activation import (
     project_sealed_resource_refs,
 )
@@ -200,6 +214,7 @@ class ContextOwnerMixin(
         *,
         target_format: str,
         checkpoint_ns: str = "",
+        wire_profile: ChatWireProfile | ResponsesWireProfile | None = None,
     ) -> ContextProjectionResult:
         """从一次已提交读取生成本次 dispatch 的 provider 与 native 投影。"""
         return self._project_committed_context_plan(
@@ -207,6 +222,7 @@ class ContextOwnerMixin(
             include_runtime_notices=True, include_summaries=True,
             target_format=target_format, collect_capability_losses=True,
             include_native=target_format == "responses",
+            wire_profile=wire_profile,
         )
 
     def project_context_plan_to_messages_with_evidence(
@@ -321,6 +337,7 @@ class ContextOwnerMixin(
         collect_capability_losses: bool = False,
         include_request_only: bool = True,
         include_native: bool = False,
+        wire_profile: ChatWireProfile | ResponsesWireProfile | None = None,
     ) -> ContextProjectionResult:
         """从同一个已提交 selection 生成所有外部 context projection。
 
@@ -338,6 +355,49 @@ class ContextOwnerMixin(
             include_runtime_notices=include_runtime_notices, include_summaries=include_summaries,
             target_format=target_format, collect_capability_losses=collect_capability_losses,
             include_request_only=include_request_only, include_native=include_native,
+            wire_profile=wire_profile,
+        )
+
+    def project_frozen_context_request(
+        self,
+        context: ContextProjectionInput,
+        items: Mapping[tuple[str, str, str], CanonicalItemRecord],
+        request_content: Mapping[str, object],
+        *,
+        wire_profile: ChatWireProfile | ResponsesWireProfile,
+        wire_params: Mapping[str, object],
+        prepared_request: ProviderContextRequest | None = None,
+    ) -> ProviderContextRequest:
+        """预算与 seal 共用冻结材料；不创建 assembly 或刷新 CSM／工具目录。"""
+        snapshot = context.assembly
+        # 能力核对必须在 Provider 对不支持媒体降级之前消费实际选集。
+        # 非原生分支的消息本身就是该语义投影，复用同一结果。
+        semantic_messages = None
+        if isinstance(wire_profile, ResponsesWireProfile):
+            semantic_messages = self.project_message_attachment_refs(snapshot.session_id, snapshot.thread_id, project_context_plan(
+                context.plan, items, include_runtime_notices=True, include_summaries=True,
+                request_only_content=request_content, seal_binding=snapshot.seal_binding,
+            ))
+        projection = self._project_context_projection(
+            snapshot.session_id, snapshot.thread_id, context, items, request_content,
+            include_runtime_notices=True, include_summaries=True,
+            target_format=snapshot.target_format,
+            include_native=isinstance(wire_profile, ResponsesWireProfile),
+            wire_profile=wire_profile,
+        )
+        if prepared_request is not None and (
+            projection.messages != prepared_request.projection.messages
+            or projection.tools != prepared_request.projection.tools
+        ):
+            raise ValueError("source-mismatch: seal 投影与本次冻结请求不一致")
+        return ProviderContextRequest(
+            projection=projection,
+            semantic_messages=tuple(projection.messages if semantic_messages is None else semantic_messages),
+            wire_request=prepared_request.wire_request if prepared_request is not None else normalize_wire_request(finalize_provider_wire(
+                messages=projection.messages, tools=projection.tools,
+                native_request=None if projection.native is None else projection.native["request"],
+                profile=wire_profile, params=wire_params,
+            )),
         )
 
     def _project_context_projection(
@@ -354,6 +414,7 @@ class ContextOwnerMixin(
         collect_capability_losses: bool = True,
         include_request_only: bool = True,
         include_native: bool = False,
+        wire_profile: ChatWireProfile | ResponsesWireProfile | None = None,
     ) -> ContextProjectionResult:
         """只映射当前 seal owner 或冷读取 owner 已验证的材料，不读取持久化。"""
         # 正文解析、LangChain/Native 投影共用本次已构造的 plan；不跨操作缓存。
@@ -364,6 +425,7 @@ class ContextOwnerMixin(
         native_messages, native = self._project_native_context(
             session_id, thread_id, context, items, resolved_request_content,
             resource_refs=resources,
+            wire_profile=wire_profile if isinstance(wire_profile, ResponsesWireProfile) else None,
         ) if include_native else (None, None)
         losses: list[str] = []
         if include_request_only and native_messages is not None:
@@ -388,6 +450,17 @@ class ContextOwnerMixin(
                 capability_losses=losses if collect_capability_losses else None,
             )
         messages = self.project_message_attachment_refs(session_id, thread_id, messages)
+        if native is not None:
+            losses.extend(native["losses"])
+        elif wire_profile is not None:
+            for message in messages:
+                if isinstance(message, AIMessage):
+                    projection = project_ai_message_content(
+                        message.content, target_source=wire_profile.model_source,
+                        target_capabilities=wire_profile.replay_capabilities(),
+                        response_metadata=message.response_metadata,
+                    )
+                    losses.extend(f"{message.id}:{diagnostic['detail']}" for diagnostic in projection["diagnostics"])
         tools: list[dict[str, object]] = []
         if target_format == "responses" and native is not None:
             # 同次 Responses 只编码一次工具；返回副本保持两份投影可独立编辑。
@@ -488,6 +561,7 @@ class ContextOwnerMixin(
         thread_id: str,
         *,
         checkpoint_ns: str = "",
+        item_ids: Iterable[str] | None = None,
     ) -> tuple[CanonicalItemRecord, ...]:
         """按精确 SessionThread 提供已提交 canonical item 的只读 API。"""
         return tuple(
@@ -495,6 +569,7 @@ class ContextOwnerMixin(
                 session_id,
                 thread_id,
                 checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
+                item_ids=item_ids,
             )
         )
 

@@ -49,9 +49,10 @@ class OutboxWritesMixin:
         reply_to_communication_id: str | None,
         payload_hash: str,
         content: str,
-        delivery_policy: str,
+        queue_dispatch_policy: str,
         request_id: str,
         target_ref: str,
+        collaboration_json: str | None = None,
     ) -> tuple[CommunicationOutboxRecord, bool]:
         """create-or-get source outbox（gate 内短事务调用）。
 
@@ -108,7 +109,8 @@ class OutboxWritesMixin:
             "kind": kind,
             "reply_to_communication_id": reply_to_communication_id,
             "payload_hash": payload_hash,
-            "content": content, "delivery_policy": delivery_policy, "target_ref": target_ref,
+            "content": content, "queue_dispatch_policy": queue_dispatch_policy, "target_ref": target_ref,
+            "collaboration_json": collaboration_json,
         }
         with self._write_transaction() as connection:
             existing_by_operation = _fetch_outbox_row_by_operation(
@@ -173,7 +175,7 @@ class OutboxWritesMixin:
             connection.execute(
                 f"INSERT INTO communication_outbox ({_COMMUNICATION_OUTBOX_COLUMNS}) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "'accepted', NULL, NULL, ?, ?)",
+                "'accepted', NULL, NULL, ?, ?, ?)",
                 (
                     send_operation_id,
                     session_id,
@@ -188,7 +190,7 @@ class OutboxWritesMixin:
                     kind,
                     reply_to_communication_id,
                     payload_hash,
-                    content, delivery_policy, request_id, target_ref,
+                    content, queue_dispatch_policy, request_id, target_ref, collaboration_json,
                     now_text,
                     now_text,
                 ),

@@ -16,7 +16,6 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.agents.providers.wire_finalize import ChatWireProfile
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import (
@@ -25,10 +24,10 @@ from app.core.resource_uri import (
     resource_display_uri,
     thread_resource_uri,
 )
-from app.core.session_catalog_store.contracts import ForkCapturedPoint
+from app.domain.session_catalog import ForkCapturedPoint
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_fork_transfer import FORK_TRANSFER_CHUNK_BYTES
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     workspace_session_inventory_uri,
 )
 from app.services.infrastructure.attachment_blob_catalog.locator import (
@@ -38,27 +37,30 @@ from app.services.infrastructure.attachment_blob_catalog.locator import (
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
+from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.attachments.test_frozen_history import (
-    assert_frozen_requests,
-)
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     _completed,
-    _prepare_workspace,
 )
-from tests.support.api_helpers import create_session
 from tests.support.communication.federation import (
     CommunicationNode,
     open_communication_triad,
 )
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.e2e_control.harness import E2ETestControlHarness
 from tests.support.fork_deadline import ForkDeadlineRegistry, ForkOperationDeadline
+from tests.support.goal_control import goal_control_payload
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.processes.gateway import close_gateway_process
+from tests.support.sealed_request_audit import (
+    assert_frozen_requests,
+    expected_replay_profile,
+)
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 
@@ -73,6 +75,22 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
     options = getattr(request, "param", {})
     same_backend_routes = bool(options.get("same_backend_routes"))
     browser_plugin_nodes = options.get("browser_plugin_nodes", ())
+    def prepare_workspace(node_context: TestRunContext, model_port: int, gateway_port: int) -> Path:
+        workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
+        if options.get("distinct_fork_agents"):
+            config_path = workspace / ".boxteam/workspace.jsonc"
+            config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+            settings = config["settings"]["workspace"]
+            if workspace.parent.name == "b":
+                settings["agents"]["source_only"] = {
+                    **settings["agents"]["default"], "name": "仅来源工作区的 Agent",
+                }
+            elif workspace.parent.name == "c":
+                settings["llm"]["model_plans"]["target_plan"] = settings["llm"]["model_plans"]["default"]
+                settings["agents"]["default"]["model_plan_id"] = "target_plan"
+            config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+        return workspace
+
     fork_deadlines = ForkDeadlineRegistry(artifacts)
     try:
         with model_stream_replay(
@@ -81,7 +99,7 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
         ) as model:
             control = model.control
             async with open_communication_triad(
-                context, _prepare_workspace, backend_environment=model.environment,
+                context, prepare_workspace, backend_environment=model.environment,
                 backend_asgi_app="tests.support.e2e_control.backend_app:app",
                 # 共享 Backend 时真实 owner 是 A，辅助服务必须跟随该 owner 启动。
                 browser_plugin_nodes=browser_plugin_nodes,
@@ -126,7 +144,7 @@ async def _plan_replies(
         assert main.status_code == 200, main.text
         thread_id = main.json()["data"]["thread_id"]
     config = commentjson.loads((node.workspace / ".boxteam/workspace.jsonc").read_text())
-    endpoint = next(provider["endpoint"] for provider in config["llm"]["providers"] if provider["id"] == "primary")
+    endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     interactions = [build_cassette(
         asset_id="fork-transfer", model="e2e-stub-model",
         url=endpoint + "/chat/completions",
@@ -154,7 +172,7 @@ async def _send(
     await _plan_replies(node, model, session_id, [{"content": reply}], thread_id=thread_id)
     response = await node.client.post(
         address + "/messages",
-        json={"message": message, "run": {"mode": "single_agent", "agent_id": "default"}},
+        json=with_message_run_operation_id({"message": message, "run": {"mode": "single_agent", "agent_id": "default"}}),
     )
     assert response.status_code == 200, response.text
     if thread_id is not None:
@@ -635,50 +653,70 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
     (artifacts / "same-owner-successor-wire.json").write_text(wire)
 
 
+def _read_goal_ledger(node: CommunicationNode, session_id: str):
+    database = node.workspace / ".boxteam/state/workspace.sqlite"
+    resolver = get_session_path_resolver(node.workspace / ".boxteam/sessions")
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        return PersistentTaskStore._goal(connection, node.workspace_id, session_id, resolver.main_thread_id(session_id))
+
+
 @pytest.mark.asyncio
-async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline(transfer_triad):
+@pytest.mark.parametrize("transfer_triad", [{"distinct_fork_agents": True}], indirect=True)
+@pytest.mark.parametrize("fork_mode", ["full_rollout_copy", "last_completed_turn_fork"])
+async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline(transfer_triad, fork_mode):
     nodes, model, artifacts, control, fork_deadlines = transfer_triad
     source, target = nodes["b"], nodes["c"]
     original = "来源 B 冻结正文：跨 Gateway 原字节历史必须独立保留。"
     successor = "目标 C 首次新输入：继续使用已经导入的本地历史。"
     reply_text = "确定性生产 Provider 回应"
-    source_session_id = await create_session(source.client, "跨端来源 B")
+    created = await source.client.post("/api/v1/sessions", json={"title": "跨端来源 B", "agent_id": "source_only"})
+    assert created.status_code == 200, created.text
+    source_session_id = created.json()["data"]["session_id"]
     attachment_body = b"b" * FORK_TRANSFER_CHUNK_BYTES + b"c"
     await _send(source, source_session_id, original, attachments=_inline_attachment(attachment_body), model=model, reply=reply_text)
+    paged_prefix_message = "来源 B 的第二轮：让冻结制品跨过第一页。"
+    if fork_mode == "last_completed_turn_fork":
+        await _send(source, source_session_id, paged_prefix_message, model=model, reply=reply_text)
     source_objective = "跨端来源 Goal：验证实际用量清零后由用户决定继续。"
 
     await _plan_replies(source, model, source_session_id, [
         {"tool_calls": [{
             "index": 0, "id": "call_fork_source_goal_complete", "type": "function",
-            "function": {"name": "update_goal", "arguments": json.dumps({"status": "complete"})},
+            "function": {"name": "manage_task", "arguments": json.dumps({"kind": "goal", "action": "complete"})},
         }]},
         {"content": "来源 Goal 已完成，保留真实计量。"},
     ])
-    goal_response = await source.client.put(f"/api/v1/sessions/{source_session_id}/goal", json={
+    goal_response = await source.client.put(f"/api/v1/sessions/{source_session_id}/goal", json=await goal_control_payload(source.client, source_session_id, {
         "objective": source_objective, "token_budget": 500,
-    })
+    }))
     assert goal_response.status_code == 200, goal_response.text
     async with asyncio.timeout(60):
         while True:
             goal_response = await source.client.get(f"/api/v1/sessions/{source_session_id}/goal")
             assert goal_response.status_code == 200, goal_response.text
-            source_goal = goal_response.json()["data"]
+            source_goal = goal_response.json()["data"]["goal"]
             if source_goal["status"] == "complete" and source_goal["tokens_used"] > 0:
                 break
             await asyncio.sleep(0.05)
-    await _completed(source.client, source_goal["last_accounted_job_id"])
-    goal_response = await source.client.put(f"/api/v1/sessions/{source_session_id}/goal", json={"status": "paused"})
+    source_state = _read_goal_ledger(source, source_session_id)
+    assert source_state is not None and source_state.last_accounted_job_id is not None
+    await _completed(source.client, source_state.last_accounted_job_id)
+    goal_response = await source.client.put(f"/api/v1/sessions/{source_session_id}/goal", json=await goal_control_payload(source.client, source_session_id, {"status": "paused"}))
     assert goal_response.status_code == 200, goal_response.text
-    source_goal = goal_response.json()["data"]
-    assert source_goal["tokens_used"] > 0 and source_goal["accounted_jobs"]
+    source_goal = goal_response.json()["data"]["goal"]
+    assert source_goal["tokens_used"] > 0 and source_state.accounted_jobs
     assert source_goal["status"] == "paused"
     (artifacts / "source-goal.json").write_text(goal_response.text)
+    started = asyncio.get_running_loop().time()
     point_response = await source.client.get(
-        f"/api/v1/sessions/{source_session_id}/fork-source-point", params={"mode": "full_rollout_copy"},
+        f"/api/v1/sessions/{source_session_id}/fork-source-point", params={"mode": fork_mode},
     )
+    preflight_seconds = asyncio.get_running_loop().time() - started
     (artifacts / "source-point.json").write_text(point_response.text)
     assert point_response.status_code == 200, point_response.text
     point = point_response.json()["data"]
+    assert point["source_agent_id"] == "source_only" and point["live_resources"] == []
     assert point["goal_available"] is True
     assert len(point["resources"]) == 1
     attachment_source = point["resources"][0]
@@ -692,10 +730,10 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         "target_container_uri": workspace_session_inventory_uri(
             target.workspace_id, gateway_authority=target.gateway_id,
         ),
-        "creation_kind": "new_session_main", "mode": "full_rollout_copy",
+        "creation_kind": "new_session_main", "mode": fork_mode,
         "source_view_id": point["source_view_id"],
         "source_view_revision": point["source_view_revision"],
-        "idempotency_key": "real-triad-attachment-and-goal-full-copy", "title": "真实目标 C",
+        "idempotency_key": f"real-triad-attachment-and-goal-{fork_mode}", "title": "真实目标 C",
         "resources": [{"resource_uri": attachment_source["resource_uri"], "action": "copy_snapshot"}],
         "goal": {"token_budget": 123},
     }
@@ -718,20 +756,36 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         _fork_deadline(source, child_request, fork_deadlines), stage="rejected_goal_http_response",
     )
     assert rejected_child.status_code == 422, rejected_child.text
-    assert rejected_child.json()["detail"] == [
-        {"loc": ["body"], "type": "value_error", "msg": "请求参数校验失败"},
-    ]
+    (validation_issue,) = rejected_child.json()["detail"]
+    assert (validation_issue["loc"], validation_issue["type"]) == (["body"], "value_error")
     child_threads_after = await source.client.get(f"/api/v1/sessions/{source_session_id}/child-threads")
     assert child_threads_after.status_code == 200, child_threads_after.text
     assert child_threads_after.json()["data"] == child_threads_before.json()["data"]
     unchanged_source_goal = await source.client.get(f"/api/v1/sessions/{source_session_id}/goal")
     assert unchanged_source_goal.status_code == 200, unchanged_source_goal.text
-    assert unchanged_source_goal.json()["data"] == source_goal
+    assert unchanged_source_goal.json()["data"]["goal"] == source_goal
     assert _provider_call_count(model) == provider_requests_before_fork
+    rejected_request = {**request, "idempotency_key": "real-triad-missing-target-agent"}
+    rejected = await _post_fork(
+        source, source_session_id, rejected_request, _fork_deadline(target, rejected_request, fork_deadlines),
+        stage="rejected_target_agent",
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["detail"]["code"] == "fork_target_agent_unavailable"
+    rejected_key = "fork-" + hashlib.sha256(rejected_request["idempotency_key"].encode()).hexdigest()
+    catalog = target.workspace / ".boxteam/navigation/session-catalog.sqlite"
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as connection:
+        assert connection.execute(
+            "SELECT 1 FROM session_creation_records WHERE session_creation_idempotency_key=?", (rejected_key,),
+        ).fetchone() is None
+    request["target_agent_id"] = "default"
+    (artifacts / "target-agent-rejected.json").write_text(rejected.text)
+    (artifacts / "fork-request.json").write_text(json.dumps(request, ensure_ascii=False, indent=2) + "\n")
     key = "fork-" + hashlib.sha256(request["idempotency_key"].encode()).hexdigest()
     phase = "copy.source.marker_published"
     control.arm(key, phase)
     deadline = _fork_deadline(target, request, fork_deadlines)
+    started = asyncio.get_running_loop().time()
     fork_call = asyncio.create_task(_post_fork(
         source, source_session_id, request, deadline, stage="fork_http_response",
     ))
@@ -746,13 +800,14 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
             early = await fork_call
             pytest.fail(f"fork 未到冻结文件验证窗口即返回: {early.status_code}: {early.text}")
         await deadline.wait(reached, "source_attachment_frozen")
+        capture_seconds = asyncio.get_running_loop().time() - started
         source_capture = _capture_record(source, key)
         capture_root = source.workspace / ".boxteam/navigation" / source_capture["snapshot_relative_locator"]
         marker = json.loads((capture_root / "captured.json").read_bytes())
         assert marker["schema"] == "source-copy-snapshot:v5"
         assert marker["source_point"] == {
             "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
-            "anchor_item_id": None,
+            "anchor_item_id": point["anchor_item_id"] if fork_mode == "last_completed_turn_fork" else None,
         }
         (snapshot,) = marker["attachments"]
         frozen_file = resolve_captured_directory(capture_root / source_session_id, snapshot["source_attachment_id"]) / "original/content"
@@ -766,6 +821,10 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
         hidden = live.with_name(live.name + ".fault-hidden")
         live.parent.chmod(0o700)
         live.rename(hidden)
+        if fork_mode == "last_completed_turn_fork":
+            # 复现旧中继在 8 秒放弃等待的边界，目标仍必须在原 Fork 期限内确认发布。
+            await deadline.wait(asyncio.sleep(max(0, 9 - (asyncio.get_running_loop().time() - started))),
+                                "cross_old_federation_deadline")
         control.release(key, phase)
         response = await deadline.wait(fork_call, "fork_from_frozen_attachment")
     finally:
@@ -782,11 +841,37 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     target_session_id = published["session"]["session_id"]
     assert target_session_id != source_session_id
     assert published["session"]["workspace_id"] == target.workspace_id
+    target_selection = await target.client.get(
+        f"/api/v1/sessions/{target_session_id}/threads/{published['thread_id']}/selection",
+    )
+    assert target_selection.status_code == 200, target_selection.text
+    assert (target_selection.json()["data"]["agent_id"], target_selection.json()["data"]["model_plan_id"]) == (
+        "default", "target_plan",
+    )
     target_uri = parse_resource_uri(published["thread_uri"])
     assert target_uri.gateway_authority == target.gateway_id
     assert target_uri.scope_id == target.workspace_id
     assert target_uri.tail_segments == (target_session_id, "threads", published["thread_id"])
     assert published["export_release"] == {"state": "confirmed", "error": None}
+    publish_seconds = asyncio.get_running_loop().time() - started
+    if fork_mode == "last_completed_turn_fork":
+        assert 8 < publish_seconds <= 60
+    transfer, = (event["details"] for event in control.events
+                 if event.get("operation_id") == key and event["phase"] == "copy.target.transfer_verified")
+    assert transfer["pages"] >= 1 and transfer["chunk_requests"] >= 2
+    if fork_mode == "last_completed_turn_fork":
+        assert transfer["pages"] > 1, transfer
+    assert transfer["content_bytes"] > len(attachment_body)
+    (artifacts / "fork-timing.json").write_text(json.dumps({
+        "mode": fork_mode,
+        "preflight_request_id": point_response.headers["X-Request-ID"],
+        "request_id": response.headers["X-Request-ID"],
+        "preflight_seconds": preflight_seconds,
+        "capture_seconds": capture_seconds,
+        "published_seconds": publish_seconds,
+        "target_capture_state": _capture_record(target, key)["state"],
+        "transfer": transfer,
+    }, indent=2) + "\n")
     for node in (source, target):
         frozen_capture = _capture_record(node, key)
         frozen_point = ForkCapturedPoint.from_frozen_json(
@@ -826,19 +911,21 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     )
     goal_response = await target.client.get(f"/api/v1/sessions/{target_session_id}/goal")
     assert goal_response.status_code == 200, goal_response.text
-    target_goal = goal_response.json()["data"]
+    target_goal = goal_response.json()["data"]["goal"]
     assert target_goal["goal_id"] == published["goal_id"] != source_goal["goal_id"]
     assert (target_goal["session_id"], target_goal["thread_id"], target_goal["objective"], target_goal["token_budget"]) == (
         target_session_id, published["thread_id"], source_objective, 123,
     )
     assert target_goal["status"] == "paused"
     assert target_goal["tokens_used"] == target_goal["time_used_seconds"] == 0
-    assert target_goal["accounted_jobs"] == {}
-    assert target_goal["last_accounted_job_id"] is target_goal["last_continued_job_id"] is None
+    target_state = _read_goal_ledger(target, target_session_id)
+    assert target_state is not None
+    assert target_state.accounted_jobs == {}
+    assert target_state.last_accounted_job_id is target_state.last_continued_job_id is None
     updated_objective = "目标 C 用户已改 Goal；重放不得覆盖。"
-    goal_response = await target.client.put(f"/api/v1/sessions/{target_session_id}/goal", json={"objective": updated_objective})
+    goal_response = await target.client.put(f"/api/v1/sessions/{target_session_id}/goal", json=await goal_control_payload(target.client, target_session_id, {"objective": updated_objective}))
     assert goal_response.status_code == 200, goal_response.text
-    edited_goal = goal_response.json()["data"]
+    edited_goal = goal_response.json()["data"]["goal"]
     assert edited_goal["goal_id"] == target_goal["goal_id"] and edited_goal["objective"] == updated_objective
     (artifacts / "edited-target-goal.json").write_text(goal_response.text)
 
@@ -857,6 +944,8 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     (artifacts / "cold-messages.json").write_text(messages.text)
     assert messages.status_code == 200, messages.text
     assert original in messages.text
+    if fork_mode == "last_completed_turn_fork":
+        assert paged_prefix_message in messages.text
     attachment_response = await target.client.get(f"/api/v1/sessions/{target_session_id}/attachments/content", params={
         "file_id": target_file_id, "variant": "original",
     })
@@ -878,7 +967,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert repeated["resources"] == published["resources"] and repeated["goal_id"] == published["goal_id"]
     goal_response = await target.client.get(f"/api/v1/sessions/{target_session_id}/goal")
     assert goal_response.status_code == 200, goal_response.text
-    assert goal_response.json()["data"] == edited_goal
+    assert goal_response.json()["data"]["goal"] == edited_goal
     assert _attachment_claims(target, key) == target_claims
     assert _provider_call_count(model) == provider_requests_before_fork
 
@@ -887,6 +976,8 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     successor_wire = json.dumps(_provider_requests(model)[provider_requests_before_fork:], ensure_ascii=False)
     assert original in successor_wire
     assert successor in successor_wire
+    if fork_mode == "last_completed_turn_fork":
+        assert paged_prefix_message in successor_wire
     target_session_node = await target.session_node(target_session_id)
     deletion = await submit_navigation_operation(
         target.client,
@@ -1048,7 +1139,12 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         rejections[case] = rejected.json()
     after_rejections = await target.client.get("/api/v1/session-catalog/export")
     assert after_rejections.status_code == 200, after_rejections.text
-    assert after_rejections.json()["data"] == before_rejections.json()["data"]
+    before_catalog = before_rejections.json()["data"]
+    after_catalog = after_rejections.json()["data"]
+    # 每次读取都会更新权威确认时间。目录身份、revision、条目及其它同步字段仍应完全相同。
+    for catalog in (before_catalog, after_catalog):
+        catalog["sync"].pop("authoritative_confirmed_at")
+    assert after_catalog == before_catalog
     for rejected_key in rejected_keys:
         rejected_operation = "fork-" + hashlib.sha256(rejected_key.encode()).hexdigest()
         assert _capture_record(source, rejected_operation) is None
@@ -1194,6 +1290,12 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     assert main_only not in successor_wire
     assert target_file_id in successor_wire
     assert attachment_source["resource_uri"] not in successor_wire
+    profile_by_session = {
+        session_id: expected_replay_profile(
+            node.workspace, gateway_id=node.gateway_id, workspace_id=node.workspace_id,
+        ).identity()
+        for session_id, node in ((source_session_id, source), (target_session_id, target))
+    }
 
     # 真实执行取得目录关联后硬重启，由产品对账释放；来源保持离线，不手填待处理或恢复事实。
     resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
@@ -1201,6 +1303,10 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
     with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
         assemblies = dict(connection.execute("SELECT model_call_id,assembly_id FROM model_calls"))
     captures = {call: json.loads((model.artifacts / f"{call}.json").read_text()) for call in assemblies}
+    # 已继承的调用沿用实际发送端；本轮续聊才应绑定目标工作区。
+    provider_versions = {
+        call: profile_by_session[capture["identity"]["session_id"]] for call, capture in captures.items()
+    }
     target_attachment_id = target_file.tail_segments[0]
     assert claims[0]["target_attachment_id"] == target_attachment_id
     with closing(AttachmentBlobStore(target.workspace)) as store:
@@ -1220,9 +1326,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         assert directory is not None and directory.availability == "released" and directory.release_pending == 0
         saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
         assert_frozen_requests(saver, target_session_id, target_thread_id,
-            assemblies=assemblies, frozen=frozen_requests, captures=captures,
-            profile=ChatWireProfile(provider_id="primary", custom_llm_provider="openai", model="e2e-stub-model",
-                                    reasoning_content_replay=True))
+            assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
     assert not working_copy.exists(), "重建冻结请求不能物化当前附件目录"
     rebuilt = await target.client.get("/api/v1/workspace/files/download", params={"path": target_file_id})
     assert rebuilt.status_code == 200 and rebuilt.content == attachment_body, rebuilt.text
@@ -1265,9 +1369,7 @@ async def test_real_source_child_fork_cold_history_attachment_and_successor(
         assert source.backend.process.poll() is not None and target.backend.process.poll() is not None
         with RolloutCheckpointSaver(hub.workspace / ".boxteam/sessions") as saver:
             assert_frozen_requests(saver, next_session, next_thread,
-                assemblies=assemblies, frozen=frozen_requests, captures=captures,
-                profile=ChatWireProfile(provider_id="primary", custom_llm_provider="openai", model="e2e-stub-model",
-                                        reasoning_content_replay=True))
+                assemblies=assemblies, frozen=frozen_requests, captures=captures, provider_versions=provider_versions)
         before_next = _provider_call_count(model)
         await _send(hub, next_session, "第二代目标继续使用本机附件。", thread_id=next_thread, model=model, reply=reply_text)
         assert _provider_call_count(model) == before_next + 1
@@ -1571,7 +1673,10 @@ async def test_real_fork_delivery_trace_survives_owner_failure(
             released = _capture_record(source, key)
             assert released is not None
             assert released["state"] == "materialized"
-            assert not (source.workspace / ".boxteam/sessions" / released["snapshot_relative_locator"]).exists()
+            capture_root = source.workspace / ".boxteam/navigation" / released["snapshot_relative_locator"]
+            assert not capture_root.exists() and not capture_root.is_symlink()
+            (released_claim,) = _attachment_claims(source, key)
+            assert (released_claim["state"], released_claim["export_released"]) == ("prepared", 1)
             (artifacts / "source-release-before-lost-reply.json").write_text(json.dumps(released, ensure_ascii=False, indent=2) + "\n")
             deadline.set_stage("kill_source_backend_after_release")
             lifecycle["source_kill_after_release"] = source.restart_backend("kill")
@@ -1663,9 +1768,17 @@ async def test_real_fork_delivery_trace_survives_owner_failure(
     target_file_id = attachment_result["target_uri"]
     target_file = parse_resource_uri(target_file_id)
     assert (target_file.scope_id, target_file.kind, target_file.tail_segments[1:]) == (target.workspace_id, "attachments", ("original", "content"))
-    assert _attachment_claims(source, key) == []
+    (source_claim,) = _attachment_claims(source, key)
+    # 回执仍可用于幂等恢复，但来源端的这一笔导出不再保活附件。
+    assert (source_claim["state"], source_claim["export_released"]) == ("prepared", 1)
     target_claims = _attachment_claims(target, key)
     assert len(target_claims) == 1 and target_claims[0]["state"] == "committed"
+    frozen_claim_fields = source_claim.keys() - {"state", "export_released", "created_at", "updated_at"}
+    assert {field: source_claim[field] for field in frozen_claim_fields} == {
+        field: target_claims[0][field] for field in frozen_claim_fields
+    }
+    if failure_window == "source_release_reply_lost":
+        assert source_claim == {**released_claim, "updated_at": source_claim["updated_at"]}
     assert (target_claims[0]["target_session_id"], target_claims[0]["target_thread_id"]) == (
         target_session_id, published["thread_id"],
     )

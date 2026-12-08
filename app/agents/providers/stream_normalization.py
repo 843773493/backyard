@@ -16,6 +16,13 @@ from app.agents.providers.output_normalization import (
 _GENERATED_PART_PREFIX = "part_"
 
 
+def message_chunk_has_semantic_delta(message: object) -> bool:
+    content = getattr(message, "content", None)
+    if isinstance(content, (str, list)) and any(content):
+        return True
+    return bool(getattr(message, "tool_call_chunks", None))
+
+
 def append_stream_block(blocks: list[dict[str, Any]], block: dict[str, Any]) -> None:
     """合并相邻 reasoning delta，并按 provider item id 幂等更新。"""
     block_type = block.get("type")
@@ -116,4 +123,4 @@ def stream_content_blocks(content: Any) -> list[dict[str, Any]]:
     return blocks
 
 
-__all__ = ["append_stream_block", "clean_stream_block", "stream_content_blocks"]
+__all__ = ["append_stream_block", "clean_stream_block", "message_chunk_has_semantic_delta", "stream_content_blocks"]

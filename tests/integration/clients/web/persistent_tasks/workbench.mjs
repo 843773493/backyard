@@ -4,7 +4,7 @@ import { expect } from "playwright/test";
 export async function openWorkbench(page, baseUrl) {
   const target = new URL(baseUrl);
   await page.goto(target.href, { waitUntil: "domcontentloaded" });
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
+  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
 }
 
 export async function selectThread(page, owner, groupIndex) {
@@ -31,7 +31,7 @@ export async function sessionTasks(page, owner, groupIndex) {
 
 export async function automation(page) {
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.automation.focus"));
-  const panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区持久任务", exact: true });
+  const panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区任务", exact: true });
   await expect(panel).toBeVisible();
   return panel;
 }

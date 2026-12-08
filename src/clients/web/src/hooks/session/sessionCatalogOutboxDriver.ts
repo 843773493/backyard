@@ -129,7 +129,7 @@ export interface CatalogOutboxDriver {
     options: CatalogOutboxOptions,
   ): Promise<{ dispatch: Promise<CatalogOutboxDispatchOutcome> }>;
   /** 对未终态命令按精确 ID 查询服务端状态并对账。 */
-  reconcile(): Promise<CatalogOutbox>;
+  reconcile(options?: { afterInFlight?: boolean }): Promise<CatalogOutbox>;
   /** driver 停止时取消当前请求并禁止后续请求。 */
   deactivate(): void;
   /** 按已确认的 catalog revision 清理已完成对账的终态条目。 */
@@ -593,8 +593,10 @@ export function createSessionCatalogOutboxDriver(
       // runtime 独立接管。此处不能把 persisted 冒充 accepted，也不能等回执关对话框。
       return { dispatch: flushOperation(clientOperationId) };
     },
-    async reconcile() {
+    async reconcile({ afterInFlight = false } = {}) {
       assertActive();
+      // 新提交的通知可能晚于正在进行的读，须在该读完成后再查一次。
+      if (afterInFlight && reconciliationInFlight) await reconciliationInFlight;
       await reconcileInternal();
       assertActive();
       await flush();

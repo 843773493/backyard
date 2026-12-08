@@ -4,7 +4,6 @@ import { useSessionAgentModelActions } from "./lifecycle/useSessionAgentModelAct
 import { useSessionCatalogActions } from "./lifecycle/useSessionCatalogActions";
 import { useSessionCreationActions } from "./lifecycle/useSessionCreationActions";
 import { useSessionSelectionActions } from "./lifecycle/useSessionSelectionActions";
-import { useWorkspaceDefaultActions } from "./lifecycle/useWorkspaceDefaultActions";
 
 export { refreshCurrentSessionCatalogOwner } from "./lifecycle/sessionCatalogOwnerRefresh";
 
@@ -19,23 +18,18 @@ export function useSessionLifecycleActions(context: SessionLifecycleContext) {
   const selectionActions = useSessionSelectionActions(context);
   const creationActions = useSessionCreationActions(context);
   const catalogActions = useSessionCatalogActions(context);
-  const agentModelActions = useSessionAgentModelActions(
-    context,
-    creationActions.createSession,
-  );
-  const workspaceDefaultActions = useWorkspaceDefaultActions(context);
+  const agentModelActions = useSessionAgentModelActions(context);
 
   return {
     createSession: creationActions.createSession,
     deleteSession: catalogActions.deleteSession,
     forkSessionContext: creationActions.forkSessionContext,
     renameSession: catalogActions.renameSession,
+    setSessionArchived: catalogActions.setSessionArchived,
     setSessionParent: catalogActions.setSessionParent,
     selectSession: selectionActions.selectSession,
     selectWorkspaceSession: selectionActions.selectWorkspaceSession,
     switchAgent: agentModelActions.switchAgent,
-    switchModel: agentModelActions.switchModel,
-    setWorkspaceDefaultAgent: workspaceDefaultActions.setWorkspaceDefaultAgent,
-    setWorkspaceDefaultProvider: workspaceDefaultActions.setWorkspaceDefaultProvider,
+    switchModelPlan: agentModelActions.switchModelPlan,
   };
 }

@@ -22,7 +22,7 @@ class WorkspaceResourceDTO(BaseModel):
     kind: Literal["terminal", "browser"]
     retention_scope: Literal["thread", "workspace"]
     # 资源创建时记录的来源 Thread，是起源事实，不随显式关联的增删而改变。
-    source_thread: ResourceThreadRef
+    source_thread: ResourceThreadRef | None
     # 当前显式关联列表，可变且可空；Thread 级资源为空时，查询仍可按 source_thread 筛选。
     # 该列表只记录关联，不代表操作租约持有者或完整准入结果。
     thread_associations: list[ResourceThreadRef]
@@ -93,6 +93,10 @@ class BrowserResourceCreateRequest(BaseModel):
 class BrowserResourceOperationRequest(WorkspaceResourceCommandRequest):
     action: Literal[
         "read", "navigate", "click", "hover", "type", "drag", "dialog", "screenshot", "run",
-        "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock",
+        "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock", "recording", "open-html",
     ]
     payload: dict[str, object] = Field(default_factory=dict)
+
+
+class WorkspaceResourceChangesDTO(BaseModel):
+    resource_ids: list[str] | None

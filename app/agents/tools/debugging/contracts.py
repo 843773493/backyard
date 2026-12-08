@@ -126,3 +126,7 @@ class VariableValuesInput(_StrictDebugInput):
 
 class EvaluateExpressionInput(_StrictDebugInput):
     expression: str = Field(min_length=1, description="当前暂停上下文中的表达式。")
+
+
+class SelectDebugRunInput(_StrictDebugInput):
+    runReference: str | None = Field(description="使用 list_debug_runs 返回的运行引用；null 解除附加。")

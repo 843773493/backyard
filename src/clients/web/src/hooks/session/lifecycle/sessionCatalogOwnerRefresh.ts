@@ -2,13 +2,13 @@ import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import type { Session } from "../../../types/backend";
 import type { AppState } from "../../../types/frontend";
 import { getSession as apiGetSession } from "../../../api";
-import { HttpRequestError } from "../../../api/http";
+import { isSessionUnavailableError } from "../../../api/session/sessions";
 import type { GatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
 import { replaceSessionMetadata } from "../../../state/session/sessions";
 import type { SetAppState } from "../../contentViewLoaderTypes";
 import { convergeSessionStateAfterRemoval } from "./sessionLifecycleTransitions";
 
-/** 目录版本失效时只核对已打开 owner；deleting 的 DTO 仍可读取，404 才收敛删除。 */
+/** 目录版本失效时核对已打开 owner；逻辑删除即退出，不等待外部资源物理排空。 */
 export async function refreshCurrentSessionCatalogOwner(
   apiPort: number,
   workspaceTarget: GatewayWorkspaceRequestTarget,
@@ -34,7 +34,7 @@ export async function refreshCurrentSessionCatalogOwner(
       throw new Error(`当前会话目录对账返回了其它 owner: ${workspaceId}/${sessionId}`);
     }
   } catch (error: unknown) {
-    if (!(error instanceof HttpRequestError) || error.status !== 404) throw error;
+    if (!isSessionUnavailableError(error)) throw error;
   }
   setState((previous) => {
     if (!stillCurrent(previous)) return previous;

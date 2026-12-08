@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import ValidationError
 
@@ -22,6 +23,7 @@ from app.schemas.gateway_control import (
 )
 
 logger = logging.getLogger(__name__)
+WORKSPACE_NAVIGATION_VERSION: Annotated[int, "boxteam.version:gateway.workspace-navigation"] = 2
 
 
 class WorkspaceNavigationStore:
@@ -53,15 +55,15 @@ class WorkspaceNavigationStore:
                 raise ValueError("工作区文件夹只能挂在另一个工作区文件夹下")
         siblings = [node for node in nodes if node.parent_node_id == payload.parent_node_id]
         position = payload.position if payload.position is not None else len(siblings)
-        nodes.append(
-            WorkspaceNavigationNodeDTO(
-                node_id=create_prefixed_id("gwn"),
-                kind="workspace_folder",
-                name=payload.name,
-                parent_node_id=payload.parent_node_id,
-                position=position,
-            )
+        folder = WorkspaceNavigationNodeDTO(
+            node_id=create_prefixed_id("gwn"),
+            kind="workspace_folder",
+            name=payload.name,
+            parent_node_id=payload.parent_node_id,
+            position=position,
         )
+        self._require_folder_name_available(nodes, folder)
+        nodes.append(folder)
         return self._persist(nodes, targets)
 
     def update_node(
@@ -72,6 +74,7 @@ class WorkspaceNavigationStore:
     ) -> WorkspaceNavigationTreeDTO:
         nodes = self.list_tree(targets).nodes
         node = self._require_node(nodes, node_id)
+        previous_location = (node.parent_node_id, node.name)
         values = payload.model_dump(exclude_unset=True)
         if "parent_node_id" in values:
             parent_id = values["parent_node_id"]
@@ -85,7 +88,11 @@ class WorkspaceNavigationStore:
         if "name" in values:
             if node.kind == "workspace_ref":
                 raise ValueError("工作区引用名称由 Gateway 工作区注册表管理")
-            node.name = values["name"]
+            if payload.name is None:
+                raise ValueError("工作区文件夹名称不能为空")
+            node.name = payload.name
+        if node.kind == "workspace_folder" and (node.parent_node_id, node.name) != previous_location:
+            self._require_folder_name_available(nodes, node)
         if "position" in values:
             node.position = values["position"]
         return self._persist(nodes, targets)
@@ -124,6 +131,8 @@ class WorkspaceNavigationStore:
 
         node.parent_node_id = payload.parent_node_id
         self.validate_nodes(nodes, {target.key for target in targets})
+        if node.kind == "workspace_folder" and node.parent_node_id != previous_parent_node_id:
+            self._require_folder_name_available(nodes, node)
 
         siblings = self._siblings_in_position_order(
             nodes,
@@ -274,8 +283,11 @@ class WorkspaceNavigationStore:
         if not isinstance(payload, dict):
             raise RuntimeError("Gateway 工作区导航必须是 JSON 对象: artifact=workspace_navigation")  # noqa: TRY004 -- 保留原存储错误类别。
         version = payload.get("schema_version")
-        if type(version) is not int or version != 2:
-            raise ValueError("Gateway 工作区导航需要显式工作区身份迁移到 schema_version 2: artifact=workspace_navigation")
+        if type(version) is not int or version != WORKSPACE_NAVIGATION_VERSION:
+            raise ValueError(
+                f"Gateway 工作区导航需要显式工作区身份迁移到 schema_version {WORKSPACE_NAVIGATION_VERSION}: "
+                "artifact=workspace_navigation"
+            )
         raw_nodes = payload.get("nodes", [])
         if not isinstance(raw_nodes, list):
             raise RuntimeError("Gateway 工作区导航 nodes 必须是数组: artifact=workspace_navigation")  # noqa: TRY004 -- 保留原存储错误类别。
@@ -293,7 +305,7 @@ class WorkspaceNavigationStore:
         try:
             atomic_write_json(
                 self._storage_path,
-                {"schema_version": 2, "nodes": serialized_nodes},
+                {"schema_version": WORKSPACE_NAVIGATION_VERSION, "nodes": serialized_nodes},
             )
         except OSError as error:
             raise self._io_error("write", error) from error
@@ -397,6 +409,20 @@ class WorkspaceNavigationStore:
                     break
                 ancestor_id = ancestor.parent_node_id
             validated_acyclic_node_ids.update(current_chain_node_ids)
+
+    @staticmethod
+    def _require_folder_name_available(
+        nodes: list[WorkspaceNavigationNodeDTO], folder: WorkspaceNavigationNodeDTO,
+    ) -> None:
+        # 仅校验写入目标，让既有同名文件夹仍可读取、改名或移走。
+        if any(
+            node.kind == "workspace_folder"
+            and node.node_id != folder.node_id
+            and node.parent_node_id == folder.parent_node_id
+            and node.name == folder.name
+            for node in nodes
+        ):
+            raise ValueError(f"同一目录下已有同名工作区文件夹: {folder.name}")
 
     @staticmethod
     def _ordered(

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
-from collections.abc import AsyncIterator, Iterator, Mapping
-from typing import Any, cast
+from collections.abc import AsyncIterator, Awaitable, Iterator, Mapping
+from typing import Any, ClassVar, cast
 from uuid import UUID
 
 from langchain_core.callbacks import (
@@ -35,8 +36,14 @@ from langchain_core.outputs import (
     LLMResult,
 )
 from langchain_core.runnables.config import RunnableConfig, ensure_config
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 
+from app.agents.model_retry_policy import (
+    asend_model_request,
+    record_visible_model_text,
+    send_model_request,
+    should_retry_model_request,
+)
 from app.agents.provider_api_mode import parse_provider_api_mode
 from app.agents.provider_capabilities import (
     PROMPT_CACHE_KEY,
@@ -65,10 +72,12 @@ from app.agents.providers.output_normalization import (
     build_ai_message_content,
 )
 from app.agents.providers.provider_http_client import (
-    build_no_proxy_handler,
-    build_no_proxy_openai_client,
+    build_provider_http_handler,
+    build_provider_openai_client,
 )
+from app.agents.providers.request_parameters import merge_request_parameters
 from app.agents.providers.response_normalization import canonicalize_ai_message
+from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
     chat_send_params,
     chat_wire_profile,
@@ -79,7 +88,7 @@ from app.agents.providers.wire_finalize import (
 from app.agents.sealed_assembly_dispatch import (
     ProviderInvocationPurpose,
     read_sealed_assembly_dispatch,
-    validate_sealed_assembly_dispatch,
+    read_sealed_provider_request,
 )
 from app.agents.upstream_request_trace import (
     apply_upstream_call_details,
@@ -87,7 +96,7 @@ from app.agents.upstream_request_trace import (
     record_upstream_request,
     record_upstream_response,
 )
-from app.core.cancelable_stream import CancelableStream
+from app.core.cancelable_stream import CancelableStream, close_async_stream
 from app.core.failures import mark_provider_failure
 from app.core.model_delta_context import (
     get_current_model_delta_sink,
@@ -97,7 +106,10 @@ from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
 )
-from app.runtime.litellm_runtime import ChatLiteLLM, prepare_model_request
+from app.domain.itemized.identity.model_source import ModelSource
+from app.runtime.litellm_runtime import ChatLiteLLM, litellm, prepare_model_request
+from app.runtime.network_proxy import ProxyRoutes
+from app.runtime.provider_errors import classify_provider_failure
 
 logger = logging.getLogger(__name__)
 
@@ -107,47 +119,57 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
 
     invocation_purpose: ProviderInvocationPurpose = "agent"
     provider_id: str | None = None
+    model_source: ModelSource | None = None
+    cooldown_identity: str = Field(default="", exclude=True, repr=False)
+    compaction_endpoint: dict[str, str] | None = Field(default=None, exclude=True, repr=False)
+    redacted_thinking_replay: bool = False
     reasoning_content_replay: bool = False
     thinking_blocks_replay: bool = False
     image_input_replay: bool = False
-    # Provider 级免代理开关：为该 Provider 注入 trust_env=False 的 HTTP client。
-    no_proxy: bool = False
+    # 路由由所属配置准备边界冻结；不进入模型请求、公开结构或持久记录。
+    proxy_routes: ProxyRoutes = Field(exclude=True, repr=False)
 
-    _no_proxy_sync_client: Any = PrivateAttr(default=None)
-    _no_proxy_async_client: Any = PrivateAttr(default=None)
+    _uses_http_handler: ClassVar[bool] = False
+    _owned_sync_client: Any = PrivateAttr(default=None)
+    _owned_async_client: Any = PrivateAttr(default=None)
 
     def _provider_http_client(self, *, is_async: bool) -> Any:
-        """返回本 Provider 的免代理 HTTP client；未启用时返回 None。
+        """测试与正式调用复用本实例持有的 HTTP client。
 
-        Anthropic Messages 适配族要求 LiteLLM 的 HTTPHandler，Chat
-        Completions / Responses 适配族要求 OpenAI SDK client，因此按协议分别
-        构造。client 在本实例内缓存复用，避免每次请求重建连接池。
+        客户端类型遵循 SDK 适配族的实际传输合同；协议为 Chat Completions
+        不代表一定接收 OpenAI SDK client。实例缓存池，避免每次请求重建。
         """
-        if not self.no_proxy:
-            return None
-        if is_async:
-            if self._no_proxy_async_client is None:
-                self._no_proxy_async_client = (
-                    build_no_proxy_handler(is_async=True)
-                    if self.custom_llm_provider == "anthropic"
-                    else build_no_proxy_openai_client(
-                        is_async=True,
-                        base_url=self.api_base,
-                        api_key=self.api_key,
-                    )
-                )
-            return self._no_proxy_async_client
-        if self._no_proxy_sync_client is None:
-            self._no_proxy_sync_client = (
-                build_no_proxy_handler(is_async=False)
-                if self.custom_llm_provider == "anthropic"
-                else build_no_proxy_openai_client(
-                    is_async=False,
-                    base_url=self.api_base,
-                    api_key=self.api_key,
+        client = self._owned_async_client if is_async else self._owned_sync_client
+        if client is None:
+            anonymous = self.api_key == "" and self.custom_llm_provider in {"openai", "anthropic"}
+            use_handler = self._uses_http_handler or self.custom_llm_provider in {"anthropic", "deepseek", "openrouter"}
+            client = (
+                build_provider_http_handler(is_async=is_async, routes=self.proxy_routes, no_auth=anonymous)
+                if use_handler
+                else build_provider_openai_client(
+                    is_async=is_async, base_url=self.api_base, api_key=self.api_key, routes=self.proxy_routes,
                 )
             )
-        return self._no_proxy_sync_client
+            if is_async:
+                self._owned_async_client = client
+            else:
+                self._owned_sync_client = client
+        return client
+
+    async def aclose(self) -> None:
+        """关闭本实例创建的连接池；不触碰 LiteLLM 的共享连接。"""
+        use_handler = self._uses_http_handler or self.custom_llm_provider in {"anthropic", "deepseek", "openrouter"}
+        try:
+            if self._owned_async_client is not None:
+                client = self._owned_async_client
+                await close_async_stream(client.client if use_handler else client)
+                self._owned_async_client = None
+        finally:
+            # 一个池失败仍释放另一个池；失败引用保留，原生命周期 owner 可以重试。
+            if self._owned_sync_client is not None:
+                client = self._owned_sync_client
+                (client.client if use_handler else client).close()
+                self._owned_sync_client = None
 
     def _dispatch_run_config(self, config: RunnableConfig | None) -> RunnableConfig:
         """真实 callback run_id 使用 Bridge 为本次 handler 分配的 UUID。"""
@@ -178,6 +200,10 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         self, input: LanguageModelInput, config: RunnableConfig | None = None,
         *, stop: list[str] | None = None, **kwargs: Any,
     ) -> Iterator[AIMessageChunk]:
+        if self.disable_streaming:
+            message = self.invoke(input, config=config, stop=stop, **kwargs)
+            yield AIMessageChunk(**message.model_dump(exclude={"type"}))
+            return
         yield from super().stream(input, config=self._dispatch_run_config(config), stop=stop, **kwargs)
 
     async def astream(
@@ -196,10 +222,9 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         只复制上游生命周期编排，唯一的行为差异是显式传递 ``run_manager``。
         """
         if not self._should_stream(async_api=True, **{**kwargs, "stream": True}):
-            yield cast(
-                AIMessageChunk,
-                await self.ainvoke(input, config=config, stop=stop, **kwargs),
-            )
+            message = await self.ainvoke(input, config=config, stop=stop, **kwargs)
+            chunk = AIMessageChunk(**message.model_dump(exclude={"type"}))
+            yield chunk
             return
 
         config = ensure_config(self._dispatch_run_config(config))
@@ -310,88 +335,88 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             raise error
         await run_manager.on_llm_end(LLMResult(generations=[[generation]]))
 
-    def _validate_completion_dispatch(self, payload: Mapping[str, Any]) -> None:
-        """校验最终调用参数；非 Agent 豁免只能来自构建时的显式用途。"""
+    def _prepare_completion(self, kwargs: dict[str, Any], *, asynchronous: bool) -> None:
+        prepare_model_request()
+        if "client" not in kwargs:
+            kwargs["client"] = self._provider_http_client(is_async=asynchronous)
+        kwargs["max_retries"] = kwargs["num_retries"] = 0
+
+    def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool) -> None:
         binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-        if binding is None:
-            return
-        messages = payload.get("messages")
-        if not isinstance(messages, list):
-            raise TypeError("source-mismatch: Chat 发送缺少 finalized messages")
-        params = wire_request_params(
-            self, {key: value for key, value in payload.items() if key not in {"messages", "tools"}},
+        record_upstream_request(
+            request=kwargs.get("_anthropic_request", {key: value for key, value in kwargs.items()
+                                                     if key not in {"client", "max_retries", "num_retries"}}),
+            model=self.model_name or self.model,
+            provider=self.custom_llm_provider,
+            api_base=self.api_base,
+            call_type="acompletion" if asynchronous else "completion",
+            dispatch_ref=binding.reference if binding is not None else None,
+            resource_refs=binding.resource_refs if binding is not None else (),
         )
-        wire_request = finalize_chat_wire(
-            messages=messages, tools=payload.get("tools"), params=params,
-        )
-        validate_sealed_assembly_dispatch(
-            invocation_purpose=self.invocation_purpose,
-            profile=chat_wire_profile(self),
-            wire_request=wire_request,
-        )
+
+    def _record_completion_error(self, error: Exception) -> None:
+        mark_provider_failure(error, secrets=(self.api_key,), diagnostic_logger=logger)
+        classify_provider_failure(error)
+        record_upstream_error(error)
 
     def completion_with_retry(
         self,
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Any:
-        self._validate_completion_dispatch(kwargs)
-        prepare_model_request()
-        client = self._provider_http_client(is_async=False)
-        # 非流调用由父类 _generate/_agenerate 消费，不属于流式 attempt 采集。
-        if kwargs.get("stream") is True:
-            binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-            record_upstream_request(
-                request=kwargs,
-                model=self.model_name or self.model,
-                provider=self.custom_llm_provider,
-                api_base=self.api_base,
-                call_type="completion",
-                dispatch_ref=binding.reference if binding is not None else None,
-                resource_refs=binding.resource_refs if binding is not None else (),
-            )
-        if client is not None:
-            kwargs.setdefault("client", client)
-        try:
-            return super().completion_with_retry(run_manager=run_manager, **kwargs)
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            mark_provider_failure(error)
-            record_upstream_error(error)
-            raise
+        self._prepare_completion(kwargs, asynchronous=False)
+
+        def send() -> Any:
+            self._record_completion(kwargs, asynchronous=False)
+            try:
+                if self.custom_llm_provider == "anthropic":
+                    from app.runtime.anthropic_messages import (
+                        complete_anthropic_messages,
+                    )
+
+                    params = kwargs.copy()
+                    body = params.pop("_anthropic_request")
+                    return complete_anthropic_messages(
+                        body, params=params, client=params["client"], asynchronous=False,
+                    )
+                return self.client.completion(**kwargs)
+            except ScopeCancelledError:
+                raise
+            except Exception as error:
+                self._record_completion_error(error)
+                raise
+
+        return send_model_request(send, limit=max(1, int(self.max_retries or 0)), delay=4, default_retry=(litellm.APIError,))
 
     async def acompletion_with_retry(
         self,
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Any:
-        self._validate_completion_dispatch(kwargs)
-        prepare_model_request()
-        client = self._provider_http_client(is_async=True)
-        if kwargs.get("stream") is True:
-            binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-            record_upstream_request(
-                request=kwargs,
-                model=self.model_name or self.model,
-                provider=self.custom_llm_provider,
-                api_base=self.api_base,
-                call_type="acompletion",
-                dispatch_ref=binding.reference if binding is not None else None,
-                resource_refs=binding.resource_refs if binding is not None else (),
-            )
-        if client is not None:
-            kwargs.setdefault("client", client)
-        try:
-            return await super().acompletion_with_retry(
-                run_manager=run_manager, **kwargs
-            )
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            mark_provider_failure(error)
-            record_upstream_error(error)
-            raise
+        self._prepare_completion(kwargs, asynchronous=True)
+
+        async def send() -> Any:
+            self._record_completion(kwargs, asynchronous=True)
+            try:
+                if self.custom_llm_provider == "anthropic":
+                    from app.runtime.anthropic_messages import (
+                        complete_anthropic_messages,
+                    )
+
+                    params = kwargs.copy()
+                    body = params.pop("_anthropic_request")
+                    return await complete_anthropic_messages(
+                        body, params=params, client=params["client"], asynchronous=True,
+                    )
+                return await self.client.acompletion(**kwargs)
+            except ScopeCancelledError:
+                raise
+            except Exception as error:
+                self._record_completion_error(error)
+                raise
+
+        return await asend_model_request(send, limit=max(1, int(self.max_retries or 0)), delay=4,
+                                         default_retry=(litellm.APIError,))
 
     def _stream_attempt_count(self) -> int:
         """返回包含首次请求在内的流式请求总尝试次数。"""
@@ -440,13 +465,28 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
 
         `stream` 必须与真实入口一致，非流式请求不得被共享转换改写成流式。
         """
-        return (
-            finalize_chat_messages(messages, profile=chat_wire_profile(self)),
-            chat_send_params(
-                self, stop=stop, kwargs=kwargs,
-                stream=True if stream else None,
-            ),
+        params = chat_send_params(
+            self, stop=stop, kwargs=kwargs,
+            stream=stream,
         )
+        profile = chat_wire_profile(self)
+        sealed = read_sealed_provider_request(
+            invocation_purpose=self.invocation_purpose, profile=profile,
+            params=wire_request_params(self, params),
+        )
+        if self.custom_llm_provider == "anthropic":
+            if sealed is None:
+                sealed = finalize_chat_wire(
+                    messages=finalize_chat_messages(messages, profile=profile),
+                    tools=params.get("tools"),
+                    params=wire_request_params(self, {key: value for key, value in params.items() if key != "tools"}),
+                    custom_llm_provider="anthropic",
+                )
+            # Native body 与 SDK 响应解码参数一起交给原生发送入口，不再走 Chat 转换。
+            params["_anthropic_request"] = sealed
+        if sealed is not None:
+            return cast(list[dict[str, Any]], sealed["messages"]), params
+        return finalize_chat_messages(messages, profile=profile), params
 
     def _delta_reasoning(self, delta: Mapping[str, Any]) -> str:
         for key in ("reasoning_content", "reasoning"):
@@ -656,8 +696,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 except ScopeCancelledError:
                     raise
                 except Exception as error:
-                    mark_provider_failure(error)
-                    record_upstream_error(error)
+                    self._record_completion_error(error)
                     raise
                 while True:
                     try:
@@ -667,8 +706,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     except ScopeCancelledError:
                         raise
                     except Exception as error:
-                        mark_provider_failure(error)
-                        record_upstream_error(error)
+                        self._record_completion_error(error)
                         raise
                     if scope is not None:
                         scope.raise_if_cancelled()
@@ -678,7 +716,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                         part_state=part_state,
                     ):
                         response_payload.add(cg_chunk.message)
-                        if self._message_chunk_has_semantic_delta(cg_chunk.message):
+                        if message_chunk_has_semantic_delta(cg_chunk.message):
                             semantic_delta_seen = True
                             if delta_sink is not None:
                                 raise RuntimeError(
@@ -703,7 +741,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 return
             error = self._incomplete_stream_error(attempt)
             record_upstream_error(error)
-            if semantic_delta_seen or attempt == attempts:
+            if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
                 raise error
         raise self._incomplete_stream_error(attempts)
 
@@ -738,8 +776,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             except ScopeCancelledError:
                 raise
             except Exception as error:
-                mark_provider_failure(error)
-                record_upstream_error(error)
+                self._record_completion_error(error)
                 raise
             async with cancelable_stream:
                 iterator = aiter(cancelable_stream)
@@ -751,8 +788,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     except ScopeCancelledError:
                         raise
                     except Exception as error:
-                        mark_provider_failure(error)
-                        record_upstream_error(error)
+                        self._record_completion_error(error)
                         raise
                     if scope is not None:
                         scope.raise_if_cancelled()
@@ -762,7 +798,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                         part_state=part_state,
                     ):
                         response_payload.add(cg_chunk.message)
-                        if self._message_chunk_has_semantic_delta(cg_chunk.message):
+                        if message_chunk_has_semantic_delta(cg_chunk.message):
                             semantic_delta_seen = True
                             if delta_sink is not None:
                                 if model_call_id is None:
@@ -775,6 +811,8 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                                         model_call_id=model_call_id,
                                     )
                         first_chunk_yielded = True
+                        if delta_sink is not None:
+                            record_visible_model_text(cg_chunk.message.text)
                         if run_manager:
                             await run_manager.on_llm_new_token(
                                 _message_chunk_token(cg_chunk.message),
@@ -788,18 +826,9 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                 return
             error = self._incomplete_stream_error(attempt)
             record_upstream_error(error)
-            if semantic_delta_seen or attempt == attempts:
+            if semantic_delta_seen or not should_retry_model_request(error, sends=attempt, limit=attempts, default=True):
                 raise error
         raise self._incomplete_stream_error(attempts)
-
-    @staticmethod
-    def _message_chunk_has_semantic_delta(message: AIMessageChunk) -> bool:
-        content = getattr(message, "content", None)
-        if isinstance(content, str) and content:
-            return True
-        if isinstance(content, list) and any(content):
-            return True
-        return bool(getattr(message, "tool_call_chunks", None))
 
     def _convert_stream_response_chunk(
         self,
@@ -842,6 +871,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     "model_provider": "litellm",
                     "custom_llm_provider": self.custom_llm_provider,
                     "provider_id": self.provider_id,
+                    "model_source": self.model_source.to_dict() if self.model_source is not None else None,
                 }
                 first_chunk_yielded = True
             result.append(ChatGenerationChunk(message=message_chunk))
@@ -854,9 +884,17 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     )
                 )
             )
+        if choice.get("finish_reason") is not None:
+            # 终止原因即使与空 delta 同帧也必须参与 LangChain 聚合，不能丢掉截断证据。
+            if not result:
+                result.append(ChatGenerationChunk(message=AIMessageChunk(content="")))
+            result[-1].generation_info = {"finish_reason": choice["finish_reason"]}
         return result
 
-    def _canonicalize_chat_result(self, result: ChatResult) -> ChatResult:
+    def _canonicalize_chat_result(
+        self, result: ChatResult,
+        run_manager: CallbackManagerForLLMRun | AsyncCallbackManagerForLLMRun | None = None,
+    ) -> ChatResult:
         generations: list[ChatGeneration] = []
         for generation in result.generations:
             message = generation.message
@@ -865,6 +903,16 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     message,
                     source_provider=self.provider_id,
                 )
+                metadata = dict(message.response_metadata)
+                if self.model_source is not None:
+                    metadata["model_source"] = self.model_source.to_dict()
+                if run_manager is not None:
+                    # 消息 ID 可带 generation 后缀；调用身份只取实际 callback owner。
+                    model_call_id = str(run_manager.run_id)
+                    if metadata.get("model_call_id") not in (None, model_call_id):
+                        raise ValueError("source-mismatch: Provider response 的 callback 身份冲突")
+                    metadata["model_call_id"] = model_call_id
+                message = message.model_copy(update={"response_metadata": metadata})
             generations.append(
                 ChatGeneration(
                     message=message,
@@ -887,7 +935,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             run_manager=run_manager,
             **kwargs,
         )
-        return self._canonicalize_chat_result(result)
+        return self._canonicalize_chat_result(result, run_manager)
 
     async def _agenerate_with_cache(
         self,
@@ -903,7 +951,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             run_manager=run_manager,
             **kwargs,
         )
-        return self._canonicalize_chat_result(result)
+        return self._canonicalize_chat_result(result, run_manager)
 
     def _generate(
         self,
@@ -913,13 +961,16 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         stream: bool | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        result = super()._generate(
-            messages,
-            stop=stop,
-            run_manager=run_manager,
-            stream=stream,
-            **kwargs,
-        )
+        if stream is not None and stream != self.streaming:
+            raise ValueError("stream 不能改写已配置的 api_mode.streaming")
+        if self.streaming:
+            return self._canonicalize_chat_result(super()._generate(
+                messages, stop=stop, run_manager=run_manager, stream=True, **kwargs,
+            ))
+        message_dicts, params = self._create_message_dicts(messages, stop, stream=False, **kwargs)
+        response = self.completion_with_retry(messages=message_dicts, run_manager=run_manager, **params)
+        record_upstream_response(_as_dict(response))
+        result = self._create_chat_result(response)
         return self._canonicalize_chat_result(result)
 
     async def _agenerate(
@@ -930,16 +981,61 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         stream: bool | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        result = await super()._agenerate(
-            messages,
-            stop=stop,
-            run_manager=run_manager,
-            stream=stream,
-            **kwargs,
+        if stream is not None and stream != self.streaming:
+            raise ValueError("stream 不能改写已配置的 api_mode.streaming")
+        if self.streaming:
+            return self._canonicalize_chat_result(await super()._agenerate(
+                messages, stop=stop, run_manager=run_manager, stream=True, **kwargs,
+            ))
+        message_dicts, params = self._create_message_dicts(messages, stop, stream=False, **kwargs)
+        response = await self._await_nonstream_response(
+            self.acompletion_with_retry(messages=message_dicts, run_manager=run_manager, **params),
         )
-        return self._canonicalize_chat_result(result)
+        record_upstream_response(_as_dict(response))
+        result = self._create_chat_result(response)
+        result = self._canonicalize_chat_result(result)
+        await self._publish_nonstream_result(result, run_manager)
+        return result
+
+    async def _await_nonstream_response(self, response: Awaitable[Any]) -> Any:
+        """等待完整正文时仍响应原 Turn 取消，并结清实际的 SDK 请求。"""
+        scope = get_current_turn_execution_scope()
+        if scope is None:
+            return await response
+        signal = scope.effective_cancellation_signal
+        task = asyncio.ensure_future(response)
+
+        def cancel(_reason: str) -> None:
+            task.cancel()
+
+        hook = signal.add_hook(cancel)
+        try:
+            signal.raise_if_cancelled()
+            return await task
+        except asyncio.CancelledError:
+            signal.raise_if_cancelled()
+            raise
+        finally:
+            signal.remove_hook(hook)
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _publish_nonstream_result(
+        self, result: ChatResult, run_manager: AsyncCallbackManagerForLLMRun | None,
+    ) -> None:
+        """完整回复也沿原 delta bridge 发布一次，保持 model-call 身份和工具配对。"""
+        sink = get_current_model_delta_sink()
+        if sink is not None:
+            model_call_id = resolve_model_run_id(sink, run_manager)
+            for generation in result.generations:
+                chunk = AIMessageChunk(**generation.message.model_dump(exclude={"type"}))
+                await sink.accept_message_chunk(chunk, model_call_id=model_call_id)
 
     def _create_chat_result(self, response: Mapping[str, Any]) -> ChatResult:
+        # SDK Usage 只在协议边界存在；LangChain 会把 llm_output 合入消息 metadata。
+        response = _as_dict(response)
+        response["usage"] = _as_dict(response.get("usage"))
         result = super()._create_chat_result(response)
         generations: list[ChatGeneration] = []
         raw_choices = response.get("choices") or []
@@ -986,6 +1082,10 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
                     update={
                         "content": canonical_content,
                         "additional_kwargs": additional_kwargs,
+                        "response_metadata": {
+                            **message.response_metadata,
+                            "model_source": self.model_source.to_dict() if self.model_source is not None else None,
+                        },
                     }
                 )
             generations.append(
@@ -1116,42 +1216,31 @@ def build_litellm_chat_model(
 ) -> BoxteamLiteLLMChatModel:
     model_name = provider["model"]
 
-    request_parameters: dict[str, Any] = {}
-    runtime_parameter_names = {
-        "temperature": "temperature",
-        "top_p": "top_p",
-        "max_output_tokens": "max_tokens",
-    }
-    for runtime_name, request_name in runtime_parameter_names.items():
-        if runtime_name in runtime_config:
-            request_parameters[request_name] = runtime_config[runtime_name]
-    request_parameters.update(request_options.get("overrides") or {})
     api_mode = parse_provider_api_mode(provider)
+    request_parameters = merge_request_parameters(
+        request_options.get("parameters", {}),
+        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens") if key in runtime_config},
+        protocol=api_mode.protocol,
+    )
     capabilities = parse_provider_capabilities(provider)
     if prompt_cache_key is not None and PROMPT_CACHE_KEY in capabilities:
-        extra_body = request_parameters.get("extra_body") or {}
-        if not isinstance(extra_body, dict):
-            raise TypeError(
-                "Chat Completions request_options.overrides.extra_body 必须是对象"
-            )
-        request_parameters["extra_body"] = {
-            **extra_body,
-            "prompt_cache_key": prompt_cache_key,
-        }
+        request_parameters["prompt_cache_key"] = prompt_cache_key
 
     kwargs: dict[str, Any] = {
         "invocation_purpose": invocation_purpose,
         "model": model_name,
         "api_key": provider["api_key"],
         "custom_llm_provider": provider["custom_llm_provider"],
-        "max_retries": 3,
-        "streaming": True,
+        "max_retries": 0 if invocation_purpose in {"model_test", "derived", "compaction"} else 3,
+        "streaming": api_mode.streaming,
+        "disable_streaming": not api_mode.streaming,
         "model_kwargs": request_parameters,
-        "provider_id": provider.get("id"),
+        "provider_id": provider.get("provider_id"),
         "reasoning_content_replay": api_mode.supports_reasoning.reasoning_content,
         "thinking_blocks_replay": api_mode.supports_reasoning.thinking_blocks,
+        "redacted_thinking_replay": api_mode.supports_reasoning.thinking_blocks_redacted_thinking,
         "image_input_replay": "image_input" in capabilities,
-        "no_proxy": bool(request_options.get("no_proxy")),
+        "proxy_routes": provider["proxy_routes"],
     }
 
     if provider.get("endpoint"):

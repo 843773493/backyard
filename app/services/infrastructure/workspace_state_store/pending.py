@@ -10,13 +10,14 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
+from app.core.config_sources import config_revision
 from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventInput,
     ConfigLifecycleState,
     ConfigPendingCandidateRecord,
-    build_secret_binding_summary,
+    build_snapshot_secret_binding_summary,
     dump_json,
     load_json_object,
     validate_state_transition,
@@ -230,6 +231,7 @@ class WorkspaceStateStorePendingMixin:
                 if event is not None:
                     self._insert_config_event(connection, event)
                 connection.execute("COMMIT")
+                self.config_event_notifications.notify()
             else:
                 pending_revision = self._next_config_revision(
                     connection,
@@ -264,7 +266,7 @@ class WorkspaceStateStorePendingMixin:
                         base_active_revision,
                         source_generation,
                         dump_json(
-                            secret_bindings or build_secret_binding_summary(payload)
+                            secret_bindings if secret_bindings is not None else build_snapshot_secret_binding_summary(payload, source_baseline)
                         ),
                         dump_json(source_edit) if source_edit is not None else None,
                     ),
@@ -282,6 +284,7 @@ class WorkspaceStateStorePendingMixin:
                         ),
                     )
                 connection.execute("COMMIT")
+                self.config_event_notifications.notify()
         result = self.get_pending_config_candidate(
             config_domain=config_domain,
             candidate_id=candidate_id,
@@ -358,6 +361,7 @@ class WorkspaceStateStorePendingMixin:
                     ),
                 )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise
@@ -371,33 +375,66 @@ class WorkspaceStateStorePendingMixin:
             raise RuntimeError(f"pending candidate 更新后无法读取: {candidate_id}")
         return result
 
-    def complete_unchanged_config_candidate(self, *, config_domain: str, candidate_id: str) -> None:
-        """仅完成来源幂等记录；有效配置未变时不提升 active、不产生配置事件。"""
+    def refresh_unchanged_config_sources(
+        self, *, config_domain: str, candidate_id: str | None, effective_digest: str,
+        expected_active_revision: int, source_baseline: dict[str, object], source_generation: int,
+        expected_source_baseline: dict[str, object],
+        layer_revisions: dict[str, int], layer_digests: dict[str, str | None],
+        payload: dict[str, object],
+    ) -> None:
+        """有效值不变时原子刷新来源并通知读者，不提升 active revision。"""
         connection = cast("WorkspaceStateStore", self)._database.connection()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT candidate_digest, base_active_revision, source_edit_json FROM config_pending_candidate "
-                "WHERE config_domain=? AND candidate_id=? AND state='candidate_validated'",
-                (config_domain, candidate_id),
-            ).fetchone()
             active = connection.execute(
-                "SELECT effective_digest, active_revision FROM config_active_snapshot WHERE config_domain=?",
+                "SELECT effective_digest, active_revision, source_baseline_json FROM config_active_snapshot WHERE config_domain=?",
                 (config_domain,),
             ).fetchone()
-            if row is None or row[2] is None or active is None or (row[0], row[1]) != (active[0], active[1]):
-                raise ConfigConflictError("无有效变化的来源候选与当前 active 不一致")
-            intent = load_json_object(str(row[2]), field="source edit intent")
-            source = connection.execute("SELECT layer_digest FROM config_source_layers WHERE config_key=?", (intent["source_key"],)).fetchone()
-            if source is None or source[0] != intent["file_digest"]:
-                raise ConfigConflictError("无有效变化的来源候选与当前 layer 不一致")
-            # 原状态机的两个转换在同一事务完成；这里没有待执行的运行资源副作用。
-            transitions: tuple[tuple[ConfigLifecycleState, ConfigLifecycleState], ...] = (("candidate_validated", "applying"), ("applying", "active"))
-            for previous, state in transitions:
-                validate_state_transition(previous, state)
-                connection.execute("UPDATE config_pending_candidate SET state=? WHERE config_domain=? AND candidate_id=? AND state=?",
-                                   (state, config_domain, candidate_id, previous))
+            if (
+                active is None
+                or tuple(active[:2]) != (effective_digest, expected_active_revision)
+                or load_json_object(str(active[2]), field="active source baseline") != expected_source_baseline
+            ):
+                raise ConfigConflictError("无有效变化的来源与当前 active 不一致")
+            if connection.execute("SELECT 1 FROM config_apply_claim WHERE config_domain=?", (config_domain,)).fetchone() is not None:
+                raise ConfigConflictError("已有配置 apply claim，禁止刷新来源")
+            for key, revision in layer_revisions.items():
+                row = connection.execute(
+                    "SELECT layer_revision, layer_digest FROM config_source_layers WHERE config_key=?", (key,),
+                ).fetchone()
+                if row is None or tuple(row) != (revision, layer_digests[key]):
+                    raise ConfigConflictError(f"无有效变化的来源基线已改变: key={key}")
+            if candidate_id is not None:
+                row = connection.execute(
+                    "SELECT candidate_digest, base_active_revision, source_edit_json FROM config_pending_candidate "
+                    "WHERE config_domain=? AND candidate_id=? AND state='candidate_validated'",
+                    (config_domain, candidate_id),
+                ).fetchone()
+                if row is None or row[2] is None or (row[0], row[1]) != (active[0], active[1]):
+                    raise ConfigConflictError("无有效变化的来源候选与当前 active 不一致")
+                intent = load_json_object(str(row[2]), field="source edit intent")
+                source = connection.execute("SELECT layer_digest FROM config_source_layers WHERE config_key=?", (intent["source_key"],)).fetchone()
+                if source is None or source[0] != intent["file_digest"]:
+                    raise ConfigConflictError("无有效变化的来源候选与当前 layer 不一致")
+                transitions: tuple[tuple[ConfigLifecycleState, ConfigLifecycleState], ...] = (("candidate_validated", "applying"), ("applying", "active"))
+                for previous, state in transitions:
+                    validate_state_transition(previous, state)
+                    connection.execute("UPDATE config_pending_candidate SET state=? WHERE config_domain=? AND candidate_id=? AND state=?",
+                                       (state, config_domain, candidate_id, previous))
+            connection.execute(
+                "UPDATE config_active_snapshot SET payload_json=?, secret_bindings_json=?, source_baseline_json=?, source_generation=?, "
+                "layer_revisions_json=?, layer_digests_json=? WHERE config_domain=?",
+                (dump_json(payload), dump_json(build_snapshot_secret_binding_summary(payload, source_baseline)),
+                 dump_json(source_baseline), source_generation, dump_json(layer_revisions), dump_json(layer_digests), config_domain),
+            )
+            cast("WorkspaceStateStore", self)._insert_config_event(connection, ConfigEventInput(
+                event_id=f"config:sources:{config_revision(source_baseline)}", config_domain=config_domain,
+                candidate_id=candidate_id, attempt_id=None, apply_id=None, idempotency_key=None,
+                commit_revision=None, active_revision=expected_active_revision, pending_revision=None,
+                source="config-sources", result="unchanged", activation_scope="current",
+            ))
             connection.commit()
+            cast("WorkspaceStateStore", self).config_event_notifications.notify()
         finally:
             connection.close()
 
@@ -444,7 +481,7 @@ class WorkspaceStateStorePendingMixin:
                 "effective_digest=?, source_generation=?, secret_bindings_json=?, source_edit_json=? "
                 "WHERE config_domain=? AND candidate_id=? AND state='candidate_validated' AND source_edit_json=?",
                 (dump_json(payload), dump_json(source_baseline), candidate_digest, candidate_digest, source_generation,
-                 dump_json(build_secret_binding_summary(payload)), dump_json(imported), candidate.config_domain,
+                 dump_json(build_snapshot_secret_binding_summary(payload, source_baseline)), dump_json(imported), candidate.config_domain,
                  candidate.candidate_id, dump_json(intent)),
             )
             if updated.rowcount != 1:

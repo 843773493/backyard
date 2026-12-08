@@ -29,6 +29,7 @@ from app.core.session_control_store import (
     validate_thread_id,
     validate_thread_relative_locator,
 )
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from tests.support.canonical_id_at import (
     session_id_at,
@@ -80,8 +81,7 @@ def test_initialize_creates_tables_and_sets_user_version(tmp_path: Path) -> None
     created = SessionControlStore(target)
     try:
         version = int(created.connection.execute("PRAGMA user_version").fetchone()[0])
-        # fresh schema 11 不再维护 SessionControl 的第二套 ToolSet 镜像。
-        assert version == SessionControlStore.SCHEMA_VERSION == 18
+        assert version == SessionControlStore.SCHEMA_VERSION == 27
         tables = {
             str(row[0])
             for row in created.connection.execute(
@@ -99,6 +99,7 @@ def test_initialize_creates_tables_and_sets_user_version(tmp_path: Path) -> None
         # D5：communication outbox/inbox ledger 表幂等落库
         assert {"communication_outbox", "communication_inbox"} <= tables
         assert "fork_retention_releases" in tables
+        assert "collaboration_team_memberships" in tables
     finally:
         created.close()
 
@@ -167,7 +168,8 @@ def test_initialize_is_idempotent_on_reopen(tmp_path: Path) -> None:
     first = SessionControlStore(target)
     try:
         first.initialize_main_thread(
-            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
     finally:
         first.close()
@@ -178,7 +180,7 @@ def test_initialize_is_idempotent_on_reopen(tmp_path: Path) -> None:
         assert str(row["kind"]) == "main"
         version = int(second.connection.execute("PRAGMA user_version").fetchone()[0])
         # 当前 schema 重开保持完整 GraphBinding，不升级旧生成数据。
-        assert version == 18
+        assert version == SessionControlStore.SCHEMA_VERSION
     finally:
         second.close()
 
@@ -196,7 +198,9 @@ def _assert_unsupported_schema_unchanged(target: Path, version: int) -> None:
     """拒绝旧库时不改数据库字节，也不产生 journal/WAL/shm 副作用。"""
     paths = tuple(target.with_name(target.name + suffix) for suffix in ("", "-journal", "-wal", "-shm"))
     before = {path.name: path.read_bytes() for path in paths if path.exists()}
-    with pytest.raises(RuntimeError, match=rf"schema 版本不受支持.*user_version={version}, supported=18"):
+    with pytest.raises(
+        RuntimeError, match=rf"schema 版本不受支持.*user_version={version}, supported={SessionControlStore.SCHEMA_VERSION}",
+    ):
         SessionControlStore(target)
     after = {path.name: path.read_bytes() for path in paths if path.exists()}
     assert after == before
@@ -222,7 +226,8 @@ def test_v6_database_is_rejected_without_creating_missing_tables(tmp_path: Path)
     first = SessionControlStore(target)
     try:
         first.initialize_main_thread(
-            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         first.initialize_fence("active", 1)
     finally:
@@ -275,7 +280,8 @@ def test_initialize_main_thread_inserts_and_get_returns_row(
 ) -> None:
     thread_id = make_thread_id()
     store.initialize_main_thread(
-        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     row = store.get_main_thread()
     assert str(row["thread_id"]) == thread_id
@@ -290,8 +296,8 @@ def test_initialize_main_thread_does_not_backfill_unbound_row(
     thread_id = make_thread_id()
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'main', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'main', ?, 'default', 'default')",
         (thread_id, DEFAULT_CREATED_AT.isoformat()),
     )
 
@@ -299,6 +305,7 @@ def test_initialize_main_thread_does_not_backfill_unbound_row(
         thread_id,
         DEFAULT_CREATED_AT,
         TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
 
     assert store.get_thread_graph_binding(thread_id) is None
@@ -311,7 +318,7 @@ def test_get_thread_graph_binding_rejects_partial_selector(
     raw_execute(
         store,
         "INSERT INTO thread_catalog "
-        "(thread_id, kind, created_at, graph_id) VALUES (?, 'child', ?, ?)",
+        "(thread_id, kind, created_at, graph_id, agent_id, model_plan_id) VALUES (?, 'child', ?, ?, 'default', 'default')",
         (thread_id, DEFAULT_CREATED_AT.isoformat(), "test-graph"),
     )
 
@@ -322,10 +329,12 @@ def test_get_thread_graph_binding_rejects_partial_selector(
 def test_initialize_main_thread_is_idempotent(store: SessionControlStore) -> None:
     thread_id = make_thread_id()
     store.initialize_main_thread(
-        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_main_thread(
-        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     rows = store.connection.execute("SELECT thread_id FROM thread_catalog").fetchall()
     assert len(rows) == 1
@@ -336,11 +345,13 @@ def test_initialize_main_thread_conflicts_on_different_thread_id(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     with pytest.raises(RuntimeError, match="不一致"):
         store.initialize_main_thread(
-            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
 
 
@@ -349,7 +360,8 @@ def test_initialize_main_thread_rejects_invalid_thread_id(
 ) -> None:
     with pytest.raises((TypeError, ValueError)):
         store.initialize_main_thread(
-            "thr_not_valid", DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            "thr_not_valid", DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
 
 
@@ -358,7 +370,8 @@ def test_initialize_main_thread_rejects_non_datetime(
 ) -> None:
     with pytest.raises(TypeError):
         store.initialize_main_thread(
-            make_thread_id(), "2026-06-01T12:00:00+00:00", TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), "2026-06-01T12:00:00+00:00", TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
 
 
@@ -370,6 +383,7 @@ def test_initialize_main_thread_rejects_naive_created_at(
             make_thread_id(),
             datetime(2026, 6, 1, 12, 0, tzinfo=None),  # noqa: DTZ001 - 故意构造 naive datetime
             TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
 
 
@@ -383,8 +397,8 @@ def test_thread_catalog_kind_check_rejects_non_main(
     with pytest.raises(sqlite3.IntegrityError):
         raw_execute(
             store,
-            "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-            "VALUES (?, 'folder', ?)",
+            "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+            "VALUES (?, 'folder', ?, 'default', 'default')",
             (make_thread_id(), DEFAULT_CREATED_AT.isoformat()),
         )
 
@@ -399,12 +413,13 @@ def test_get_main_thread_missing_raises_key_error(
 
 def test_multiple_main_rows_fail_closed(store: SessionControlStore) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'main', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'main', ?, 'default', 'default')",
         (make_thread_id(), DEFAULT_CREATED_AT.isoformat()),
     )
     with pytest.raises(RuntimeError, match="多个 main row") as failure:
@@ -422,18 +437,20 @@ def test_initialize_main_thread_rejects_multiple_main_rows(
     """
     existing = make_thread_id()
     store.initialize_main_thread(
-        existing, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        existing, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'main', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'main', ?, 'default', 'default')",
         (make_thread_id(), DEFAULT_CREATED_AT.isoformat()),
     )
     # 即使传入与既有 first row 一致的 thread_id，多行库也必须拒绝。
     with pytest.raises(RuntimeError, match="多个 main row"):
         store.initialize_main_thread(
-            existing, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            existing, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
 
 
@@ -442,11 +459,13 @@ def test_initialize_main_thread_conflict_does_not_absorb_second_row(
 ) -> None:
     """冲突路径不得写入第二行：拒绝后 thread_catalog 仍只有 1 行。"""
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     with pytest.raises(RuntimeError, match="不一致"):
         store.initialize_main_thread(
-            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
     rows = store.connection.execute(
         "SELECT COUNT(*) FROM thread_catalog WHERE kind = 'main'"
@@ -650,14 +669,16 @@ def test_verify_matches_catalog_main_thread_ok(
 ) -> None:
     thread_id = make_thread_id()
     store.initialize_main_thread(
-        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.verify_matches_catalog_main_thread(thread_id)
 
 
 def test_verify_mismatch_fails_closed(store: SessionControlStore) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     with pytest.raises(RuntimeError, match="不一致") as failure:
         store.verify_matches_catalog_main_thread(make_thread_id())
@@ -668,7 +689,8 @@ def test_verify_rejects_invalid_thread_id_format(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     with pytest.raises((TypeError, ValueError)):
         store.verify_matches_catalog_main_thread("thr_0022")
@@ -783,11 +805,11 @@ def test_current_schema_with_missing_graph_binding_columns_fails_closed(
     build_v1_database(target, make_thread_id())
     outside = sqlite3.connect(target)
     try:
-        outside.execute("PRAGMA user_version = 18")
+        outside.execute(f"PRAGMA user_version = {SessionControlStore.SCHEMA_VERSION}")
         outside.commit()
     finally:
         outside.close()
-    with pytest.raises(RuntimeError, match="GraphBinding 列不完整") as caught:
+    with pytest.raises(RuntimeError, match="thread_catalog 必需列不完整.*graph_revision") as caught:
         SessionControlStore(target)
     assert str(target) not in str(caught.value)
     assert "stage=schema_columns" in str(caught.value)
@@ -806,8 +828,8 @@ def test_thread_catalog_child_kind_accepted(store: SessionControlStore) -> None:
     child_id = make_thread_id()
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (child_id, DEFAULT_CREATED_AT.isoformat()),
     )
     rows = store.connection.execute(
@@ -825,18 +847,20 @@ def test_initialize_main_thread_ignores_child_rows(
 ) -> None:
     """既有 child row 不影响 main row 的 create-or-get（kind='main' 过滤）。"""
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), DEFAULT_CREATED_AT.isoformat()),
     )
     store.initialize_main_thread(
         store.get_main_thread()["thread_id"],
         DEFAULT_CREATED_AT,
         TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     rows = store.connection.execute(
         "SELECT COUNT(*) FROM thread_catalog WHERE kind = 'main'"
@@ -848,19 +872,20 @@ def test_get_main_thread_returns_main_with_children(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     main_id = str(store.get_main_thread()["thread_id"])
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), DEFAULT_CREATED_AT.isoformat()),
     )
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), DEFAULT_CREATED_AT.isoformat()),
     )
     assert str(store.get_main_thread()["thread_id"]) == main_id
@@ -950,7 +975,8 @@ def prepare_record(
 ) -> ThreadCreationRecord:
     """测试辅助：初始化 main/fence 后 create-or-get 一条 preparing record。"""
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_fence("active", 1)
     kwargs = (
@@ -965,7 +991,8 @@ def test_create_or_get_record_freezes_identity(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_fence("active", 1)
     record = store.create_or_get_thread_creation_record(
@@ -1058,7 +1085,8 @@ def test_create_or_get_record_rejects_bad_inputs(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_fence("active", 1)
     base = valid_thread_creation_kwargs(store)
@@ -1099,7 +1127,8 @@ def test_create_or_get_record_requires_active_fence(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_fence("active", 1)
     store.cas_fence_transition(1, "deleting")
@@ -1115,7 +1144,8 @@ def test_create_or_get_record_requires_main_row(
     store.initialize_fence("active", 1)
     with pytest.raises(RuntimeError, match="main row"):
         store.create_or_get_thread_creation_record(
-            **valid_thread_creation_kwargs(store)
+            **valid_thread_creation_kwargs(store),
+            selection=ThreadSelection("default", "default"),
         )
 
 
@@ -1123,7 +1153,8 @@ def test_create_or_get_record_missing_fence_raises_key_error(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     with pytest.raises(KeyError):
         store.create_or_get_thread_creation_record(
@@ -1379,8 +1410,8 @@ def test_publish_record_tolerates_sibling_growth_and_rejects_shrink(
     sibling_id = make_thread_id()
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (sibling_id, DEFAULT_CREATED_AT.isoformat()),
     )
     published = store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
@@ -1543,7 +1574,8 @@ def test_get_published_child_locator_missing_raises_key_error(
     store: SessionControlStore,
 ) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     with pytest.raises(KeyError) as failure:
         store.get_published_child_thread_locator(make_thread_id())
@@ -1556,7 +1588,8 @@ def test_get_published_child_locator_rejects_main_row(
     """main row 不是 child，解析必须 fail closed。"""
     main_thread_id = make_thread_id()
     store.initialize_main_thread(
-        main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     with pytest.raises(RuntimeError, match="不是 child"):
         store.get_published_child_thread_locator(main_thread_id)
@@ -1726,13 +1759,14 @@ def test_initial_execution_intent_roundtrip_and_guards(
 
 def test_get_thread_catalog_revision(store: SessionControlStore) -> None:
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     assert store.get_thread_catalog_revision() == 1
     raw_execute(
         store,
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), DEFAULT_CREATED_AT.isoformat()),
     )
     assert store.get_thread_catalog_revision() == 2
@@ -1921,7 +1955,8 @@ def prepare_published_intent(
         store.get_main_thread()
     except KeyError:
         store.initialize_main_thread(
-            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         store.initialize_fence("active", 1)
     kwargs = valid_thread_creation_kwargs(store, idempotency_key=admission_key)
@@ -2234,7 +2269,7 @@ def test_delegated_retry_rejects_reference_change_even_when_caller_reuses_hash(s
 
 @pytest.mark.parametrize("missing", ["collaboration_member", "owner_session_id", "task_seed", "task_reference"])
 def test_delegated_prepare_requires_complete_owner_request_before_writes(store: SessionControlStore, missing: str) -> None:
-    store.initialize_main_thread(make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING)
+    store.initialize_main_thread(make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING, agent_id="default", model_plan_id="default")
     store.initialize_fence("active", 1)
     kwargs = delegated_thread_creation_kwargs(store)
     kwargs[missing] = None
@@ -2413,7 +2448,7 @@ def test_abort_requires_original_registered_snapshot_before_any_terminal_write(
     assert store.connection.execute("SELECT COUNT(*) FROM thread_execution_intents").fetchone()[0] == 0
 
 def test_atomic_delegated_prepare_rolls_back_member_revision_and_fanout_on_record_failure(store: SessionControlStore) -> None:
-    store.initialize_main_thread(make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING)
+    store.initialize_main_thread(make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING, agent_id="default", model_plan_id="default")
     store.initialize_fence("active", 1)
     raw_execute(store, "CREATE TRIGGER fail_creation BEFORE INSERT ON thread_creation_records BEGIN SELECT RAISE(ABORT,'creation failure'); END")
     with pytest.raises(sqlite3.IntegrityError, match="creation failure"):
@@ -2779,7 +2814,7 @@ def outbox_kwargs(communication_id: str, **over: object) -> dict[str, object]:
         "kind": "progress",
         "reply_to_communication_id": None,
         "payload_hash": make_payload_hash(),
-        "content": "fixture content", "delivery_policy": "after_turn", "request_id": "req-communication-test",
+        "content": "fixture content", "queue_dispatch_policy": "after_execution", "request_id": "req-communication-test",
         "target_ref": "fixture-target",
     }
     kwargs.update(over)
@@ -3127,7 +3162,7 @@ def inbox_kwargs(
         "kind": "progress",
         "reply_to_communication_id": None,
         "payload_hash": make_payload_hash(),
-        "content": "fixture content", "delivery_policy": "after_turn", "request_id": "req-communication-test",
+        "content": "fixture content", "queue_dispatch_policy": "after_execution", "request_id": "req-communication-test",
         "target_gateway_id": "gw_b", "target_workspace_id": "ws_b",
     }
     kwargs.update(over)
@@ -3138,7 +3173,8 @@ def test_inbox_create_or_get_binds_main_and_dedupes(tmp_path: Path) -> None:
     """target main binding fresh 校验通过并幂等；身份漂移 fail closed。"""
     store = SessionControlStore(tmp_path / "inbox.sqlite")
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     try:
         main_thread_id = str(store.get_main_thread()["thread_id"])
@@ -3179,7 +3215,8 @@ def test_inbox_claim_chain_guards(tmp_path: Path) -> None:
     更低 generation 与不同 owner fail closed。"""
     store = SessionControlStore(tmp_path / "inbox-claim.sqlite")
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     try:
         main_thread_id = str(store.get_main_thread()["thread_id"])
@@ -3230,7 +3267,8 @@ def test_inbox_mark_bound_and_record_failure(tmp_path: Path) -> None:
     """execution_bound CAS、重复提交幂等、identity 漂移与失败记录。"""
     store = SessionControlStore(tmp_path / "inbox-bound.sqlite")
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     try:
         main_thread_id = str(store.get_main_thread()["thread_id"])
@@ -3331,7 +3369,8 @@ def test_inbox_listing_and_get_fail_closed(tmp_path: Path) -> None:
     """状态索引只列 target_accepted；缺失行读取抛 KeyError。"""
     store = SessionControlStore(tmp_path / "inbox-listing.sqlite")
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     try:
         main_thread_id = str(store.get_main_thread()["thread_id"])
@@ -3379,7 +3418,8 @@ def test_inbox_last_error_has_no_write_time_length_cap(tmp_path: Path) -> None:
     try:
         main_thread_id = make_thread_id()
         store.initialize_main_thread(
-            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         record, _ = store.create_or_get_communication_inbox(
             **inbox_kwargs(make_comm_id(), main_thread_id)
@@ -3417,7 +3457,8 @@ def test_outbox_reply_causal_direction_is_enforced_by_endpoints(
         # 本 session 作为 target 收到过 forward：inbox 行把 main 记为 target。
         main_thread_id = make_thread_id()
         store.initialize_main_thread(
-            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         peer_thread_id = make_thread_id()
         peer_session_id = make_session_id()
@@ -3433,7 +3474,7 @@ def test_outbox_reply_causal_direction_is_enforced_by_endpoints(
             kind="progress",
             reply_to_communication_id=None,
             payload_hash=make_payload_hash("forward"),
-         content="fixture content", delivery_policy="after_turn", request_id="req-communication-test", target_gateway_id="gw_b", target_workspace_id="ws_b")
+         content="fixture content", queue_dispatch_policy="after_execution", request_id="req-communication-test", target_gateway_id="gw_b", target_workspace_id="ws_b")
         reply_base = outbox_kwargs(make_comm_id())
         reply_base.update(
             session_id=session_id,
@@ -3486,7 +3527,8 @@ def test_inbox_reply_causal_direction_is_enforced_by_endpoints(
     try:
         main_thread_id = make_thread_id()
         store.initialize_main_thread(
-            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         peer_thread_id = make_thread_id()
         session_id = make_session_id()
@@ -3507,7 +3549,7 @@ def test_inbox_reply_causal_direction_is_enforced_by_endpoints(
             kind="progress",
             reply_to_communication_id=None,
             payload_hash=make_payload_hash("forward"),
-         content="fixture content", delivery_policy="after_turn", request_id="req-communication-test", target_ref="fixture-target")
+         content="fixture content", queue_dispatch_policy="after_execution", request_id="req-communication-test", target_ref="fixture-target")
         reply_base = inbox_kwargs(make_comm_id(), main_thread_id)
         reply_base.update(
             session_id=session_id,
@@ -3587,7 +3629,8 @@ def test_write_transaction_nesting_error_does_not_corrupt_outer_transaction(
     store = SessionControlStore(tmp_path / "nested-tx-outer.sqlite")
     try:
         store.initialize_main_thread(
-            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         with store._write_transaction() as connection:
             connection.execute(
@@ -3629,7 +3672,8 @@ def test_communication_ledger_does_not_gate_on_lifecycle_fence(
     try:
         main_thread_id = make_thread_id()
         store.initialize_main_thread(
-            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         store.initialize_fence("active", 1)
         assert store.cas_fence_transition(1, "deleting") is True
@@ -3732,8 +3776,8 @@ def test_thread_catalog_primary_key_frozen_for_uuidv7(
                 "AND tbl_name = 'thread_catalog' AND name NOT LIKE 'sqlite_%'"
             )
         }
-        # 主键自带唯一索引；无额外索引。
-        assert index_names == set()
+        # 主键仍只有 thread_id；另有一个供归档子 Thread 分页使用的索引。
+        assert index_names == {"idx_thread_catalog_archived"}
     finally:
         store.close()
 
@@ -3753,8 +3797,8 @@ def test_thread_catalog_uuidv7_ordering_matches_time_order(
         ]
         for thread_id in ids:
             store.connection.execute(
-                "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-                "VALUES (?, 'child', ?)",
+                "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+                "VALUES (?, 'child', ?, 'default', 'default')",
                 (thread_id, DEFAULT_CREATED_AT.isoformat()),
             )
         sorted_ids = [
@@ -3859,7 +3903,7 @@ def test_empty_existing_v0_database_initializes_current_schema(tmp_path: Path) -
         empty.close()
     created = SessionControlStore(target)
     try:
-        assert created.connection.execute("PRAGMA user_version").fetchone()[0] == 18
+        assert created.connection.execute("PRAGMA user_version").fetchone()[0] == SessionControlStore.SCHEMA_VERSION
         assert created.connection.execute("SELECT name FROM sqlite_schema WHERE name = 'thread_catalog'").fetchone() is not None
     finally:
         created.close()
@@ -3911,9 +3955,7 @@ def test_nonempty_v0_database_rejects_before_journal_or_ddl_and_keeps_bytes(
 
 
 def test_remote_page_database_unique_ordinal_and_call(store: SessionControlStore) -> None:
-    from app.core.session_control_communication_ledger.observations import (
-        RemoteObservationError,
-    )
+    from app.domain.communication_observation import RemoteObservationError
     store.admit_remote_observation("obs_constraint", side="target", request={"fixed": True}, expires_at=JUNE_2.isoformat())
     store.admit_remote_page("obs_constraint", side="target", page_identity="call-one", page_ordinal=0, request={"cursor": None})
     with pytest.raises(RemoteObservationError, match="read-snapshot-mismatch"):

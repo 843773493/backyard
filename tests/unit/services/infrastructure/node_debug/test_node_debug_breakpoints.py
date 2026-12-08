@@ -22,15 +22,14 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
-    anchor_breakpoint,
-    reconcile_breakpoint,
-    source_digest,
+    BreakpointSource,
 )
 from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
+from configs.installer import install_workspace_configuration
 from tests.support.canonical_id_at import thread_id_at
 from tests.support.node_debug_dependencies import (
     TEST_THREAD_ID,
@@ -39,6 +38,14 @@ from tests.support.node_debug_dependencies import (
 )
 
 _CHILD_THREAD_ID = thread_id_at(datetime(2026, 10, 4, tzinfo=UTC))
+
+
+@pytest.fixture
+def workspace_root(tmp_path: Path) -> Path:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    install_workspace_configuration(workspace_root=root)
+    return root
 
 
 class _SessionCatalogResolverStub:
@@ -97,13 +104,13 @@ def test_breakpoint_becomes_invalid_after_lines_are_inserted(tmp_path: Path) -> 
         "export function compute(value) {\n  const doubled = value * 2;\n  return doubled;\n}\n",
         encoding="utf-8",
     )
-    anchored = anchor_breakpoint(_breakpoint("worker.mjs", 2), source, uri=node_debug_file_paths(tmp_path).reference(source))
+    anchored = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).anchor(_breakpoint("worker.mjs", 2))
 
     source.write_text(
         "// 新增说明\nconst offset = 0;\nexport function compute(value) {\n  const doubled = value * 2;\n  return doubled + offset;\n}\n",
         encoding="utf-8",
     )
-    invalidated = reconcile_breakpoint(anchored, source, uri=node_debug_file_paths(tmp_path).reference(source))
+    invalidated = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).reconcile(anchored)
 
     assert invalidated.line == 2
     assert invalidated.original_line == 2
@@ -116,11 +123,11 @@ def test_breakpoint_becomes_invalid_after_lines_are_inserted(tmp_path: Path) -> 
 def test_invalidated_breakpoint_does_not_auto_recover(tmp_path: Path) -> None:
     source = tmp_path / "worker.mjs"
     source.write_text("const value = 1;\nrun(value);\n", encoding="utf-8")
-    anchored = anchor_breakpoint(_breakpoint("worker.mjs", 2), source, uri=node_debug_file_paths(tmp_path).reference(source))
+    anchored = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).anchor(_breakpoint("worker.mjs", 2))
 
     source.write_text("// changed\nconst value = 1;\nrun(value);\n", encoding="utf-8")
-    invalidated = reconcile_breakpoint(anchored, source, uri=node_debug_file_paths(tmp_path).reference(source))
-    restored = reconcile_breakpoint(invalidated, source, uri=node_debug_file_paths(tmp_path).reference(source))
+    invalidated = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).reconcile(anchored)
+    restored = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).reconcile(invalidated)
 
     assert restored == invalidated
     assert restored.line == 2
@@ -130,14 +137,14 @@ def test_invalidated_breakpoint_does_not_auto_recover(tmp_path: Path) -> None:
 def test_breakpoint_marks_ambiguous_and_deleted_source(tmp_path: Path) -> None:
     source = tmp_path / "worker.mjs"
     source.write_text("const value = 1;\nrun(value);\n", encoding="utf-8")
-    anchored = anchor_breakpoint(_breakpoint("worker.mjs", 2), source, uri=node_debug_file_paths(tmp_path).reference(source))
+    anchored = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).anchor(_breakpoint("worker.mjs", 2))
 
     source.write_text("run(value);\nrun(value);\n", encoding="utf-8")
-    ambiguous = reconcile_breakpoint(anchored, source, uri=node_debug_file_paths(tmp_path).reference(source))
+    ambiguous = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).reconcile(anchored)
     assert ambiguous.relocation_status == "pending_update"
 
     source.unlink()
-    deleted = reconcile_breakpoint(ambiguous, source, uri=node_debug_file_paths(tmp_path).reference(source))
+    deleted = BreakpointSource(source, uri=node_debug_file_paths(tmp_path).reference(source)).reconcile(ambiguous)
     assert deleted.relocation_status == "source_deleted"
 
 
@@ -159,8 +166,8 @@ def test_breakpoint_anchor_and_digest_use_one_source_read(
         return first if len(calls) == 1 else b"changed();\n"
 
     monkeypatch.setattr(Path, "read_bytes", changing_source_read)
-    operation = anchor_breakpoint if entrypoint == "anchor" else reconcile_breakpoint
-    anchored = operation(_breakpoint(source.name, 2), source, uri=uri)
+    operation = getattr(BreakpointSource(source, uri=uri), entrypoint)
+    anchored = operation(_breakpoint(source.name, 2))
     assert calls == [source]
     assert anchored.source_line == "run(value);"
     assert anchored.previous_line == "const value = 1;"
@@ -170,18 +177,18 @@ def test_breakpoint_anchor_and_digest_use_one_source_read(
 def test_source_digest_keeps_missing_and_binary_source_semantics(tmp_path: Path) -> None:
     source = tmp_path / "worker.mjs"
     uri = node_debug_file_paths(tmp_path).reference(source)
-    assert source_digest(source, uri=uri) is None
+    assert BreakpointSource(source, uri=uri).digest is None
     source.write_bytes(b"\xff\x00")
     digest = hashlib.sha256(b"\xff\x00").hexdigest()
-    assert source_digest(source, uri=uri) == digest
+    assert BreakpointSource(source, uri=uri).digest == digest
     anchored = _breakpoint(source.name, 1).model_copy(update={
         "source_digest": digest, "source_line": "previous source",
     })
-    assert reconcile_breakpoint(anchored, source, uri=uri) == anchored
+    assert BreakpointSource(source, uri=uri).reconcile(anchored) == anchored
     source.write_bytes(b"\xfe\x00")
-    assert reconcile_breakpoint(anchored, source, uri=uri).relocation_status == "pending_update"
+    assert BreakpointSource(source, uri=uri).reconcile(anchored).relocation_status == "pending_update"
     source.unlink()
-    assert reconcile_breakpoint(anchored, source, uri=uri).relocation_status == "source_deleted"
+    assert BreakpointSource(source, uri=uri).reconcile(anchored).relocation_status == "source_deleted"
 
 
 @pytest.mark.parametrize("stage", ["stat", "read_bytes"])
@@ -192,7 +199,6 @@ def test_source_io_failure_is_not_treated_as_deleted(
     source = tmp_path / "worker.mjs"
     source.write_text("run();\n", encoding="utf-8")
     uri = node_debug_file_paths(tmp_path).reference(source)
-    breakpoint = _breakpoint(source.name, 1)
     original = OSError(error_code, "native failure", str(source))
     operation = getattr(Path, stage)
 
@@ -202,22 +208,21 @@ def test_source_io_failure_is_not_treated_as_deleted(
         return operation(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, stage, fail_source_io)
-    for read in (source_digest, lambda path, **kw: reconcile_breakpoint(breakpoint, path, **kw)):
-        with pytest.raises(type(original)) as failure:
-            read(source, uri=uri)
-        assert failure.value.errno == error_code
-        assert failure.value.__cause__ is original
-        assert uri in str(failure.value)
-        assert str(tmp_path) not in str(failure.value)
-        assert failure.value.filename is None
+    with pytest.raises(type(original)) as failure:
+        BreakpointSource(source, uri=uri)
+    assert failure.value.errno == error_code
+    assert failure.value.__cause__ is original
+    assert uri in str(failure.value)
+    assert str(tmp_path) not in str(failure.value)
+    assert failure.value.filename is None
 
 
 @pytest.mark.asyncio
-async def test_stopping_state_remains_visible_until_process_exits(tmp_path: Path) -> None:
+async def test_stopping_state_remains_visible_until_process_exits(workspace_root: Path) -> None:
     service = NodeDebugService(
-        workspace_root=tmp_path,
-        file_paths=node_debug_file_paths(tmp_path),
-        config_service=ConfigService(workspace_root=tmp_path),
+        workspace_root=workspace_root,
+        file_paths=node_debug_file_paths(workspace_root),
+        config_service=ConfigService(workspace_root=workspace_root),
         session_admission=permissive_node_debug_session_admission(),
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
@@ -226,8 +231,8 @@ async def test_stopping_state_remains_visible_until_process_exits(tmp_path: Path
         session_id="session-stopping",
         thread_id=TEST_THREAD_ID,
         configuration_id="configuration-stopping",
-        workspace_root=tmp_path,
-        script_path=tmp_path / "entry.mjs",
+        workspace_root=workspace_root,
+        script_path=workspace_root / "entry.mjs",
         relative_script_path="entry.mjs",
         run_id="op_stop",
         plugin_runtime=plugin,  # type: ignore[arg-type]
@@ -245,10 +250,8 @@ async def test_stopping_state_remains_visible_until_process_exits(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_pending_breakpoints_are_restored_from_session_store(
-    tmp_path: Path,
+    tmp_path: Path, workspace_root: Path,
 ) -> None:
-    workspace_root = tmp_path / "workspace"
-    workspace_root.mkdir()
     source = workspace_root / "entry.mjs"
     source.write_text("const answer = 42;\nconsole.log(answer);\n", encoding="utf-8")
     resolver = _SessionCatalogResolverStub(tmp_path / "sessions")
@@ -308,10 +311,8 @@ async def test_pending_breakpoints_are_restored_from_session_store(
 
 @pytest.mark.asyncio
 async def test_multiple_configurations_are_isolated_and_portable(
-    tmp_path: Path,
+    tmp_path: Path, workspace_root: Path,
 ) -> None:
-    workspace_root = tmp_path / "workspace"
-    workspace_root.mkdir()
     (workspace_root / "first.mjs").write_text(
         "console.log('first');\n", encoding="utf-8"
     )
@@ -403,10 +404,8 @@ async def test_multiple_configurations_are_isolated_and_portable(
 
 @pytest.mark.asyncio
 async def test_main_and_child_thread_have_independent_debug_state(
-    tmp_path: Path,
+    tmp_path: Path, workspace_root: Path,
 ) -> None:
-    workspace_root = tmp_path / "workspace"
-    workspace_root.mkdir()
     (workspace_root / "main.mjs").write_text("console.log('main');\n", encoding="utf-8")
     (workspace_root / "child.mjs").write_text("console.log('child');\n", encoding="utf-8")
     resolver = _SessionCatalogResolverStub(tmp_path / "sessions")
@@ -457,9 +456,7 @@ async def test_main_and_child_thread_have_independent_debug_state(
 
 
 @pytest.mark.asyncio
-async def test_legacy_single_configuration_file_is_not_loaded(tmp_path: Path) -> None:
-    workspace_root = tmp_path / "workspace"
-    workspace_root.mkdir()
+async def test_legacy_single_configuration_file_is_not_loaded(tmp_path: Path, workspace_root: Path) -> None:
     resolver = _SessionCatalogResolverStub(tmp_path / "sessions")
     session_node = resolver.resolve_session_node("legacy-session")
     legacy_file = session_node / "debug" / "node.json"
@@ -484,10 +481,8 @@ async def test_legacy_single_configuration_file_is_not_loaded(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_configuration_file_can_be_copied_directly_into_loaded_session(
-    tmp_path: Path,
+    tmp_path: Path, workspace_root: Path,
 ) -> None:
-    workspace_root = tmp_path / "workspace"
-    workspace_root.mkdir()
     (workspace_root / "portable.mjs").write_text(
         "console.log('portable');\n",
         encoding="utf-8",
@@ -552,10 +547,8 @@ async def test_configuration_file_can_be_copied_directly_into_loaded_session(
 
 @pytest.mark.asyncio
 async def test_duplicate_breakpoint_is_rejected_for_shared_operators(
-    tmp_path: Path,
+    tmp_path: Path, workspace_root: Path,
 ) -> None:
-    workspace_root = tmp_path / "workspace"
-    workspace_root.mkdir()
     (workspace_root / "shared.mjs").write_text(
         "const value = 23;\nconsole.log(value);\n",
         encoding="utf-8",
@@ -598,10 +591,8 @@ async def test_duplicate_breakpoint_is_rejected_for_shared_operators(
 
 @pytest.mark.asyncio
 async def test_pending_breakpoint_can_be_atomically_changed_to_logpoint(
-    tmp_path: Path,
+    tmp_path: Path, workspace_root: Path,
 ) -> None:
-    workspace_root = tmp_path / "workspace"
-    workspace_root.mkdir()
     (workspace_root / "editable.mjs").write_text(
         "const value = 23;\nconsole.log(value);\n",
         encoding="utf-8",

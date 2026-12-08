@@ -34,12 +34,12 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container as production_fork_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -212,10 +212,10 @@ async def test_product_child_publication_cancellation_keeps_committed_target_and
         creating = asyncio.create_task(context.forks.fork(request))
         tasks: list[Awaitable[object]] = [creating]
         try:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
             tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
             creating.cancel("取消原fork发布等待")
-            await _turns()
+            await yield_event_loop_turns()
             assert not creating.done() and not entered[0].is_set()
             if stage != "terminal":
                 assert not entered[1].is_set() and not callback_threads

@@ -32,7 +32,6 @@ export interface SessionInformationDump {
   session: {
     id: string;
     title: string;
-    agent_id: string;
     workspace_id: string;
     parent_session_id: string | null;
     title_truncated: boolean;
@@ -100,7 +99,6 @@ export function buildSessionInformationDump(
     session: {
       id: information.session.session_id,
       title: information.session.title,
-      agent_id: information.session.current_agent_id,
       workspace_id: information.session.workspace_id,
       parent_session_id: information.session.parent_session_id ?? null,
       title_truncated: information.session.title_truncated ?? false,

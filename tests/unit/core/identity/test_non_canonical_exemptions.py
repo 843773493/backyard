@@ -46,10 +46,10 @@ class Exemption:
 # Node 服务进程（无 crypto.randomUUIDv7）与浏览器（无 Bun.randomUUIDv7）
 # 生成的本地 id（§7.1）。每条含具名载体与 §7.1 声明的「非 canonical」注释锚点。
 _JS_EXEMPTIONS: tuple[Exemption, ...] = (
-    Exemption("node-browser", "screenshot_", "src/workspace-services/browser/server/browserStateStore.js", "非 canonical"),
-    Exemption("node-browser", "download_", "src/workspace-services/browser/server/browserStateStore.js", "非 canonical"),
-    Exemption("node-browser", "page_", "src/workspace-services/browser/server/browserSession.js", "非 canonical"),
-    Exemption("node-browser", "preset_", "src/workspace-services/browser/server/browserSession.js", "非 canonical"),
+    Exemption("node-browser", "screenshot_", "plugins/developer-tools/src/browser/server/browserStateStore.js", "非 canonical"),
+    Exemption("node-browser", "download_", "plugins/developer-tools/src/browser/server/browserStateStore.js", "非 canonical"),
+    Exemption("node-browser", "page_", "plugins/developer-tools/src/browser/server/browserSession.js", "非 canonical"),
+    Exemption("node-browser", "preset_", "plugins/developer-tools/src/browser/server/browserSession.js", "非 canonical"),
     Exemption("browser", "inline:", "src/clients/web/src/utils/media/mediaAttachments.ts", "非 canonical"),
 )
 

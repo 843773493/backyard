@@ -12,11 +12,11 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.support.resource_owners.browser import BrowserOwnerFixture
-from tests.support.resource_owners.sessions import CHILD_THREAD_A, SESSION_A, THREAD_A
-from tests.support.resource_owners.terminal import TerminalOwnerFixture
-from tests.unit.services.business.test_resource_operation_close_deadline import (
+from tests.support.resource_owners.operation_fixtures import (
     advance_clock as advance_clock,  # noqa: PLC0414
 )
+from tests.support.resource_owners.sessions import CHILD_THREAD_A, SESSION_A, THREAD_A
+from tests.support.resource_owners.terminal import TerminalOwnerFixture
 from tests.unit.services.business.test_workspace_resource_locking import (
     bundle as bundle,  # noqa: PLC0414
 )
@@ -163,8 +163,8 @@ async def test_recovery_and_lock_share_one_deadline(
     synced, resume, locked = asyncio.Event(), asyncio.Event(), asyncio.Event()
     lock = owner._resource_lock(rid)
 
-    async def synchronizing(resource_id: str, revision: int, *, for_stop: bool) -> None:
-        await sync(resource_id, revision, for_stop=for_stop)
+    async def synchronizing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
+        await sync(resource_id, revision, for_stop=for_stop, **revision_options)
         synced.set()
         await resume.wait()
 

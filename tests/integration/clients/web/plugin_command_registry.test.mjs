@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from '../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
@@ -11,8 +11,11 @@ const testFile = 'tests/integration/clients/web/plugin_command_registry.test.mjs
 const run = await TestRunContext.fromTestFile(testFile).prepare();
 const root = resolve('src/clients/workbench');
 const transform = sourceTransform(root, { commit: pinnedUpstreamCommit }, []);
+const localeMessages = Object.fromEntries(await Promise.all(['en', 'zh-cn'].map(async locale => [
+  locale, JSON.parse(await readFile(`src/clients/shared/core/i18n/messages/${locale}.json`, 'utf8')),
+])));
 const files = [testFile, ...[
-  'src/extensions/pluginCommandRegistry.ts', 'scripts/pluginCommandTransform.mjs', 'scripts/sourceTransform.mjs',
+  'src/extensions/pluginCommandRegistry.ts', 'scripts/plugins/pluginCommandTransform.mjs', 'scripts/sourceTransform.mjs',
   'upstream/src/vs/platform/actions/common/actions.ts', 'upstream/src/vs/platform/action/common/action.ts',
   'upstream/src/vs/platform/commands/common/commands.ts', 'upstream/src/vs/platform/contextkey/common/contextkey.ts',
   'upstream/src/vs/platform/keybinding/common/keybindingsRegistry.ts', 'upstream/src/vs/platform/keybinding/common/keybindingResolver.ts',
@@ -22,7 +25,9 @@ const files = [testFile, ...[
   'upstream/src/vs/base/common/lifecycle.ts', 'upstream/src/vs/base/common/event.ts',
 ].map(path => `src/clients/workbench/${path}`),
   'src/clients/web/src/types/protocol_generated/boxteam/gateway/v2/plugin_commands.ts',
-  'src/clients/web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.ts'];
+  'src/clients/web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.ts',
+  'src/clients/shared/core/i18n/index.ts', 'src/clients/shared/core/i18n/messages/en.json',
+  'src/clients/shared/core/i18n/messages/zh-cn.json'];
 const sourceFingerprints = Object.fromEntries(await Promise.all(files.map(async path => [
   path, createHash('sha256').update(await readFile(path)).digest('hex'),
 ])));
@@ -36,6 +41,7 @@ async function bundle(platform, filename) {
     stdin: { contents: `
 export { PluginCommandContributions, pluginCommandId, pluginGatewayContextKey, pluginWorkspaceContextKey,
   pluginCommandPaletteContext, pluginCommandPaletteActions } from './src/clients/workbench/src/extensions/pluginCommandRegistry.ts';
+export { setLocaleResources } from './src/clients/shared/core/i18n/index.ts';
 export { CommandsRegistry } from './src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
 export { MenuId, MenuRegistry, isIMenuItem } from './src/clients/workbench/upstream/src/vs/platform/actions/common/actions.js';
 export { MenuItemAction } from './src/clients/workbench/upstream/src/vs/platform/actions/common/actions.js';
@@ -64,7 +70,9 @@ export { NullLogService } from './src/clients/workbench/upstream/src/vs/platform
     } }, buildSourcePlugin(root, transform)],
   });
   await writeFile(join(run.artifactsDir, filename.replace(/\.mjs$/, '.meta.json')), JSON.stringify(built.metafile));
-  return await import(pathToFileURL(outfile).href);
+  const module = await import(pathToFileURL(outfile).href);
+  module.setLocaleResources('zh-cn', localeMessages['zh-cn']);
+  return module;
 }
 
 const m = await bundle('linux', 'plugin-command-registry-linux.mjs');
@@ -90,6 +98,26 @@ function publication(target, { revision, version, title, enablement, location, w
 function snapshot(target, item) {
   return { gateway_id: target.gateway_id, workspace_id: target.workspace_id, publications: [item] };
 }
+
+test('插件命令校验从bundle内共享setLocaleResources读取真实双语资源并保留条件详情', () => {
+  const registry = new m.PluginCommandContributions(() => ({ gatewayId: a.gateway_id, workspaceId: a.workspace_id }), async () => undefined);
+  const invalid = publication(a, { revision: 'localized-validation', version: '1.0.0', title: 'Localized validation',
+    location: 'editor/title', key: 'ctrl+[KeyL]' });
+  invalid.menus[0].when = 'privateContext';
+  try {
+    for (const [locale, expected] of [
+      ['en', 'The plugin condition uses unpublished context keys: privateContext'],
+      ['zh-cn', '插件条件使用未公布的上下文键：privateContext'],
+    ]) {
+      m.setLocaleResources(locale, localeMessages[locale]);
+      expect(() => registry.replace(a, snapshot(a, invalid))).toThrow(expected);
+    }
+    checks.push('bundled registry 使用显式注入的真实中英文 catalog，且错误保留未公布的原 context key');
+  } finally {
+    m.setLocaleResources('zh-cn', localeMessages['zh-cn']);
+    registry.dispose();
+  }
+});
 
 function context(target, values = {}) {
   const all = { [m.pluginGatewayContextKey]: target.gateway_id, [m.pluginWorkspaceContextKey]: target.workspace_id, ...values };
@@ -168,6 +196,7 @@ test('同逻辑命令共用dispatcher并按目标隔离声明，拒绝无效更�
     for (const invalid of [
       { ...itemA1, menus: [{ ...itemA1.menus[0], when: 'editorTextFocus && (' }] },
       { ...itemA1, menus: [{ ...itemA1.menus[0], when: 'privateContext' }] },
+      { ...itemA1, menus: [{ ...itemA1.menus[0], location: 'editor/unknown' }] },
       { ...itemA1, menus: [{ ...itemA1.menus[0], command_id: 'missing' }] },
       { ...itemA1, keybindings: [{ ...itemA1.keybindings[0], key: 'ctrl+UnknownKeyName' }] },
     ]) {
@@ -183,7 +212,7 @@ test('同逻辑命令共用dispatcher并按目标隔离声明，拒绝无效更�
     itemA1b.binding.package_version = '1.0.1';
     registry.replace(a, snapshot(a, itemA1b));
     expect(m.CommandsRegistry.getCommand(id)?.handler).toBe(dispatcher);
-    expect(() => dispatcher({}, firstA.pluginCommandArgs[0], 'old-version')).toThrow('已经失效');
+    expect(() => dispatcher({}, firstA.pluginCommandArgs[0], 'old-version')).toThrow('原插件命令绑定或注册已失效，请重新选择');
     expect(executions.some(item => item.args.includes('old-version'))).toBe(false);
 
     const itemA2 = publication(a, { revision: 'a-r2', version: '2.0.0', title: 'A command updated', enablement: 'editorHasSelection',
@@ -201,7 +230,7 @@ test('同逻辑命令共用dispatcher并按目标隔离声明，拒绝无效更�
     expect(m.CommandsRegistry.getCommand(id)?.handler).toBe(dispatcher);
     selectedOwner = { gatewayId: b.gateway_id, workspaceId: b.workspace_id };
     const beforeStale = executions.length;
-    expect(() => dispatcher({}, firstA.pluginCommandArgs[0], 'stale')).toThrow('已经失效');
+    expect(() => dispatcher({}, firstA.pluginCommandArgs[0], 'stale')).toThrow('原插件命令绑定或注册已失效，请重新选择');
     expect(executions).toHaveLength(beforeStale);
     expect(executions.some(item => item.args.includes('stale'))).toBe(false);
 
@@ -213,7 +242,7 @@ test('同逻辑命令共用dispatcher并按目标隔离声明，拒绝无效更�
       const action = sourceFor(m.MenuId.EditorContext, id, a.workspace_id);
       latestA = action.pluginCommandArgs[0];
       expect(action?.precondition.evaluate(context(a, { editorHasSelection: true, resourceExtname: '.md' }))).toBe(false);
-      expect(() => dispatcher({}, action.pluginCommandArgs[0], 'blocked')).toThrow('尚不可执行');
+      expect(() => dispatcher({}, action.pluginCommandArgs[0], 'blocked')).toThrow(`插件命令尚不可执行：${error ?? state}`);
     }
 
     registry.remove(a);
@@ -222,16 +251,95 @@ test('同逻辑命令共用dispatcher并按目标隔离声明，拒绝无效更�
     expect(sourceFor(m.MenuId.EditorContext, id, b.workspace_id)?.title).toBe('B command');
     selectedOwner = { gatewayId: b.gateway_id, workspaceId: b.workspace_id };
     const beforeRemovedSource = executions.length;
-    expect(() => dispatcher({}, latestA, 'removed-A-frozen')).toThrow('已经失效');
+    expect(() => dispatcher({}, latestA, 'removed-A-frozen')).toThrow('原插件命令绑定或注册已失效，请重新选择');
     expect(executions).toHaveLength(beforeRemovedSource);
     expect(await m.CommandsRegistry.getCommand(id).handler({}, 'only-B')).toBe(b.workspace_id);
     expect(executions.at(-1)).toMatchObject({ target: b, title: 'B command', args: ['only-B'] });
     selectedOwner = { gatewayId: a.gateway_id, workspaceId: a.workspace_id };
-    expect(() => m.CommandsRegistry.getCommand(id).handler({}, 'removed-A')).toThrow('缺少唯一明确');
+    expect(() => m.CommandsRegistry.getCommand(id).handler({}, 'removed-A')).toThrow(`命令 ${id} 缺少唯一明确的插件目标`);
     checks.push('单dispatcher、目标菜单/标题/启用条件隔离、同快照幂等、无效快照预校验原子性、声明更新和冻结参数失效、不可执行状态及单目标释放');
   } finally {
     registry.dispose();
   }
+});
+
+test('已有产品命令占用插件命令ID时在发布前拒绝并保留原命令', async () => {
+  const target = { gateway_id: 'gateway-command-collision' };
+  const contributionId = 'existing-command';
+  const id = m.pluginCommandId(packageId, pluginId, contributionId);
+  const calls = [];
+  const originalHandler = (_accessor, ...args) => { calls.push(args); return 'original-command'; };
+  const original = m.CommandsRegistry.registerCommand(id, originalHandler);
+  const registry = new m.PluginCommandContributions(() => ({ gatewayId: target.gateway_id }),
+    async () => { throw new Error('冲突候选不得执行'); });
+  const item = publication(target, { revision: 'collision-r1', version: '1.0.0', title: 'Collision',
+    location: 'editor/context', key: 'ctrl+[KeyX]' });
+  item.commands[0].id = contributionId;
+  item.registrations[0].command_id = contributionId;
+  item.menus[0].command_id = contributionId;
+  item.keybindings[0].command_id = contributionId;
+
+  try {
+    expect(() => registry.replace(target, snapshot(target, item))).toThrow(`插件命令不能覆盖已有入口：${id}`);
+    expect(m.CommandsRegistry.getCommand(id)?.handler).toBe(originalHandler);
+    expect(await m.CommandsRegistry.getCommand(id).handler({}, 'still-original')).toBe('original-command');
+    expect(calls).toEqual([['still-original']]);
+    expect(commandEntries(m.MenuId.CommandPalette, id)).toHaveLength(0);
+    expect(commandEntries(m.MenuId.EditorContext, id)).toHaveLength(0);
+    expect(m.KeybindingsRegistry.getDefaultKeybindings().filter(binding => binding.command === id)).toHaveLength(0);
+    checks.push('预先存在的产品命令占用插件命名空间ID时，候选在注册前拒绝且原handler、菜单和快捷键保持');
+  } finally {
+    registry.dispose();
+    original.dispose();
+  }
+});
+
+test('已接受的目标、版本和注册代际不受输入快照后续改写影响', async () => {
+  const target = { ...a };
+  const originalTarget = { ...target };
+  const item = publication(target, { revision: 'frozen-r1', version: '1.0.0', title: 'Frozen command',
+    location: 'editor/title', key: 'ctrl+[KeyF]' });
+  const accepted = snapshot(target, item);
+  const executions = [];
+  const registry = new m.PluginCommandContributions(() => ({ gatewayId: originalTarget.gateway_id, workspaceId: originalTarget.workspace_id }),
+    async (_accessor, source) => {
+      executions.push({ target: source.target, packageVersion: source.publication.binding.package_version,
+        instanceId: source.publication.instance_id, registrationId: source.registration.registration_id,
+        commandId: source.command.id, title: source.command.title });
+      return source.target.workspace_id;
+    });
+  const id = m.pluginCommandId(packageId, pluginId, commandId);
+  try {
+    registry.replace(target, accepted);
+    const action = sourceFor(m.MenuId.EditorTitle, id, originalTarget.workspace_id);
+    const source = action.pluginCommandArgs[0];
+    const dispatcher = m.CommandsRegistry.getCommand(id)?.handler;
+
+    target.gateway_id = 'mutated-gateway';
+    target.workspace_id = 'mutated-workspace';
+    accepted.gateway_id = 'mutated-gateway';
+    accepted.workspace_id = 'mutated-workspace';
+    item.binding.package_version = '2.0.0';
+    item.instance_id = 'new-instance';
+    item.state = 'failed';
+    item.commands[0].id = 'changed-command';
+    item.commands[0].title = 'Changed command';
+    item.commands[0].arguments_schema = { properties: { input: { type: 'string' } } };
+    item.commands[0].arguments_schema.properties.input.type = 'number';
+    item.registrations[0].registration_id = 'new-registration';
+
+    expect(Object.isFrozen(source.target)).toBe(true);
+    expect(Object.isFrozen(source.publication)).toBe(true);
+    expect(Object.isFrozen(source.publication.binding)).toBe(true);
+    expect(Object.isFrozen(source.command)).toBe(true);
+    expect(Object.isFrozen(source.registration)).toBe(true);
+    expect(await dispatcher({}, source)).toBe(originalTarget.workspace_id);
+    expect(executions).toEqual([{
+      target: originalTarget, packageVersion: '1.0.0', instanceId: `${originalTarget.workspace_id}:1.0.0:ready`,
+      registrationId: `${originalTarget.workspace_id}:1.0.0:ready:run`, commandId, title: 'Frozen command',
+    }]);
+    checks.push('接受后快照输入改写不改变动作目标、包版本、实例、命令或registration；旧动作恰好进入原dispatcher一次');
+  } finally { registry.dispose(); }
 });
 
 test('实际MenuItemAction.run给插件传冻结source，普通菜单保留resource args；登记失败只回滚本次新增', async () => {
@@ -279,7 +387,7 @@ test('实际MenuItemAction.run给插件传冻结source，普通菜单保留resou
     const beforeRemoved = activations.length;
     const legacyReadsBeforeRemove = legacyReads.length;
     registry.remove(a);
-    await expect(run.run('editor-context')).rejects.toThrow('已经失效');
+    await expect(run.run('editor-context')).rejects.toThrow('原插件命令绑定或注册已失效，请重新选择');
     expect(executions).toHaveLength(1);
     expect(await commandService.executeCommand(id, 'still-B')).toBe(b.workspace_id);
     expect(executions.at(-1).source.target.workspace_id).toBe(b.workspace_id);
@@ -413,7 +521,7 @@ test('真实转换CommandService对自有命令绕过旧宿主发现，首次调
 });
 
 afterAll(async () => {
-  const status = checks.length === 5 ? 'passed' : 'failed';
+  const status = checks.length === 8 ? 'passed' : 'failed';
   const evidence = {
     boundary: '真实 PluginCommandContributions、原 CommandsRegistry/MenuRegistry/KeybindingsRegistry、sourceTransform 后的上游源码；平台模块值为显式 Linux/macOS/Windows 构建装具。未经过浏览器、Gateway、工作区后端或真实多目标网络。',
     upstreamCommit: pinnedUpstreamCommit,

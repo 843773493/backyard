@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -25,9 +26,9 @@ class _InstantExecutor:
         self.ran = 0
 
     async def run(self, job):
-        del job
-        self.ran += 1
-        return "done"
+        async with job.execution_pause.boundary():
+            self.ran += 1
+            return "done"
 
 
 async def _wait_slot_cleared(service: JobService, session_id: str) -> None:
@@ -50,15 +51,21 @@ def _make_service(session_lifecycle_guard, *, job_service_factory) -> tuple[JobS
 def _hold_first_task_before_body(service: JobService, monkeypatch: pytest.MonkeyPatch) -> None:
     """准入本身可以让出事件循环；显式固定首次任务体尚未进入的取消窗口。"""
     original = service._run_job_background
-    first = True
+    original_start = service._start_job_task
+    first_job_id = None
+
+    def start(job):
+        nonlocal first_job_id
+        if first_job_id is None:
+            first_job_id = job.job_id
+        original_start(job)
 
     async def run(*args):
-        nonlocal first
-        if first:
-            first = False
+        if args[0] == first_job_id:
             await asyncio.Future()
         return await original(*args)
 
+    monkeypatch.setattr(service, "_start_job_task", start)
     monkeypatch.setattr(service, "_run_job_background", run)
 
 
@@ -76,6 +83,7 @@ async def test_cancel_before_task_body_runs_converges_to_cancelled(job_service_f
         message_id="msg_first",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
 
@@ -104,6 +112,7 @@ async def test_cancel_before_task_body_releases_fifo_head(job_service_factory,
         message_id="msg_first",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     await service.control(
         first.job_id,
@@ -116,6 +125,7 @@ async def test_cancel_before_task_body_releases_fifo_head(job_service_factory,
         message_id="msg_second",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     for _ in range(200):
         if service._jobs[second.job_id].status == JobStatus.completed:
@@ -170,6 +180,7 @@ async def _run_concurrent_cancel_case(index: int, session_lifecycle_guard, monke
         message_id=f"msg_{index}",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     holder.append(dispatch.job_id)
     started.set()
@@ -184,47 +195,55 @@ async def _run_concurrent_cancel_case(index: int, session_lifecycle_guard, monke
 
 
 @pytest.mark.asyncio
-async def test_pause_before_task_body_runs_resumes_cleanly(job_service_factory,
-    session_lifecycle_guard,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_pause_before_task_body_preserves_original_task(
+    job_service_factory, session_lifecycle_guard, monkeypatch,
 ) -> None:
-    """同一未启动任务的 pause 变体：任务已死但语义未终结，resume 后须继续。"""
+    service, executor = _make_service(
+        session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory,
+    )
+    original = service._run_job_background
+    release_body = asyncio.Event()
 
-    service, executor = _make_service(session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
-    _hold_first_task_before_body(service, monkeypatch)
+    async def held_body(*args):
+        await release_body.wait()
+        return await original(*args)
+
+    monkeypatch.setattr(service, "_run_job_background", held_body)
     session_id = "session_pause_before_start"
     dispatch = await service.start_job(
-        session_id,
-        "第一条",
-        message_id="msg_pause",
+        session_id, "第一条", message_id="msg_pause",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
-
-    await service.control(
-        dispatch.job_id,
-        JobControlRequest(action=ControlAction.pause),
-    )
-    await asyncio.sleep(0.02)
-    assert job.status == JobStatus.paused
-
-    result = await service.control(
-        dispatch.job_id,
-        JobControlRequest(action=ControlAction.resume),
-    )
-    assert result.status == JobStatus.running
-    await _wait_slot_cleared(service, session_id)
-
-    assert job.status == JobStatus.completed
-    assert executor.ran == 1
+    original_task = job.task
+    try:
+        response = await service.control(job.job_id, JobControlRequest(action=ControlAction.pause))
+        release_body.set()
+        await asyncio.sleep(0.02)
+        assert response.control_state == "paused"
+        assert job.status == JobStatus.running
+        assert job.task is original_task and not original_task.done()
+        assert executor.ran == 0
+        await service.control(job.job_id, JobControlRequest(action=ControlAction.resume))
+        await original_task
+        assert job.status == JobStatus.completed
+        assert executor.ran == 1
+        assert job.task is original_task
+    finally:
+        release_body.set()
+        if not original_task.done():
+            await service.control(job.job_id, JobControlRequest(action=ControlAction.cancel))
+            await asyncio.gather(original_task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
-async def test_cancel_after_task_body_started_keeps_task_path_terminal(job_service_factory,
-    session_lifecycle_guard,
+@pytest.mark.parametrize("failure_stage", ["none", "publish", "release"])
+async def test_cancel_after_task_body_started_keeps_task_path_terminal(
+    job_service_factory, session_lifecycle_guard, monkeypatch: pytest.MonkeyPatch, failure_stage: str,
 ) -> None:
-    """任务体已进入执行时，权威写入点仍是唯一终态写入者。"""
+    """运行中的取消只发布一次终态，释放故障仍能从排空入口读到。"""
 
     entered = asyncio.Event()
 
@@ -244,6 +263,20 @@ async def test_cancel_after_task_body_started_keeps_task_path_terminal(job_servi
         job_executor=executor,
         session_lifecycle_guard=session_lifecycle_guard,
     )
+    if failure_stage == "publish":
+        async def fail_cancelled_event(event) -> None:
+            if event.type == "job_cancelled":
+                raise OSError("injected publish failure")
+
+        await service._bus.register_durable_listener(fail_cancelled_event)
+    elif failure_stage == "release":
+        dispatch_after = service._dispatch_after_execution
+
+        async def fail_after_release(job) -> None:
+            await dispatch_after(job)
+            raise OSError("injected release failure")
+
+        monkeypatch.setattr(service, "_dispatch_after_execution", fail_after_release)
     session_id = "session_cancel_after_start"
     dispatch = await service.start_job(
         session_id,
@@ -251,124 +284,111 @@ async def test_cancel_after_task_body_started_keeps_task_path_terminal(job_servi
         message_id="msg_running",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
     await entered.wait()
 
+    queue = await service._bus.subscribe(job.job_id, subscriber_kind="test_cancel")
     await service.control(
         dispatch.job_id,
         JobControlRequest(action=ControlAction.cancel),
     )
-    await _wait_slot_cleared(service, session_id)
+    if failure_stage != "none":
+        with pytest.raises(ExceptionGroup) as caught:
+            await service.drain_finalizations()
+        assert [str(error) for error in caught.value.exceptions] == [f"injected {failure_stage} failure"]
+    await service.drain_finalizations()
 
     assert job.status == JobStatus.cancelled
     assert executor.ran == 1
-
-
-async def _wait_job_task_done(service: JobService, job_id: str) -> None:
-    for _ in range(200):
-        task = service._jobs[job_id].task
-        if task is not None and task.done():
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError(f"Job 执行任务未结束: job_id={job_id}")
-
-
-class _BlockFirstThenFast:
-    """第一条阻塞（模拟长任务），后续消息立即完成。"""
-
-    def __init__(self) -> None:
-        self.started = asyncio.Event()
-        self.first_job_id: str | None = None
-
-    async def run(self, job):
-        if self.first_job_id is None:
-            self.first_job_id = job.job_id
-        if job.job_id == self.first_job_id:
-            self.started.set()
-            await asyncio.Future()
-        return "ok"
+    assert service._thread_current_job == {}
+    assert job.queue_claim is None
+    events = [queue.get_nowait() for _ in range(queue.qsize())]
+    terminal_events = [event.type for event in events if event.type in {"job_cancelled", "job_failed"}]
+    assert terminal_events == ([] if failure_stage == "publish" else ["job_cancelled"])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wait_for_paused_task", [False, True])
-async def test_cancel_paused_after_task_done_releases_slot_and_wakes_fifo(job_service_factory,
-    session_lifecycle_guard, wait_for_paused_task: bool,
+async def test_cancel_paused_drains_terminal_owner_and_keeps_queued_job_paused(
+    job_service_factory, session_lifecycle_guard, boundary_executor, terminal_writer,
 ) -> None:
-    """P-1 回归：暂停后等执行任务彻底结束再取消，槽必须释放且 FIFO 队首被唤醒。
-
-    暂停时任务体的 finally 已跑完并调用过调度（当时是 paused，被早退跳过），
-    之后再取消一个已 done 的任务不会重跑 finally。因此「取消 paused」必须自己
-    在写入终态的同一条链路上释放活动槽，否则会话 FIFO 队首永久停在 queued。
-    """
-
-    executor = _BlockFirstThenFast()
     service = job_service_factory(
-        job_event_bus=JobEventBus(),
-        job_executor=executor,
-        session_lifecycle_guard=session_lifecycle_guard,
+        job_event_bus=JobEventBus(), job_executor=boundary_executor,
+        session_lifecycle_guard=session_lifecycle_guard, terminal_status_writer=terminal_writer,
     )
     session_id = "session_paused_cancel_fifo"
+    thread_id = job_fixture_thread_id(session_id)
     first = await service.start_job(
-        session_id,
-        "第一条",
-        message_id="msg_first",
-        message_created_at=datetime.now(UTC).isoformat(),
-        thread_id=job_fixture_thread_id(session_id),
+        session_id, "第一条", message_id="msg_first",
+        message_created_at=datetime.now(UTC).isoformat(), thread_id=thread_id,
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
-    await executor.started.wait()
+    job = service._jobs[first.job_id]
+    queue = await service._bus.subscribe(first.job_id, subscriber_kind="test_cancel")
+    await boundary_executor.started.wait()
+    original_task, original_execution = job.task, job.execution_task
     second = await service.start_job(
-        session_id,
-        "第二条",
-        message_id="msg_second",
-        message_created_at=datetime.now(UTC).isoformat(),
-        thread_id=job_fixture_thread_id(session_id),
+        session_id, "第二条", message_id="msg_second",
+        message_created_at=datetime.now(UTC).isoformat(), thread_id=thread_id,
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
-    assert service._jobs[second.job_id].status == JobStatus.queued
+    queued = service._jobs[second.job_id]
+    try:
+        await service.control(first.job_id, JobControlRequest(action=ControlAction.pause))
+        boundary_executor.finish_first.set()
+        await boundary_executor.first_finished.wait()
+        assert job.execution_pause.state == "paused"
+        assert not original_task.done() and not original_execution.done()
+        assert not await service._dispatch_next_queued_execution(session_id, thread_id=thread_id)
+        assert queued.status == JobStatus.queued and queued.task is None
+        terminal_writer.mark_job_terminal_status.assert_not_called()
 
-    await service.control(
-        first.job_id,
-        JobControlRequest(action=ControlAction.pause),
-    )
-    if wait_for_paused_task:
-        await _wait_job_task_done(service, first.job_id)
-    else:
-        assert not service._jobs[first.job_id].task.done()
+        await service.control(first.job_id, JobControlRequest(action=ControlAction.cancel))
+        await service.settle_jobs([first.job_id])
+        assert job.status == JobStatus.cancelled
+        assert original_task.done() and original_execution.done()
+        terminal_writer.mark_job_terminal_status.assert_called_once_with(
+            session_id=session_id, thread_id=thread_id, job_id=first.job_id, status="cancelled",
+            interrupt_request_id=None, failure=None,
+        )
+        assert queued.status == JobStatus.queued and queued.task is None
+        snapshot = await service.thread_control_snapshot(session_id, thread_id)
+        assert snapshot.state == "paused" and snapshot.execution_id is None
+        events = [queue.get_nowait() for _ in range(queue.qsize())]
+        assert [event.type for event in events].count("job_cancelled") == 1
 
-    response = await service.control(
-        first.job_id,
-        JobControlRequest(action=ControlAction.cancel),
-    )
-
-    assert response.status == service._jobs[first.job_id].status == JobStatus.cancelled
-    # paused 被取消后活动槽必须立刻让位：要么空队列时清空，要么直接交给
-    # 下一条 FIFO 队首；绝不允许仍停留在已终态的 first.job_id。
-    assert service._thread_current_job.get((session_id, job_fixture_thread_id(session_id))) != first.job_id, (
-        "取消 paused Job 后活动槽仍停留在已终态 Job（终态与槽释放未在同一链路）"
-    )
-
-    for _ in range(200):
-        if service._jobs[second.job_id].status == JobStatus.completed:
-            break
-        await asyncio.sleep(0.005)
-    assert service._jobs[second.job_id].status == JobStatus.completed, (
-        f"FIFO 队首未被唤醒: {service._jobs[second.job_id].status.value}"
-    )
-    await _wait_slot_cleared(service, session_id)
-    events = await service._bus.list_events(first.job_id)
-    assert [event.type for event in events].count("job_cancelled") == 1
+        await service.control_thread_advancement(
+            session_id, thread_id, action="resume", expected_execution_id=None,
+        )
+        await queued.task
+        assert queued.status == JobStatus.completed
+        await _wait_slot_cleared(service, session_id)
+        assert [runtime.job_id for runtime in boundary_executor.runtimes] == [first.job_id, second.job_id]
+    finally:
+        if not original_task.done():
+            await service.control(first.job_id, JobControlRequest(action=ControlAction.cancel))
+            await service.settle_jobs([first.job_id])
+        if queued.task is not None:
+            await queued.task
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("empty_workspace_scope")
-async def test_force_interrupt_paused_releases_slot(job_service_factory, session_lifecycle_guard) -> None:
-    """P2 变体：运行期排空作用于 paused Job 时也必须释放活动槽。"""
+@pytest.mark.parametrize("user_interrupt", [False, True])
+async def test_force_interrupt_paused_releases_slot(
+    job_service_factory, session_lifecycle_guard, boundary_executor, terminal_writer, user_interrupt: bool,
+) -> None:
+    """运行期排空释放活动槽，已接受的用户中断优先于重启恢复。"""
 
-    executor = _BlockFirstThenFast()
+    executor = boundary_executor
+    publish_interrupt_terminal = AsyncMock()
     service = job_service_factory(
         job_event_bus=JobEventBus(),
         job_executor=executor,
         session_lifecycle_guard=session_lifecycle_guard,
+        terminal_status_writer=terminal_writer,
+        publish_interrupt_terminal=publish_interrupt_terminal,
     )
     session_id = "session_force_interrupt_paused"
     first = await service.start_job(
@@ -377,6 +397,7 @@ async def test_force_interrupt_paused_releases_slot(job_service_factory, session
         message_id="msg_first",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     await executor.started.wait()
 
@@ -384,12 +405,27 @@ async def test_force_interrupt_paused_releases_slot(job_service_factory, session
         first.job_id,
         JobControlRequest(action=ControlAction.pause),
     )
-    await _wait_job_task_done(service, first.job_id)
+    executor.finish_first.set()
+    await executor.first_finished.wait()
+    job = service._jobs[first.job_id]
+    assert job.execution_pause.state == "paused"
+    admission = job.queue_record.cursor.admission
+    if user_interrupt:
+        service.accept_user_interrupt(admission, "intr_accepted")
 
     drained = await service.force_interrupt_active(reason="runtime_restart")
 
     assert drained == 1
-    assert service._jobs[first.job_id].status == JobStatus.cancelled
+    assert job.status == JobStatus.cancelled
+    terminal_writer.mark_job_terminal_status.assert_called_once_with(
+        session_id=session_id, thread_id=admission.thread_id, job_id=job.job_id,
+        status="cancelled" if user_interrupt else "execution_lost",
+        interrupt_request_id="intr_accepted" if user_interrupt else None, failure=None,
+    )
+    if user_interrupt:
+        publish_interrupt_terminal.assert_awaited_once_with(terminal_writer, admission)
+    else:
+        publish_interrupt_terminal.assert_not_awaited()
     assert service._thread_current_job.get((session_id, job_fixture_thread_id(session_id))) is None, (
         "排空 paused Job 后活动槽必须已释放"
     )
@@ -420,6 +456,7 @@ async def test_cancel_active_without_live_task_releases_slot(job_service_factory
             session_id, "第一条", message_id="msg_taskless",
             message_created_at=datetime.now(UTC).isoformat(),
             thread_id=job_fixture_thread_id(session_id), execution_binding=identity,
+            message_metadata={"boxteam_model_plan_id": "default"},
         )
 
     if task_finished:
@@ -428,10 +465,11 @@ async def test_cancel_active_without_live_task_releases_slot(job_service_factory
     else:
         with pytest.raises(OSError, match="injected task start"):
             await start()
+    queue = await service._bus.subscribe(identity.job_id, subscriber_kind="test_cancel")
     result = await service.control(identity.job_id, JobControlRequest(action=ControlAction.cancel))
     assert result.status == service._jobs[identity.job_id].status == JobStatus.cancelled
     assert service._jobs[identity.job_id].ended_at is not None
     assert (session_id, job_fixture_thread_id(session_id)) not in service._thread_current_job
     assert executor.ran == 0
-    events = await service._bus.list_events(identity.job_id)
+    events = [queue.get_nowait() for _ in range(queue.qsize())]
     assert [event.type for event in events].count("job_cancelled") == 1

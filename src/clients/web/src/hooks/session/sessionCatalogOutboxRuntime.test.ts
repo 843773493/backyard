@@ -1,3 +1,8 @@
+import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
+import * as catalogStreams from "../../api/session/sessionCatalogOperations";
+import { RealtimeConnectionExhaustedError } from "../../api/stream/realtime";
+import { observeSessionCatalogChanges } from "../sessionEventStream/sessionCatalogObservation";
+useRealtimeSocket();
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { act } from "react-test-renderer";
@@ -50,6 +55,7 @@ import { CATALOG_OUTBOX_BROADCAST_CHANNEL } from "./sessionCatalogOutboxDriver";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { CatalogReadSupersededError } from "../sessionResourceExplorer/resourceTreeSync";
 import { HttpRequestError } from "../../api/http";
+import { pauseWorkspaceObservations } from "../workspace/workspaceObservationLifecycle";
 
 const API_PORT = 49_441;
 const GATEWAY_ID = "gateway-test";
@@ -67,6 +73,7 @@ function navigationNotifications(snapshot: () => SessionCatalogSnapshot) {
       options: Parameters<NonNullable<Parameters<typeof createSessionCatalogOutboxRuntime>[0]["observeChanges"]>>[2]) => {
       deliver = () => {
         if (inFlight) return inFlight;
+        if (options.signal.aborted) return Promise.resolve();
         inFlight = options.onSnapshot(snapshot()).catch(options.onError).finally(() => { inFlight = null; });
         return inFlight;
       };
@@ -194,12 +201,15 @@ function repairDeleteFixture(refreshFails: boolean) {
       if (catalogRevision === 4 && refreshFails) throw refreshFailure;
       const parent = new URL(url).searchParams.get("parent_node_id");
       return catalogChildrenResponse(`catalog-${catalogRevision}`,
-        catalogRevision === 3 && parent === null ? [folder] : [], parent, catalogRevision);
+        catalogRevision === 3 && parent === null ? [folder] : [], parent, catalogRevision, WORKSPACE_TARGET);
     }
     return undefined;
   }));
+  const notifications = navigationNotifications(() => ({
+    workspace_id: WORKSPACE_ID, catalog_revision: catalogRevision, event_seq_watermark: 0, generation: 1,
+  }));
   const runtimeOptions: Parameters<typeof createSessionCatalogOutboxRuntime>[0] = {
-    apiPort: API_PORT, observeChanges: async () => {},
+    apiPort: API_PORT, observeChanges: notifications.observeChanges,
     openPersistence: async () => persistence,
     onError: (message) => errors.push(message),
     adapter: {
@@ -244,7 +254,7 @@ function repairDeleteFixture(refreshFails: boolean) {
     }
   });
   return { runtime, records, deleted, enqueued, errors, phases, folder, detail,
-    queried, releaseRepair, refreshFailure, runtimeOptions, accepted: accepted.promise };
+    queried, releaseRepair, refreshFailure, runtimeOptions, accepted: accepted.promise, notify: notifications.send };
 }
 
 describe("真实 runtime 的删除修复提示", () => {
@@ -289,6 +299,8 @@ describe("真实 runtime 的删除修复提示", () => {
         await act(async () => {
           result = await mounted!.explorer().deleteSessionFolder(GATEWAY_WORKSPACE_ID, fixture.folder.node_id);
         });
+        await fixture.accepted;
+        void fixture.notify();
         await fixture.queried;
         await act(async () => {
           fixture.releaseRepair();
@@ -331,6 +343,8 @@ describe("真实 runtime 的删除修复提示", () => {
         kind: "delete_folder", targetNodeId: fixture.folder.node_id, recursive: true,
       }, { baseCatalogRevision: 3, expectedRevision: 2 });
       const terminal = fixture.runtime.waitForTerminal(submitted.handle, submitted.operationId);
+      await fixture.accepted;
+      void fixture.notify();
       await fixture.queried;
       fixture.releaseRepair();
       await expect(terminal).rejects.toThrow(fixture.detail);
@@ -366,6 +380,32 @@ describe("真实 runtime 的删除修复提示", () => {
 });
 
 describe("会话目录 outbox runtime", () => {
+  test("存储首次打开失败后，同一 runtime 重新打开可恢复既有操作", async () => {
+    let attempts = 0;
+    const { record } = persistedOperation();
+    const runtime = createSessionCatalogOutboxRuntime({
+      apiPort: API_PORT, observeChanges: async () => {},
+      openPersistence: async () => {
+        if (++attempts === 1) throw new Error("注入临时存储故障");
+        return {
+          load: async () => [record],
+          insert: async () => { throw new Error("恢复不应插入命令"); },
+          applyReceipts: async () => [record], delete: async () => {},
+        };
+      },
+      adapter: {
+        enqueue: async () => { throw new Error("恢复不得提交新命令"); },
+        queryStatus: async () => ({ workspace_id: WORKSPACE_ID, catalog_revision: 7, items: [], unknown_operation_ids: [] }),
+      },
+    });
+    try {
+      await expect(runtime.openWorkspace(WORKSPACE_TARGET)).rejects.toThrow("注入临时存储故障");
+      const handle = await runtime.openWorkspace(WORKSPACE_TARGET);
+      expect(attempts).toBe(2);
+      expect(handle.driver.current().operations.map(operation => operation.client_operation_id)).toEqual([OPERATION_ID]);
+    } finally { runtime.dispose(); }
+  });
+
   test("本机分区不接管或重放旧账户和游客待办", async () => {
     const records = ["guest", "user:retired"].map(principal => persistedOperation({
       gatewayId: GATEWAY_ID, workspaceId: WORKSPACE_ID, principal,
@@ -793,7 +833,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
     });
     try {
 
-      const { handle } = await runtime.submit(WORKSPACE_TARGET,
+      const { handle, operationId } = await runtime.submit(WORKSPACE_TARGET,
         { kind: "rename_node", targetNodeId: "cnode_1", name: "重试" },
         { baseCatalogRevision: 7, expectedRevision: 3 });
       for (let attempt = 0; attempt < 200 && enqueueCount < 2; attempt += 1) {
@@ -802,15 +842,79 @@ describe("navigation 事件的真实 runtime 消费", () => {
       expect(enqueueCount).toBe(2);
       expect(queryCount).toBe(1);
       expect(handle.driver.current().operations[0].state).toBe("accepted");
+      const completion = runtime.waitForTerminal(handle, operationId).catch(error => error);
       await new Promise(resolve => setTimeout(resolve, 1_100));
       expect(queryCount).toBe(1);
       expect(enqueueCount).toBe(2);
       expect(errors).toEqual([]);
+      runtime.dispose();
+      expect(await completion).toBeInstanceOf(Error);
     } finally { runtime.dispose(); }
   });
 
+  test("关闭只取消目标工作区的观察和在途刷新，重新可用后继续原 outbox", async () => {
+    const sibling = { ...WORKSPACE_TARGET, workspace_id: "c6dd923e-4a7c-4db3-8c63-110ea072d3a5" };
+    const siblingKey = gatewayWorkspaceKey(sibling);
+    const observations: {
+      key: string;
+      options: Parameters<typeof observeSessionCatalogChanges>[2];
+    }[] = [];
+    const errors: string[] = [];
+    const refreshing = createDeferredResult<AbortSignal>();
+    const runtime = createSessionCatalogOutboxRuntime({
+      apiPort: API_PORT, onError: error => errors.push(error),
+      async observeChanges(_port, target, options) {
+        observations.push({ key: gatewayWorkspaceKey(target), options });
+      },
+      openPersistence: async () => ({
+        load: async () => [],
+        insert: async () => { throw new Error("观察不得写入 outbox"); },
+        applyReceipts: async () => [], delete: async () => {},
+      }),
+      async refreshSessionOwner(_target, signal) {
+        refreshing.release(signal);
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    const ready = new Set([GATEWAY_WORKSPACE_ID, siblingKey]);
+    let resume = () => {};
+    try {
+      runtime.setObservableWorkspaces(ready);
+      await runtime.openWorkspace(WORKSPACE_TARGET);
+      const siblingHandle = await runtime.openWorkspace(sibling);
+      expect(observations.map(({ key }) => key)).toEqual([GATEWAY_WORKSPACE_ID, siblingKey]);
+      const first = observations[1].options;
+      const refresh = first.onSnapshot({
+        workspace_id: sibling.workspace_id, event_seq_watermark: 0, catalog_revision: 7, generation: 1,
+      });
+      const refreshSignal = await refreshing.promise;
+      resume = pauseWorkspaceObservations([siblingKey]);
+      expect(first.signal.aborted).toBe(true);
+      expect(refreshSignal.aborted).toBe(true);
+      await refresh;
+      runtime.setObservableWorkspaces(new Set([GATEWAY_WORKSPACE_ID]));
+      resume();
+      expect(observations).toHaveLength(2);
+      expect(observations[0].options.signal.aborted).toBe(false);
+
+      runtime.setObservableWorkspaces(ready);
+      expect(observations.map(({ key }) => key)).toEqual([GATEWAY_WORKSPACE_ID, siblingKey, siblingKey]);
+      expect(observations[2].options.signal.aborted).toBe(false);
+      first.onError(new Error("旧观察的迟到错误"));
+      expect(errors).toEqual([]);
+      expect(await runtime.openWorkspace(sibling)).toBe(siblingHandle);
+      expect(observations).toHaveLength(3);
+    } finally {
+      resume();
+      runtime.dispose();
+    }
+    expect(observations.every(({ options }) => options.signal.aborted)).toBe(true);
+  });
+
   test("真实观察连接闲置不轮询；推送和断线首帧补齐目录，dispose释放reader", async () => {
-    Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout, clearTimeout } });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout, clearTimeout, location: { origin: "http://127.0.0.1:49827" } } });
     const connections: { controller: ReadableStreamDefaultController<Uint8Array>; id: string; cancelled: boolean }[] = [];
     const refreshed: number[] = [];
     const errors: string[] = [];
@@ -820,21 +924,16 @@ describe("navigation 事件的真实 runtime 消费", () => {
     const encoder = new TextEncoder();
     installGatewayFetch(({ path, url, init }) => {
       if (path === "/api/gateway/health") return apiSuccessResponse({ gateway_id: GATEWAY_ID });
-      if (path === "/api/v1/workspace/observations/stream") {
-        const { subscriptions } = JSON.parse(String(init?.body)) as {
-          subscriptions: { subscription_id: string; kind: string }[];
-        };
-        expect(subscriptions.map(item => item.kind)).toEqual(["session_navigation"]);
-        const id = subscriptions[0].subscription_id;
+      if (path === "/api/v1/session-catalog/snapshot/events") {
+        const id = "navigation";
         let connection!: (typeof connections)[number];
         return new Response(new ReadableStream<Uint8Array>({
           start(controller) {
             connection = { controller, id, cancelled: false };
             connections.push(connection);
-            controller.enqueue(encoder.encode(`event: observation\ndata: ${JSON.stringify({ subscription_id: id, state: "connected" })}\n\n`));
           },
           cancel() { connection.cancelled = true; },
-        }), { headers: { "Content-Type": "text/event-stream" } });
+        }), { headers: { "Content-Type": "application/x-ndjson" } });
       }
       if (path === "/api/v1/session-catalog/snapshot") {
         snapshotRequests += 1;
@@ -859,11 +958,9 @@ describe("navigation 事件的真实 runtime 消费", () => {
     }
     function sendSnapshot(): void {
       const connection = connections[connections.length - 1];
-      const frame = `event: session_navigation\ndata: ${JSON.stringify({ workspace_id: WORKSPACE_ID,
-        catalog_revision: 7 + watermark, event_seq_watermark: watermark, generation: 1 })}\n\n`;
-      connection.controller.enqueue(encoder.encode(`event: observation\ndata: ${JSON.stringify({
-        subscription_id: connection.id, state: "frame", frame,
-      })}\n\n`));
+      const frame = JSON.stringify({ type: "event", event: "session_navigation", id: null, data: { workspace_id: WORKSPACE_ID,
+        catalog_revision: 7 + watermark, event_seq_watermark: watermark, generation: 1 } }) + "\n";
+      connection.controller.enqueue(encoder.encode(frame));
     }
     const runtime = createSessionCatalogOutboxRuntime({ apiPort: API_PORT,
       onError: message => errors.push(message),
@@ -898,8 +995,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
       expect(refreshed).toEqual([7, 8, 9]);
       expect(requestedAfter).toEqual([0, 1]);
       expect(snapshotRequests).toBe(0);
-      expect(errors).toHaveLength(1);
-      expect(errors[0]).toContain("推送连接已关闭");
+      expect(errors).toEqual([]);
     } finally {
       runtime.dispose();
       await waitUntil(() => connections[connections.length - 1]?.cancelled === true);
@@ -984,6 +1080,12 @@ describe("navigation 事件的真实 runtime 消费", () => {
         await initialized;
         watermark = 2;
         await notifications.send();
+        if (mode === "真实同文案错误") {
+          // 消费失败确实终止旧订阅；显式重开后从未提交的 cursor 恢复。
+          await notifications.send();
+          expect(refreshed).toEqual([7, 9]);
+          pauseWorkspaceObservations([GATEWAY_WORKSPACE_ID])();
+        }
         if (interruptedAt !== null) await notifications.send();
         await reconciled;
         await notifications.send();
@@ -1005,7 +1107,8 @@ describe("navigation 对账中的已打开会话 owner", () => {
   const owner: Session = {
     session_id: "ses_catalog_owner", workspace_id: WORKSPACE_ID,
     resource_identity: "catalog-owner", uri: "boxteam://catalog-owner", scope: "workspace",
-    title: "已打开 owner", title_source: "user", current_agent_id: "default", parent_session_id: null,
+    title: "已打开 owner", title_source: "user", parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:00:00Z",
   };
   // 已移出子树的会话可能仍保留旧 parent 镜像；owner 404 不能证明它已删除。
@@ -1023,16 +1126,17 @@ describe("navigation 对账中的已打开会话 owner", () => {
     delete: async () => { throw new Error("目录对账不得删除 outbox"); },
   };
 
-  test("同 event watermark 的结算版本仍经过 owner GET；pending保留，200整替，404只关闭已删除owner", async () => {
+  for (const removedStatus of [404, 409]) test(`同 event watermark 经 owner GET，普通409保留；${removedStatus}删除确认关闭owner`, async () => {
     const key = sessionScopeKey(GATEWAY_WORKSPACE_ID, owner.session_id);
     const mirror = createAppStateMirror({
       ...createSessionHookState({
-        workspaceId: GATEWAY_WORKSPACE_ID, currentSession: owner, sessions: [owner, survivor], unreadSessionKeys: new Set([key]),
+        workspaceId: GATEWAY_WORKSPACE_ID, currentSession: owner, sessions: [owner, survivor],
       }),
       apiPort: API_PORT,
     });
     let revision = 7;
     let status = 200;
+    let deleting = false;
     let listCalls = 0;
     let initialized!: () => void;
     const ready = new Promise<void>((resolve) => { initialized = resolve; });
@@ -1041,7 +1145,7 @@ describe("navigation 对账中的已打开会话 owner", () => {
     let completed!: () => void;
     const removed = new Promise<void>((resolve) => { completed = resolve; });
     const errors: string[] = [];
-    const fresh = { ...owner, title: "deleting owner 的完整 DTO", updated_at: "2026-10-13T01:00:00Z" };
+    const fresh = { ...owner, title: "active owner 的完整 DTO", updated_at: "2026-10-13T01:00:00Z" };
     installGatewayFetch(({ path, init }) => {
       if (path === "/api/gateway/health") return apiSuccessResponse({ gateway_id: GATEWAY_ID });
       if (path === "/api/v1/session-catalog/snapshot") return apiSuccessResponse({
@@ -1054,7 +1158,9 @@ describe("navigation 对账中的已打开会话 owner", () => {
       if (path === `/api/v1/sessions/${owner.session_id}`) {
         expect(init?.signal?.aborted).toBe(false);
         if (status === 200) return apiSuccessResponse(fresh);
-        const response = apiErrorResponse(status, status === 409 ? "会话日期目录正在隔离" : "Session not found");
+        const response = deleting && status === 409
+          ? new Response(JSON.stringify({ detail: { code: "session_deletion_pending", message: "会话正在删除" } }), { status: 409 })
+          : apiErrorResponse(status, status === 409 ? "会话日期目录正在隔离" : "Session not found");
         response.headers.set("X-Request-ID", `request-catalog-owner-${status}`);
         return response;
       }
@@ -1084,15 +1190,15 @@ describe("navigation 对账中的已打开会话 owner", () => {
       await pendingError;
       expect(mirror.current().currentSession).toEqual(fresh);
       expect(errors.some((message) => message.includes("会话日期目录正在隔离"))).toBe(true);
-      expect(errors).toContain(`对账会话目录操作失败 (${GATEWAY_WORKSPACE_ID}): 请求失败 409 : 会话日期目录正在隔离 [request_id=request-catalog-owner-409]`);
-      status = 404; revision = 9;
+      expect(errors).toContain(`对账会话目录操作失败 (${GATEWAY_WORKSPACE_ID}): 会话日期目录正在隔离 [request_id=request-catalog-owner-409]`);
+      status = removedStatus; deleting = true; revision = 9;
+      pauseWorkspaceObservations([GATEWAY_WORKSPACE_ID])();
       await notifications.send();
       await removed;
       expect(mirror.current().currentSession).toBeNull();
       expect(mirror.current().currentSessionWorkspaceId).toBeNull();
       expect(mirror.current().sessions).toEqual([survivor]);
       expect(mirror.current().sessionsByWorkspace.get(GATEWAY_WORKSPACE_ID)).toEqual([survivor]);
-      expect(mirror.current().unreadSessionKeys.has(key)).toBe(false);
       expect(listCalls).toBe(0);
     } finally { runtime.dispose(); }
   });
@@ -1145,8 +1251,9 @@ describe("navigation 对账中的已打开会话 owner", () => {
         responses[attempt - 1]!.release(response);
         await flushReactEffects();
         expect(errors).toEqual(Array.from({ length: attempt }, (_, index) =>
-          `对账会话目录操作失败 (${GATEWAY_WORKSPACE_ID}): 请求失败 409 : session_deletion_pending [request_id=request-owner-pending-${index + 1}]`));
+          `对账会话目录操作失败 (${GATEWAY_WORKSPACE_ID}): session_deletion_pending [request_id=request-owner-pending-${index + 1}]`));
         expect(mirror.current().currentSession).toEqual(owner);
+        pauseWorkspaceObservations([GATEWAY_WORKSPACE_ID])();
       }
       tick();
       await flushReactEffects();
@@ -1210,4 +1317,40 @@ describe("navigation 对账中的已打开会话 owner", () => {
       } finally { runtime.dispose(); }
     });
   }
+});
+
+test("共享连接重试耗尽后，会话目录只报告一次且不叠加业务重连", async () => {
+  const failure = new RealtimeConnectionExhaustedError("共享连接重试耗尽");
+  const stream = spyOn(catalogStreams, "streamSessionCatalogSnapshots").mockRejectedValue(failure);
+  const errors: unknown[] = [];
+  try {
+    await expect(observeSessionCatalogChanges(0, { gateway_id: "gateway-one", workspace_id: "workspace-one" }, {
+      signal: new AbortController().signal, onSnapshot: async () => {}, onError: error => { errors.push(error); },
+    })).resolves.toBeUndefined();
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([failure]);
+  } finally { stream.mockRestore(); }
+});
+
+test("会话目录消费失败保留原错误且不作为断线重试", async () => {
+  const failure = new Error("目录快照消费失败");
+  const stream = spyOn(catalogStreams, "streamSessionCatalogSnapshots")
+    .mockImplementation(async (_port, _target, options) => {
+      options.onSnapshot({
+        workspace_id: "workspace-one",
+        catalog_revision: 1,
+        event_seq_watermark: 1,
+        generation: 1,
+      });
+    });
+  const errors: unknown[] = [];
+  try {
+    await expect(observeSessionCatalogChanges(0, { gateway_id: "gateway-one", workspace_id: "workspace-one" }, {
+      signal: new AbortController().signal,
+      onSnapshot: async () => { throw failure; },
+      onError: error => { errors.push(error); },
+    })).resolves.toBeUndefined();
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([failure]);
+  } finally { stream.mockRestore(); }
 });

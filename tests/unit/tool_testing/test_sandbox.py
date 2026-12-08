@@ -27,12 +27,12 @@ def test_attempt_directory_filter_keeps_relative_private_and_symlink_boundaries(
     alias = attempt_root / "alias.txt"
     alias.symlink_to(public)
     with paths.private_path_filter(root_uri=paths.workspace_uri) as is_private:
-        assert not is_private(public) and not is_private(alias)
-        assert is_private(attempt_root / ".boxteam") and is_private(outside)
+        assert not is_private(public, public.resolve()) and not is_private(alias, alias.resolve())
+        assert is_private(attempt_root / ".boxteam", (attempt_root / ".boxteam").resolve()) and is_private(outside, outside.resolve())
         alias.unlink()
         alias.symlink_to(outside)
         # 根可复用，但每次分类必须观察节点当前的实际路径。
-        assert is_private(alias)
+        assert is_private(alias, alias.resolve())
     assert paths.is_private(alias, root_uri=paths.workspace_uri)
 
 
@@ -48,7 +48,6 @@ async def test_real_patch_in_private_attempt_uses_same_file_owner(
     arguments = {
         "input": "*** Begin Patch\n*** Update File: target.txt\n@@\n alpha\n-beta\n+gamma\n+delta\n*** End Patch",
         "explanation": "隔离目录真实修改",
-        "expected_versions": json.loads(prepared.prompt.split("expected_versions = ")[1]),
         "target": {"relative": ".", "absolute": str(attempt_root), "uri": root_uri}[input_kind],
     }
     result = await prepared.tool.ainvoke(arguments) if asynchronous else prepared.tool.invoke(arguments)
@@ -90,7 +89,6 @@ async def test_real_patch_rejects_targets_outside_attempt_capability(
     arguments = {
         "input": f"*** Begin Patch\n*** Update File: {name}\n@@\n alpha\n-beta\n+changed\n*** End Patch",
         "explanation": "验证能力边界",
-        "expected_versions": {name: json.loads(prepared.prompt.split("expected_versions = ")[1])["target.txt"]},
         "target": target,
     }
     result = await prepared.tool.ainvoke(arguments) if asynchronous else prepared.tool.invoke(arguments)

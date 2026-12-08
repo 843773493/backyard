@@ -1,6 +1,6 @@
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Session, SessionForkRequest, SessionStreamEvent } from "../../types/backend";
+import type { Session, SessionForkRequest, SessionStreamEvent, ThreadSelectionDTO } from "../../types/backend";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import type { SessionCatalogOutboxRuntime } from "./sessionCatalogOutboxRuntime";
 import { sessionScopeKey } from "../../state/session/sessionScope";
@@ -9,6 +9,7 @@ import { flushSessionStreamEventBatch } from "../sessionEventStream/batchUpdates
 import { refreshWorkspaceSessionList } from "../sessionEventStream/sessionRefresh";
 import {
   apiSuccessResponse,
+  catalogReadResponse,
   catalogChildrenResponse,
   apiErrorResponse,
   installGatewayFetch,
@@ -39,8 +40,8 @@ function session(
     scope: "workspace",
     title,
     title_source: "user",
-    current_agent_id: "default",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-07-24T00:00:00Z",
     updated_at: "2026-07-24T00:00:00Z",
   };
@@ -61,25 +62,10 @@ function state(value: Session) {
     currentSession: value,
     sessions: [value],
     sessionGatewayWorkspaceById: new Map([[CACHE_KEY, WORKSPACE_ID]]),
-    unreadSessionKeys: new Set([CACHE_KEY]),
   });
 }
 
-describe("会话已读状态", () => {
-  test("用户打开会话时清除未读蓝标", () => {
-    const currentSession = session();
-    const mounted = mountSessionLifecycleActions({
-      apiPort: 8014,
-      currentSession,
-      workspaceId: WORKSPACE_ID,
-      state: state(currentSession),
-    });
-
-    mounted.actions.selectSession(SESSION_ID);
-
-    expect(mounted.state().unreadSessionKeys.has(CACHE_KEY)).toBe(false);
-  });
-
+describe("会话选择", () => {
   test("重复打开当前会话不会重启历史加载", () => {
     const currentSession = session();
     let abortCount = 0;
@@ -97,7 +83,6 @@ describe("会话已读状态", () => {
 
     expect(abortCount).toBe(0);
     expect(mounted.state().sessionHistoryReloadNonce).toBe(0);
-    expect(mounted.state().unreadSessionKeys.has(CACHE_KEY)).toBe(false);
   });
 
   test("可以用目录节点返回的会话摘要立即打开尚未加载到列表的会话", () => {
@@ -128,24 +113,34 @@ describe("会话已读状态", () => {
 
 const RACE_WORKSPACE = WORKSPACE_ID;
 
-function raceSession(sessionId: string, agentId = "default"): Session {
+function raceSession(sessionId: string): Session {
   return {
     session_id: sessionId,
+    thread_id: "thr_00000000700070008000000000000001",
     workspace_id: "00000000-0000-0000-0000-000000000001",
     resource_identity: `fixture-${sessionId}`,
     uri: `boxteam://workspace/00000000-0000-0000-0000-000000000001/resources/session/${sessionId}`,
     scope: "workspace",
     title: sessionId,
     title_source: "user",
-    current_agent_id: agentId,
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-07-24T00:00:00Z",
     updated_at: "2026-07-24T00:00:00Z",
   };
 }
 
+function selection(value: Session, overrides?: Partial<ThreadSelectionDTO>): ThreadSelectionDTO {
+  return { session_id: value.session_id, thread_id: value.thread_id!, revision: 1,
+    agent_id: "default", model_plan_id: "main",
+    session_archived_at: undefined, archived_at: undefined, session_archive_operation: undefined, thread_archive_operation: undefined, ...overrides };
+}
+
+const selectionPath = (item: ThreadSelectionDTO) =>
+  `/api/v1/sessions/${item.session_id}/threads/${item.thread_id}/selection`;
+
 function raceState(current: Session | null, sessions: Session[]) {
-  return createSessionHookState({
+  const initial = createSessionHookState({
     workspaceId: RACE_WORKSPACE,
     currentSession: current,
     sessions,
@@ -153,6 +148,8 @@ function raceState(current: Session | null, sessions: Session[]) {
       { gateway_id: "gateway-test", workspace_id: workspaceOwnerFromKey(RACE_WORKSPACE).workspaceId, name: "ws" },
     ],
   });
+  initial.threadSelection = current ? selection(current) : null;
+  return initial;
 }
 
 /** 挂载生命周期动作：以当前会话为焦点，raceState 作为初始镜像。 */
@@ -192,7 +189,8 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
   test("创建会话回包保留镜像但不抢 A→B→A 后的用户选择", async () => {
     const sesA = raceSession("ses_create_a");
     const sesB = raceSession("ses_create_b");
-    const created = raceSession("ses_created");
+    const createdSession = raceSession("ses_created");
+    const created = { ...createdSession, initial_thread_selection: selection(createdSession) };
     let release!: (response: Response) => void;
     let started = false;
     installGatewayFetch(({ path, method }) => path === "/api/v1/sessions" && method === "POST"
@@ -280,11 +278,11 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     let patchStarted = false;
 
     installGatewayFetch(({ path, method }) => {
-      if (path === "/api/v1/sessions/" + sesA.session_id && method === "PATCH") {
+      if (path === selectionPath(selection(sesA)) && method === "PATCH") {
         patchStarted = true;
         return new Promise<Response>((resolve) => {
           releasePatch = () => resolve(
-            apiSuccessResponse({ ...sesA, current_agent_id: "agent_new" }),
+            apiSuccessResponse(selection(sesA, { agent_id: "agent_new", revision: 2 })),
           );
         });
       }
@@ -305,12 +303,9 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     releasePatch?.();
     await pending;
 
-    // 迟到的 switchAgent 回包只能更新会话元数据，不得把用户拉回 A。
     expect(readState().currentSession?.session_id).toBe("ses_b");
-    expect(
-      readState().sessions.find((item) => item.session_id === sesA.session_id)
-        ?.current_agent_id,
-    ).toBe("agent_new");
+    expect(readState().threadSelection).toBeNull();
+    expect(readState().sessions.find((item) => item.session_id === sesA.session_id)).toEqual(sesA);
   });
 
   test("W5 fork 失败时补偿重取失败不覆盖原始错误", async () => {
@@ -354,9 +349,10 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
       },
     };
     const refreshedParents: Array<string | null> = [];
-    installGatewayFetch(({ path, method, url }) => {
+    installGatewayFetch((request) => {
+      const { path, method, url } = request;
       if (path === `/api/v1/session-catalog/breadcrumb/${sesB.session_id}`) {
-        return apiSuccessResponse({
+        return catalogReadResponse(request, {
           revision: "catalog-revision-3",
           catalog_revision: 3,
           items: [
@@ -386,7 +382,9 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
         });
       }
       if (path === "/api/v1/session-catalog/children" && method === "GET") {
-        const parentNodeId = new URL(url, "http://localhost").searchParams.get("parent_node_id");
+        const params = new URL(url, "http://localhost").searchParams;
+        expect(params.get("minimum_catalog_revision")).toBe("4");
+        const parentNodeId = params.get("parent_node_id");
         refreshedParents.push(parentNodeId);
         return catalogChildrenResponse("catalog-revision-4", [], parentNodeId, 4);
       }
@@ -453,15 +451,16 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
       settlement: "repair_required", errorCode: "delete_settlement_repair_required",
       errorDetail: "日期目录隔离失败",
     }) });
-    installGatewayFetch(({ path }) => {
-      if (path.endsWith(`/breadcrumb/${current.session_id}`)) return apiSuccessResponse({
+    installGatewayFetch((request) => {
+      const { path } = request;
+      if (path.endsWith(`/breadcrumb/${current.session_id}`)) return catalogReadResponse(request, {
         revision: "catalog-revision-3", catalog_revision: 3, items: [{
           node_id: current.session_id, kind: "session", name: current.title,
           parent_node_id: null, session_id: current.session_id, has_children: false,
           node_revision: 2, state: "active", session: current,
         }],
       });
-      if (path === "/api/v1/session-catalog/children") return apiSuccessResponse({
+      if (path === "/api/v1/session-catalog/children") return catalogReadResponse(request, {
         parent_node_id: null, catalog_revision: 4, revision: "catalog-revision-4",
         items: [], cursor: null, total: 0, consistency_warning: null,
       });
@@ -491,8 +490,9 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
         ...outbox.runtime,
         waitForTerminal: async () => { throw terminalError; },
       };
-      installGatewayFetch(({ path }) => {
-        if (path.endsWith(`/breadcrumb/${current.session_id}`)) return apiSuccessResponse({
+      installGatewayFetch((request) => {
+        const { path } = request;
+        if (path.endsWith(`/breadcrumb/${current.session_id}`)) return catalogReadResponse(request, {
           revision: "catalog-revision-3", catalog_revision: 3, items: [{
             node_id: current.session_id, kind: "session", name: current.title,
             parent_node_id: null, session_id: current.session_id, has_children: false,
@@ -589,7 +589,7 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     expect(readState().messageStreamsByTurnStream?.get(`${otherKey}::strm_same`)?.sessionCacheKey).toBe(otherKey);
   });
 
-  test("真实删除提交后，迟到的列表、标题及 pending 补读不能复活已删除 owner", async () => {
+  test("真实删除提交后，迟到的列表和标题不能复活已删除会话", async () => {
     const deleted = raceSession("ses_late_deleted");
     const surviving = raceSession("ses_late_surviving");
     const initial = raceState(surviving, [deleted, surviving]);
@@ -602,18 +602,17 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     installGatewayFetch(({ path, method, init }) => {
       if (method !== "GET" || ![
         "/api/v1/sessions", `/api/v1/sessions/${deleted.session_id}`,
-        `/api/v1/sessions/${deleted.session_id}/main-thread/pending-requests`,
       ].includes(path)) return undefined;
       expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(workspaceOwnerFromKey(RACE_WORKSPACE).workspaceId);
       return new Promise<Response>((resolve) => {
         releases.set(path, resolve);
-        if (releases.size === 3) readsStarted();
+        if (releases.size === 2) readsStarted();
       });
     });
     const mounted = mountLifecycle(surviving, initial);
     const target: GatewayWorkspaceRequestTarget = { gateway_id: "gateway-test", workspace_id: "00000000-0000-0000-0000-000000000001" };
     const oldList = refreshWorkspaceSessionList(8014, target, mounted.setState);
-    const events = ["session_auto_title_updated", "pending_request_added"].map((reason): SessionStreamEvent => ({
+    const events = ["session_auto_title_updated"].map((reason): SessionStreamEvent => ({
       event_id: `evt_${reason}`, session_id: deleted.session_id, thread_id: "thr_00000000700070008000000000000001", job_id: "job_before_delete",
       timestamp: "2026-10-14T00:00:00Z", type: "status_change", phase: "status", title: reason, content: "",
       raw: { payload: { reason } },
@@ -624,9 +623,6 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     await mounted.actions.deleteSession(deleted.session_id, RACE_WORKSPACE);
     releases.get("/api/v1/sessions")!(sessionsListResponse([deleted, surviving]));
     releases.get(`/api/v1/sessions/${deleted.session_id}`)!(apiSuccessResponse({ ...deleted, title: "迟到标题" }));
-    releases.get(`/api/v1/sessions/${deleted.session_id}/main-thread/pending-requests`)!(apiSuccessResponse({
-      session_id: deleted.session_id, thread_id: "thr_main", active_job_id: "job_zombie", requests: [],
-    }));
     await oldList;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(mounted.state().sessions.map((value) => value.session_id)).toEqual([surviving.session_id]);
@@ -645,14 +641,12 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     const initial = raceState(sesA, [sesA, sesB]);
     const deletedKey = sessionScopeKey(RACE_WORKSPACE, sesA.session_id);
     initial.eventQueuesBySession.set(deletedKey, []);
-    initial.unreadSessionKeys = new Set([deletedKey]);
     const { state: readState, actions } = mountLifecycle(sesA, initial);
     await actions.deleteSession(sesA.session_id);
 
     // 抢占分支在删除请求发出前就切走了当前会话，它同样必须清空被删会话的缓存。
     expect(readState().currentSession?.session_id).toBe("ses_b");
     expect(readState().eventQueuesBySession.has(deletedKey)).toBe(false);
-    expect(readState().unreadSessionKeys.has(deletedKey)).toBe(false);
   });
 
   test("W7 选择不存在的会话时显式失败且不产生切换副作用", () => {
@@ -673,59 +667,33 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
 });
 
 describe("会话生命周期失败后的后端重取校准", () => {
-  test.each(["agent", "provider"] as const)("工作区默认 %s 写入及回读失败保留两项原因", async (kind) => {
-    const before = raceSession("ses-defaults");
-    const reads: string[] = [];
-    installGatewayFetch(({ path, method }) => {
-      if (method === "PUT" && path.startsWith("/api/v1/agents/")) {
-        return apiSuccessResponse({ message: "默认项写入被拒绝" }, 409);
-      }
-      if (path === "/api/v1/agents" && method === "GET") {
-        reads.push(path);
-        return apiSuccessResponse({ message: "权威 Agent 列表不可用" }, 503);
-      }
-      return undefined;
-    });
-    const { actions, state: readState } = mountRace(before, [before]);
-    const failure = await (kind === "agent"
-      ? actions.setWorkspaceDefaultAgent("agent-new")
-      : actions.setWorkspaceDefaultProvider("agent-new", "provider-new"))
-      .then(() => { throw new Error("必须拒绝"); }, (error: unknown) => error);
-    expect(failure).toBeInstanceOf(AggregateError);
-    expect((failure as AggregateError).errors).toHaveLength(2);
-    expect((failure as Error).message).toContain("默认项写入被拒绝");
-    expect((failure as Error).message).toContain("权威 Agent 列表不可用");
-    expect(readState().status).toBe((failure as Error).message);
-    expect(reads).toEqual(["/api/v1/agents"]);
-  });
-
-  test("W9-a Agent 切换失败后用后端真值校准 current_agent_id", async () => {
-    const before = raceSession("ses_lifecycle", "agent_old");
+  test("W9-a Agent 改选冲突后重读精确 Thread", async () => {
+    const before = raceSession("ses_lifecycle");
+    const path = selectionPath(selection(before));
+    const updated = selection(before, { agent_id: "agent_server_truth", revision: 2 });
     let getCalls = 0;
-    installGatewayFetch(({ path, method }) => {
-      if (path === "/api/v1/sessions/" + before.session_id && method === "PATCH") {
-        return apiSuccessResponse({ message: "上游模型不可用" }, 500);
+    installGatewayFetch(({ path: requestPath, method, init }) => {
+      if (requestPath === path && method === "PATCH") {
+        expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 1, agent_id: "agent_new" });
+        return apiErrorResponse(409, "当前 Thread 选择已变化");
       }
-      if (path === "/api/v1/sessions/" + before.session_id && method === "GET") {
+      if (requestPath === path && method === "GET") {
         getCalls += 1;
-        return apiSuccessResponse({ ...before, current_agent_id: "agent_server_truth" });
+        return apiSuccessResponse(updated);
       }
       return undefined;
     });
 
     const { state: readState, actions } = mountRace(before, [before]);
-    await expect(actions.switchAgent("agent_new")).rejects.toThrow("上游模型不可用");
+    await expect(actions.switchAgent("agent_new")).rejects.toThrow("当前 Thread 选择已变化");
 
     expect(getCalls).toBe(1);
-    expect(readState().currentSession?.current_agent_id).toBe("agent_server_truth");
-    expect(
-      readState().sessions.find((item) => item.session_id === before.session_id)
-        ?.current_agent_id,
-    ).toBe("agent_server_truth");
+    expect(readState().threadSelection).toEqual(updated);
+    expect(readState().sessions).toEqual([before]);
   });
 
   test("W9-b 会话命名只有提交并对账后才更新会话镜像", async () => {
-    const before = raceSession("ses_lifecycle", "default");
+    const before = raceSession("ses_lifecycle");
     before.title = "旧标题";
     let getCalls = 0;
     installGatewayFetch(({ path, method }) => {
@@ -755,7 +723,7 @@ describe("会话生命周期失败后的后端重取校准", () => {
   });
 
   test("提交后的会话重命名以后端返回的完整对象替换镜像", async () => {
-    const before = raceSession("ses_lifecycle", "default");
+    const before = raceSession("ses_lifecycle");
     before.title = "旧标题";
     const committed = { ...before, title: "新标题", updated_at: "2026-10-04T00:00:00Z" };
     installGatewayFetch(({ path, method }) => {
@@ -775,7 +743,7 @@ describe("会话生命周期失败后的后端重取校准", () => {
   });
 
   test("W9-b2 会话命名空标题也走统一失败上报", async () => {
-    const before = raceSession("ses_lifecycle", "default");
+    const before = raceSession("ses_lifecycle");
     installGatewayFetch(() => undefined);
 
     const { state: readState, actions } = mountRace(before, [before]);
@@ -828,7 +796,7 @@ describe("会话生命周期失败后的后端重取校准", () => {
   });
 
   test("W12-a 创建会话空标题走统一失败上报", async () => {
-    const before = raceSession("ses_lifecycle", "default");
+    const before = raceSession("ses_lifecycle");
     installGatewayFetch(() => undefined);
 
     const { state: readState, actions } = mountRace(before, [before]);
@@ -838,8 +806,8 @@ describe("会话生命周期失败后的后端重取校准", () => {
   });
 
   test("W12-b 打开未知工作区的会话时显式失败而不是沿用旧工作区元数据", () => {
-    const current = raceSession("ses_lifecycle", "default");
-    const target = raceSession("ses_other", "default");
+    const current = raceSession("ses_lifecycle");
+    const target = raceSession("ses_other");
     installGatewayFetch(() => undefined);
 
     const unknownState = raceState(current, [current]);
@@ -862,7 +830,7 @@ const OTHER_WORKSPACE = gatewayWorkspaceKey({ gateway_id: "gateway-test", worksp
 
 /** 全局 sessions 镜像归属活动工作区，sessionsByWorkspace 同时持有另一工作区。 */
 function crossWorkspaceState(current: Session) {
-  return createSessionHookState({
+  const initial = createSessionHookState({
     workspaceId: RACE_WORKSPACE,
     currentSession: current,
     sessions: [current],
@@ -874,7 +842,8 @@ function crossWorkspaceState(current: Session) {
       [RACE_WORKSPACE, [current]],
       [OTHER_WORKSPACE, [raceSession("ses_other")]],
     ]),
-  });
+  });  initial.threadSelection = selection(current);
+  return initial;
 }
 
 function mountDuplicateSessionOwners(
@@ -1007,103 +976,42 @@ describe("会话列表收敛的活动工作区边界", () => {
     expect(next.eventQueuesBySession.get(mounted.otherKey)).toBe(selectedQueue);
   });
 
-  test("Agent 切换回包不覆盖另一工作区同 ID 会话的状态栏与缓存归属", async () => {
-    const before = raceSession("ses_shared");
-    const selected = { ...raceSession("ses_shared", "agent_other"), title: "工作区 B 会话" };
-    const updated = { ...before, current_agent_id: "agent_new" };
-    let started = false;
-    let releasePatch: (() => void) | undefined;
-    const requests: string[] = [];
-    installGatewayFetch(({ path, method, init }) => {
-      if (path === `/api/v1/sessions/${before.session_id}` && method === "PATCH") {
-        started = true;
-        requests.push(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id") ?? "");
-        return new Promise<Response>((resolve) => {
-          releasePatch = () => resolve(apiSuccessResponse(updated));
-        });
+  for (const patch of [{ agent_id: "agent_new" }, { model_plan_id: "backup" }]) {
+    test(`改选 ${Object.keys(patch)[0]} 的迟到回执不会覆盖另一工作区同 ID 的 Thread`, async () => {
+      const before = raceSession("ses_shared");
+      const selected = { ...before, workspace_id: workspaceOwnerFromKey(OTHER_WORKSPACE).workspaceId,
+        title: "工作区 B 会话" };
+      const updated = selection(before, { ...patch, revision: 2 });
+      const otherSelection = selection(selected, { agent_id: "agent_other", model_plan_id: "other-workspace" });
+      let releasePatch: (() => void) | undefined;
+      installGatewayFetch(({ path, method, init }) => {
+        if (path !== selectionPath(updated) || method !== "PATCH") return undefined;
+        expect(JSON.parse(String(init?.body))).toEqual({ expected_revision: 1, ...patch });
+        expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(before.workspace_id);
+        return new Promise<Response>(resolve => { releasePatch = () => resolve(apiSuccessResponse(updated)); });
+      });
+
+      const mounted = mountDuplicateSessionOwners(before, selected);
+      const pending = "agent_id" in patch ? mounted.actions.switchAgent(patch.agent_id!)
+        : mounted.actions.switchModelPlan(patch.model_plan_id);
+      for (let index = 0; index < 100 && !releasePatch; index++) {
+        await new Promise(resolve => setTimeout(resolve, 5));
       }
-      return undefined;
+      if (!releasePatch) throw new Error("未发出精确的 Thread 改选请求");
+      mounted.actions.selectWorkspaceSession(OTHER_WORKSPACE, selected.session_id, selected);
+      mounted.setState(previous => ({ ...previous, threadSelection: otherSelection }));
+      const statusAfterSelection = mounted.state().status;
+      releasePatch();
+      await pending;
+
+      const next = mounted.state();
+      expect(next.threadSelection).toEqual(otherSelection);
+      expect(next.status).toBe(statusAfterSelection);
+      expect(next.currentSession).toEqual(selected);
+      expect(next.sessionsByWorkspace.get(RACE_WORKSPACE)).toEqual([before]);
+      expect(next.sessionsByWorkspace.get(OTHER_WORKSPACE)).toEqual([selected]);
     });
-
-    const mounted = mountDuplicateSessionOwners(before, selected);
-    const pending = mounted.actions.switchAgent("agent_new");
-    for (let index = 0; index < 100 && !started; index += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(started).toBe(true);
-    mounted.actions.selectWorkspaceSession(
-      OTHER_WORKSPACE,
-      selected.session_id,
-      selected,
-    );
-    const statusAfterSelection = mounted.state().status;
-    if (!releasePatch) throw new Error("Agent 切换未发出会话更新请求");
-    const selectedQueue = mounted.state().eventQueuesBySession.get(mounted.otherKey);
-    releasePatch();
-    await pending;
-
-    const next = mounted.state();
-    expect(requests).toEqual([workspaceOwnerFromKey(RACE_WORKSPACE).workspaceId]);
-    expect(next.status).toBe(statusAfterSelection);
-    expect(next.currentSession).toEqual(selected);
-    expect(next.sessions).toEqual([selected]);
-    expect(next.sessionsByWorkspace.get(RACE_WORKSPACE)).toEqual([updated]);
-    expect(next.sessionsByWorkspace.get(OTHER_WORKSPACE)).toEqual([selected]);
-    expect(next.eventQueuesBySession.get(mounted.activeKey)?.map((event) => event.kind))
-      .toEqual(["frontend"]);
-    expect(next.eventQueuesBySession.get(mounted.otherKey)).toBe(selectedQueue);
-  });
-
-  test("模型切换回包不覆盖另一工作区同 ID 会话的状态栏与缓存归属", async () => {
-    const before = { ...raceSession("ses_shared"), current_provider_id: "provider_a" };
-    const selected = {
-      ...raceSession("ses_shared"),
-      title: "工作区 B 会话",
-      current_provider_id: "provider_b",
-    };
-    const updated = { ...before, current_provider_id: "provider_new" };
-    let started = false;
-    let releasePatch: (() => void) | undefined;
-    const requests: string[] = [];
-    installGatewayFetch(({ path, method, init }) => {
-      if (path === `/api/v1/sessions/${before.session_id}` && method === "PATCH") {
-        started = true;
-        requests.push(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id") ?? "");
-        return new Promise<Response>((resolve) => {
-          releasePatch = () => resolve(apiSuccessResponse(updated));
-        });
-      }
-      return undefined;
-    });
-
-    const mounted = mountDuplicateSessionOwners(before, selected);
-    const pending = mounted.actions.switchModel("provider_new");
-    for (let index = 0; index < 100 && !started; index += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(started).toBe(true);
-    mounted.actions.selectWorkspaceSession(
-      OTHER_WORKSPACE,
-      selected.session_id,
-      selected,
-    );
-    const statusAfterSelection = mounted.state().status;
-    if (!releasePatch) throw new Error("模型切换未发出会话更新请求");
-    const selectedQueue = mounted.state().eventQueuesBySession.get(mounted.otherKey);
-    releasePatch();
-    await pending;
-
-    const next = mounted.state();
-    expect(requests).toEqual([workspaceOwnerFromKey(RACE_WORKSPACE).workspaceId]);
-    expect(next.status).toBe(statusAfterSelection);
-    expect(next.currentSession).toEqual(selected);
-    expect(next.sessions).toEqual([selected]);
-    expect(next.sessionsByWorkspace.get(RACE_WORKSPACE)).toEqual([updated]);
-    expect(next.sessionsByWorkspace.get(OTHER_WORKSPACE)).toEqual([selected]);
-    expect(next.eventQueuesBySession.get(mounted.activeKey)?.map((event) => event.kind))
-      .toEqual(["frontend"]);
-    expect(next.eventQueuesBySession.get(mounted.otherKey)).toBe(selectedQueue);
-  });
+  }
 
   test("P2-3 删除非活动工作区会话时收敛该工作区镜像且不改动全局 sessions", async () => {
     const active = raceSession("ses_active");

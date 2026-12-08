@@ -6,6 +6,7 @@ import {
   uploadWorkspaceFileEntries,
 } from "../../api/workspaceFilesystem";
 import { HttpRequestError } from "../../api/http";
+import { streamWorkspaceFileEvents } from "../../api/stream/workspaceFileEvents";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { WorkspaceFileOperationReceipt } from "../../types/backend";
 import type { StoredFileIntent, WorkspaceFileIntentStore } from "./intentStore";
@@ -23,7 +24,7 @@ async function queryWorkspaceFileReceipt(port: number, record: StoredFileIntent,
   signal?: AbortSignal): Promise<WorkspaceFileOperationReceipt> {
   signal?.throwIfAborted();
   const status = await getWorkspaceFileOperations(port, [operationId],
-    gatewayWorkspaceKey(record.scope), record.scope.workspaceId);
+    gatewayWorkspaceKey(record.scope), record.scope.workspaceId, signal);
   signal?.throwIfAborted();
   if (status.worker_state === "failed") throw new Error(`文件 worker 已停止: ${status.worker_error}`);
   const receipt = status.operations.find(value => value.operation_id === operationId);
@@ -76,54 +77,108 @@ async function sendWorkspaceFileIntent(port: number, record: StoredFileIntent,
   }
 }
 
-/** 文件树只等受理；终态等待与发送复用同一查询和原意图提交链。 */
-export async function dispatchWorkspaceFileIntent(port: number, record: StoredFileIntent, signal?: AbortSignal): Promise<WorkspaceFileOperationReceipt> {
-  return await findWorkspaceFileReceipt(port, record, signal) ?? sendWorkspaceFileIntent(port, record, signal);
-}
-
 export function isWorkspaceFileOperationTerminal(receipt: WorkspaceFileOperationReceipt): boolean {
-  return NAVIGATION_MUTATION_TERMINAL_STATES.includes(receipt.state);
+  return receipt.state !== "receiving" && receipt.state !== "paused"
+    && NAVIGATION_MUTATION_TERMINAL_STATES.includes(receipt.state);
 }
 
-async function waitForRelatedReceipt(port: number, record: StoredFileIntent, operationId: string,
-  signal?: AbortSignal): Promise<WorkspaceFileOperationReceipt> {
-  while (true) {
-    const receipt = await queryWorkspaceFileReceipt(port, record, operationId, signal);
-    if (isWorkspaceFileOperationTerminal(receipt)) return receipt;
-    await new Promise(resolve => setTimeout(resolve, 500));
+async function observeReceipt(
+  port: number, record: StoredFileIntent, operationId: string,
+  readInitial: (signal: AbortSignal) => Promise<WorkspaceFileOperationReceipt>,
+  onReceipt?: (receipt: WorkspaceFileOperationReceipt) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<WorkspaceFileOperationReceipt> {
+  const lifetime = new AbortController();
+  const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+  active.throwIfAborted();
+  const result = Promise.withResolvers<WorkspaceFileOperationReceipt>();
+  const abort = () => result.reject(active.reason);
+  active.addEventListener("abort", abort, { once: true });
+  let source: AbortController | undefined;
+  let running = false;
+  let dirty = false;
+  let initial = true;
+  let revision = 0;
+
+  async function refresh() {
+    dirty = true;
+    if (running || !source) return;
+    running = true;
+    try {
+      while (dirty && source && !active.aborted) {
+        dirty = false;
+        const binding: AbortController = source;
+        const first: boolean = initial;
+        initial = false;
+        // 首读可能受理原意图。旧连接失效后忽略它的结果，新连接只按原 ID 补查。
+        const receipt = await (first
+          ? readInitial(active)
+          : queryWorkspaceFileReceipt(port, record, operationId, binding.signal)
+        ).catch(error => {
+          if (!binding.signal.aborted) throw error;
+        });
+        if (!receipt || binding !== source || active.aborted || receipt.receipt_revision <= revision) continue;
+        revision = receipt.receipt_revision;
+        await onReceipt?.(receipt);
+        if (isWorkspaceFileOperationTerminal(receipt)) {
+          result.resolve(receipt);
+          return;
+        }
+      }
+    } catch (error) {
+      result.reject(error);
+    } finally {
+      running = false;
+    }
+  }
+
+  const stream = streamWorkspaceFileEvents(port, [], {
+    workspaceId: gatewayWorkspaceKey(record.scope),
+    operations: { ids: [operationId], workspaceId: record.scope.workspaceId },
+    signal: active,
+    onReady: () => {
+      source?.abort();
+      source = new AbortController();
+      void refresh();
+    },
+    onDisconnected: () => { source?.abort(); source = undefined; },
+    onBatch: batch => {
+      if (batch.overflow || batch.operation_ids.includes(operationId)) void refresh();
+    },
+  });
+  void stream.then(() => result.reject(new Error("文件操作观察在原回执结算前结束")), result.reject);
+  try {
+    return await result.promise;
+  } finally {
+    active.removeEventListener("abort", abort);
+    source?.abort();
+    lifetime.abort();
   }
 }
 
 export async function waitForWorkspaceFileOperation(port: number, record: StoredFileIntent,
   store: WorkspaceFileIntentStore, onReceipt?: (receipt: WorkspaceFileOperationReceipt) => void,
   signal?: AbortSignal): Promise<WorkspaceFileOperationReceipt> {
-  // 后台已受理的操作由自身权威回执收口；旧依赖失败不能阻挡其终态恢复。
-  let receipt = await findWorkspaceFileReceipt(port, record, signal);
-  if (!receipt) {
-    const pending = await store.load(record.scope);
-    for (const dependency of record.intent.depends_on) {
-      signal?.throwIfAborted();
-      const previous = pending.find(value => value.intent.client_operation_id === dependency);
-      const related = previous
-        ? await waitForWorkspaceFileOperation(port, previous, store, onReceipt, signal)
-        : await waitForRelatedReceipt(port, record, dependency, signal);
-      if (related.state !== "committed") throw new Error(`前序文件操作未提交，后继保持等待: ${related.error_detail ?? related.state}`);
+  const operationId = record.intent.client_operation_id;
+  return observeReceipt(port, record, operationId, async active => {
+    // 后台已受理的操作由自己的回执结算，无需重新执行前序。
+    const receipt = await findWorkspaceFileReceipt(port, record, active);
+    if (receipt) return receipt;
+    if (record.intent.depends_on.length) {
+      const pending = await store.load(record.scope);
+      for (const dependency of record.intent.depends_on) {
+        active.throwIfAborted();
+        const previous = pending.find(value => value.intent.client_operation_id === dependency);
+        const related = previous
+          ? await waitForWorkspaceFileOperation(port, previous, store, undefined, active)
+          : await observeReceipt(port, record, dependency,
+            signal => queryWorkspaceFileReceipt(port, record, dependency, signal), undefined, active);
+        if (related.state !== "committed") throw new Error(`前序文件操作未提交，后继保持等待: ${related.error_detail ?? related.state}`);
+      }
     }
-    receipt = await sendWorkspaceFileIntent(port, record, signal);
-  }
-  signal?.throwIfAborted();
-  await store.accept(record, receipt);
-  onReceipt?.(receipt);
-  while (!isWorkspaceFileOperationTerminal(receipt)) {
-    signal?.throwIfAborted();
-    await new Promise(resolve => setTimeout(resolve, 500));
-    signal?.throwIfAborted();
-    const updated = await queryWorkspaceFileReceipt(port, record, record.intent.client_operation_id, signal);
-    if (updated.receipt_revision > receipt.receipt_revision) {
-      receipt = updated;
-      await store.accept(record, receipt);
-      onReceipt?.(receipt);
-    }
-  }
-  return receipt;
+    return sendWorkspaceFileIntent(port, record, active);
+  }, async receipt => {
+    await store.accept(record, receipt);
+    onReceipt?.(receipt);
+  }, signal);
 }

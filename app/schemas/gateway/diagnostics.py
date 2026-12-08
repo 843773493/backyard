@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Literal, Self
 
+from boxteam_plugin_sdk.logging import RuntimeLoggingService
+from boxteam_plugin_sdk.observation import RuntimeObservationStatus
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -15,8 +17,6 @@ from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceI
 from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.service_plugin import PluginInstanceView
 from app.schemas.gateway.workspaces import GatewayConnectionKind, GatewayWorkspaceStatus
-from app.schemas.runtime_logging import RuntimeLoggingService
-from app.schemas.runtime_observation import RuntimeObservationStatus
 
 GatewayDiagnosticStatus = Literal["ready", "degraded", "offline"]
 
@@ -35,6 +35,26 @@ class GatewayHealthDTO(BaseModel):
     development_restart_available: bool = False
 
 
+class GatewayDiagnosticLogRangeDTO(BaseModel):
+    file_id: str
+    start_offset: int = Field(ge=0)
+    end_offset: int = Field(ge=0)
+    start_cursor: str
+    end_cursor: str
+
+
+class GatewayDiagnosticLogCutDTO(BaseModel):
+    offset: int = Field(ge=0)
+    codepoint: int = Field(ge=0)
+    cursor: str
+
+
+class GatewayDiagnosticLogPositionDTO(BaseModel):
+    range: GatewayDiagnosticLogRangeDTO
+    observation_id: str
+    cuts: list[GatewayDiagnosticLogCutDTO] = Field(default_factory=list)
+
+
 class GatewayDiagnosticLogDTO(BaseModel):
     log_id: str
     source: GatewayDiagnosticLogSource
@@ -49,6 +69,32 @@ class GatewayDiagnosticLogDTO(BaseModel):
     size_bytes: int = Field(default=0, ge=0)
     updated_at: str | None = None
     error: str | None = None
+    position: GatewayDiagnosticLogPositionDTO | None = None
+
+
+class GatewayDiagnosticLogHistoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    log_id: str = Field(min_length=1, max_length=512)
+    workspace_id: CanonicalWorkspaceId | None = None
+    cursor: str = Field(min_length=1, max_length=4096)
+    direction: Literal["before", "after"]
+    floor_offset: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_floor(self) -> Self:
+        if self.direction == "after" and self.floor_offset is not None:
+            raise ValueError("日志展示下限仅适用于前读")
+        return self
+
+
+class GatewayDiagnosticLogWindowDTO(BaseModel):
+    gateway_id: CanonicalGatewayId
+    log_id: str
+    workspace_id: CanonicalWorkspaceId | None = None
+    text: str
+    range: GatewayDiagnosticLogRangeDTO
+    has_newer: bool
 
 
 class GatewayDiagnosticWorkspaceDTO(BaseModel):
@@ -94,6 +140,17 @@ class PluginRuntimeObservationDTO(BaseModel):
     error: str | None = None
 
 
+class GatewayInstanceResourcesDTO(BaseModel):
+    """目标 Gateway 读得的实例组计数，不是各进程 RSS 明细的汇总。"""
+
+    instance_id: str
+    status: Literal["disabled", "unavailable", "sample", "failed"]
+    sampled_at: str | None = None
+    memory_bytes: int | None = Field(default=None, ge=0)
+    cpu_seconds: FiniteFloat | None = Field(default=None, ge=0)
+    cpu_percent: FiniteFloat | None = Field(default=None, ge=0)
+
+
 class GatewayDiagnosticsDTO(BaseModel):
     gateway_id: str
     gateway_name: str
@@ -108,6 +165,8 @@ class GatewayDiagnosticsDTO(BaseModel):
     processes: list[GatewayDiagnosticProcessDTO] = Field(default_factory=list)
     observation: RuntimeObservationStatus | None = None
     plugin_observations: list[PluginRuntimeObservationDTO] = Field(default_factory=list)
+    control_directory: str | None = Field(default=None, description="目标机器的控制面数据展示位置，不作资源定位")
+    log_directory: str | None = Field(default=None, description="目标机器的产品日志展示位置，不作资源定位")
 
 
 class GatewayDiagnosticLogQueryScopeDTO(BaseModel):
@@ -159,11 +218,11 @@ class GatewayDiagnosticLogReferenceDTO(BaseModel):
     log_id: str = Field(min_length=1, max_length=512)
     device: str = Field(min_length=1, max_length=64)
     inode: str = Field(min_length=1, max_length=64)
-    line_start: int = Field(ge=0)
-    line_end: int = Field(gt=0)
+    line_start: int = Field(ge=0, description="物理行 UTF-8 字节半开区间起点")
+    line_end: int = Field(gt=0, description="物理行 UTF-8 字节半开区间终点")
     content_version: str = Field(pattern=r"^[0-9a-f]{64}$")
-    start_codepoint: int = Field(ge=0)
-    end_codepoint: int = Field(gt=0)
+    start_codepoint: int = Field(ge=0, description="去行尾原文的 Unicode 码点半开区间起点")
+    end_codepoint: int = Field(gt=0, description="去行尾原文的 Unicode 码点半开区间终点")
 
     @model_validator(mode="after")
     def validate_ranges(self) -> Self:
@@ -176,7 +235,7 @@ class GatewayDiagnosticLogMatchDTO(BaseModel):
     source: GatewayDiagnosticLogQuerySourceDTO
     reference: GatewayDiagnosticLogReferenceDTO
     preview: str
-    preview_start_codepoint: int = Field(ge=0)
+    preview_start_codepoint: int = Field(ge=0, description="去行尾原文的 Unicode 码点半开区间起点")
 
 
 class GatewayDiagnosticLogQueryResultDTO(BaseModel):
@@ -227,17 +286,33 @@ class GatewayDiagnosticLogLocateRequest(BaseModel):
 
     scope: GatewayDiagnosticLogQueryScopeDTO
     reference: GatewayDiagnosticLogReferenceDTO
+    include_context: bool | None = None
+
+
+class GatewayDiagnosticLogSelectionDTO(BaseModel):
+    start_codepoint: int = Field(ge=0)
+    end_codepoint: int = Field(gt=0)
 
 
 class GatewayDiagnosticLogLocationDTO(BaseModel):
     source: GatewayDiagnosticLogQuerySourceDTO
     reference: GatewayDiagnosticLogReferenceDTO
-    text: str = Field(description="原诊断物理行去除行尾后的 UTF-8 替换解码文本；位置采用 Unicode 码点")
+    text: str | None = Field(default=None, exclude_if=lambda value: value is None,
+                            description="原诊断物理行去除行尾后的 UTF-8 替换解码文本")
+    window: GatewayDiagnosticLogWindowDTO | None = Field(default=None, exclude_if=lambda value: value is None)
+    selection: GatewayDiagnosticLogSelectionDTO | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_record(self) -> Self:
-        if self.source.log_id != self.reference.log_id or self.reference.end_codepoint > len(self.text):
+        if self.source.log_id != self.reference.log_id:
             raise ValueError("日志定位正文与原来源或码点范围不符")
+        if self.window is None:
+            if self.text is None or self.selection is not None or self.reference.end_codepoint > len(self.text):
+                raise ValueError("日志定位正文与原码点范围不符")
+        elif (self.text is not None or self.selection is None
+              or self.window.log_id != self.reference.log_id or self.window.gateway_id != self.reference.gateway_id
+              or not self.selection.start_codepoint < self.selection.end_codepoint <= len(self.window.text)):
+            raise ValueError("日志定位窗口与原来源或选区不符")
         return self
 
 

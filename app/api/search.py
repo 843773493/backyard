@@ -3,16 +3,17 @@
 import asyncio
 from typing import Annotated
 
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
 from app.abstractions.session_context import (
     SessionContextCursorError,
     SessionContextRevisionChangedError,
+    SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
 )
 from app.api.deps import (
-    get_request_id,
     get_workspace_search_service,
     verify_local_token,
 )
@@ -28,7 +29,7 @@ from app.core.session_control_thread_catalog.search import (
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.trace_middleware import require_current_gateway_id
-from app.gateway.federation.errors import FederationError
+from app.protocol.federation import FederationError
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import (
     WorkspaceSearchCapabilitiesDTO,
@@ -47,19 +48,19 @@ from app.services.business.session_navigation.thread_search import (
 from app.services.business.session_turn_history.workspace_search import (
     WorkspaceMessageSearchCursorError,
 )
-from app.services.infrastructure.llm_request_log_service import LLMRequestLogError
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.llm_request_log_reader import LLMRequestLogError
+from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
-from app.services.infrastructure.turn_history import (
+from app.services.infrastructure.rollout_history.errors import (
     InvalidTurnCursorError,
     StaleTurnCursorError,
     StaleTurnReferenceError,
 )
-from app.services.infrastructure.turn_history.trace_search import TraceSearchError
+from app.services.infrastructure.session_trace.trace_search import TraceSearchError
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -101,7 +102,7 @@ async def search_workspace(
         raise
     except SearchContractError as error:
         raise HTTPException(status_code=400, detail={"code": error.code, "message": str(error)}) from error
-    except (SessionContextSearchPatternError, SessionContextCursorError) as error:
+    except (SessionContextSearchPatternError, SessionContextSearchBudgetError, SessionContextCursorError) as error:
         raise HTTPException(status_code=400, detail=error.detail()) from error
     except (CatalogCursorError, ThreadSearchCursorError, ThreadCatalogRevisionChangedError) as error:
         raise HTTPException(status_code=409, detail=error.detail()) from error
@@ -139,9 +140,6 @@ async def search_workspace(
         raise
     except TimeoutError as error:
         raise HTTPException(status_code=409, detail={"code": "deadline", "message": str(error)}) from error
-    except ValueError as error:
-        # TODO：随原 owner 的 cursor／revision 异常类型化，细分 owner_rejected 的诊断代码。
-        raise HTTPException(status_code=409, detail={"code": "owner_rejected", "message": str(error)}) from error
     finally:
         disconnected.cancel()
         await asyncio.gather(disconnected, return_exceptions=True)

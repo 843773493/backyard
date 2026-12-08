@@ -17,12 +17,13 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from app.agents.model_retry_policy import ModelCooldowns
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import (
     get_user_workspace_config_path,
 )
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
 from app.schemas.internal_v2.config import ConfigDTO, McpCleanupDTO
 from app.services.infrastructure.config import (
     ConfigFileWatcher,
@@ -55,6 +56,9 @@ from app.services.infrastructure.config_service.config_agent_tools import (
     ConfigAgentToolsMixin,
 )
 from app.services.infrastructure.config_service.config_agents import ConfigAgentsMixin
+from app.services.infrastructure.config_service.config_llm_probe import (
+    ConfigLlmProbeMixin,
+)
 from app.services.infrastructure.config_service.config_public import ConfigPublicMixin
 from app.services.infrastructure.config_service.config_reload import ConfigReloadMixin
 from app.services.infrastructure.config_service.config_runtime_accessors import (
@@ -62,7 +66,6 @@ from app.services.infrastructure.config_service.config_runtime_accessors import 
 )
 from app.services.infrastructure.config_service.config_service_common import (
     ConfigCandidateApplier,
-    release_inline_config_uri_for_file,
 )
 from app.services.infrastructure.config_service.config_snapshot import (
     ConfigSnapshotMixin,
@@ -80,6 +83,7 @@ from configs.installer import resolve_config_resource_source
 
 class ConfigService(ConfigSourceLayersMixin,
     ConfigSourceEditMixin,
+    ConfigLlmProbeMixin,
     ConfigSnapshotMixin,
     ConfigRuntimeAccessorsMixin,
     ConfigReloadMixin,
@@ -156,6 +160,7 @@ class ConfigService(ConfigSourceLayersMixin,
             if runtime_override is not None and runtime_override.payload is not None
             else {}
         )
+        self._plugin_service_ui: tuple[PluginBindingUi, ...] = ()
         self._mcp_tool_names: frozenset[str] | None = None
         self._mcp_plugin_preparation: tuple[asyncio.Task[ConfigPublication], tuple[PluginBinding, ...]] | None = None
         self._mcp_cleanup_provider: Callable[[], tuple[McpCleanupDTO, ...]] | None = None
@@ -200,13 +205,14 @@ class ConfigService(ConfigSourceLayersMixin,
             config_domain=self._CONFIG_DOMAIN,
         )
         self._llm_resolution = LlmResolution(
-            effective_config_provider=self._get_effective_config,
-            default_agent_id_provider=self.get_default_agent_id,
+            graph_provider=lambda: self._require_snapshot().graph,
+            schema_provider=self._load_schema,
         )
+        self.model_cooldowns = ModelCooldowns()
         self._session_defaults = SessionDefaults(
             workspace_root=self._workspace_root,
             validate_agent_id=self.validate_agent_id,
-            resolve_agent_provider_id=self.resolve_agent_provider_id,
+            resolve_agent_model_plan_id=self.resolve_agent_model_plan_id,
             default_agent_id_provider=self.get_default_agent_id,
         )
 
@@ -225,4 +231,4 @@ class ConfigService(ConfigSourceLayersMixin,
         return self._build_public_config()
 
 
-__all__ = ["ConfigService", "release_inline_config_uri_for_file"]
+__all__ = ["ConfigService"]

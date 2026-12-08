@@ -17,6 +17,7 @@ from app.agents.graph_binding import (
 )
 from app.container import AppContainer
 from app.core import thread_creation
+from app.core.job_context import reset_current_model_plan, set_current_model_plan
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.thread_creation import ThreadCreationService
@@ -283,12 +284,12 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
     caplog: pytest.LogCaptureFixture, locator: str, failure_kind: str,
 ) -> None:
     session_id, service, create = child_creation
-    session = await startup_container.session_service.get(session_id)
     parent_thread_id = await startup_container.session_service.resolve_main_thread(session_id)
+    selection = await startup_container.session_service.thread_selection(session_id, parent_thread_id)
     directory = startup_container.session_service.path_resolver.resolve_session_node(session_id)
     original_error = (SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError)(f"发布冲突 {locator}")
     member_error = RuntimeError(f"成员读取失败 {locator}")
-    get_member = service.control_store.get_collaboration_member
+    get_member = SessionControlStore.get_collaboration_member
     publishing = False
 
     def refuse_publish(*args, **kwargs):
@@ -296,24 +297,29 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
         publishing = True
         raise original_error
 
-    def refuse_member(delegation_id):
+    def refuse_member(control, delegation_id):
         if publishing and failure_kind == "membership":
             raise member_error
-        return get_member(delegation_id)
+        return get_member(control, delegation_id)
 
     async def delegate():
         # 创建、冻结身份和成员登记都由正式委派入口完成；故障先于 Job binding。
-        return await startup_container.session_subagent_service.delegate(
-            parent_session_id=session_id, parent_thread_id=parent_thread_id,
-            parent_agent_id=session.current_agent_id, parent_job_id="job-publication-failure",
-            parent_tool_call_id="tool-publication-failure", description="验证发布失败",
-            subagent_type="general-purpose",
-        )
+        token = set_current_model_plan({"model_plan_id": selection.model_plan_id})
+        try:
+            return await startup_container.session_subagent_service.delegate(
+                parent_session_id=session_id, parent_thread_id=parent_thread_id,
+                parent_agent_id=selection.agent_id, parent_job_id="job-publication-failure",
+                parent_tool_call_id="tool-publication-failure", description="验证发布失败",
+                subagent_type="general-purpose",
+            )
+        finally:
+            reset_current_model_plan(token)
 
     error_type = SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError
     with monkeypatch.context() as failure, caplog.at_level(logging.ERROR):
-        failure.setattr(service.control_store, "publish_thread_creation_record", refuse_publish)
-        failure.setattr(service.control_store, "get_collaboration_member", refuse_member)
+        # 正式委派会打开自己的控制库连接。
+        failure.setattr(SessionControlStore, "publish_thread_creation_record", refuse_publish)
+        failure.setattr(SessionControlStore, "get_collaboration_member", refuse_member)
         with pytest.raises(error_type) as caught:
             await delegate()
     record, = [service.control_store.get_thread_creation_record(row[0]) for row in

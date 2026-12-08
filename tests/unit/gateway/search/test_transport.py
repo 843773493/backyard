@@ -20,7 +20,6 @@ from app.gateway.control.catalog_search import (
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
     WorkspaceTarget,
@@ -28,6 +27,7 @@ from app.gateway.registry import (
 from app.gateway.registry.owners import workspace_owner
 from app.gateway.routes.search import router
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import WorkspaceSearchResultDTO
 from app.schemas.internal_v2.session_navigation import (
@@ -35,8 +35,8 @@ from app.schemas.internal_v2.session_navigation import (
     SessionCatalogSearchResultsDTO,
 )
 from app.schemas.search_federation import FederatedSearchEventDTO
-from app.services.infrastructure.llm_request_log_service import LLMRequestLogError
-from app.services.infrastructure.turn_history.trace_search import TraceSearchError
+from app.services.infrastructure.llm_request_log_reader import LLMRequestLogError
+from app.services.infrastructure.session_trace.trace_search import TraceSearchError
 
 GATEWAY = "gateway_" + "a" * 32
 OWNERS = [{"gateway_id": GATEWAY, "workspace_id": f"00000000-0000-4000-8000-{index:012d}"} for index in range(1, 4)]
@@ -170,6 +170,17 @@ def events(response: httpx.Response) -> list[FederatedSearchEventDTO]:
     assert result[0].type == "scope" and result[-1].type == "end"
     assert [item.sequence for item in result] == list(range(1, len(result) + 1))
     return result
+
+
+@pytest.mark.parametrize("on_query", [False, True])
+async def test_relevance_without_shared_contract_is_rejected_before_dispatch(search_http: SearchHTTP, on_query: bool) -> None:
+    updates = {"queries": [{"category": "catalog", "query": "needle", "order": "relevance"}]} if on_query else {"order": "relevance"}
+    response = await search_http.search(**updates)
+    assert response.status_code == 422, response.text
+    assert response.headers["X-Request-ID"] == "req_search"
+    errors = [(item["type"], item["loc"]) for item in response.json()["detail"]]
+    assert ("extra_forbidden", ["body", "queries", 0, "order"] if on_query else ["body", "order"]) in errors
+    assert search_http.requests == []
 
 
 async def test_only_explicit_a_b_receive_same_request_and_original_owner_cursor(search_http: SearchHTTP) -> None:
@@ -458,6 +469,9 @@ async def test_mirror_is_opt_in_and_online_always_uses_owner(search_http: Search
     page, = [event for event in offline if event.type == "page"]
     assert page.source.kind == "gateway_catalog_mirror" and page.source.stale
     assert page.source.updated_at == mirrored_owner.updated_at and "目标断开" in page.source.unavailable_reason
+    notice, = page.branch.diagnostics
+    assert (notice.severity, notice.code, notice.owner) == ("warning", "stale_catalog_mirror", "gateway_catalog_mirror")
+    assert "目标断开" in notice.message and mirrored_owner.updated_at.isoformat() in notice.message
     assert page.page.catalog.catalog_revision == 7
     cursor = page.page.catalog.cursor
     resumed = events(await search_http.search(scope={"mode": "resume", "scope": offline[0].scope.scope.model_dump(mode="json")},
@@ -523,10 +537,10 @@ async def test_invalid_provider_page_preserves_diagnostic_and_branch_failure(
     search_http: SearchHTTP, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, sink_failed: bool,
 ) -> None:
     search_http.mode = "invalid-page"
-    errors = []
+    diagnostics = []
 
-    def reject_log(_message, _detail, *, exc_info, extra):
-        errors.append(exc_info)
+    def reject_log(message, *args, **_kwargs):
+        diagnostics.append(message % args)
         raise OSError("diagnostic unavailable")
 
     if sink_failed:
@@ -536,8 +550,10 @@ async def test_invalid_provider_page_preserves_diagnostic_and_branch_failure(
     assert all(branch.code == "invalid_response" and branch.state == "failed" and branch.cursor is None
                for branch in result[-1].summary.branches)
     if sink_failed:
-        assert len(errors) == 2 and all(error.__notes__ for error in errors)
         assert all("diagnostic_sink_error=OSError" in branch.message for branch in result[-1].summary.branches)
     else:
-        assert any(record.exc_info and "broken-version" in str(record.exc_info[1]) for record in caplog.records)
+        diagnostics = [record.getMessage() for record in caplog.records if record.name == "app.gateway.search.transport"]
+    assert len(diagnostics) == 2
+    assert all("ValidationError: ['data', 'contract_version']" in entry and "int_parsing" in entry
+               and "broken-version" not in entry for entry in diagnostics)
     assert all(search_http.registry.route_reference_counts((owner["gateway_id"], owner["workspace_id"])) == (0, 0) for owner in OWNERS)

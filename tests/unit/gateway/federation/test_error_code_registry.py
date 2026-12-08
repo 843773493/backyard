@@ -10,12 +10,14 @@ from pathlib import Path
 import pytest
 
 from app.core.resource_uri import _GRAMMAR_REASON_CODES, ResourceUriGrammarError
-from app.gateway.federation import errors
 from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
 )
-from app.gateway.federation.errors import (
+from app.gateway.federation.identity import FederationPeerIdentity
+from app.gateway.federation.protocol import FRAME_RESPONSE, FederationFrame
+from app.protocol import federation as errors
+from app.protocol.federation import (
     CLOSE_CODE_INTERNAL_ERROR,
     CLOSE_CODE_POLICY_VIOLATION,
     CLOSE_CODE_PROTOCOL_ERROR,
@@ -25,8 +27,6 @@ from app.gateway.federation.errors import (
     FederationError,
     close_code_for,
 )
-from app.gateway.federation.identity import FederationPeerIdentity
-from app.gateway.federation.protocol import FRAME_RESPONSE, FederationFrame
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     RESOURCE_URI_RESOLVE_REASON_CODES,
     ResourceUriResolveError,
@@ -52,7 +52,7 @@ def test_addressing_error_domains_are_disjoint_and_reject_each_others_codes() ->
 def test_federation_resolution_codes_match_the_normative_owner_table() -> None:
     spec = (
         Path.cwd()
-        / "openspec/changes/add-unified-virtual-resource-addressing/specs/virtual-resource-addressing/spec.md"
+        / "openspec/specs/virtual-resource-addressing/spec.md"
     ).read_text()
     table = spec.split("- **联邦解析期拒绝码（第三套，独立闭集）**：", 1)[1].split(
         "\n\n", 1
@@ -78,7 +78,14 @@ def test_production_error_constructors_use_registered_owner_codes() -> None:
     root = Path.cwd()
     dynamic_sites = {
         ("app/gateway/federation/channel.py", "FederationError", "code"),
+        ("app/gateway/federation/channel.py", "FederationError", "error.code"),
         ("app/gateway/federation/rpc.py", "FederationError", "code"),
+        ("app/gateway/federation/rpc.py", "FederationError", "error.code"),
+        (
+            "app/services/business/workspace_resources/records.py",
+            "ResourceUriGrammarError",
+            "error.reason_code",
+        ),
         (
             "app/services/infrastructure/resource_platform/sources/gateway_skill_sources.py",
             "ResourceUriResolveError",

@@ -16,7 +16,7 @@ from app.api.sessions import (
     transfer_session_fork,
 )
 from app.core.resource_uri import thread_resource_uri
-from app.gateway.federation.grants import ForkGrantTarget
+from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import (
     SessionDTO,
     SessionForkCreationKind,
@@ -29,7 +29,7 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
 )
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_uri,
@@ -58,7 +58,6 @@ class _ForkService:
             uri=session_resource_uri(WORKSPACE_ID, session_id),
             scope="workspace",
             title="来源会话副本",
-            current_agent_id="agent_default",
             context_source_session_id=SOURCE_SESSION_ID if request.creation_kind == "new_session_main" else None,
             kind="context_fork" if request.creation_kind == "new_session_main" else "normal",
             created_at=now,
@@ -66,6 +65,7 @@ class _ForkService:
         )
         return SessionForkResultDTO(
             session=session, thread_id=TARGET_THREAD_ID,
+            title=session.title,
             target_gateway_id="gateway_test",
             thread_uri=thread_resource_uri(WORKSPACE_ID, session_id, TARGET_THREAD_ID),
             creation_kind=request.creation_kind, source_uri=request.source_uri,
@@ -80,7 +80,7 @@ class _ForkService:
             source_view_id="view-source", source_view_revision=4, anchor_item_id=None,
             child_container_uri=session_resource_uri(WORKSPACE_ID, SOURCE_SESSION_ID),
             main_container_uri=workspace_session_inventory_uri(WORKSPACE_ID),
-            title="完整历史分支", goal_available=False, resources=[],
+            title="完整历史分支-1", source_title="完整历史分支", goal_available=False, source_agent_id="default", resources=[],
             resource_mode="full_rollout_copy", resource_anchor_mode="inclusive",
         )
 
@@ -192,6 +192,7 @@ async def test_full_source_point_route_serializes_absent_anchor(fork_service: _F
     assert fork_service.source_calls == [{
         "session_id": SOURCE_SESSION_ID, "thread_id": SOURCE_THREAD_ID, "turn_id": None, "item_id": None,
         "source_view_id": "view-source", "source_view_revision": 4, "mode": "full_rollout_copy", "anchor_mode": "inclusive",
+        "quick": False,
     }]
     wire = response.model_dump(mode="json")
     assert wire["request_id"] == "req_source_point"

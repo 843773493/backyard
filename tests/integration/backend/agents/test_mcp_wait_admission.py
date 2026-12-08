@@ -23,31 +23,31 @@ from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.agents.test_mcp_connection_wait import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.authorization import (
     authorize,
     task_resource,
 )
-from tests.integration.backend.agents.test_mcp_connection_wait import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414
-)
-from tests.integration.backend.agents.test_mcp_connection_wait import (
-    product_case as product_case,  # noqa: PLC0414
-)
-from tests.integration.backend.agents.test_mcp_connection_wait import (
-    recovery_case as recovery_case,  # noqa: PLC0414
-)
-from tests.integration.backend.agents.test_mcp_connection_wait import (
+from tests.support.mcp.authorization import (
     wait_mount as wait_mount,  # noqa: PLC0414
 )
-from tests.integration.backend.agents.test_mcp_connection_wait import (
+from tests.support.mcp.authorization import (
     wait_plan as wait_plan,  # noqa: PLC0414
 )
-from tests.integration.backend.sessions.test_mcp_config_recovery import RecoveryCase
-from tests.integration.workspace_services.mcp.oauth_server import OAuthEndpoint
-from tests.support.api_helpers import create_session
-from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.config_recovery import RecoveryCase
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414
+)
+from tests.support.mcp.oauth_server import OAuthEndpoint
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414
 )
 from tests.support.model_stream.config import ModelStreamReplay
 
@@ -79,10 +79,10 @@ async def pending_wait(request, product_case, oauth_endpoint_factory, http_schem
         calls = wait_plan(replay, session, thread, "连接成功后检查定义并调用 probe。", interleaved_user=getattr(request, "param", False))
         operation = software_tool_operation_id("mcp_connect", session, thread, str(UUID(calls[0])), "debug-e2e-call-0")
         task = mcp_wait_task_id(session, thread, operation)
-        response = await client.post(f"/api/v1/sessions/{session}/messages", json={
+        response = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "为 secure 发起连接，登记成功后自动继续，并结束当前执行。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert response.status_code == 200, response.text
         accepted = response.json()["data"]
         await wait_for_job_done(client, accepted["job_id"], max_attempts=140)
@@ -117,10 +117,10 @@ def verify_requests(wait: PendingWait, expected_count: int) -> list[dict]:
 async def test_user_input_finishes_before_authorization_continuation(pending_wait: PendingWait):
     wait = pending_wait
     wait.replay.control.arm(wait.calls[2], "model.response_ready")
-    response = await wait.client.post(f"/api/v1/sessions/{wait.session}/messages", json={
+    response = await wait.client.post(f"/api/v1/sessions/{wait.session}/messages", json=with_message_run_operation_id({
         "message": {"content": "授权期间的新输入：先完成这条用户消息。"},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     user = response.json()["data"]
     await asyncio.to_thread(wait.replay.control.acknowledged, wait.calls[2], "model.response_ready")
@@ -143,8 +143,9 @@ async def test_user_input_finishes_before_authorization_continuation(pending_wai
         executions = database.execute(
             "SELECT execution_origin,turn_id,job_id FROM executions ORDER BY created_at",
         ).fetchall()
-        assert [row[:2] for row in executions] == [("user_turn", wait.turn), ("user_turn", user["turn_id"]), ("internal", None)]
-        assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == 2
+        follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
+        assert [row[:2] for row in executions] == [("turn", wait.turn), ("turn", user["turn_id"]), ("turn", follow_up[0])]
+        assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == 3
     await wait_for_job_done(wait.client, executions[-1][2], max_attempts=100)
     records = verify_requests(wait, 6)
     assert any("授权期间的新输入" in str(message["content"]) for message in records[2]["messages"])
@@ -231,10 +232,10 @@ async def test_wait_registered_after_authorization_observes_original_terminal_st
         thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
         calls = wait_plan(replay, session, thread, "连接已经成功，读取完整定义并核实 probe。", operation_id=operation)
         task = mcp_wait_task_id(session, thread, operation)
-        response = await client.post(f"/api/v1/sessions/{session}/messages", json={
+        response = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "查询已完成的连接并明确登记继续意图，结束本次执行。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert response.status_code == 200, response.text
         accepted = response.json()["data"]
         await wait_for_job_done(client, accepted["job_id"], max_attempts=100)
@@ -247,7 +248,8 @@ async def test_wait_registered_after_authorization_observes_original_terminal_st
         index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
         with closing(sqlite3.connect(index)) as database:
             executions = database.execute("SELECT execution_origin,turn_id,job_id FROM executions ORDER BY created_at").fetchall()
-            assert [row[:2] for row in executions] == [("user_turn", accepted["turn_id"]), ("internal", None)]
+            follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
+            assert [row[:2] for row in executions] == [("turn", accepted["turn_id"]), ("turn", follow_up[0])]
             assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
         await wait_for_job_done(client, executions[-1][2], max_attempts=100)
         records = verify_requests(PendingWait(client, replay, case, secure, session, thread, operation, task, calls,

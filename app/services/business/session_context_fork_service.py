@@ -4,21 +4,29 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from typing import TYPE_CHECKING
 
+from boxteam_plugin_sdk.request_context import (
+    require_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 from pydantic import TypeAdapter
 
 from app.abstractions.session_context import (
     SessionForkTransportProtocol,
     WorkspaceSessionContextAccessError,
 )
-from app.abstractions.state_conflict import ClientStateConflictError
+from app.abstractions.state_conflict import (
+    ClientStateConflictError,
+    SessionArchiveConflictError,
+)
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
-    GraphBinding,
 )
 from app.core.failures import failure_detail
 from app.core.identifier import create_prefixed_id
@@ -31,11 +39,12 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.core.session_catalog_store import SessionCreationRecord
-from app.core.session_catalog_store.contracts import SessionGenerationOriginDTO
 from app.core.session_catalog_store.creation_envelope import (
     validate_session_creation_envelope,
 )
 from app.core.session_control_store import ThreadCreationRecord
+from app.core.session_control_store.contracts import ThreadSelection
+from app.core.session_control_thread_catalog.search import read_thread_name_page
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import (
     ThreadCreationAbortedError,
@@ -45,20 +54,22 @@ from app.core.thread_creation import (
 from app.core.trace_middleware import (
     get_current_gateway_id,
     require_current_gateway_id,
-    require_current_request_id,
     reset_current_gateway_id,
-    reset_current_request_id,
     set_current_gateway_id,
-    set_current_request_id,
 )
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.gateway.federation.grants import ForkGrantTarget
-from app.schemas.internal_v2.goal import SessionGoalSetRequest
+from app.domain.session_catalog import (
+    ForkSourceCaptureRecord,
+    SessionGenerationOriginDTO,
+)
+from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import (
     SessionDTO,
     SessionForkExportReleaseDTO,
+    SessionForkGoalSelection,
     SessionForkMode,
+    SessionForkOriginDTO,
     SessionForkOwnerReference,
     SessionForkRequest,
     SessionForkResourceChoice,
@@ -76,12 +87,17 @@ from app.schemas.internal_v2.workspace_resource import (
     ResourceThreadRef,
     WorkspaceResourceDTO,
 )
-from app.services.business.session_context_resource import (
+from app.services.business.persistent_tasks.goal import normalize_objective
+from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
     session_resource_identity,
     workspace_session_inventory_uri,
 )
 from app.services.business.session_goal_service import SessionGoalService
+from app.services.business.session_navigation.copy_target import (
+    WorkspaceSessionCopyOwner,
+    workspace_copy_transfer_request,
+)
 from app.services.business.session_service import SessionService
 from app.services.business.workspace_resources.facts import (
     resource_target_facts,
@@ -103,6 +119,10 @@ from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.fork.numbering import (
+    allocate_fork_title,
+    next_fork_number,
+)
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     IncompleteForkSourceCaptureError,
     capture_directory,
@@ -118,6 +138,9 @@ from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
 
+if TYPE_CHECKING:
+    from app.services.business.persistent_task_service import PersistentTaskService
+
 logger = logging.getLogger(__name__)
 
 
@@ -129,15 +152,21 @@ class SessionContextForkService:
         thread_creation_factory: OwnerThreadCreationFactory, goal_service: SessionGoalService,
         terminal_resource_owner: WorkspaceResourceOwner, browser_resource_owner: WorkspaceResourceOwner,
         transport: SessionForkTransportProtocol | None = None,
+        persistent_tasks: Callable[[], PersistentTaskService] | None = None,
     ) -> None:
         self._session_service = session_service
         self._checkpointer = checkpointer
         self._threads = thread_creation_factory
         self._goals = goal_service
         self._transport = transport
+        self._persistent_tasks = persistent_tasks
+        self._startup_task_copies: list[tuple[str, str, dict]] = []
         self._terminal_owner = terminal_resource_owner
         self._browser_owner = browser_resource_owner
         self._key_locks = KeyLockPool()
+        self.workspace_copy = WorkspaceSessionCopyOwner(
+            session_service, thread_creation_factory, checkpointer.forks, transport, self._settle_workspace_copy_export,
+        )
 
     def _live_owner(self, reference: SessionForkOwnerReference) -> WorkspaceResourceOwner:
         owner = self._terminal_owner if reference.kind == "terminal" else self._browser_owner
@@ -221,48 +250,72 @@ class SessionContextForkService:
     def _creation_key(idempotency_key: str) -> str:
         return "fork-" + hashlib.sha256(idempotency_key.encode()).hexdigest()
 
+    def _source_labels(
+        self, session_id: str, thread_id: str, request: SessionForkRequest | None = None,
+    ) -> tuple[str, str, str]:
+        resolver = self._session_service.path_resolver
+        thread_node = resolver.resolve_thread_node(session_id, thread_id)
+        node = resolver.catalog_store.get_node(session_id)
+        with self._threads.for_owner_session(session_id, read_only=True) as owner, owner.control_store.read_transaction():
+            control = owner.control_store
+            selection = control.get_thread_selection(thread_id)
+            rows, _ = read_thread_name_page(
+                control.connection, after_thread_id=None, limit=1, scope="all",
+                only_thread_ids=(thread_id,), main_title=node.display_name,
+            )
+        source_title = rows[0].title or thread_id
+        if request is None:
+            return source_title, f"{source_title}-{next_fork_number(thread_node)}", selection.agent_id
+        default_title = allocate_fork_title(
+            thread_node, request.idempotency_key, source_title, reset=request.reset_fork_number,
+        )
+        return source_title, request.title or default_title, selection.agent_id
+
     async def source_point(
         self, *, session_id: str, thread_id: str | None = None,
         turn_id: str | None = None, item_id: str | None = None,
         source_view_id: str | None = None, source_view_revision: int | None = None,
         mode: SessionForkMode = "view_prefix_fork", anchor_mode: str = "inclusive",
+        quick: bool = False,
     ) -> SessionForkSourcePointDTO:
+        if quick and (mode != "view_prefix_fork" or anchor_mode != "inclusive" or (turn_id is None and item_id is None)):
+            raise ValueError("快捷分支必须从选中的历史消息开始")
         session = await self._session_service.get(session_id)
         if thread_id is None:
-            thread_id = await self._session_service.resolve_main_thread(session_id)
+            thread_id = session.thread_id
+            if thread_id is None:
+                raise RuntimeError("fork 来源 Session 缺少权威 main Thread")
         owner = self._checkpointer.forks.source.resolve_thread_owner(session_id, thread_id)
-        if mode != "view_prefix_fork" and (source_view_id is None) != (source_view_revision is None):
-            raise ValueError("来源必须同时携带 source view/revision")
-        if source_view_id is not None and turn_id is None and item_id is None:
-            point = await self._checkpointer.forks.source.preflight_fork(
-                source_session_id=session_id, source_owner=owner,
-                mode="full_rollout_copy" if mode == "view_prefix_fork" and item_id is None else mode,
-                source_view_id=source_view_id, source_view_revision=source_view_revision,
-                anchor_item_id=item_id if mode == "view_prefix_fork" else None,
-                anchor_mode="inclusive" if mode == "view_prefix_fork" and item_id is None else anchor_mode,
-            )
-        else:
-            point = await self._checkpointer.forks.source.freeze_display_point(
-                source_session_id=session_id, source_owner=owner, turn_id=turn_id, item_id=item_id,
-                source_view_id=source_view_id, source_view_revision=source_view_revision,
-                mode=mode, anchor_mode=anchor_mode,
-            )
+        source_uri = thread_resource_uri(session.workspace_id, session_id, thread_id)
+        point, resources, anchor_kind, anchor_preview = await self._checkpointer.forks.source.read_display_point(
+            source_session_id=session_id, source_owner=owner, source_uri=source_uri, turn_id=turn_id, item_id=item_id,
+            source_view_id=source_view_id, source_view_revision=source_view_revision,
+            mode=mode, anchor_mode=anchor_mode, quick=quick,
+        )
         if point.source_view_id is None or point.source_view_revision is None:
             raise RuntimeError("fork source point 缺少真实 view/revision")
-        resources = await self._checkpointer.forks.source.project_display_resources(
-            source_session_id=session_id, source_owner=owner, mode=mode, anchor_mode=anchor_mode,
-            source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
-            anchor_item_id=point.anchor_item_id,
-            source_uri=thread_resource_uri(session.workspace_id, session_id, thread_id),
-        ) if mode != "view_prefix_fork" or point.anchor_item_id is not None else ()
+        main_container_uri = workspace_session_inventory_uri(session.workspace_id)
+        if quick:
+            catalog = self._session_service.path_resolver.catalog_store
+            parent_id = catalog.get_node(session_id).parent_node_id
+            if parent_id is not None:
+                parent = catalog.get_node(parent_id)
+                main_container_uri = resource_display_uri(
+                    scope="workspace", scope_id=session.workspace_id, kind=parent.kind,
+                    tail_segments=(parent.node_id,),
+                )
+        async with self._session_service.session_read_admission(session_id):
+            source_title, title, source_agent_id = await run_sync_shielded(self._source_labels, session_id, thread_id)
         return SessionForkSourcePointDTO(
-            source_uri=thread_resource_uri(session.workspace_id, session_id, thread_id),
+            source_uri=source_uri,
             source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
             anchor_item_id=point.anchor_item_id, child_container_uri=session.uri,
-            main_container_uri=workspace_session_inventory_uri(session.workspace_id),
-            title=f"{session.title}（上下文分支）", goal_available=await self._goals.get(session_id) is not None,
-            resources=list(resources), resource_mode=mode, resource_anchor_mode=anchor_mode,
-            live_resources=[WorkspaceResourceDTO.from_owner(snapshot)
+            main_container_uri=main_container_uri,
+            title=title, source_title=source_title, goal_available=await self._goals.get(session_id) is not None,
+            source_agent_id=source_agent_id,
+            resources=list(resources), resource_mode=mode, resource_anchor_mode=point.anchor_mode,
+            anchor_kind=anchor_kind, anchor_preview=anchor_preview,
+            live_resources=[] if quick else [WorkspaceResourceDTO.from_owner(snapshot)
                             for owner in (self._terminal_owner, self._browser_owner)
                             for snapshot in await owner.list_resources()],
         )
@@ -323,6 +376,11 @@ class SessionContextForkService:
         target = parse_resource_uri(request.target_container_uri, local_gateway_id=gateway_id)
         if target.scope != "workspace":
             raise ValueError("fork target 必须是明确的 Workspace/Session 容器")
+        if request.persistent_task_ids and (
+            source.scope_id != target.scope_id
+            or (source.gateway_authority or gateway_id) != (target.gateway_authority or gateway_id)
+        ):
+            raise ValueError("自动化任务只能复制到同一工作区")
         if any(choice.owner_reference is not None and choice.action != "omit" for choice in request.resources) and (
             source.scope_id != target.scope_id
             or (source.gateway_authority or gateway_id) != (target.gateway_authority or gateway_id)
@@ -603,7 +661,7 @@ class SessionContextForkService:
                 raise ValueError("fork source intent 的实际存储域与寻址 Workspace 不一致")
             for field in (
                 "source_gateway_id", "source_uri", "source_point", "source_session_id", "source_thread_id",
-                "source_graph_binding", "display_title", "source_agent_id", "goal_snapshot",
+                "display_title", "source_agent_id", "goal_snapshot",
             ):
                 if field not in intent:
                     raise KeyError(f"fork source intent 缺少字段: {field}")
@@ -618,17 +676,14 @@ class SessionContextForkService:
                 frozen_owner = self._validate_source_response(request, intent["source_uri"], point)
             if (intent["source_session_id"], intent["source_thread_id"]) != frozen_owner:
                 raise RuntimeError("fork source owner 返回的 Session/Thread 与来源 URI 不一致")
-            GraphBinding(**intent["source_graph_binding"])
             for field in ("display_title", "source_agent_id"):
                 TypeAdapter(str).validate_python(intent[field], strict=True)
             goal_snapshot = intent["goal_snapshot"]
             if goal_snapshot is not None:
                 TypeAdapter(str).validate_python(goal_snapshot["goal_id"], strict=True)
-                goal_settings = SessionGoalSetRequest.model_validate({
-                    "objective": goal_snapshot["objective"], "token_budget": goal_snapshot["token_budget"],
-                }, strict=True)
-                if goal_settings.objective is None or not goal_settings.objective.strip():
-                    raise ValueError("fork source intent 的 Goal objective 不能为空")
+                objective = TypeAdapter(str).validate_python(goal_snapshot["objective"], strict=True)
+                normalize_objective(objective)
+                SessionForkGoalSelection.model_validate({"token_budget": goal_snapshot["token_budget"]}, strict=True)
         except (KeyError, TypeError, ValueError) as error:
             detail = failure_detail(
                 error, stage="source_intent_validation", label=(
@@ -673,17 +728,15 @@ class SessionContextForkService:
             return intent
         session = await self._session_service.get(source_session_id)
         if source_thread_id is None:
-            source_thread_id = await self._session_service.resolve_main_thread(source_session_id)
+            source_thread_id = session.thread_id
+            if source_thread_id is None:
+                raise RuntimeError("fork 来源 Session 缺少权威 main Thread")
         source_owner = self._checkpointer.forks.source.resolve_thread_owner(source_session_id, source_thread_id)
         point = await self._checkpointer.forks.source.preflight_fork(
             source_session_id=source_session_id, source_owner=source_owner, mode=request.mode,
             source_view_id=request.source_view_id, source_view_revision=request.source_view_revision,
             anchor_item_id=request.anchor_item_id, anchor_mode=request.anchor_mode,
         ) if request.item_selector is None else None
-        with self._threads.for_owner_session(source_session_id) as thread_owner:
-            binding = thread_owner.control_store.get_thread_graph_binding(source_thread_id)
-        if binding is None or binding.as_tuple() != DEEP_AGENT_GRAPH_BINDING.selector_fields():
-            raise RuntimeError("fork_source_graph_binding_unavailable: 来源持久 GraphBinding 不能由当前代码重建")
         goal_snapshot = None
         if request.goal is not None:
             goal = await self._goals.get(source_session_id)
@@ -691,11 +744,21 @@ class SessionContextForkService:
                 raise ValueError("fork source Session 没有可继承的 Goal")
             goal_snapshot = {"goal_id": create_prefixed_id("goal"), "objective": goal.objective,
                              "token_budget": request.goal.token_budget}
+        source_uri = thread_resource_uri(session.workspace_id, source_session_id, source_thread_id,
+                                         gateway_authority=parse_resource_uri(request.source_uri).gateway_authority)
+        task_definitions = (
+            {"persistent_task_definitions": self._task_service().fork_definitions(request.persistent_task_ids, source_uri)}
+            if request.persistent_task_ids else {}
+        )
+        # 来源先分配，远端握手重试也消费同一份回执。目标发布失败时允许留下空号。
+        async with self._session_service.session_write_admission(source_session_id):
+            source_title, display_title, source_agent_id = await run_sync_shielded(
+                self._source_labels, source_session_id, source_thread_id, request,
+            )
         return {
             "request": request.model_dump(mode="json"),
             "generation_origin": generation_origin.model_dump(mode="json") if generation_origin is not None else None,
-            "source_uri": thread_resource_uri(session.workspace_id, source_session_id, source_thread_id,
-                                               gateway_authority=parse_resource_uri(request.source_uri).gateway_authority),
+            "source_uri": source_uri,
             "source_session_id": source_session_id, "source_thread_id": source_thread_id,
             "source_gateway_id": get_current_gateway_id(), "target_gateway_id": get_current_gateway_id(),
             "source_remote": False,
@@ -704,9 +767,11 @@ class SessionContextForkService:
                 "target_storage_domain_id": self._session_service.workspace_id,
                 "capture_owner": "local",
             },
-            "source_point": asdict(point) if point is not None else None, "source_graph_binding": asdict(binding),
-            "display_title": request.title or f"{session.title}（上下文分支）",
-            "source_agent_id": session.current_agent_id, "goal_snapshot": goal_snapshot,
+            "source_point": asdict(point) if point is not None else None,
+            "display_title": display_title,
+            "source_agent_id": source_agent_id, "goal_snapshot": goal_snapshot,
+            "source_title": source_title,
+            **task_definitions,
         }
 
     async def _materialize(
@@ -749,7 +814,7 @@ class SessionContextForkService:
                 raise ValueError("fork_owner_overlap: 本次 source owner 与原 creation 的 export 决定不一致")
             if any(fresh[field] != intent[field] for field in (
                 "source_uri", "source_session_id", "source_thread_id", "source_gateway_id",
-                "source_point", "source_graph_binding",
+                "source_point",
             )):
                 raise RuntimeError("fork source owner handshake 与冻结来源 point/owner 不一致")
         if capture is not None:
@@ -814,10 +879,33 @@ class SessionContextForkService:
             "anchor_item_id": frozen["anchor_item_id"],
             "resources": [SessionForkResourceChoice.model_validate(choice) for choice in frozen["resources"]],
         })
+        await self._release_export(capture, frozen_request=request, committed=committed)
+
+    async def _settle_workspace_copy_export(
+        self, creation: SessionCreationRecord, capture: ForkSourceCaptureRecord,
+    ) -> None:
+        catalog = self._session_service.path_resolver.catalog_store
+        capture = catalog.get_fork_source_capture(copy_operation_id=capture.copy_operation_id)
+        state, _ = catalog.get_fork_export_release(capture.copy_operation_id)
+        if state == "confirmed":
+            return
+        committed = creation.state == "published"
+        if creation.state not in {"published", "aborted"} or capture.state != ("materialized" if committed else "aborted"):
+            raise RuntimeError("会话导入来源释放与目标终态不一致")
+        intent = json.loads(creation.request_intent_json)
+        request = workspace_copy_transfer_request(creation, capture)
+        with self._delivery_context({**intent, "source_remote": True}, intent["delivery_request_id"]):
+            await self._release_export(capture, frozen_request=request, committed=committed)
+
+    async def _release_export(
+        self, capture: ForkSourceCaptureRecord, *, frozen_request: SessionForkRequest, committed: bool,
+    ) -> None:
+        catalog = self._session_service.path_resolver.catalog_store
+        key = capture.copy_operation_id
         if self._transport is None:
             raise RuntimeError("fork_transport_unavailable: 无法释放冻结远端 export")
         payload = source_transfer_request(
-            request, capture, action="release", release_state="committed" if committed else "aborted",
+            frozen_request, capture, action="release", release_state="committed" if committed else "aborted",
         )
 
         def record_pending(error: BaseException) -> None:
@@ -868,6 +956,14 @@ class SessionContextForkService:
         """独立清理 owner 重试 delivery；已发布目标启动不等待来源。"""
         catalog = self._session_service.path_resolver.catalog_store
         for capture in catalog.list_pending_fork_export_captures():
+            copy_owner = catalog.get_workspace_copy_capture_owner(capture.copy_operation_id)
+            if copy_owner is not None:
+                creation = catalog.get_creation_record(copy_owner)
+                if creation.state == "published":
+                    await self.workspace_copy.settle_published(creation, capture)
+                elif creation.state == "aborted":
+                    await self._settle_workspace_copy_export(creation, capture)
+                continue
             frozen = json.loads(capture.request_json)
             if frozen["creation_kind"] == "new_session_main":
                 record = catalog.get_creation_record(capture.creation_key)
@@ -890,10 +986,12 @@ class SessionContextForkService:
             record = catalog.get_creation_record(key)
         except KeyError:
             record = None
+        resuming = record is not None
         if record is None:
             intent = await self._new_intent(request, source_session_id, source_thread_id, generation_origin)
-            _, record = await self._session_service.prepare_context_fork(
-                idempotency_key=key, title=intent["display_title"], agent_id=intent["source_agent_id"],
+            record = await self._session_service.prepare_context_fork(
+                idempotency_key=key, title=intent["display_title"],
+                agent_id=request.target_agent_id or intent["source_agent_id"],
                 parent_session_id=self._session_service.path_resolver.nearest_session_ancestor(parent_node_id),
                 context_source_session_id=source_session_id, generation_origin=generation_origin,
                 parent_node_id=parent_node_id, request_intent=intent,
@@ -913,8 +1011,8 @@ class SessionContextForkService:
                 return await self._result(intent, session, record.main_thread_id, key, creation=record)
             try:
                 # capture 接管物理树后，其 rollout 发布目录由原物化 owner 恢复。
-                if catalog.get_fork_source_capture(copy_operation_id=key) is None:
-                    record = await self._session_service.resume_prepared_context_fork(record)
+                if resuming and catalog.get_fork_source_capture(copy_operation_id=key) is None:
+                    record = await self._session_service.resume_prepared_context_creation(record)
                 result = await self._materialize(request, intent, record.session_id, creation=record)
                 proof = self._checkpointer.forks.recovery.read_committed_fork_completion_proof(
                     record=record, source_session_id=intent["source_session_id"],
@@ -949,13 +1047,20 @@ class SessionContextForkService:
                 record.fork_delivery_request_id if record is not None else
                 require_current_request_id("fork child creation delivery") if intent["source_remote"] else None
             )
+            if record is None:
+                graph_binding = asdict(DEEP_AGENT_GRAPH_BINDING)
+                capability_profile = dict(DEEP_AGENT_CAPABILITY_PROFILE)
+            else:
+                graph_binding = json.loads(record.graph_binding)
+                capability_profile = json.loads(record.capability_profile)
 
             result = await self._create_context_child(
                 service=service, key=key, target_session_id=target_session_id, intent=intent,
                 delivery_request_id=delivery_request_id,
-                session_metadata={"graph_binding": intent["source_graph_binding"],
-                                  "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
-                                  "task_seed": None, "task_reference": None},
+                session_metadata={
+                    "graph_binding": graph_binding, "capability_profile": capability_profile,
+                    "task_seed": None, "task_reference": None,
+                },
             )
             published = control.get_thread_creation_record(key)
             session = await self._session_service.get(target_session_id)
@@ -1021,6 +1126,14 @@ class SessionContextForkService:
     ) -> ThreadCreationResult:
         """上下文先物化；catalog/member/初始 intent 仍由原 creation owner 原子发布。"""
         request = SessionForkRequest.model_validate(intent["request"])
+        task_seed = session_metadata["task_seed"]
+        selection = ThreadSelection(task_seed["agent_id"], task_seed["model_plan_id"]) if task_seed is not None else None
+        source_thread_id = (
+            str(intent["source_thread_id"])
+            if intent["capture_decision"]["capture_owner"] == "local"
+            and intent["source_session_id"] == target_session_id
+            else None
+        )
 
         async def materialize(record: ThreadCreationRecord) -> None:
             await self._materialize(request, intent, target_session_id, child=record)
@@ -1038,6 +1151,8 @@ class SessionContextForkService:
                     purpose="task" if delegation_id is not None else "fork", request_intent=intent,
                     fork_delivery_request_id=delivery_request_id, session_metadata=session_metadata,
                     collaboration_member=collaboration_member,
+                    source_thread_id=source_thread_id,
+                    selection=selection,
                     artifact_manifest={}, before_publish=materialize, before_abort=abort,
                     on_published=lambda current: self._checkpointer.forks.mark_published_child_fork(target_session_id, current),
                 )
@@ -1094,8 +1209,10 @@ class SessionContextForkService:
         await self._finish_remote_export(intent, key)
         goal = intent["goal_snapshot"]
         release_state, release_error = self._session_service.path_resolver.catalog_store.get_fork_export_release(key)
+        pending_tasks = await self._copy_persistent_tasks(intent, key, target_thread_uri)
         return SessionForkResultDTO(
             session=session, thread_id=thread_id,
+            title=intent["display_title"],
             target_gateway_id=intent["target_gateway_id"],
             thread_uri=target_thread_uri,
             creation_kind=request.creation_kind, source_uri=intent["source_uri"],
@@ -1103,8 +1220,90 @@ class SessionContextForkService:
             anchor_item_id=point.anchor_item_id, mode=request.mode,
             resources=resources,
             goal_id=goal["goal_id"] if goal is not None else None,
+            pending_persistent_tasks=pending_tasks,
             export_release=SessionForkExportReleaseDTO(state=release_state, error=release_error) if release_state is not None else None,
         )
+
+    def _task_service(self) -> PersistentTaskService:
+        if self._persistent_tasks is None:
+            raise RuntimeError("fork 持续任务 owner 未绑定")
+        return self._persistent_tasks()
+
+    async def _copy_persistent_tasks(self, intent: dict, key: str, target_uri: str) -> dict[str, str]:
+        pending = {}
+        for task_id, definition in intent.get("persistent_task_definitions", {}).items():
+            try:
+                await self._task_service().copy_fork_definition(
+                    key, task_id, definition, source_uri=intent["source_uri"], target_uri=target_uri,
+                )
+            except (KeyError, ValueError, RuntimeError) as error:
+                logger.warning("分支 %s 的持续任务 %s 尚未复制: %s", target_uri, task_id, error)
+                pending[task_id] = f"{definition['name']} · {error}"
+        return pending
+
+    async def _published_fork(self, session_id: str, thread_id: str):
+        async with self._session_service.session_read_admission(session_id):
+            catalog = self._session_service.path_resolver.catalog_store
+            self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
+            capture = catalog.get_published_fork_target_capture(session_id, thread_id)
+            if capture is None:
+                return None
+            if await self._session_service.resolve_main_thread(session_id) == thread_id:
+                record = catalog.get_creation_record(capture.creation_key)
+            else:
+                with self._threads.for_owner_session(session_id) as owner:
+                    record = owner.control_store.get_thread_creation_record(capture.creation_key)
+            if record.state != "published":
+                return None
+            return capture, json.loads(record.request_intent_json)
+
+    async def fork_origin(self, session_id: str, thread_id: str) -> SessionForkOriginDTO | None:
+        published = await self._published_fork(session_id, thread_id)
+        if published is None:
+            return None
+        capture, intent = published
+        request = SessionForkRequest.model_validate(intent["request"])
+        anchor = capture.captured_point.anchor_item_id
+        preview = None
+        if anchor is not None and request.anchor_mode != "before":
+            _, preview = self._checkpointer.forks.source.describe_anchor(MutationIntentOwner(session_id, thread_id), anchor)
+        source, source_session_id, source_thread_id = parse_session_thread_uri(intent["source_uri"])
+        return SessionForkOriginDTO(
+            source_uri=thread_resource_uri(source.scope_id, source_session_id, source_thread_id,
+                                           gateway_authority=source.gateway_authority, item_id=anchor),
+            source_title=intent.get("source_title"),
+            anchor_preview=preview,
+            mode=request.mode, anchor_mode=request.anchor_mode,
+            pending_persistent_tasks=[
+                definition["name"] for task_id, definition in intent.get("persistent_task_definitions", {}).items()
+                if self._task_service().fork_copy_pending(capture.copy_operation_id, task_id)
+            ],
+        )
+
+    async def retry_fork_tasks(self, session_id: str, thread_id: str) -> dict[str, str]:
+        published = await self._published_fork(session_id, thread_id)
+        if published is None:
+            raise KeyError("目标 Thread 没有已发布的 fork")
+        capture, intent = published
+        async with self._key_locks.lock_for(capture.copy_operation_id):
+            return await self._copy_persistent_tasks(intent, capture.copy_operation_id, thread_resource_uri(
+                self._session_service.workspace_id, session_id, thread_id, gateway_authority=intent["target_gateway_id"],
+            ))
+
+    async def recover_fork_tasks(self) -> None:
+        for key, uri, intent in self._startup_task_copies:
+            token = set_current_gateway_id(intent["target_gateway_id"])
+            try:
+                await self._copy_persistent_tasks(intent, key, uri)
+            finally:
+                reset_current_gateway_id(token)
+        self._startup_task_copies.clear()
+
+    def _queue_startup_task_copies(self, intent: dict, key: str, session_id: str, thread_id: str) -> None:
+        if intent.get("persistent_task_definitions"):
+            uri = thread_resource_uri(self._session_service.workspace_id, session_id, thread_id,
+                                      gateway_authority=intent["target_gateway_id"])
+            self._startup_task_copies.append((key, uri, intent))
 
     async def _abort_if_unpublished(self, record: SessionCreationRecord, reason: str) -> None:
         current = self._session_service.path_resolver.catalog_store.get_creation_record(record.session_creation_idempotency_key)
@@ -1182,23 +1381,35 @@ class SessionContextForkService:
             recovered += await self._recover_prepared_fork(record, target_session_id=record.session_id)
         for record in self._session_service.path_resolver.catalog_store.list_published_fork_creation_records():
             await self._checkpointer.forks.finalize_published_fork(record)
+            intent = json.loads(record.request_intent_json)
+            self._queue_startup_task_copies(intent, record.session_creation_idempotency_key, record.session_id, record.main_thread_id)
             await self._settle_live_resources(
-                SessionForkRequest.model_validate(json.loads(record.request_intent_json)["request"]),
+                SessionForkRequest.model_validate(intent["request"]),
                 key=record.session_creation_idempotency_key, session_id=record.session_id, thread_id=record.main_thread_id,
             )
-        _, nodes = self._session_service.path_resolver.catalog_store.read_nodes_snapshot()
+        _, nodes = self._session_service.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
         for node in nodes:
-            if node.kind != "session" or node.state != "active":
+            if node.state != "active":
                 continue
             with self._threads.for_owner_session(node.node_id) as thread_owner:
                 control = thread_owner.control_store
                 for record in control.list_fork_thread_creations():
                     if record.state == "preparing":
-                        recovered += await self._recover_prepared_fork(record, target_session_id=node.node_id)
+                        try:
+                            self._session_service.assert_new_work(node.node_id, record.delegating_thread_id)
+                        except SessionArchiveConflictError:
+                            # 原归档操作在停止收尾中取消此创建及其 fork 资源。
+                            continue
+                        if await self._recover_prepared_fork(record, target_session_id=node.node_id):
+                            recovered += 1
+                            self._queue_startup_task_copies(json.loads(record.request_intent_json),
+                                                            record.thread_creation_idempotency_key, node.node_id, record.child_thread_id)
                     elif record.state == "published":
                         await self._checkpointer.forks.finalize_published_child_fork(node.node_id, record)
+                        intent = json.loads(record.request_intent_json)
+                        self._queue_startup_task_copies(intent, record.thread_creation_idempotency_key, node.node_id, record.child_thread_id)
                         await self._settle_live_resources(
-                            SessionForkRequest.model_validate(json.loads(record.request_intent_json)["request"]),
+                            SessionForkRequest.model_validate(intent["request"]),
                             key=record.thread_creation_idempotency_key, session_id=node.node_id, thread_id=record.child_thread_id,
                         )
         return recovered

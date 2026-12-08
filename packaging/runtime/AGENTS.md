@@ -1,6 +1,8 @@
 # 目录用途
 
-本目录维护自包含平台运行时的 staging、npm 包组装、构建输入指纹和下载实现；安装验收实现位于 `verification/`，发布命令入口位于 `scripts/release/`。
+本目录维护自包含平台运行时的 staging、npm 包组装、构建输入指纹和下载实现；安装验收实现位于 `verification/`，发布命令入口位于 `scripts/release/`。共用 ZIP 位于 `packaging/archives/`，Windows 安装模板位于 `packaging/installers/windows.nsi`。
+
+产品 Python 依赖通过 `scripts/plugins/export-python-requirements.mjs` 导出锁定依赖并加入带摘要的 SDK wheel；Backend 开发的 editable 来源不能进入发行依赖或运行时目录。SDK 的 setuptools `build/` 与 `src/*.egg-info/` 是本地安装生成物，不计入构建输入指纹，真实 SDK 源码和包资源仍须计入。
 
 ```text
 runtime/
@@ -13,11 +15,11 @@ runtime/
 ├── pinned-archive-download.test.mjs 构建归档下载、缓存、续传及文件边界
 ├── build-archive-downloads.test.mjs 构建入口选择下载owner、目录及顺序
 ├── build-{linux,windows}-x64.mjs   各平台staging与构建
+├── windows/                       后台便携包、原生启动器及共享安装器调用
 ├── application-sources.mjs         平台runtime共用的应用源码复制owner
 ├── application-sources.test.mjs     实际复制清单、字节码过滤及文件字节
 ├── windows-python-dependencies.mjs Windows Python锁定依赖、交叉安装及残留校验
 ├── windows-python-dependencies.test.mjs 命令/文件边界与实际构建入口接线
-├── archives/                       构建与验收共用的流式 ZIP 生成与解压
 ├── verification/                  两平台安装布局、relocation及产品验收
 │   ├── AGENTS.md                  安装验收目录职责与规则
 │   ├── verify-{linux,windows}-x64.mjs 平台安装验收入口
@@ -103,7 +105,7 @@ out/tests/packaging/runtime/
 输入与观察先分开，同一运行ID、平台和场景连接两者；场景名说明默认目录、独立下载根、缓存、续传或故障目的。`result.json`保存准确命令、cwd、子进程上限及真实退出原因；外层测试仍需进程外内存与超时保护。现场不是可发布runtime或可复用业务工作区；复查原件时不在原目录重跑以覆盖归档状态。
 
 
-`application-sources.mjs`统一Linux与Windows runtime的源码复制清单，显式接收项目根和application目录，不从文件位置推导根目录；复制`app/`、`configs/`、`resources/`、Terminal／Browser attach客户端与各自protocol、`terminal/shared/`客户端相对导入模块、`src/shared/`跨进程协议与服务端日志模块、共享protocol及`pyproject.toml`，过滤任意层级的`__pycache__`和`.pyc`。`application-sources.test.mjs`验证最小源码树的文件字节、中文和空格路径、源树不变及过滤；快照键统一使用`/`，真实读写路径仍遵循宿主规则，同一已读快照供相关断言复用。Windows依赖接线测试继续执行真实复制至依赖owner边界。测试不下载、安装依赖或执行发行构建。
+`application-sources.mjs`统一Linux与Windows runtime的源码复制清单，显式接收项目根和application目录，不从文件位置推导根目录；复制`app/`、`configs/`、`resources/`、`src/clients/shared/web-ui/attach/` 页面、公共按钮样式、attach 的固定前端依赖及 `src/shared/` 接线资源及`pyproject.toml`，过滤任意层级的`__pycache__`和`.pyc`。`application-sources.test.mjs`验证最小源码树的文件字节、中文和空格路径、源树不变及过滤；快照键统一使用`/`，真实读写路径仍遵循宿主规则，同一已读快照供相关断言复用。Windows依赖接线测试继续执行真实复制至依赖owner边界。测试不下载、安装依赖或执行发行构建。
 
 ```text
 out/tests/packaging/runtime/application-sources/
@@ -115,7 +117,7 @@ out/tests/packaging/runtime/application-sources/
 
 先按输入与观察结果分层，再用同一运行ID和场景连接两者；运行和场景目录独占创建，正式fixture及结果保留，子进程原始结果先落盘再判断成功。不复制插件服务端；真实服务从完整插件 ZIP 运行，应用目录只保留 Gateway attach 资产、协议与 Launcher 共享日志模块。源码外页面和业务验证由正式发行集成测试完成，本机通过不能替代 Windows/macOS 原生验证。
 
-`verification/verify-linux-x64.mjs`与`verification/verify-windows-x64.mjs`共用`verification-readiness.mjs`，各入口显式传入Launcher、健康URL、认证头及原有60/180秒预算；Windows便携版使用自己的Launcher句柄。请求、重试与迟到响应共用单调期限，状态码探针取消未消费正文及传输，失败保留最后原因，成功交付前复核进程退出码和终止信号；观测超时不表示产品已停止或回滚。Windows停止等待、产品API验收与进程终止仍归各自验证入口，不混入就绪owner。
+`verification/verify-posix.mjs`与`verification/verify-windows-x64.mjs`共用`verification-readiness.mjs`，各入口显式传入Launcher、健康URL、认证头及POSIX 首次准备及启动的 300 秒预算与 Windows 验证预算；Windows便携版使用自己的Launcher句柄。请求、重试与迟到响应共用单调期限，状态码探针取消未消费正文及传输，失败保留最后原因，成功交付前复核进程退出码和终止信号；观测超时不表示产品已停止或回滚。Windows停止等待、产品API验收与进程终止仍归各自验证入口，不混入就绪owner。
 
 就绪测试只在`out/tests/packaging/runtime/verification/verification-readiness/workspace/<run_id>/<case_id>/`中启动独立Node和随机本地HTTP，Launcher状态为替身；覆盖挂起请求、未结束正文、503重试、信号退出、迟到成功与墙钟跳变。fixture清理本次连接，保留场景目录及对应的原始stdout/stderr和result，不操作用户端口或服务，不代替发行包安装与原生平台验收。Windows停止观察测试使用`out/tests/packaging/runtime/verification/verification-shutdown/workspace/<run_id>/`；计时器测试在相应`verification-shutdown-timers/{workspace,artifacts}/<run_id>/<scenario>/`保留独立Node的可重放输入和原始结果，具体边界见子目录AGENTS。
 
@@ -153,3 +155,7 @@ out/tests/packaging/runtime/windows-python-dependencies/
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
 Terminal／Browser attach 页面及其明确使用的 xterm／codicon 静态文件由 application-sources 一并交付，不复制前端依赖树。Linux／Windows builder 将目标 OS、架构、系统基线及 Node/Python 版本与 ABI 传给 developer-tools 和 MCP stdio 两个 ZIP 打包器；两份 ZIP 均随 runtime 交付。插件打包脚本参与构建输入指纹。
+
+公共日志与生成协议由正常安装的 SDK 提供，不再复制旧公共入口。应用 Node 清单携带 `vendor/sdk/<sha256>/` 归档，Python 发行依赖安装锁定 wheel；先核对当前 SDK 来源，再按标准锁安装依赖，最后执行应用合同门。
+
+后台入口为 `bun run package:runtime [--platform linux-x64|windows-x64]`，构建后验收。Windows 桌面入口 `bun run package:desktop` 复用同一 runtime 构建；使用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 独立验收原产物。便携版从已有 runtime manifest 只调整 distribution，复制已有许可证；组装与安装器细节归 `windows/`。

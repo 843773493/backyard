@@ -11,8 +11,8 @@
    逻辑可见性关闭点**，「正常导航/业务 reader 不得看到部分子树仍
    active」由该事务原子性保证）→ 出 gate。
 2. **drain（逐 session 按冻结顺序）**：对每个未记录进度的 session，先在
-   对应 ``SessionLifecycleGate`` exclusive 临界区内执行已绑定的运行时与
-   外部资源复合 drain 回调，再 CAS 关闭其 session-control fence（``(active, 1)`` →
+   Session gate 外执行已绑定的运行时与外部资源复合 drain 回调，再在
+   对应 ``SessionLifecycleGate`` exclusive 内 CAS 关闭其 session-control fence（``(active, 1)`` →
    ``(deleting, 2)``；已 deleting 幂等跳过；generation 不符 fail
    closed），再把日期桶目录原子 rename 到
    ``sessions_root/.deleting/<idempotency_key>/<session_id>/`` 并做目录
@@ -40,8 +40,8 @@
   （对齐 app/core/AGENTS.md「不得扫描磁盘并静默吸收改动」）。
 - **排空与跨进程锁**：topology/lifecycle gate 使用稳定 inode 的 OS 文件锁。
   catalog deleting 先拒绝新准入；drain 在 gate 外结算 retention/creation，
-  等旧 operation holder 退出，再取得单个 Session exclusive gate 等待读者
-  释放并执行资源排空、fence CAS 与目录隔离，不持等待者结算所需的 gate。
+  等旧 operation holder 退出并排空资源，再取得单个 Session exclusive gate
+  等待读者释放并执行 fence CAS 与目录隔离，不持等待者结算所需的 gate。
   **8.1-D**：整树 catalog
   deleting 提交前的 pinned ``ForkRetentionClaim`` 预检已落在
   ``SessionCatalogStore.mark_subtree_deleting`` 的单写事务内——冻结集合
@@ -63,6 +63,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import shutil
 import sqlite3
@@ -72,6 +73,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.atomic_fs import (
     fsync_directory as _fsync_directory,
 )
@@ -86,23 +88,30 @@ from app.core.session_catalog_store.contracts import (
     CatalogTransactionHook,
     SubtreeDeleteMarkRejectedError,
 )
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservationError,
-)
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
+from app.core.session_control_store import (
+    SessionControlSchemaVersionError,
+    SessionControlStore,
+    ThreadCreationRecord,
+)
 from app.core.session_lifecycle_gate import (
     NavigationTopologyGate,
     OperationHolderGate,
     SessionLifecycleGate,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.thread_creation import settle_thread_creations_for_deletion
+from app.core.thread_creation import settle_thread_creations
+from app.domain.communication_observation import RemoteObservationError
 
 __all__ = ["SessionSubtreeDeleteService", "SubtreeDeleteResult", "SubtreeDeleteWaitTimeout"]
 
 # 物理隔离区：sessions_root / ".deleting" / <idempotency_key> / <session_id>。
 _DELETING_DIR_NAME = ".deleting"
+logger = logging.getLogger(__name__)
+
+
+def session_delete_isolation_directory(sessions_root: Path, key: str, session_id: str) -> Path:
+    return sessions_root / _DELETING_DIR_NAME / key / session_id
 
 # fence 初始 generation（R12/R13 初始化值）；CAS 成功后推进为 2。
 _FENCE_INITIAL_GENERATION = 1
@@ -140,7 +149,7 @@ class SessionSubtreeDeleteService:
        reason，换新 key 重试）；``preparing`` → 重入从 mark 继续；
        ``deleting``/``draining`` → 重入从 drain 继续。
     2. drain：对冻结集合内每个 session（folder 跳过——无物理目录）按冻结
-       顺序在 SessionLifecycleGate exclusive 临界区内执行运行时排空 →
+       顺序在 Session gate 外排空运行时，再在 exclusive 临界区内执行
        fence CAS → rename 隔离 → durability barrier → 进度记录；已在
        ``drained_session_ids`` → 跳过。
     3. gate exclusive 内 ``finish_subtree_delete``（全树 tombstone）→
@@ -222,8 +231,8 @@ class SessionSubtreeDeleteService:
         """绑定删除前的 Session 运行时与资源复合排空回调。
 
         回调属于共享删除协议的一部分，调用方负责在一个显式回调中按
-        固定顺序收敛各类 owner；它必须在对应
-        :class:`SessionLifecycleGate` exclusive 临界区内完成，且抛错时
+        固定顺序收敛各类 owner；回调在 Session gate 外执行，短写由各
+        owner 显式取得原 gate，不能持有等待者结算所需的 gate；抛错时
         删除流立即停止，绝不能继续 fence、物理隔离或 finish。生产装配
         在 NodeDebugService 与 SessionResourceService 都创建后绑定；未
         绑定时仅用于没有运行时/资源服务的低层存储测试。
@@ -244,7 +253,7 @@ class SessionSubtreeDeleteService:
         if now >= datetime.fromisoformat(record.record_updated_at) + timedelta(days=1, seconds=30):
             raise RemoteObservationError("operation-retry-expired")
         source = self._date_bucket_dir(record.frozen_session_locators[session_id])
-        target = self._deleting_dir(record.subtree_delete_idempotency_key) / session_id
+        target = session_delete_isolation_directory(self._sessions_root, record.subtree_delete_idempotency_key, session_id)
         if session_id not in record.drained_session_ids and not target.exists():
             if not source.is_dir() or source.is_symlink():
                 raise RuntimeError("删除 journal 的原 operation 节点缺失")
@@ -265,9 +274,14 @@ class SessionSubtreeDeleteService:
             for session_id in record.frozen_session_locators:
                 async with self._session_gate.exclusive(session_id):
                     # 校验、删除及barrier均由同一worker完成，取消须先结算原I/O再归还gate。
-                    retained_until = await run_sync_shielded(
-                        self._collect_operation_replay, record, session_id, now, journal_deadline,
-                    )
+                    try:
+                        retained_until = await run_sync_shielded(
+                            self._collect_operation_replay, record, session_id, now, journal_deadline,
+                        )
+                    except SessionControlSchemaVersionError as error:
+                        # 不删除未知旧库；已删除节点的 GC 不应使活动会话通信失败。
+                        logger.warning("隔离会话控制库版本需维护，原件保留: session_id=%s: %s", session_id, error)
+                        continue
                 if retained_until is not None:
                     next_expiry = retained_until if next_expiry is None else min(next_expiry, retained_until)
         return next_expiry
@@ -277,7 +291,7 @@ class SessionSubtreeDeleteService:
         now: datetime, journal_deadline: datetime,
     ) -> datetime | None:
         source = self._date_bucket_dir(record.frozen_session_locators[session_id])
-        target = self._deleting_dir(record.subtree_delete_idempotency_key) / session_id
+        target = session_delete_isolation_directory(self._sessions_root, record.subtree_delete_idempotency_key, session_id)
         if not target.exists() and not target.is_symlink():
             if source.exists() or source.is_symlink():
                 raise RuntimeError("GC 后原 Session locator 重新出现")
@@ -383,8 +397,19 @@ class SessionSubtreeDeleteService:
         )
         if record.state == "preparing" or (transaction_hook is not None and record.state in ("deleting", "draining")):
             try:
+                if record.state == "preparing":
+                    for session_id, locator in record.frozen_session_locators.items():
+                        if self._store.session_archival_pending(session_id):
+                            raise SessionArchiveConflictError("archive_in_progress", session_id, None, "请等待会话归档收尾后再删除")
+                        path = self._date_bucket_dir(locator) / CONTROL_DATABASE_NAME
+                        with closing(SessionControlStore(path, read_only=True)) as control:
+                            pending = control.running_thread_archives()
+                        if pending:
+                            raise SessionArchiveConflictError(
+                                "archive_in_progress", session_id, pending[0]["thread_id"], "请等待 Thread 归档收尾后再删除",
+                            )
                 self._store.mark_subtree_deleting(idempotency_key, transaction_hook=transaction_hook)
-            except SubtreeDeleteMarkRejectedError as error:
+            except (SubtreeDeleteMarkRejectedError, SessionArchiveConflictError) as error:
                 self._store.abort_subtree_delete(idempotency_key, str(error))
                 raise
             record = self._store.get_subtree_delete_record(idempotency_key)
@@ -437,9 +462,6 @@ class SessionSubtreeDeleteService:
         relative = storage_relative_locator[len("sessions/"):]
         return self._sessions_root / relative
 
-    def _deleting_dir(self, idempotency_key: str) -> Path:
-        return self._sessions_root / _DELETING_DIR_NAME / idempotency_key
-
     # ------------------------------------------------------------------
     # drain 阶段
     # ------------------------------------------------------------------
@@ -452,13 +474,13 @@ class SessionSubtreeDeleteService:
         按冻结顺序（node_id 排序）遍历冻结 session 集合；folder 跳过
         （无物理目录，由 finish 的行删除承担）；已在
         ``drained_session_ids`` 的 session 跳过（崩溃重入定点继续）。
-        每个 session 在 SessionLifecycleGate exclusive 内完成复合资源回调、
-        lease 收敛与隔离（2.3-D：删除等待原 reader/收敛旧 lease 后才隔离目录）。
+        catalog deleting 先关闭准入，复合资源回调在 Session gate 外排空；
+        再在 exclusive 内收敛 fence 与隔离，等待原 reader 后才搬移目录。
         """
         for session_id in sorted(record.frozen_session_locators):
             if session_id in record.drained_session_ids:
                 continue
-            target = self._deleting_dir(idempotency_key) / session_id
+            target = session_delete_isolation_directory(self._sessions_root, idempotency_key, session_id)
             # 前序探测只持同key锁；取消仍先结算原worker，不提前进入排空。
             if await run_sync_shielded(lambda path=target: path.exists() or path.is_symlink()):
                 # 恢复窗口（上次运行已隔离、进度未记）：隔离目标存在即证
@@ -503,12 +525,13 @@ class SessionSubtreeDeleteService:
 
             try:
                 control = await run_sync_shielded(open_control, source, session_id, control_scope)
-                await settle_thread_creations_for_deletion(
+                await settle_thread_creations(
                     control=control,
                     session_id=session_id,
                     session_dir=source,
                     sessions_root=self._sessions_root,
                     session_gate=self._session_gate,
+                    reason="session_deletion_pending",
                     fork_abort=self._fork_child_abort_callback,
                 )
             finally:
@@ -518,12 +541,16 @@ class SessionSubtreeDeleteService:
                 # 结算；删除等待期间绝不持有它需要的 publish/write gate。
                 for holder in self._session_drain_holders:
                     await drain_scope.enter_async_context(holder.lock_for(session_id))
-                await drain_scope.enter_async_context(self._session_gate.exclusive(session_id))
+                # 先等已准入 reader 退出；catalog deleting 已拒绝后续 reader。
+                # 随后释放短 gate，让排空回调内的原操作能够取得它结算。
+                async with self._session_gate.exclusive(session_id):
+                    pass
                 # 复合资源回调必须先于 fence CAS 与物理 rename。回调失败时
                 # 保留源目录与 catalog deleting 状态，供同一 record 定点
                 # 重试；不得制造"目录已删但进程/claim 未收敛"的伪成功。
                 if self._session_drain_callback is not None:
                     await self._session_drain_callback(session_id)
+                await drain_scope.enter_async_context(self._session_gate.exclusive(session_id))
                 await self._drain_session(
                     idempotency_key=idempotency_key,
                     session_id=session_id,
@@ -548,7 +575,7 @@ class SessionSubtreeDeleteService:
         目标存在只证明 fence 已关闭，不能证明上次 fsync 已经完成。
         """
         source = self._date_bucket_dir(storage_relative_locator)
-        target = self._deleting_dir(idempotency_key) / session_id
+        target = session_delete_isolation_directory(self._sessions_root, idempotency_key, session_id)
         already_isolated = await run_sync_shielded(
             self._prepare_session_isolation, source, target, session_id, idempotency_key,
         )

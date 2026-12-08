@@ -23,15 +23,12 @@ function turnConversationStatus(
 
 export function conversationFromTurn(turn: TurnRecord, threadId: string): ConversationView {
   const userMessages = turn.user_messages ?? [];
-  const firstUserMessage = userMessages[0];
-  const userContent = userMessages.map((message) =>
-    "content" in message ? message.content : message.preview ?? "",
-  ).join("\n\n");
-  const attachments = isTurnDetail(turn)
-    ? userMessages.flatMap((message) =>
-      "attachments" in message ? message.attachments ?? [] : [],
-    )
-    : [];
+  const firstUserMessage = userMessages.find(message => !message.supplement_item_id);
+  const userContent = firstUserMessage
+    ? "content" in firstUserMessage ? firstUserMessage.content : firstUserMessage.preview ?? ""
+    : "";
+  const attachments = firstUserMessage && "attachments" in firstUserMessage
+    ? firstUserMessage.attachments ?? [] : [];
   const userMessage: Message | null = firstUserMessage
     ? {
         message_id: firstUserMessage.message_id,
@@ -45,6 +42,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
             ? firstUserMessage.metadata ?? {}
             : {}),
           source: "turn_projection",
+          last_item_message_id: firstUserMessage.message_id,
           job_id: turn.job_id,
           turn_id: turn.turn_id,
           turn_revision: turn.revision,
@@ -87,13 +85,21 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     threadId,
     displayMode: "history",
     turnId: turn.turn_id,
+    executionId: turn.execution_id ?? undefined,
+    turnStartedAt: turn.started_at ?? undefined,
+    taskTrigger: turn.task_trigger ?? undefined,
     turnRevision: turn.revision,
+    bodyEvicted: turn.bodyEvicted,
     sourceViewId: turn.source_view_id,
+    activityOutline: turn.activityOutline,
+    historyTruncated: isTurnDetail(turn) && turn.detail_truncated,
     sourceViewRevision: turn.source_view_revision,
     turnOrdinal: turn.ordinal,
     turnItemsView: isTurnDetail(turn) ? "full" : "summary",
-    rootLogicalItemOrdinal: turn.root_logical_item_ordinal,
+    rootLogicalItemOrdinal: turn.root_logical_item_ordinal ?? undefined,
     turnStatus: turn.status as ConversationView["turnStatus"],
+    turnFailure: turn.failure,
+    lastModelRequest: turn.last_model_request,
     activityStats: turn.activity_stats
       ? {
           duration_ms: turn.activity_stats.duration_ms ?? null,
@@ -114,14 +120,16 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
       : undefined,
     sessionId: turn.session_id,
     userMessage,
+    supplementalInputs: userMessages.flatMap(message => message.supplement_item_id
+      ? [{ ...message, supplement_item_id: message.supplement_item_id }] : []),
     assistantMessages,
     thinkingBlocks,
     toolSummary,
-    responseParts: turn.response_parts ?? [],
+    responseItems: turn.response_items ?? [],
     events: isTurnDetail(turn) ? (turn.items ?? []) as TraceEvent[] : [],
     status: turnConversationStatus(turn),
     jobId: turn.job_id,
-    pending: false,
+    pending: turn.root_logical_item_ordinal == null && (turn.status === "accepted" || turn.status === "queued"),
     source: "turn",
   };
 }

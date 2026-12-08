@@ -25,6 +25,7 @@ class PayloadKind(StrEnum):
 
 class SemanticKind(StrEnum):
     USER_INPUT = "user_input"
+    TASK_INPUT = "task_input"
     ASSISTANT_OUTPUT = "assistant_output"
     REASONING = "reasoning"
     TOOL_CALL = "tool_call"
@@ -64,6 +65,7 @@ class ControlOutcome(StrEnum):
 
 
 class CommitKind(StrEnum):
+    COMPOSER_RECEIVED = "composer_received"
     ACCEPTANCE = "acceptance"
     EXECUTION_ADMISSION = "execution_admission"
     ASSEMBLY_SEALED = "assembly_sealed"

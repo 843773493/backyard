@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Event
 
 import pytest
 
-from app.abstractions.session_changes import FileEditSnapshot
+from app.abstractions.session_changes import ObservedFileEdit
 from app.core.exceptions import ForbiddenError
 from app.core.path_utils import (
     get_session_changes_dir,
@@ -16,14 +17,18 @@ from app.core.path_utils import (
     get_session_path_resolver,
     get_sessions_dir,
     initialize_directories,
+    workspace_context,
 )
 from app.core.resource_uri import resource_display_uri
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.session import SessionCreateRequest
-from app.services.business.session_changes_service import SessionChangesService
+from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.session_changes_store import SessionChangesStore
-from app.services.infrastructure.trace_event_store import TraceEventStore
+from app.services.infrastructure.session_trace.store import TraceEventStore
+from tests.harness.python.run_context import TestRunContext
+from tests.support.workspaces import prepare_test_workspace
 
 
 def _uri(workspace_id: str, path: str) -> str:
@@ -33,41 +38,37 @@ def _uri(workspace_id: str, path: str) -> str:
 
 @pytest.fixture
 def session_changes_workspace(
-    empty_workspace_scope: tuple[str, Path],
-) -> tuple[str, Path]:
-    workspace_id, workspace_root = empty_workspace_scope
-    initialize_directories(workspace_id, workspace_root)
+    request: pytest.FixtureRequest,
+) -> Iterator[tuple[str, Path]]:
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    workspace_root = prepare_test_workspace(
+        workspace_root=context.workspace_root,
+        template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
+        template_items=(),
+    )
+    workspace_id = load_or_create_workspace_id(workspace_root)
+    with workspace_context(workspace_id, workspace_root):
+        initialize_directories(workspace_id, workspace_root)
     local_config_path = workspace_root / ".boxteam" / "workspace.jsonc"
     local_config_path.write_text(
         json.dumps(
             {
-                "llm": {
-                    "providers": [
-                        {
-                            "id": "test-local",
-                            "endpoint": "http://127.0.0.1:9/v1",
-                            "model": "offline-test-model",
-                            "api_key": "offline-test-key",
-                            "custom_llm_provider": "openai",
-                            "api_mode": {
-                                "protocol": "chat_completions",
-                                "model_info": {
-                                    "supports_function_calling": True,
-                                    "supports_reasoning": True,
-                                },
-                                "supports_reasoning": {"reasoning_content": True},
-                            },
-                        }
-                    ]
-                },
-                "agents": {
-                    "default": {
-                        "model": {
-                            "primary_provider": "test-local",
-                            "fallback_providers": [],
-                        }
-                    }
-                },
+                "config_version": 6,
+                "extends": "builtin:workspace",
+                "settings": {"workspace": {
+                    "llm": {"providers": {"test-local": {
+                        "config_ref": "#/profiles/test-local",
+                        "models": {"default": {"model": "offline-test-model", "config_ref": "context:provider/test-local"}},
+                    }}, "model_plans": {"default": {
+                        "primary": {"provider_id": "test-local", "model_id": "default"}, "fallbacks": [],
+                    }}},
+                }},
+                "profiles": {"test-local": {"extends": "context:workspace", "settings": {"model_options": {
+                    "endpoint": "http://127.0.0.1:9/v1", "api_key": "", "custom_llm_provider": "openai",
+                    "api_mode": {"protocol": "chat_completions", "model_info": {
+                        "supports_function_calling": True, "supports_reasoning": True,
+                    }, "supports_reasoning": {"reasoning_content": True}},
+                }}}},
             },
             ensure_ascii=False,
             indent=2,
@@ -75,7 +76,8 @@ def session_changes_workspace(
         + "\n",
         encoding="utf-8",
     )
-    return workspace_id, workspace_root
+    with workspace_context(workspace_id, workspace_root):
+        yield workspace_id, workspace_root
 
 
 @pytest.fixture
@@ -166,7 +168,7 @@ async def test_records_readable_changesets_for_file_tools(
     target = workspace_root / "src" / "hello.txt"
     target.parent.mkdir(parents=True)
 
-    before = FileEditSnapshot(_uri(workspace_id, "src/hello.txt"), False, "", True, "hello\nworld\n")
+    edit = ObservedFileEdit(_uri(workspace_id, "src/hello.txt"), False, "", True, "hello\nworld\n")
     target.write_text("hello\nworld\n", encoding="utf-8")
     record = await service.record_tool_file_edit(
         session_id=session.session_id,
@@ -174,7 +176,7 @@ async def test_records_readable_changesets_for_file_tools(
         tool_call_id="call_1",
         execution_id="run_1",
         tool_name="write_file",
-        before=before,
+        edit=edit,
     )
 
     assert record is not None
@@ -184,7 +186,8 @@ async def test_records_readable_changesets_for_file_tools(
     changes_dir = get_session_changes_dir(session.session_id)
     index_file = changes_dir / "index.jsonl"
     assert index_file.exists()
-    index_record = json.loads(index_file.read_text(encoding="utf-8").strip())
+    original_index = index_file.read_bytes()
+    index_record = json.loads(original_index)
     assert index_record["file_path"] == _uri(workspace_id, "src/hello.txt")
     assert (changes_dir / "edits" / record.edit_id / "diff.patch").exists()
     metadata = json.loads((changes_dir / "edits" / record.edit_id / "metadata.json").read_text())
@@ -208,11 +211,11 @@ async def test_records_readable_changesets_for_file_tools(
     assert "+hello" in file_change.diff_text
     assert file_change.after_preview == "hello\nworld\n"
     assert not {"before_file", "after_file", "diff_file"} & file_change.model_dump().keys()
-    saved_summary = json.loads((changes_dir / "changesets/all/summary.json").read_text())
-    assert saved_summary["files"][0] == file_change.model_dump()
-    after, = (changes_dir / "changesets/all").glob("*/after.txt")
-    diff, = (changes_dir / "changesets/all").glob("*/diff.patch")
-    assert after.read_text() == "hello\nworld\n" and "+hello" in diff.read_text()
+    reopened = SessionChangesService(session_service=session_service, store=SessionChangesStore(workspace_root=workspace_root))
+    restored = await reopened.get_changeset(session_id=session.session_id, changeset_id="all")
+    assert restored.model_dump(exclude={"generated_at"}) == detail.model_dump(exclude={"generated_at"})
+    assert index_file.read_bytes() == original_index
+    assert not (changes_dir / "changesets").exists()
 
 
 @pytest.mark.asyncio
@@ -228,7 +231,7 @@ async def test_marks_file_changes_reviewed(
     )
     target = workspace_root / "notes.md"
     target.write_text("before\n", encoding="utf-8")
-    before = FileEditSnapshot(_uri(workspace_id, "notes.md"), True, "before\n", True, "after\n")
+    edit = ObservedFileEdit(_uri(workspace_id, "notes.md"), True, "before\n", True, "after\n")
     target.write_text("after\n", encoding="utf-8")
     await service.record_tool_file_edit(
         session_id=session.session_id,
@@ -236,7 +239,7 @@ async def test_marks_file_changes_reviewed(
         tool_call_id="call_2",
         execution_id="run_2",
         tool_name="edit_file",
-        before=before,
+        edit=edit,
     )
 
     result = await service.set_file_reviewed(
@@ -279,29 +282,7 @@ async def test_aggregates_multiple_file_edit_tool_calls_across_turns(
     second_file = workspace_root / "src" / "second.txt"
     first_file.parent.mkdir(parents=True)
 
-    before_first_create = FileEditSnapshot(_uri(workspace_id, "src/first.txt"), False, "", True, "one\n")
-    first_file.write_text("one\n", encoding="utf-8")
-    await service.record_tool_file_edit(
-        session_id=session.session_id,
-        turn_id="job_1",
-        tool_call_id="call_write_first",
-        execution_id="run_write_first",
-        tool_name="write_file",
-        before=before_first_create,
-    )
-
-    before_first_edit = FileEditSnapshot(_uri(workspace_id, "src/first.txt"), True, "one\n", True, "one\ntwo\n")
-    first_file.write_text("one\ntwo\n", encoding="utf-8")
-    await service.record_tool_file_edit(
-        session_id=session.session_id,
-        turn_id="job_1",
-        tool_call_id="call_edit_first",
-        execution_id="run_edit_first",
-        tool_name="edit_file",
-        before=before_first_edit,
-    )
-
-    before_second_create = FileEditSnapshot(_uri(workspace_id, "src/second.txt"), False, "", True, "second\n")
+    second_create = ObservedFileEdit(_uri(workspace_id, "src/second.txt"), False, "", True, "second\n")
     second_file.write_text("second\n", encoding="utf-8")
     await service.record_tool_file_edit(
         session_id=session.session_id,
@@ -309,10 +290,32 @@ async def test_aggregates_multiple_file_edit_tool_calls_across_turns(
         tool_call_id="call_write_second",
         execution_id="run_write_second",
         tool_name="write_file",
-        before=before_second_create,
+        edit=second_create,
     )
 
-    before_second_turn = FileEditSnapshot(_uri(workspace_id, "src/first.txt"), True, "one\ntwo\n", True, "one\ntwo\nthree\n")
+    first_create = ObservedFileEdit(_uri(workspace_id, "src/first.txt"), False, "", True, "one\n")
+    first_file.write_text("one\n", encoding="utf-8")
+    await service.record_tool_file_edit(
+        session_id=session.session_id,
+        turn_id="job_1",
+        tool_call_id="call_write_first",
+        execution_id="run_write_first",
+        tool_name="write_file",
+        edit=first_create,
+    )
+
+    first_edit = ObservedFileEdit(_uri(workspace_id, "src/first.txt"), True, "one\n", True, "one\ntwo\n")
+    first_file.write_text("one\ntwo\n", encoding="utf-8")
+    await service.record_tool_file_edit(
+        session_id=session.session_id,
+        turn_id="job_1",
+        tool_call_id="call_edit_first",
+        execution_id="run_edit_first",
+        tool_name="edit_file",
+        edit=first_edit,
+    )
+
+    second_turn_edit = ObservedFileEdit(_uri(workspace_id, "src/first.txt"), True, "one\ntwo\n", True, "one\ntwo\nthree\n")
     first_file.write_text("one\ntwo\nthree\n", encoding="utf-8")
     await service.record_tool_file_edit(
         session_id=session.session_id,
@@ -320,7 +323,7 @@ async def test_aggregates_multiple_file_edit_tool_calls_across_turns(
         tool_call_id="call_edit_first_again",
         execution_id="run_edit_first_again",
         tool_name="edit_file",
-        before=before_second_turn,
+        edit=second_turn_edit,
     )
 
     changesets = await service.list_changesets(session.session_id)
@@ -379,12 +382,34 @@ async def test_aggregates_multiple_file_edit_tool_calls_across_turns(
     assert second_turn.files[0].file_path == _uri(workspace_id, "src/first.txt")
     assert "+three" in second_turn.files[0].diff_text
 
+    # 后续删除抵消此前创建；All 摘要不能累加各次编辑的行数。
+    await service.record_tool_file_edit(
+        session_id=session.session_id, turn_id="job_3", tool_call_id="call_delete",
+        execution_id="run_delete", tool_name="delete_file",
+        edit=ObservedFileEdit(_uri(workspace_id, "src/first.txt"), True,
+                                "one\ntwo\nthree\n", False, ""),
+    )
+    changesets = await service.list_changesets(session.session_id)
+    assert [(item.summary.files, item.summary.additions, item.summary.deletions)
+            for item in changesets.items] == [(1, 1, 0), (1, 0, 3), (1, 1, 0), (2, 3, 0)]
+    all_changes = await service.get_changeset(session_id=session.session_id, changeset_id="all")
+    assert all_changes.summary == changesets.items[0].summary
+    assert [file.file_path for file in all_changes.files] == [_uri(workspace_id, "src/second.txt")]
+
 
 @pytest.mark.asyncio
-async def test_counts_changed_lines_that_start_with_diff_prefixes(
+@pytest.mark.parametrize(("before_content", "after_content", "expected"), [
+    ("", "++added\n--removed\n", (1, 2, 0)),
+    ("before\r\n", "after\r\n", (1, 1, 1)),
+    ("same\r\n", "same\n", (0, 0, 0)),
+])
+async def test_counts_changed_lines_and_preserves_normalized_newlines(
     workspace_root: Path,
     workspace_id: str,
     session_service: SessionService,
+    before_content: str,
+    after_content: str,
+    expected: tuple[int, int, int],
 ) -> None:
     """正文以 ++/-- 开头时仍是变更行，不能被当成 diff 文件头丢弃。"""
     session = await session_service.create(SessionCreateRequest(title="prefix lines"))
@@ -395,28 +420,25 @@ async def test_counts_changed_lines_that_start_with_diff_prefixes(
     target = workspace_root / "src" / "counter.txt"
     target.parent.mkdir(parents=True)
 
-    before = FileEditSnapshot(_uri(workspace_id, "src/counter.txt"), False, "", True, "++added\n--removed\n")
-    target.write_text("++added\n--removed\n", encoding="utf-8")
+    edit = ObservedFileEdit(_uri(workspace_id, "src/counter.txt"), bool(before_content), before_content, True, after_content)
+    target.write_text(after_content, encoding="utf-8")
     record = await service.record_tool_file_edit(
         session_id=session.session_id,
         turn_id="job_prefix",
         tool_call_id="call_prefix",
         execution_id="run_prefix",
         tool_name="write_file",
-        before=before,
+        edit=edit,
     )
 
     assert record is not None
-    assert record.additions == 2
-    assert record.deletions == 0
-
+    changesets = await service.list_changesets(session.session_id)
     detail = await service.get_changeset(
         session_id=session.session_id,
         changeset_id="all",
     )
-    assert detail.summary.files == 1
-    assert detail.summary.additions == 2
-    assert detail.summary.deletions == 0
+    assert (detail.summary.files, detail.summary.additions, detail.summary.deletions) == expected
+    assert all(item.summary == detail.summary for item in changesets.items)
 
 @pytest.mark.asyncio
 async def test_internal_file_edits_stay_in_all_changes_and_have_no_turn_changeset(
@@ -430,7 +452,7 @@ async def test_internal_file_edits_stay_in_all_changes_and_have_no_turn_changese
         store=SessionChangesStore(workspace_root=workspace_root),
     )
     target = workspace_root / "internal.txt"
-    before = FileEditSnapshot(_uri(workspace_id, "internal.txt"), False, "", True, "internal output\n")
+    edit = ObservedFileEdit(_uri(workspace_id, "internal.txt"), False, "", True, "internal output\n")
     target.write_text("internal output\n", encoding="utf-8")
 
     record = await service.record_tool_file_edit(
@@ -439,7 +461,7 @@ async def test_internal_file_edits_stay_in_all_changes_and_have_no_turn_changese
         tool_call_id="call_internal",
         execution_id="execution_internal",
         tool_name="write_file",
-        before=before,
+        edit=edit,
     )
 
     assert record is not None
@@ -470,7 +492,7 @@ async def test_remote_observation_is_recorded_without_reading_source_decoy(works
         kind="files", tail_segments=("root", "same.txt"), gateway_authority="gateway_0123456789abcdef0123456789abcdef")
     record = await service.record_tool_file_edit(session_id=session.session_id, turn_id="turn_remote", tool_call_id="call_remote",
         execution_id="run_remote", tool_name="edit_file",
-        before=FileEditSnapshot(remote_uri, True, "TARGET BEFORE\n", True, "TARGET AFTER\n"))
+        edit=ObservedFileEdit(remote_uri, True, "TARGET BEFORE\n", True, "TARGET AFTER\n"))
     assert record is not None and record.file_path == remote_uri
     changed, = (await service.get_changeset(session_id=session.session_id, changeset_id="all")).files
     assert changed.file_path == remote_uri
@@ -494,7 +516,7 @@ async def recorded_file_change(workspace_root, workspace_id, session_service):
     service = SessionChangesService(session_service=session_service, store=SessionChangesStore(workspace_root=workspace_root))
     record = await service.record_tool_file_edit(session_id=session.session_id, turn_id="turn_cold",
         tool_call_id="call_cold", execution_id="execution_cold", tool_name="edit_file",
-        before=FileEditSnapshot(_uri(workspace_id, "src/cold.txt"), True, "before\n", True, "after\n"))
+        edit=ObservedFileEdit(_uri(workspace_id, "src/cold.txt"), True, "before\n", True, "after\n"))
     assert record is not None
     return session, record, get_session_changes_dir(session.session_id)
 
@@ -579,7 +601,7 @@ async def test_dangling_workspace_and_gateway_change_uris_preserve_content_after
     service = SessionChangesService(session_service=session_service, store=SessionChangesStore(workspace_root=workspace_root))
     record = await service.record_tool_file_edit(session_id=session.session_id, turn_id=None,
         tool_call_id="call_dangling", execution_id="execution_dangling", tool_name="edit_file",
-        before=FileEditSnapshot(reference, True, "before /etc/hosts\n", False, ""))
+        edit=ObservedFileEdit(reference, True, "before /etc/hosts\n", False, ""))
     assert record is not None and record.kind == "delete"
     await service.set_file_reviewed(session_id=session.session_id, file_path=reference, reviewed=True)
     index = get_session_changes_dir(session.session_id) / "index.jsonl"
@@ -594,7 +616,7 @@ async def test_dangling_workspace_and_gateway_change_uris_preserve_content_after
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("alias", ["edit_directory", "before_snapshot"])
+@pytest.mark.parametrize("alias", ["edit_directory", "before_snapshot", "diff_snapshot"])
 async def test_derived_snapshot_lookup_keeps_containment(workspace_root, session_service, recorded_file_change, alias):
     session, record, changes = recorded_file_change
     edit = changes / "edits" / record.edit_id
@@ -610,9 +632,9 @@ async def test_derived_snapshot_lookup_keeps_containment(workspace_root, session
     else:
         external = workspace_root / "external-snapshot.txt"
         external.write_text("SOURCE DECOY\n")
-        (edit / "before.txt").unlink()
-        (edit / "before.txt").symlink_to(external)
+        snapshot = edit / ("diff.patch" if alias == "diff_snapshot" else "before.txt")
+        snapshot.unlink()
+        snapshot.symlink_to(external)
     reopened = SessionChangesService(session_service=session_service, store=SessionChangesStore(workspace_root=workspace_root))
     with pytest.raises(ForbiddenError):
         await reopened.get_changeset(session_id=session.session_id, changeset_id="all")
-    assert not (changes / "changesets/all/summary.json").exists()

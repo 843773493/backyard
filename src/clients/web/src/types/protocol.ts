@@ -23,9 +23,21 @@ export type ToolApprovalSubmitRequest = Omit<JobProtocol.ToolApprovalSubmitReque
 export type ToolApprovalCommand = Omit<JobProtocol.ToolApprovalCommand, "status"> & {
   status: "accepted" | "consumed" | "rejected";
 };
-export type DeliveryPolicy = "after_turn" | "after_tool_result" | "after_interrupt";
+export type QueueDispatchPolicy = "after_execution" | "after_execution_interrupt";
+export type ComposerDelivery = QueueDispatchPolicy | "supplement";
+export type ComposerInputAccepted = Omit<WorkspaceProtocol.ComposerInputAccepted,
+  "delivery" | "disposition" | "job_id" | "turn_id" | "execution_id" | "assembly_id"> & {
+  delivery: ComposerDelivery;
+  disposition: "queued" | "opened" | "applied" | "withdrawn";
+  job_id: string | null;
+  turn_id: string | null;
+  execution_id: string | null;
+  assembly_id: string | null;
+};
+export type QueueDispatchBoundary = "idle" | "execution_finished" | "execution_interrupted";
 export type ConfigSourceLayer =
   | "inline"
+  | "source"
   | "user"
   | "user_local"
   | "workspace"
@@ -115,7 +127,7 @@ export type SessionForkResourceChoice = {
   action: "reuse_reference" | "omit";
 };
 export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
-  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title"
+  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title" | "persistent_task_ids"
 > & {
   mode: SessionForkMode;
   anchor_mode: "inclusive" | "before";
@@ -125,7 +137,9 @@ export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
   goal?: WorkspaceProtocol.SessionForkGoalSelection | null;
   anchor_item_id: string | null;
   title?: string | null;
+  persistent_task_ids?: string[];
 };
+export type SessionForkOrigin = WorkspaceProtocol.SessionForkOriginDTO;
 export type SessionForkSourcePoint = Omit<WorkspaceProtocol.SessionForkSourcePointDTO,
   "resource_mode" | "resource_anchor_mode" | "anchor_item_id" | "live_resources"
 > & {
@@ -136,13 +150,14 @@ export type SessionForkSourcePoint = Omit<WorkspaceProtocol.SessionForkSourcePoi
 };
 /** 顶层 thread_id/thread_uri 是本次 fork 的目标 Thread；session 是其所属 Session，session.thread_id 标识该 Session 的 main Thread。 */
 export type SessionForkResult = Omit<WorkspaceProtocol.SessionForkResultDTO,
-  "session" | "creation_kind" | "mode" | "resources" | "anchor_item_id" | "goal_id"
+  "session" | "creation_kind" | "mode" | "resources" | "anchor_item_id" | "goal_id" | "pending_persistent_tasks"
 > & {
   session: Session;
   creation_kind: SessionForkCreationKind;
   mode: SessionForkMode;
   anchor_item_id: string | null;
   goal_id: string | null;
+  pending_persistent_tasks?: Record<string, string>;
   resources: Array<Omit<WorkspaceProtocol.SessionForkResourceResult,
     "resource_uri" | "action" | "availability" | "target_uri" | "reason" | "owner_reference" | "owner_resource" | "operation_state" | "committed_revision"
   > & {
@@ -197,9 +212,24 @@ export type AttachmentRef = Omit<GeneratedAttachmentRef, "name" | "content_type"
   content_type?: string | null;
   data_url?: string | null;
 };
-export type Agent = Omit<WorkspaceProtocol.AgentDTO, "description"> & {
+export type Agent = Omit<WorkspaceProtocol.AgentDTO, "description" | "workspace_default_model_plan_id"> & {
   description?: string | null;
+  workspace_default_model_plan_id?: string | null;
 };
+export type ConfiguredModel = Omit<WorkspaceProtocol.ConfiguredModelDTO, "model_ref" | "name" | "provider_name"> & {
+  model_ref: ModelReference;
+  name?: string | null;
+  provider_name?: string | null;
+};
+export type ModelPlan = Omit<WorkspaceProtocol.ModelPlanDTO, "primary" | "fallbacks"> & {
+  primary: ConfiguredModel;
+  fallbacks: ConfiguredModel[];
+};
+export type ModelPlans = Omit<WorkspaceProtocol.ModelPlansDTO, "plans" | "configured_models"> & {
+  plans: ModelPlan[];
+  configured_models?: ConfiguredModel[] | null;
+};
+export type ModelReference = WorkspaceProtocol.ModelReferenceDTO;
 export type ExtensionCatalogBindingAudit = WorkspaceProtocol.ExtensionCatalogBindingAuditDTO;
 export type NodeDebugAction =
   | "continue"
@@ -363,14 +393,13 @@ export type NodeDebugLaunchProfile = WorkspaceProtocol.NodeDebugLaunchProfileDTO
 export type NodeDebugStackFrame = WorkspaceProtocol.NodeDebugStackFrameDTO;
 export type NodeDebugStartRequest = Omit<
   WorkspaceProtocol.NodeDebugStartRequest,
-  "configuration_id" | "working_directory" | "launch_profile_name" | "args" | "breakpoints" | "defer_configuration_done"
+  "configuration_id" | "working_directory" | "launch_profile_name" | "args" | "breakpoints"
 > & {
   configuration_id?: string | null;
   working_directory?: string | null;
   launch_profile_name?: string | null;
   args?: string[];
   breakpoints?: NodeDebugBreakpointRequest[];
-  defer_configuration_done?: boolean;
 };
 export type NodeDebugState = Omit<WorkspaceProtocol.NodeDebugStateDTO, "status" | "active_configuration_id" | "active_configuration_name" | "script_path" | "working_directory" | "launch_profile_name" | "pid" | "paused_reason" | "error_message" | "call_stack" | "last_stopped_frame" | "breakpoints" | "last_evaluation" | "evaluations" | "actions" | "source_changed_paths"> & {
   status:
@@ -381,6 +410,7 @@ export type NodeDebugState = Omit<WorkspaceProtocol.NodeDebugStateDTO, "status" 
     | "stopping"
     | "exited"
     | "failed"
+    | "execution_lost"
     | "reconcile_required";
   active_configuration_id?: string | null;
   active_configuration_name?: string | null;
@@ -401,12 +431,12 @@ export type NodeDebugState = Omit<WorkspaceProtocol.NodeDebugStateDTO, "status" 
 export type JobDispatchStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "timed_out";
 export type JobDispatchSnapshot = Omit<
   WorkspaceProtocol.JobDispatchSnapshotDTO,
-  "job_status" | "active_job_id" | "blocked_by_job_id" | "delivery_policy" | "enqueue_sequence"
+  "job_status" | "active_job_id" | "blocked_by_job_id" | "queue_dispatch_policy" | "enqueue_sequence"
 > & {
   job_status: JobDispatchStatus;
   active_job_id?: string | null;
   blocked_by_job_id?: string | null;
-  delivery_policy?: DeliveryPolicy | null;
+  queue_dispatch_policy?: QueueDispatchPolicy | null;
   enqueue_sequence?: number | null;
 };
 export type Job = Omit<
@@ -454,28 +484,34 @@ export type JobControlResponse = Omit<WorkspaceProtocol.JobControlResponseDTO, "
   status: JobStatus;
 };
 export type LLMRequestLogRecordDTO = WorkspaceProtocol.LLMRequestLogRecordDTO;
-export type MessageCreateRequest = Omit<WorkspaceProtocol.MessageCreateRequest, "role" | "metadata" | "attachments"> & {
+export type MessageCreateRequest = Omit<WorkspaceProtocol.MessageCreateRequest, "role" | "metadata" | "attachments" | "skill_selection"> & {
   role?: MessageRole;
   attachments?: AttachmentRef[];
   metadata?: JsonObject;
+  skill_selection?: WorkspaceProtocol.MessageSkillSelection;
 };
-export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "delivery_policy"> & {
+export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "queue_dispatch_policy"> & {
   mode?: RunMode;
   context?: JsonObject;
-  delivery_policy?: DeliveryPolicy;
+  queue_dispatch_policy?: ComposerDelivery;
 };
 export type MessageRunRequest = Omit<WorkspaceProtocol.MessageRunRequest, "message" | "run"> & {
   message: MessageCreateRequest;
   run: RunOptions;
+};
+export type ExecutionSteerRequest = Omit<WorkspaceProtocol.ExecutionSteerRequest, "message"> & {
+  message: MessageCreateRequest;
 };
 export type MessageRunAccepted = Omit<WorkspaceProtocol.MessageRunAccepted, "status" | "dispatch" | "turn_id"> & {
   status: JobDispatchStatus;
   dispatch: JobDispatchSnapshot;
   turn_id: string | null;
 };
-export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, "action" | "content"> & {
+export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, "action" | "content" | "attachment_selection" | "skill_selection"> & {
   action: "retry_failed" | "regenerate" | "edit_and_continue";
   content?: string | null;
+  attachment_selection?: { attachments: AttachmentRef[] };
+  skill_selection?: WorkspaceProtocol.MessageSkillSelection;
 };
 export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted, "status" | "dispatch" | "action" | "turn_id"> & {
   status: JobDispatchStatus;
@@ -486,15 +522,16 @@ export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted
 export type AgentStateMessages = WorkspaceProtocol.AgentStateMessagesDTO;
 export type PendingRequest = Omit<
   WorkspaceProtocol.PendingRequestDTO,
-  "attachments" | "delivery_policy" | "status" | "waiting_reason" | "last_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding"
+  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding" | "job_id"
 > & {
   turn_id: string | null;
-  execution_binding: JsonObject;
+  execution_binding: JsonObject | null;
+  job_id: string | null;
   attachments?: AttachmentRef[];
-  delivery_policy: DeliveryPolicy;
+  queue_dispatch_policy: ComposerDelivery;
   status?: "queued";
   waiting_reason?: string | null;
-  last_boundary?: "idle" | DeliveryPolicy | null;
+  last_dispatch_boundary?: QueueDispatchBoundary | null;
   message_metadata?: JsonObject;
   created_at: string;
   updated_at: string;
@@ -506,11 +543,10 @@ export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "
 };
 export type PendingRequestPolicyUpdateRequest = WorkspaceProtocol.PendingRequestPolicyUpdateRequest;
 
-export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "current_provider_id" | "parent_session_id" | "context_source_session_id" | "kind" | "generation_origin"> & {
+export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "parent_session_id" | "context_source_session_id" | "kind" | "generation_origin"> & {
   created_at: string;
   updated_at: string;
   title_source?: "default" | "user" | "auto";
-  current_provider_id?: string | null;
   parent_session_id?: string | null;
   context_source_session_id?: string | null;
   kind?: "normal" | "context_fork";
@@ -531,7 +567,6 @@ export type SessionSkillUntrackResult = Omit<WorkspaceProtocol.SessionSkillUntra
   content_hash: string | null;
   error: WorkspaceProtocol.SessionSkillUntrackErrorDTO | null;
 };
-export type SessionUpdateRequest = WorkspaceProtocol.SessionUpdateRequest;
 export type DeleteSessionResult = WorkspaceProtocol.DeleteSessionResultDTO;
 export type SessionCompactResult = Omit<WorkspaceProtocol.SessionCompactResultDTO, "status" | "summary" | "strategy" | "compacted_at"> & {
   status: "scheduled" | "compacted" | "skipped";
@@ -541,11 +576,10 @@ export type SessionCompactResult = Omit<WorkspaceProtocol.SessionCompactResultDT
 };
 export type SessionInformationSnapshot = Omit<WorkspaceProtocol.SessionInformationSnapshotDTO, "generated_at" | "session" | "workspace" | "execution" | "trace" | "relations" | "resources" | "recent_errors"> & {
   generated_at: string;
-  session: Omit<WorkspaceProtocol.SessionInformationSessionDTO, "created_at" | "updated_at" | "current_provider_id" | "parent_session_id" | "context_source_session_id"> & {
+  session: Omit<WorkspaceProtocol.SessionInformationSessionDTO, "created_at" | "updated_at" | "parent_session_id" | "context_source_session_id"> & {
     created_at: string;
     updated_at: string;
-    current_provider_id?: string | null;
-    parent_session_id?: string | null;
+      parent_session_id?: string | null;
     context_source_session_id?: string | null;
   };
   workspace: WorkspaceProtocol.SessionInformationWorkspaceDTO;
@@ -567,11 +601,6 @@ export type SessionInformationSnapshot = Omit<WorkspaceProtocol.SessionInformati
   };
   recent_errors?: WorkspaceProtocol.SessionInformationErrorDTO[];
 };
-export type InterruptSessionResult = Omit<WorkspaceProtocol.SessionInterruptResultDTO, "tool_name" | "interrupted_at"> & {
-  tool_name?: string | null;
-  interrupted_at?: string;
-};
-
 export type SessionResource = Omit<WorkspaceProtocol.SessionResourceDTO, "kind" | "created_at" | "updated_at" | "started_at" | "ended_at" | "available_actions" | "metadata"> & {
   kind: "background_task" | "terminal" | "browser";
   created_at: string;
@@ -613,39 +642,43 @@ export type TurnDetailBatchRequest = Omit<WorkspaceProtocol.TurnDetailBatchReque
   tool_call_ids?: string[] | null;
   include?: string[];
 };
-export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_parts" | "items" | "activity_stats"> & {
+export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats" | "last_model_request"> & {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
+  started_at?: string | null;
   source_message_ids?: string[];
   merged_job_ids?: string[];
   user_messages?: TurnUserMessage[];
   assistant_text?: string[];
   thinking_blocks?: TurnThinkingBlock[];
   tool_summary?: TurnToolSummary[];
-  response_parts?: TurnResponsePart[];
+  response_items?: TurnResponseItem[];
   items?: TraceEventDTO[];
   activity_stats?: TurnActivityStats;
+  last_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
 };
-export type TurnHistoryLoadRequest = Omit<WorkspaceProtocol.TurnHistoryLoadRequest, "turn_ids" | "tool_call_ids" | "include"> & {
+export type TurnHistoryLoadRequest = Omit<WorkspaceProtocol.TurnHistoryLoadRequest, "turn_ids" | "item_ids" | "tool_call_ids" | "include"> & {
   turn_ids?: string[] | null;
+  item_ids?: string[] | null;
   tool_call_ids?: string[] | null;
   include?: string[];
 };
 export type TurnHistoryPage = Omit<
   WorkspaceProtocol.TurnHistoryPageDTO,
-  "items" | "summaries" | "next_cursor" | "before_cursor" | "after_cursor" | "internal_executions"
+  "items" | "summaries" | "next_cursor" | "before_cursor" | "after_cursor" | "internal_executions" | "context_notices"
 > & {
   items: TurnDetail[];
   summaries?: TurnSummary[];
   internal_executions?: InternalExecutionHistory[];
+  context_notices?: Array<Omit<WorkspaceProtocol.ContextNoticeBatchDTO, "items"> & { items: TurnResponseItem[] }>;
   next_cursor?: string | null;
   before_cursor?: string | null;
   after_cursor?: string | null;
 };
 export type InternalDisplayProvenance = WorkspaceProtocol.InternalDisplayProvenanceDTO;
-export type InternalExecutionDisplayPart = Omit<
-  WorkspaceProtocol.InternalExecutionDisplayPartDTO,
+export type InternalExecutionDisplayItem = Omit<
+  WorkspaceProtocol.InternalExecutionDisplayItemDTO,
   "kind" | "created_at" | "provenance"
 > & {
   kind: "generated_session_result";
@@ -665,16 +698,16 @@ export type InternalExecutionHistory = Omit<
   WorkspaceProtocol.InternalExecutionHistoryDTO,
   | "created_at"
   | "updated_at"
-  | "display_parts"
-  | "response_parts"
+  | "display_items"
+  | "response_items"
   | "status"
   | "logical_item_ordinal"
 > & {
   created_at: string;
   updated_at: string;
   status: InternalExecutionStatus;
-  display_parts: InternalExecutionDisplayPart[];
-  response_parts: TurnResponsePart[];
+  display_items: InternalExecutionDisplayItem[];
+  response_items: TurnResponseItem[];
 };
 export type TurnJobSummary = WorkspaceProtocol.TurnJobSummaryDTO;
 export type TurnPage = Omit<WorkspaceProtocol.TurnPageDTO, "items" | "next_cursor"> & {
@@ -683,22 +716,28 @@ export type TurnPage = Omit<WorkspaceProtocol.TurnPageDTO, "items" | "next_curso
 };
 export type TurnSummary = Omit<
   WorkspaceProtocol.TurnSummaryDTO,
-  "created_at" | "updated_at" | "completed_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_parts" | "activity_stats"
+  "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request"
 > & {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
+  started_at?: string | null;
   source_message_ids?: string[];
   merged_job_ids?: string[];
   user_messages?: TurnUserMessageSummary[];
   thinking_blocks?: TurnThinkingBlock[];
   tool_summary?: TurnToolSummary[];
-  response_parts?: TurnResponsePart[];
+  response_items?: TurnResponseItem[];
   activity_stats?: TurnActivityStats;
+  last_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
 };
 export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO;
-export type TurnResponsePart = Omit<WorkspaceProtocol.TurnResponsePartDTO, "kind" | "projection" | "status" | "source" | "carrier_type" | "tool_call_id" | "tool_name" | "arguments" | "result"> & {
-  kind: "text" | "reasoning" | "reasoning_summary" | "reasoning_encrypted" | "compaction_summary" | "tool_call" | "tool_result" | "final_text";
+export type TurnResponseItem = Omit<WorkspaceProtocol.TurnResponseItemDTO, "kind" | "projection" | "status" | "source" | "carrier_type" | "tool_call_id" | "tool_name" | "arguments" | "result" | "context_cursor" | "tool_execution" | "tool_outcome" | "content"> & {
+  content?: WorkspaceProtocol.TurnResponseItemDTO["content"] | null;
+  tool_execution?: WorkspaceProtocol.ToolExecutionSummaryDTO | null;
+  tool_outcome?: "success" | "failure" | "cancelled" | "unknown" | null;
+  context_cursor?: string | null;
+  kind: "text" | "content" | "reasoning" | "reasoning_summary" | "reasoning_encrypted" | "compaction_summary" | "tool_call" | "tool_result" | "final_text" | "context_notice";
   projection: "summary" | "detail" | "streaming";
   status?: "pending" | "running" | "completed" | "failed" | "cancelled";
   source: TurnResponseSource;
@@ -758,9 +797,8 @@ export type WorkspaceInfo = Omit<WorkspaceProtocol.WorkspaceDTO, "project_type" 
 export type WorkspaceFileContent = Omit<WorkspaceProtocol.WorkspaceFileContentDTO, "modified_at"> & {
   modified_at?: string | null;
 };
-export type WorkspaceFileStreamBatch = Omit<WorkspaceProtocol.WorkspaceFileChangeBatchDTO, "directories" | "snapshots"> & {
+export type WorkspaceFileStreamBatch = Omit<WorkspaceProtocol.WorkspaceFileChangeBatchDTO, "directories"> & {
   directories: WorkspaceDirectoryRevision[];
-  snapshots: WorkspaceFileList[];
 };
 export type WorkspaceFileStreamChange = WorkspaceProtocol.WorkspaceFileChangeDTO;
 export type WorkspaceFileList = Omit<WorkspaceProtocol.WorkspaceFileListDTO, "items" | "truncated" | "limit" | "next_cursor" | "directory_key"> & {
@@ -786,7 +824,7 @@ export type WorkspaceFileMutationIntent = Omit<WorkspaceProtocol.WorkspaceFileMu
   created_by_operation_id?: string | null;
 };
 export type WorkspaceFileOperationReceipt = Omit<WorkspaceProtocol.WorkspaceFileOperationReceiptDTO, "state" | "directories" | "snapshots"> & {
-  state: import("../api/session/sessionCatalogOperations").NavigationMutationState;
+  state: import("../api/session/sessionCatalogOperations").NavigationMutationState | "receiving" | "paused";
   directories: WorkspaceDirectoryRevision[];
   snapshots: WorkspaceFileList[];
 };
@@ -800,6 +838,8 @@ export type WorkspaceFileWatchRequest = WorkspaceProtocol.WorkspaceFileWatchRequ
 // 业务代码仍会使用 DTO 后缀；这些别名只保留命名兼容，实际结构统一来自本文件的协议适配类型。
 export type MessageDTO = Message;
 export type SessionDTO = Session;
+export type ThreadSelectionDTO = WorkspaceProtocol.ThreadSelectionDTO;
+export type ThreadSelectionUpdateRequest = WorkspaceProtocol.ThreadSelectionUpdateRequest;
 export type SessionInformationSnapshotDTO = SessionInformationSnapshot;
 export type SessionResourceDTO = SessionResource;
 export type SessionResourceListDTO = SessionResourceList;

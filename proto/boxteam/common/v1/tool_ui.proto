@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package boxteam.common.v1;
+
+// 展示字段不进入执行策略、模型 schema 或冻结工具正文。
+message ToolActivityUi {
+  map<string, string> running = 1;
+}
+
+message ToolUi {
+  optional ToolActivityUi activity = 1;
+}
+
+message PluginServiceUi {
+  map<string, ToolUi> tools = 1;
+}
+
+message ActivityTiming {
+  int64 elapsed_ms = 1;
+}

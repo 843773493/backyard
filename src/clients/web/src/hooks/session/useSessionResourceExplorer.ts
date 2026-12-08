@@ -1,3 +1,4 @@
+import { t } from '../../../../shared/core/i18n/index.js';
 import { nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { searchCatalogView, type CatalogSearchView } from "../../api/gateway/catalogSearch";
@@ -23,10 +24,12 @@ import type {
   WorkspaceNavigationTree,
 } from "../../types/backend";
 import {
+  buildCatalogProjection,
   projectCatalogBranch,
   projectCatalogBreadcrumb,
   projectPendingCatalogChildren,
   type CatalogProjectedNode,
+  type CatalogProjection,
 } from "../../state/session/sessionCatalogProjection";
 import {
   catalogOutboxOperationIsTerminal,
@@ -40,8 +43,8 @@ import {
   type SessionCatalogOutboxRuntime,
   type SessionCatalogOutboxSnapshot,
 } from "./sessionCatalogOutboxRuntime";
-import { CatalogReadSupersededError, changedCatalogWorkspaceIds } from "../sessionResourceExplorer/resourceTreeSync";
-import { errorMessage } from "../../utils/errorMessage";
+import { CatalogReadSupersededError } from "../sessionResourceExplorer/resourceTreeSync";
+import { errorMessage, isErrorReported } from "../../utils/errorMessage";
 import { trackInFlightRequest } from "../runtime/inFlightRequests";
 import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import { isNavigationBackpressureStatus } from "../../api/session/sessionCatalogOperations";
@@ -54,7 +57,7 @@ export interface CatalogBranchState extends Omit<SessionCatalogPage, "catalog_re
   /** SQLite catalog 全局版本计数，区别于 lifecycle/runtime generation 与页 revision 摘要；未加载 snapshot 时为空。 */
   catalog_revision?: number;
   loading: boolean;
-  error: string | null;
+  error: Error | null;
 }
 
 export interface ProjectedCatalogBranchState extends Omit<CatalogBranchState, "items" | "total"> {
@@ -146,13 +149,12 @@ function updateParentNodeChildFlag(
 }
 
 /**
- * 读取失败的统一终态：沿用上一次的分页快照，只把 loading 落下并带上错误文案。
- * 分支读取与目录刷新失败都必须收敛到这一个状态构造，避免两处各写一份八字段对象。
+ * 读取失败保留上一次的分页快照与原始失败，诊断展开时再格式化。
  */
 function branchFailureState(
   branch: CatalogBranchState | undefined,
   parentNodeId: string | null,
-  message: string,
+  error: unknown,
 ): CatalogBranchState {
   return {
     revision: branch?.revision ?? "",
@@ -164,8 +166,9 @@ function branchFailureState(
     cursor: branch?.cursor ?? null,
     total: branch?.total ?? 0,
     consistency_warning: branch?.consistency_warning ?? null,
+    sync: branch?.sync,
     loading: false,
-    error: message,
+    error: error instanceof Error ? error : new Error(errorMessage(error)),
   };
 }
 
@@ -200,7 +203,6 @@ export function useSessionResourceExplorer({
   currentSessionId,
   currentSessionWorkspaceId,
   workspaceNavigationSyncKey,
-  catalogSyncKeys,
   catalogRefreshVersions,
   sessionCatalogOutboxRuntime,
   sessionCatalogOutboxSnapshot,
@@ -213,7 +215,6 @@ export function useSessionResourceExplorer({
   currentSessionId: string;
   currentSessionWorkspaceId: string | null;
   workspaceNavigationSyncKey: string;
-  catalogSyncKeys: ReadonlyMap<string, string>;
   catalogRefreshVersions: ReadonlyMap<string, number>;
   sessionCatalogOutboxRuntime?: SessionCatalogOutboxRuntime | null;
   sessionCatalogOutboxSnapshot?: SessionCatalogOutboxSnapshot;
@@ -222,7 +223,7 @@ export function useSessionResourceExplorer({
   const [navigation, setNavigation] = useState<WorkspaceNavigationTree | null>(null);
   const navigationRef = useRef(navigation);
   navigationRef.current = navigation;
-  const [navigationError, setNavigationError] = useState<string | null>(null);
+  const [navigationError, setNavigationError] = useState<Error | null>(null);
   // 定位当前会话失败与「工作区列表不可用」是两个不同层级的问题：前者只是当前会话
   // 没能自动展开，工作区导航本身仍然可用。若写进 navigationError，界面会误报
   // 「无法加载工作区列表」，并把重试指向重新加载工作区列表，用户点它永远不会重试定位。
@@ -265,17 +266,14 @@ export function useSessionResourceExplorer({
   const branchInFlightRequestsRef = useRef<
     Map<string, Promise<SessionCatalogPage | undefined>>
   >(new Map());
-  const catalogSyncKeysRef = useRef(catalogSyncKeys);
   const catalogRefreshVersionsRef = useRef(catalogRefreshVersions);
-  const terminalOutboxSyncKeysRef = useRef<ReadonlyMap<string, string>>(new Map());
-  const trackedOutboxOperationKeysRef = useRef<Set<string>>(new Set());
   const workspaceReadControllersRef = useRef(new Map<string, AbortController>());
 
   useLayoutEffect(() => () => {
     navigationRequestRef.current += 1;
     currentSessionRevealRequestRef.current += 1;
     for (const controller of workspaceReadControllersRef.current.values()) {
-      controller.abort(new CatalogReadSupersededError("会话目录读取 owner 已释放"));
+      controller.abort(new CatalogReadSupersededError(t('navigation.catalog.readOwnerReleased')));
     }
     branchRequestRefs.current.clear();
     branchInFlightRequestsRef.current.clear();
@@ -289,7 +287,7 @@ export function useSessionResourceExplorer({
       .map(([owner]) => owner);
     for (const owner of retired) {
       workspaceReadControllersRef.current.get(owner)!.abort(
-        new CatalogReadSupersededError(`会话目录登记 owner 已移除: ${owner}`),
+        new CatalogReadSupersededError(t('navigation.catalog.registeredOwnerRemoved', owner)),
       );
       workspaceReadControllersRef.current.delete(owner);
       for (const requests of [branchRequestRefs.current, branchInFlightRequestsRef.current]) {
@@ -319,7 +317,7 @@ export function useSessionResourceExplorer({
 
   const openCatalogOutbox = useCallback(async (workspaceId: string) => {
     if (!sessionCatalogOutboxRuntime) {
-      throw new Error("Gateway 认证状态尚未就绪，不能编辑会话目录");
+      throw new Error(t('navigation.catalog.authNotReadyEdit'));
     }
     return await sessionCatalogOutboxRuntime.openWorkspace(
       workspaceRequestTarget(workspaceId),
@@ -332,19 +330,24 @@ export function useSessionResourceExplorer({
     return sessionCatalogOutboxSnapshot.get(key)?.outbox ?? null;
   }, [sessionCatalogOutboxSnapshot]);
 
+  const catalogReadVersionFor = useCallback((workspaceId: string) => {
+    let latest: CatalogBranchState | undefined;
+    for (const [key, branch] of branchesRef.current) {
+      if (key.startsWith(`${workspaceId}:`) && branch.revision
+        && (latest === undefined || (branch.catalog_revision ?? 0) > (latest.catalog_revision ?? 0))) latest = branch;
+    }
+    return { minimumCatalogRevision: latest?.catalog_revision ?? 0, knownRevision: latest?.revision };
+  }, []);
+
   const catalogRevisionFor = useCallback(async (workspaceId: string): Promise<number> => {
-    const prefix = `${workspaceId}:`;
-    const revisions = [...branchesRef.current.entries()]
-      .filter(([key, branch]) => key.startsWith(prefix)
-        && branch.catalog_revision !== undefined)
-      .map(([, branch]) => branch.catalog_revision as number);
-    if (revisions.length > 0) return Math.max(...revisions);
+    const known = catalogReadVersionFor(workspaceId);
+    if (known.knownRevision !== undefined) return known.minimumCatalogRevision;
     const catalog = await fetchSessionCatalogSnapshot(
       apiPort,
       workspaceRequestTarget(workspaceId),
     );
     return catalog.catalog_revision;
-  }, [apiPort, workspaceRequestTarget]);
+  }, [apiPort, catalogReadVersionFor, workspaceRequestTarget]);
 
   const confirmedNodeFor = useCallback((workspaceId: string, nodeId: string) => {
     const prefix = `${workspaceId}:`;
@@ -353,11 +356,11 @@ export function useSessionResourceExplorer({
       .flatMap(([, branch]) => branch.items)
       .filter((node) => node.node_id === nodeId);
     if (matches.length === 0) {
-      throw new Error(`会话目录节点尚未在 confirmed 分支加载: ${workspaceId}/${nodeId}`);
+      throw new Error(t('navigation.catalog.confirmedNodeMissing', workspaceId, nodeId));
     }
     const node = matches[0];
     if (matches.some((item) => item.node_revision !== node.node_revision)) {
-      throw new Error(`会话目录节点 revision 在已加载分支间冲突: ${nodeId}`);
+      throw new Error(t('navigation.catalog.nodeRevisionConflict', nodeId));
     }
     return node;
   }, []);
@@ -368,7 +371,7 @@ export function useSessionResourceExplorer({
     options: { expectedRevision?: number | null },
   ) => {
     if (!sessionCatalogOutboxRuntime) {
-      throw new Error("Gateway 认证状态尚未就绪，不能编辑会话目录");
+      throw new Error(t('navigation.catalog.authNotReadyEdit'));
     }
     await openCatalogOutbox(workspaceId);
     const baseCatalogRevision = await catalogRevisionFor(workspaceId);
@@ -394,9 +397,8 @@ export function useSessionResourceExplorer({
       publishNavigation(requestId, next);
       return next;
     } catch (error) {
-      const message = errorMessage(error);
       if (navigationRequestRef.current === requestId) {
-        setNavigationError(message);
+        setNavigationError(error instanceof Error ? error : new Error(errorMessage(error)));
       }
       throw error;
     }
@@ -406,13 +408,14 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     parentNodeId?: string | null,
     append = false,
-    confirmedRead: { minimumCatalogRevision?: number; signal?: AbortSignal; refreshRoot?: boolean } = {},
+    confirmedRead: { minimumCatalogRevision?: number; knownRevision?: string; signal?: AbortSignal; refreshRoot?: boolean } = {},
   ): Promise<SessionCatalogPage | undefined> => {
     confirmedRead.signal?.throwIfAborted();
     if (sessionCatalogOutboxRuntime) {
       void openCatalogOutbox(workspaceId).catch((error: unknown) => {
+        if (isErrorReported(error)) return;
         sessionCatalogOutboxRuntime.reportError(
-          `恢复会话目录 outbox 失败 (${workspaceId}): ${errorMessage(error)}`,
+          t('navigation.catalog.restoreOutboxFailed', workspaceId, errorMessage(error)),
         );
       });
     }
@@ -425,6 +428,7 @@ export function useSessionResourceExplorer({
     const refreshRoot = confirmedRead.refreshRoot && parentNodeId == null;
     const requestKey = `${key}:${append ? "append" : "replace"}`
       + `:confirmed:${confirmedRead.minimumCatalogRevision ?? 0}`
+      + `:projection:${confirmedRead.knownRevision ?? ""}`
       + (refreshRoot ? ":refresh" : "");
     const inFlight = branchInFlightRequestsRef.current.get(requestKey);
     if (inFlight) {
@@ -446,6 +450,7 @@ export function useSessionResourceExplorer({
         cursor: current?.cursor ?? null,
         total: current?.total ?? 0,
         consistency_warning: current?.consistency_warning ?? null,
+        sync: current?.sync,
         loading: true,
         error: null,
       });
@@ -457,7 +462,7 @@ export function useSessionResourceExplorer({
         const items = append ? [...(current?.items ?? [])] : [];
         const visitedCursors = new Set<string>();
         let cursor = append ? current?.cursor ?? null : null;
-        let revision = append ? current?.catalog_revision : undefined;
+        let revision = append ? current?.revision : undefined;
         while (true) {
           for (let attempt = 0; ; attempt += 1) {
             try {
@@ -465,13 +470,15 @@ export function useSessionResourceExplorer({
               page = refreshRoot && cursor === null ? await refreshSessionCatalog(
                 apiPort,
                 workspaceRequestTarget(workspaceId),
-                { signal: confirmedRead.signal },
+                { signal: confirmedRead.signal, knownRevision: confirmedRead.knownRevision,
+                  minimumCatalogRevision: Math.max(confirmedRead.minimumCatalogRevision ?? 0, branchesRef.current.get(key)?.catalog_revision ?? 0) },
               ) : await listSessionCatalogChildren(
                 apiPort,
                 workspaceRequestTarget(workspaceId),
                 parentNodeId,
                 cursor,
-                { signal: confirmedRead.signal },
+                { signal: confirmedRead.signal, knownRevision: confirmedRead.knownRevision,
+                  minimumCatalogRevision: Math.max(confirmedRead.minimumCatalogRevision ?? 0, branchesRef.current.get(key)?.catalog_revision ?? 0) },
               );
               break;
             } catch (error) {
@@ -482,24 +489,24 @@ export function useSessionResourceExplorer({
               await catalogRetryDelay(attempt);
             }
           }
-          if (confirmedRead.signal?.aborted) throw new Error("会话目录权威分支刷新已取消");
+          if (confirmedRead.signal?.aborted) throw new Error(t('navigation.catalog.refreshCancelled'));
           if (branchRequestRefs.current.get(key) !== requestId) return undefined;
           const minimumRevision = Math.max(
             confirmedRead.minimumCatalogRevision ?? 0,
             branchesRef.current.get(key)?.catalog_revision ?? 0,
           );
           if (!Number.isSafeInteger(page.catalog_revision) || page.catalog_revision < minimumRevision) {
-            throw new Error(`会话目录权威分支 revision 落后: ${workspaceId}/${parentNodeId ?? "root"}, actual=${page.catalog_revision}, minimum=${minimumRevision}`);
+            throw new Error(t('navigation.catalog.branchRevisionBehind', workspaceId, parentNodeId ?? "root", page.catalog_revision, minimumRevision));
           }
-          if (revision !== undefined && revision !== page.catalog_revision) {
-            throw new Error(`目录续页的 catalog revision 不一致: ${workspaceId}/${parentNodeId ?? "root"}`);
+          if (revision !== undefined && revision !== page.revision) {
+            throw new Error(t('navigation.catalog.pageRevisionMismatch', workspaceId, parentNodeId ?? "root"));
           }
-          revision = page.catalog_revision;
+          revision = page.revision;
           items.push(...page.items);
           // 整批对账保留已加载的分页深度，展开下一层不能丢掉父分支刚定位的节点。
           if (append || !page.cursor || items.length >= (current?.items.length ?? 0)) break;
           if (visitedCursors.has(page.cursor)) {
-            throw new Error(`目录分页 cursor 循环: workspace=${workspaceId}, cursor=${page.cursor}`);
+            throw new Error(t('navigation.catalog.cursorCycle', workspaceId, page.cursor));
           }
           visitedCursors.add(page.cursor);
           cursor = page.cursor;
@@ -507,12 +514,11 @@ export function useSessionResourceExplorer({
         return { ...page, items };
       } catch (error) {
         if (branchRequestRefs.current.get(key) !== requestId) {
-          throw new CatalogReadSupersededError(`会话目录分支刷新已被更新请求取代: ${workspaceId}/${parentNodeId ?? "root"}`);
+          throw new CatalogReadSupersededError(t('navigation.catalog.branchRefreshSuperseded', workspaceId, parentNodeId ?? "root"));
         }
-        const message = errorMessage(error);
         updateBranches((previous) => {
           const next = new Map(previous);
-          next.set(key, branchFailureState(next.get(key), parentNodeId ?? null, message));
+          next.set(key, branchFailureState(next.get(key), parentNodeId ?? null, error));
           return next;
         });
         throw error;
@@ -536,7 +542,7 @@ export function useSessionResourceExplorer({
     ));
     const minimumRevision = Math.min(...pages.map((page) => {
       if (!Number.isSafeInteger(page.catalog_revision) || page.catalog_revision < 0) {
-        throw new Error(`目录分支缺少有效 catalog revision: ${handle.gatewayWorkspaceId}`);
+        throw new Error(t('navigation.catalog.branchRevisionMissing', handle.gatewayWorkspaceId));
       }
       return page.catalog_revision;
     }));
@@ -561,6 +567,7 @@ export function useSessionResourceExplorer({
     operationIds?: readonly string[],
     confirmedRead: {
       minimumCatalogRevision?: number;
+      knownRevision?: string;
       signal?: AbortSignal;
       visibleParentIds?: ReadonlySet<string>;
       refreshRoot?: boolean;
@@ -589,6 +596,7 @@ export function useSessionResourceExplorer({
           && confirmedRead.minimumCatalogRevision !== undefined
           && cached !== undefined
           && cached.catalog_revision === confirmedRead.minimumCatalogRevision
+          && (confirmedRead.knownRevision === undefined || cached.revision === confirmedRead.knownRevision)
           && !cached.loading && cached.error === null) {
           return {
             key, requestId: branchRequestRefs.current.get(key), parentNodeId,
@@ -603,42 +611,43 @@ export function useSessionResourceExplorer({
         const requestId = branchRequestRefs.current.get(key);
         try {
           const page = await request;
-          if (!page) throw new CatalogReadSupersededError(`会话目录分支刷新已被更新请求取代: ${workspaceId}/${parentNodeId ?? "root"}`);
+          if (!page) throw new CatalogReadSupersededError(t('navigation.catalog.branchRefreshSuperseded', workspaceId, parentNodeId ?? "root"));
           return { key, requestId, parentNodeId, page, error: null };
         } catch (error) {
           return { key, requestId, parentNodeId, page: null, error };
         }
       }));
+      const causes = results.flatMap<unknown>((result) => result.error === null ? [] : [result.error]);
       const errors = results.flatMap((result) => result.error === null ? [] : [`${result.parentNodeId ?? "root"}: ${errorMessage(result.error)}`]);
       let superseded = results.some((result) => result.error instanceof CatalogReadSupersededError);
       let failed = results.some((result) => result.error !== null && !(result.error instanceof CatalogReadSupersededError));
       if (confirmedRead.signal?.aborted) {
-        errors.push("权威分支刷新已取消");
+        errors.push(t('navigation.catalog.authoritativeRefreshCancelled'));
         failed = true;
       }
       for (const result of results) {
         if (branchRequestRefs.current.get(result.key) !== result.requestId) {
-          errors.push(`${result.parentNodeId ?? "root"}: 分支刷新已被更新请求取代`);
+          errors.push(t('navigation.catalog.parentRefreshSuperseded', result.parentNodeId ?? "root"));
           superseded = true;
         }
       }
       for (const [key, requestId] of removed) {
         if (branchRequestRefs.current.get(key) !== requestId) {
-          errors.push(`${key}: 分支撤销已被更新请求取代`);
+          errors.push(t('navigation.catalog.parentRemovalSuperseded', key));
           superseded = true;
         }
       }
       const pages = results.flatMap((result) => result.page === null ? [] : [result.page]);
       if (pages.some((page) => !Number.isSafeInteger(page.catalog_revision)
         || page.catalog_revision < (confirmedRead.minimumCatalogRevision ?? 0))) {
-        errors.push("权威分支的 catalog revision 落后，保留原 confirmed 等待重新对账");
+        errors.push(t('navigation.catalog.authoritativeRevisionBehind'));
         failed = true;
       }
       const missingParents = results.filter(({ parentNodeId, error }) => parentNodeId !== null
         && error instanceof HttpRequestError && error.status === 404
         && error.path.startsWith("/api/v1/session-catalog/children?")
         && new URLSearchParams(error.path.split("?")[1]).get("parent_node_id") === parentNodeId);
-      const mixedRevisions = new Set(pages.map((page) => page.catalog_revision)).size > 1;
+      const mixedRevisions = new Set(pages.map((page) => page.revision)).size > 1;
       if (mixedRevisions || missingParents.length > 0) {
         const maximumRevision = Math.max(confirmedRead.minimumCatalogRevision ?? 0,
           ...pages.map(page => page.catalog_revision));
@@ -646,48 +655,54 @@ export function useSessionResourceExplorer({
         if (errors.length === missingParents.length && !superseded && attempt < CATALOG_RETRY_LIMIT - 1) {
           let latest: SessionCatalogExport | undefined;
           try {
-            latest = await getSessionCatalogExport(apiPort, workspaceRequestTarget(workspaceId), { signal: confirmedRead.signal });
+            latest = await getSessionCatalogExport(apiPort, workspaceRequestTarget(workspaceId), {
+              signal: confirmedRead.signal, minimumCatalogRevision: maximumRevision, knownRevision: confirmedRead.knownRevision,
+              nodeIds: parentNodeIds.filter((nodeId): nodeId is string => nodeId !== null),
+            });
           } catch (error) {
-            errors.push(`确认目录是否推进失败: ${errorMessage(error)}`);
+            errors.push(t('navigation.catalog.confirmAdvanceFailed', errorMessage(error)));
+            causes.push(error);
             failed = true;
           }
           if (latest) {
             if (!Number.isSafeInteger(latest.catalog_revision) || latest.catalog_revision < maximumRevision) {
-              errors.push(`会话目录完整节点集 revision 落后: actual=${latest.catalog_revision}, minimum=${maximumRevision}`);
+              errors.push(t('navigation.catalog.fullRevisionBehind', latest.catalog_revision, maximumRevision));
               failed = true;
             } else if (latest.catalog_revision > (confirmedRead.minimumCatalogRevision ?? 0)
               && missingParents.every(result => !latest.items.some(node => node.node_id === result.parentNodeId))) {
-              if (confirmedRead.signal?.aborted) throw new Error("会话目录权威分支刷新已取消");
+              if (confirmedRead.signal?.aborted) throw new Error(t('navigation.catalog.refreshCancelled'));
               // 确认推进期间发布权仍可能被下一批读取接管；旧批次不得重新抢占分支。
               if (results.some(result => branchRequestRefs.current.get(result.key) !== result.requestId)
                 || [...removed].some(([key, requestId]) => branchRequestRefs.current.get(key) !== requestId)) {
-                throw new CatalogReadSupersededError(`会话目录分支刷新已被更新请求取代: ${workspaceId}`);
+                throw new CatalogReadSupersededError(t('navigation.catalog.workspaceRefreshSuperseded', workspaceId));
               }
-              // 新 export 须同时确认推进及全部 404 父节点已撤销；旧页整批作废，不提前 prune。
+              // 新快照须同时确认推进及全部 404 父节点已撤销；旧页整批作废，不提前 prune。
               confirmedRead = { ...confirmedRead, minimumCatalogRevision: latest.catalog_revision,
+                knownRevision: latest.revision,
                 visibleParentIds: new Set(latest.items.map(node => node.node_id)) };
               continue;
             }
           }
         }
-        if (mixedRevisions) errors.push(`权威分支的 catalog revision 不一致 (${results.filter(result => result.page)
-          .map(result => `${result.parentNodeId ?? "root"}=${result.page!.catalog_revision}`).join(", ")})，保留原 confirmed 等待重新对账`);
+        if (mixedRevisions) errors.push(t('navigation.catalog.authoritativeRevisionMismatch', results.filter(result => result.page)
+          .map(result => `${result.parentNodeId ?? "root"}=${result.page!.catalog_revision}`).join(", ")));
         failed = true;
       }
       if (confirmedRead.signal?.reason instanceof CatalogReadSupersededError) {
         confirmedRead.signal.throwIfAborted();
       }
       if (errors.length > 0) {
-        const message = `重新读取会话目录失败: ${errors.join("；")}`;
+        const message = t('navigation.catalog.rereadFailed', errors.join(t('navigation.errorSeparator')));
+        const failure = superseded && !failed ? new CatalogReadSupersededError(message) : new AggregateError(causes, message);
         updateBranches((previous) => {
           const next = new Map(previous);
           for (const result of results) {
             if (branchRequestRefs.current.get(result.key) !== result.requestId) continue;
-            next.set(result.key, branchFailureState(next.get(result.key), result.parentNodeId, message));
+            next.set(result.key, branchFailureState(next.get(result.key), result.parentNodeId, failure));
           }
           return next;
         });
-        throw superseded && !failed ? new CatalogReadSupersededError(message) : new Error(message);
+        throw failure;
       }
       // 同一批权威页一次进入现有 confirmed，避免外部移动被投影为两处不同 revision 的节点。
       updateBranches((previous) => {
@@ -714,6 +729,7 @@ export function useSessionResourceExplorer({
       forceRoot?: boolean;
       outbox?: CatalogOutbox;
       minimumCatalogRevision?: number;
+      knownRevision?: string;
       signal?: AbortSignal;
       refreshRoot?: boolean;
       appendParentNodeId?: string | null;
@@ -723,7 +739,7 @@ export function useSessionResourceExplorer({
     const target = workspaceRequestTarget(workspaceId);
     const lifetime = workspaceReadControllersRef.current.get(workspaceId);
     if (!lifetime || lifetime.signal.aborted) {
-      throw new CatalogReadSupersededError(`会话目录读取 owner 已释放: ${workspaceId}`);
+      throw new CatalogReadSupersededError(t('navigation.catalog.workspaceReadOwnerReleased', workspaceId));
     }
     const signal = options.signal
       ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
@@ -803,6 +819,7 @@ export function useSessionResourceExplorer({
     const refreshKey = `${workspaceId}\u0000${options.forceRoot ? "root" : ""}\u0000`
       + [...operationIds].sort().join("\u0001")
       + `\u0000${options.minimumCatalogRevision ?? "current"}\u0000${options.refreshRoot ? "refresh" : ""}`
+      + `\u0000${options.knownRevision ?? "current"}`
       + `\u0000${[...parentNodeIds].map((id) => id ?? "root").sort().join("\u0001")}`
       + `\u0000${options.appendParentNodeId === undefined ? "replace" : `append:${options.appendParentNodeId ?? "root"}`}`
       + `\u0000${options.reuseConfirmedBranches ? [...(options.additionalParentNodeIds ?? [])].map((id) => id ?? "root").sort().join("\u0001") : "all"}`;
@@ -811,29 +828,37 @@ export function useSessionResourceExplorer({
     const rootKey = branchKey(workspaceId, null);
     const rootRequestId = branchRequestRefs.current.get(rootKey);
     const request = (async () => {
-      let minimumCatalogRevision = options.minimumCatalogRevision ?? 0;
+      const known = catalogReadVersionFor(workspaceId);
+      let knownRevision = options.knownRevision ?? known.knownRevision;
+      let minimumCatalogRevision = Math.max(options.minimumCatalogRevision ?? 0,
+        known.minimumCatalogRevision,
+        ...(currentOutbox?.operations.filter(operation => operation.state === "committed")
+          .map(operation => operation.committed_catalog_revision ?? 0) ?? []));
       let visibleParentIds: ReadonlySet<string> | undefined;
       if ([...parentNodeIds].some((parentNodeId) => parentNodeId !== null)) {
-        const catalog = await getSessionCatalogExport(apiPort, target, { signal });
+        const catalog = await getSessionCatalogExport(apiPort, target, {
+          signal, minimumCatalogRevision, knownRevision, nodeIds: [...parentNodeIds].filter((nodeId): nodeId is string => nodeId !== null),
+        });
         signal.throwIfAborted();
         const floor = Math.max(minimumCatalogRevision, ...[...branchesRef.current.entries()]
           .filter(([key]) => key.startsWith(`${workspaceId}:`))
           .map(([, branch]) => branch.catalog_revision ?? 0));
         if (!Number.isSafeInteger(catalog.catalog_revision) || catalog.catalog_revision < floor) {
-          throw new Error(`会话目录完整节点集 revision 落后: actual=${catalog.catalog_revision}, minimum=${floor}`);
+          throw new Error(t('navigation.catalog.fullRevisionBehind', catalog.catalog_revision, floor));
         }
         minimumCatalogRevision = catalog.catalog_revision;
+        knownRevision = catalog.revision;
         visibleParentIds = new Set(catalog.items.map((node) => node.node_id));
       }
       return await reconcileCatalogBranches(workspaceId, [...parentNodeIds], operationIds, {
-        ...options, signal, minimumCatalogRevision, visibleParentIds,
+        ...options, signal, minimumCatalogRevision, knownRevision, visibleParentIds,
       });
     })().catch((error: unknown) => {
       if (lifetime.signal.aborted) throw lifetime.signal.reason;
       if (branchRequestRefs.current.get(rootKey) === rootRequestId) {
         updateBranches((previous) => {
           const next = new Map(previous);
-          next.set(rootKey, branchFailureState(next.get(rootKey), null, errorMessage(error)));
+          next.set(rootKey, branchFailureState(next.get(rootKey), null, error));
           return next;
         });
       }
@@ -850,6 +875,7 @@ export function useSessionResourceExplorer({
   }, [
     activeWorkspaceId,
     apiPort,
+    catalogReadVersionFor,
     reconcileCatalogBranches,
     sessionCatalogOutboxRuntime,
     updateBranches,
@@ -860,6 +886,8 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     parentNodeId?: string | null,
     append = false,
+    minimumCatalogRevision?: number,
+    signal?: AbortSignal,
   ): Promise<SessionCatalogPage | undefined> => {
     const outbox = readCatalogOutbox(workspaceId);
     const parent = outbox ? catalogOutboxParentCreation(outbox, parentNodeId ?? null) : null;
@@ -867,7 +895,7 @@ export function useSessionResourceExplorer({
     const resolvedParent = parent?.parentNodeId ?? parentNodeId ?? null;
     try {
       const pages = await refreshCatalogWorkspace(workspaceId, {
-        additionalParentNodeIds: [resolvedParent], reuseConfirmedBranches: true,
+        additionalParentNodeIds: [resolvedParent], reuseConfirmedBranches: true, minimumCatalogRevision, signal,
         ...(append ? { appendParentNodeId: resolvedParent } : {}),
       });
       return pages.find((page) => page.parent_node_id === resolvedParent);
@@ -880,20 +908,18 @@ export function useSessionResourceExplorer({
 
   failureRefreshRef.current = async (workspaceTarget, outbox, minimumCatalogRevision, signal) => {
     const workspaceId = gatewayWorkspaceKey(workspaceTarget);
-    const confirmedRevisions = [...branchesRef.current.entries()]
-      .filter(([key]) => key.startsWith(`${workspaceId}:`))
-      .map(([, branch]) => branch.catalog_revision ?? 0);
-    const floor = Math.max(minimumCatalogRevision, ...confirmedRevisions);
-    const catalog = await fetchSessionCatalogSnapshot(apiPort, workspaceTarget, { signal });
-    if (signal.aborted) throw new Error("会话目录失败对账已取消");
+    const floor = Math.max(minimumCatalogRevision, catalogReadVersionFor(workspaceId).minimumCatalogRevision);
+    const catalog = await fetchSessionCatalogSnapshot(apiPort, workspaceTarget, { signal, minimumCatalogRevision: floor });
+    if (signal.aborted) throw new Error(t('navigation.catalog.failureReconcileCancelled'));
     if (catalog.catalog_revision < floor) {
-      throw new Error(`会话目录权威 snapshot 落后: actual=${catalog.catalog_revision}, minimum=${floor}`);
+      throw new Error(t('navigation.catalog.snapshotBehind', catalog.catalog_revision, floor));
     }
     await refreshCatalogWorkspace(workspaceId, {
-      outbox, operationIds: [], forceRoot: true,
+      outbox, forceRoot: true,
       minimumCatalogRevision: catalog.catalog_revision, signal,
+      knownRevision: catalog.projection_revision ?? undefined,
     });
-    if (signal.aborted) throw new Error("会话目录 confirmed 刷新已取消");
+    if (signal.aborted) throw new Error(t('navigation.catalog.confirmedRefreshCancelled'));
     // 目录事件也使原 breadcrumb 和搜索视图失效，业务结果仍由原 API 提供。
     currentSessionRevealKeyRef.current = null;
     currentSessionRevealRequestRef.current += 1;
@@ -906,7 +932,7 @@ export function useSessionResourceExplorer({
     let active = true;
     const owner: SessionCatalogFailureOwner = {
       async refresh(...args) {
-        if (!active || !failureRefreshRef.current) throw new Error("会话目录 confirmed owner 已离开");
+        if (!active || !failureRefreshRef.current) throw new Error(t('navigation.catalog.confirmedOwnerLeft'));
         const controller = new AbortController();
         controllers.add(controller);
         const signal = args[3];
@@ -930,7 +956,7 @@ export function useSessionResourceExplorer({
           };
           const check = () => {
             if (!active || signal.aborted) {
-              finish(new Error("会话目录 confirmed 投影等待已取消"));
+              finish(new Error(t('navigation.catalog.projectionWaitCancelled')));
               return;
             }
             const commit = projectionCommitRef.current;
@@ -955,8 +981,9 @@ export function useSessionResourceExplorer({
   const refreshResourceTree = useCallback(async () => {
     if (activeWorkspaceId && sessionCatalogOutboxRuntime) {
       void openCatalogOutbox(activeWorkspaceId).catch((error: unknown) => {
+        if (isErrorReported(error)) return;
         sessionCatalogOutboxRuntime.reportError(
-          `恢复会话目录 outbox 失败 (${activeWorkspaceId}): ${errorMessage(error)}`,
+          t('navigation.catalog.restoreOutboxFailed', activeWorkspaceId, errorMessage(error)),
         );
       });
     }
@@ -981,6 +1008,8 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     parentNodeId: string | null,
     targetNodeId: string,
+    minimumCatalogRevision = 0,
+    signal?: AbortSignal,
   ) => {
     const key = branchKey(workspaceId, parentNodeId);
     const pendingRequest = [...branchInFlightRequestsRef.current.entries()]
@@ -989,15 +1018,16 @@ export function useSessionResourceExplorer({
       await pendingRequest;
     }
     const loaded = branchesRef.current.get(key);
-    if (loaded?.items.some((item) => item.node_id === targetNodeId)) {
+    if (loaded && (loaded.catalog_revision ?? 0) >= minimumCatalogRevision
+      && loaded.items.some((item) => item.node_id === targetNodeId)) {
       return;
     }
     let refreshedPage: SessionCatalogPage | undefined;
-    if (loaded && !loaded.cursor) {
+    if (loaded && (!loaded.cursor || (loaded.catalog_revision ?? 0) < minimumCatalogRevision)) {
       // “已加载且没有 cursor”只代表某个时间点的完整第一页，不代表目标节点
       // 永远不存在。创建会话、目录移动等操作可能刚刚更新了权威索引，此时
       // 必须重新读取该分支，再决定目标确实不存在并报告错误。
-      refreshedPage = await loadBranch(workspaceId, parentNodeId);
+      refreshedPage = await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal);
       if (refreshedPage?.items.some((item) => item.node_id === targetNodeId)) {
         return;
       }
@@ -1011,20 +1041,20 @@ export function useSessionResourceExplorer({
       : loaded;
     if (effectiveLoaded && !effectiveLoaded.cursor) {
       throw new Error(
-        `目录分支已加载但未找到定位节点: workspace=${workspaceId}, node=${targetNodeId}`,
+        t('navigation.catalog.revealNodeMissing', workspaceId, targetNodeId),
       );
     }
     const visitedCursors = new Set<string>();
-    let page = effectiveLoaded ?? await loadBranch(workspaceId, parentNodeId);
+    let page = effectiveLoaded ?? await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal);
     while (page && !page.items.some((item) => item.node_id === targetNodeId)) {
       if (!page.cursor) {
-        throw new Error(`目录分页结束但未找到定位节点: workspace=${workspaceId}, node=${targetNodeId}`);
+        throw new Error(t('navigation.catalog.revealNodeMissingAtEnd', workspaceId, targetNodeId));
       }
       if (visitedCursors.has(page.cursor)) {
-        throw new Error(`目录分页 cursor 循环: workspace=${workspaceId}, cursor=${page.cursor}`);
+        throw new Error(t('navigation.catalog.cursorCycle', workspaceId, page.cursor));
       }
       visitedCursors.add(page.cursor);
-      page = await loadBranch(workspaceId, parentNodeId, true);
+      page = await loadBranch(workspaceId, parentNodeId, true, minimumCatalogRevision, signal);
     }
   }, [loadBranch]);
 
@@ -1053,6 +1083,8 @@ export function useSessionResourceExplorer({
     }
   }, [expandedIds, loadBranch]);
 
+  const collapseAll = useCallback(() => setExpandedIds(new Set()), []);
+
   const createWorkspaceFolder = useCallback(async (
     name: string,
     parentNodeId?: string | null,
@@ -1067,6 +1099,8 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     breadcrumbNodeIds: string[],
     targetKind: "folder" | "session",
+    minimumCatalogRevision?: number,
+    signal?: AbortSignal,
   ) => {
     const idsToExpand = new Set<string>([`workspace:${workspaceId}`]);
     const currentNavigation = navigationRef.current;
@@ -1082,7 +1116,8 @@ export function useSessionResourceExplorer({
     }
     let parentNodeId: string | null = null;
     for (const [index, nodeId] of breadcrumbNodeIds.entries()) {
-      await loadBranchUntilNode(workspaceId, parentNodeId, nodeId);
+      signal?.throwIfAborted();
+      await loadBranchUntilNode(workspaceId, parentNodeId, nodeId, minimumCatalogRevision, signal);
       const isTarget = index === breadcrumbNodeIds.length - 1;
       if (!isTarget || targetKind === "folder") {
         idsToExpand.add(`catalog:${workspaceId}:${nodeId}`);
@@ -1093,7 +1128,7 @@ export function useSessionResourceExplorer({
     if (targetKind === "folder" && breadcrumbNodeIds.length > 0) {
       await loadBranch(
         workspaceId,
-        breadcrumbNodeIds[breadcrumbNodeIds.length - 1],
+        breadcrumbNodeIds[breadcrumbNodeIds.length - 1], false, minimumCatalogRevision, signal,
       );
     }
   }, [loadBranch, loadBranchUntilNode]);
@@ -1115,8 +1150,6 @@ export function useSessionResourceExplorer({
     parentNodeIds: Array<string | null>,
   ) => {
     if (!sessionCatalogOutboxRuntime) return;
-    const trackedKey = `${handle.partitionKey}\u0000${operationId}`;
-    trackedOutboxOperationKeysRef.current.add(trackedKey);
     void (async () => {
       let terminalError: unknown = null;
       try {
@@ -1140,20 +1173,19 @@ export function useSessionResourceExplorer({
       if (terminalError || refreshError) {
         const status = committed
           ? refreshError
-            ? "已提交但目录分支刷新失败"
-            : "已提交但终态确认过程失败"
+            ? t('navigation.catalog.committedRefreshFailed')
+            : t('navigation.catalog.committedConfirmationFailed')
           : refreshError
-            ? "未提交或终态未确认，且目录分支刷新失败"
-            : "未提交或终态未确认";
+            ? t('navigation.catalog.unconfirmedRefreshFailed')
+            : t('navigation.catalog.unconfirmed');
         const details = [terminalError, refreshError]
           .filter((error): error is unknown => error !== null)
           .map(errorMessage)
-          .join("；");
+          .join(t('navigation.errorSeparator'));
         sessionCatalogOutboxRuntime.reportError(
-          `会话目录操作 ${operationId}${status}: ${details}`,
+          t('navigation.catalog.operationError', operationId, status, details),
         );
       }
-      trackedOutboxOperationKeysRef.current.delete(trackedKey);
     })();
   }, [refreshCatalogWorkspace, sessionCatalogOutboxRuntime]);
 
@@ -1206,7 +1238,7 @@ export function useSessionResourceExplorer({
         await refreshNavigation();
       } catch (reconciliationError) {
         throw new Error(
-          `${errorMessage(operationError)}；重新读取工作区导航也失败: ${errorMessage(reconciliationError)}`,
+          t('navigation.workspace.reconcileFailed', errorMessage(operationError), errorMessage(reconciliationError)),
         );
       }
       throw operationError;
@@ -1270,7 +1302,7 @@ export function useSessionResourceExplorer({
     let deletedCurrentSession = false;
     const outboxRuntime = sessionCatalogOutboxRuntime;
     if (!outboxRuntime) {
-      throw new Error("Gateway 会话目录 outbox runtime 尚未初始化");
+      throw new Error(t('navigation.catalog.outboxNotReady'));
     }
     const handle = await openCatalogOutbox(workspaceId);
     const node = confirmedNodeFor(workspaceId, folderId);
@@ -1279,10 +1311,11 @@ export function useSessionResourceExplorer({
         apiPort,
         workspaceRequestTarget(workspaceId),
         currentSessionId,
+        { ...catalogReadVersionFor(workspaceId), minimumCatalogRevision: await catalogRevisionFor(workspaceId) },
       );
       const outbox = handle.driver.current();
       const projected = outbox
-        ? projectCatalogBreadcrumb(breadcrumb, { confirmedNodes: breadcrumb.items, outbox }, currentSessionId)
+        ? projectCatalogBreadcrumb(breadcrumb, buildCatalogProjection({ confirmedNodes: breadcrumb.items, outbox }), currentSessionId)
         : breadcrumb;
       deletedCurrentSession = projected.items.some(
         (item) => item.node_id === folderId,
@@ -1293,10 +1326,7 @@ export function useSessionResourceExplorer({
       targetNodeId: folderId,
       recursive: true,
     }, { expectedRevision: node.node_revision });
-    const trackedKey = `${handle.partitionKey}\u0000${result.operationId}`;
-    trackedOutboxOperationKeysRef.current.add(trackedKey);
     const completion = (async () => {
-    try {
       let terminalError: unknown = null;
       try {
         await outboxRuntime.waitForTerminal(handle, result.operationId);
@@ -1319,33 +1349,32 @@ export function useSessionResourceExplorer({
       if (terminalError || refreshError) {
         const status = committed
           ? currentOperation.settlement === "repair_required"
-            ? `删除已提交但排空失败，需修复${refreshError ? "，且目录分支刷新失败" : ""}`
+            ? t('navigation.catalog.deleteRepairStatus', refreshError ? t('navigation.catalog.alsoRefreshFailed') : "")
             : refreshError
-              ? "已提交但目录分支刷新失败"
-              : "已提交但终态确认过程失败"
+              ? t('navigation.catalog.committedRefreshFailed')
+              : t('navigation.catalog.committedConfirmationFailed')
           : refreshError
-            ? "未提交或终态未确认，且目录分支刷新失败"
-            : "未提交或终态未确认";
+            ? t('navigation.catalog.unconfirmedRefreshFailed')
+            : t('navigation.catalog.unconfirmed');
         const details = [terminalError, refreshError]
           .filter((error): error is unknown => error !== null)
           .map(errorMessage)
-          .join("；");
+          .join(t('navigation.errorSeparator'));
         outboxRuntime.reportError(
-          `会话目录操作 ${result.operationId}${status}: ${details}`,
+          t('navigation.catalog.operationError', result.operationId, status, details),
         );
         if (terminalError && refreshError) {
           throw new Error(`${errorMessage(terminalError)}；${errorMessage(refreshError)}`);
         }
         throw terminalError ?? refreshError;
       }
-    } finally {
-      trackedOutboxOperationKeysRef.current.delete(trackedKey);
-    }
-    return deletedCurrentSession;
+      return deletedCurrentSession;
     })();
     return { operationId: result.operationId, completion };
   }, [
     apiPort,
+    catalogReadVersionFor,
+    catalogRevisionFor,
     confirmedNodeFor,
     currentSessionId,
     currentSessionWorkspaceId,
@@ -1415,18 +1444,26 @@ export function useSessionResourceExplorer({
         const previous = nodes.get(node.node_id);
         if (previous && (previous.node_revision !== node.node_revision
           || previous.parent_node_id !== node.parent_node_id)) {
-          throw new Error(`已加载目录分页包含互相冲突的 node revision: ${workspaceId}/${node.node_id}`);
+          throw new Error(t('navigation.catalog.loadedRevisionConflict', workspaceId, node.node_id));
         }
         nodes.set(node.node_id, node);
       }
       confirmedByWorkspace.set(workspaceId, nodes);
     }
+    const projectionsByWorkspace = new Map<string, CatalogProjection>();
+    for (const [workspaceId, nodes] of confirmedByWorkspace) {
+      const outbox = readCatalogOutbox(workspaceId);
+      if (outbox) {
+        projectionsByWorkspace.set(workspaceId, buildCatalogProjection({
+          confirmedNodes: [...nodes.values()], outbox,
+        }));
+      }
+    }
     const projected = new Map<string, ProjectedCatalogBranchState>();
     for (const [key, branch] of branches) {
       const workspaceId = key.slice(0, key.indexOf(":"));
-      const outbox = readCatalogOutbox(workspaceId);
-      const confirmedNodes = [...(confirmedByWorkspace.get(workspaceId)?.values() ?? [])];
-      if (outbox && branch.catalog_revision !== undefined) {
+      const nodes = projectionsByWorkspace.get(workspaceId);
+      if (nodes && branch.catalog_revision !== undefined) {
         const page: SessionCatalogPage = {
           revision: branch.revision,
           catalog_revision: branch.catalog_revision,
@@ -1436,7 +1473,7 @@ export function useSessionResourceExplorer({
           total: branch.total,
           consistency_warning: branch.consistency_warning,
         };
-        const projection = projectCatalogBranch(page, { confirmedNodes, outbox });
+        const projection = projectCatalogBranch(page, nodes);
         projected.set(key, {
           ...branch,
           ...projection,
@@ -1454,15 +1491,14 @@ export function useSessionResourceExplorer({
     }
     for (const [workspaceId, confirmedNodes] of confirmedByWorkspace) {
       const outbox = readCatalogOutbox(workspaceId);
-      if (!outbox) continue;
+      const nodes = projectionsByWorkspace.get(workspaceId);
+      if (!outbox || !nodes) continue;
       for (const operation of outbox.operations) {
         if (operation.kind !== "create_folder") continue;
         const nodeId = operation.created_node_id ?? operation.client_operation_id;
         if (confirmedNodes.has(nodeId)) continue;
         projected.set(branchKey(workspaceId, nodeId), {
-          ...projectPendingCatalogChildren(nodeId, {
-            confirmedNodes: [...confirmedNodes.values()], outbox,
-          }),
+          ...projectPendingCatalogChildren(nodeId, nodes),
           revision: "", total: null, cursor: null, consistency_warning: null,
           local_pending: true, loading: false, error: null,
         });
@@ -1493,78 +1529,14 @@ export function useSessionResourceExplorer({
   }, [refreshNavigation, workspaceNavigationSyncKey]);
 
   useEffect(() => {
-    const previousSyncKeys = catalogSyncKeysRef.current;
-    const previousRefreshVersions = catalogRefreshVersionsRef.current;
-    catalogSyncKeysRef.current = catalogSyncKeys;
+    const previous = catalogRefreshVersionsRef.current;
     catalogRefreshVersionsRef.current = catalogRefreshVersions;
-    const changedWorkspaceIds = changedCatalogWorkspaceIds(
-      previousSyncKeys,
-      catalogSyncKeys,
-      previousRefreshVersions,
-      catalogRefreshVersions,
-    ).filter((workspaceId) =>
-      catalogSyncKeys.has(workspaceId)
-      || previousRefreshVersions.get(workspaceId)
-        !== catalogRefreshVersions.get(workspaceId),
-    );
-    if (changedWorkspaceIds.length === 0) {
-      return;
-    }
-    void Promise.all(
-      changedWorkspaceIds.map((workspaceId) => refreshCatalogWorkspace(workspaceId)),
-    ).catch(() => {
-      // 每个失败分支都保留自己的可见错误，不能提升为整个资源树故障。
+    const changed = [...catalogRefreshVersions].filter(([workspaceId, version]) => previous.get(workspaceId) !== version);
+    void Promise.all(changed.map(([workspaceId]) => refreshCatalogWorkspace(workspaceId))).catch(() => {
+      // 每个分支保留自己的可见错误。
     });
-  }, [catalogRefreshVersions, catalogSyncKeys, refreshCatalogWorkspace]);
+  }, [catalogRefreshVersions, refreshCatalogWorkspace]);
 
-  useEffect(() => {
-    const nextSyncKeys = new Map<string, string>();
-    if (sessionCatalogOutboxSnapshot) {
-      for (const [scopeKey, entry] of sessionCatalogOutboxSnapshot) {
-        if (scopeKey !== sessionCatalogOutboxScopeKey(
-          entry.gatewayWorkspaceId,
-              )) {
-          continue;
-        }
-        const terminalOperations = entry.outbox.operations.filter((operation) =>
-          operation.state === "committed"
-          && !trackedOutboxOperationKeysRef.current.has(
-            `${entry.partitionKey}\u0000${operation.client_operation_id}`,
-          ),
-        );
-        if (terminalOperations.length === 0) continue;
-        const operationIds = terminalOperations.map(
-          (operation) => operation.client_operation_id,
-        ).sort();
-        const signature = terminalOperations.map((operation) =>
-          `${operation.client_operation_id}:${operation.state}:${operation.committed_catalog_revision ?? "null"}:${operation.receipt_revision ?? "null"}:${operation.settlement ?? "none"}`,
-        ).sort().join("\u0001");
-        nextSyncKeys.set(scopeKey, signature);
-        if (terminalOutboxSyncKeysRef.current.get(scopeKey) === signature) continue;
-        void refreshCatalogWorkspace(entry.gatewayWorkspaceId, { operationIds })
-          .catch((error: unknown) => {
-            // 最新目录读取接管 confirmed 和回执清理；旧读取取消不能报告成业务失败。
-            if (error instanceof CatalogReadSupersededError) return;
-            const repairDetails = terminalOperations
-              .filter((operation) => operation.settlement === "repair_required")
-              .map((operation) =>
-                `会话目录操作 ${operation.client_operation_id} 删除已提交但排空失败，需修复: `
-                + `${operation.error_detail ?? operation.error_code}`,
-              );
-            sessionCatalogOutboxRuntime?.reportError(
-              `${repairDetails.length > 0 ? `${repairDetails.join("；")}；` : ""}`
-              + `会话目录终态分支刷新失败 (${entry.gatewayWorkspaceId}, `
-              + `${operationIds.join(", ")}): ${errorMessage(error)}`,
-            );
-          });
-      }
-    }
-    terminalOutboxSyncKeysRef.current = nextSyncKeys;
-  }, [
-    refreshCatalogWorkspace,
-    sessionCatalogOutboxRuntime,
-    sessionCatalogOutboxSnapshot,
-  ]);
 
   useEffect(() => {
     if (!activeWorkspaceId) {
@@ -1644,6 +1616,7 @@ export function useSessionResourceExplorer({
       apiPort,
       workspaceRequestTarget(currentSessionWorkspaceId),
       currentSessionId,
+      catalogReadVersionFor(currentSessionWorkspaceId),
     )
       .then(async (breadcrumb) => {
         if (currentSessionRevealRequestRef.current !== requestId) {
@@ -1658,11 +1631,12 @@ export function useSessionResourceExplorer({
       .catch((error: unknown) => {
         if (currentSessionRevealRequestRef.current === requestId) {
           currentSessionRevealKeyRef.current = null;
-          setRevealError(`定位当前会话失败: ${errorMessage(error)}`);
+          setRevealError(t('navigation.sessions.revealCurrentError', errorMessage(error)));
         }
       });
   }, [
     apiPort,
+    catalogReadVersionFor,
     catalogViewVersion,
     currentSessionId,
     currentSessionWorkspaceId,
@@ -1684,6 +1658,7 @@ export function useSessionResourceExplorer({
     refreshResourceTree,
     loadBranch,
     toggleExpanded,
+    collapseAll,
     createWorkspaceFolder,
     revealSearchResult,
     revealWorkspaceFolder,
@@ -1722,6 +1697,7 @@ export function useSessionResourceExplorer({
     searchResults,
     searching,
     toggleExpanded,
+    collapseAll,
   ]);
 }
 

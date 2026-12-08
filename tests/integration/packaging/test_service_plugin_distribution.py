@@ -5,14 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlencode
 from zipfile import ZipFile
 
@@ -22,185 +21,31 @@ import psutil
 import pytest
 from websockets.sync.client import connect
 
-from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_service_plugin_dependency_preparation import (
-    _dependency_wheel,
-    _python_lock,
+from tests.support.developer_tools import DEVELOPER_TOOLS_PACKAGE_ID
+from tests.support.packaged_plugin_runtime import (
+    distribution_gateway as distribution_gateway,  # noqa: PLC0414 - pytest fixture
 )
-from tests.integration.gateway.test_service_plugins import NODE_PLUGIN, PYTHON_PLUGIN
-from tests.integration.gateway.test_terminal_plugin_lifecycle import (
-    _receive_output,
-    _wait_for_plugin,
+from tests.support.packaged_plugin_runtime import (
+    distribution_model_stream as distribution_model_stream,  # noqa: PLC0414 - pytest fixture
 )
-from tests.support.model_stream.config import prepare_e2e_model_stream_config
+from tests.support.packaged_plugin_runtime import process_path
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import (
     expect_plugin_install_failure,
     install_plugin,
     native_plugin_target,
+    write_prepared_node_dependencies,
 )
-from tests.support.ports import integration_port_block_for_file
-from tests.support.processes.workspace import terminate_process, wait_for_http_ok
-from tests.support.workspaces import (
-    install_test_workspace_config,
-    prepare_test_workspace,
+from tests.support.service_plugin_probe import (
+    NODE_PLUGIN,
+    PYTHON_PLUGIN,
+    probe_dependency_wheel,
+    probe_python_lock,
+    receive_terminal_output,
+    wait_for_terminal_plugin,
 )
 
 pytestmark = pytest.mark.skipif(sys.platform not in {"linux", "win32"}, reason="本用例验证 Linux／Windows 发行物")
-
-
-@pytest.fixture
-def distribution_model_stream(request: pytest.FixtureRequest) -> Path:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    runtime = context.runtime_root_for_node(request.node.nodeid)
-    assets = runtime / "model-stream-assets"
-    (assets / "scenarios").mkdir(parents=True)
-    cassette = build_cassette(asset_id="distribution-session", model="distribution-session",
-        url="http://distribution-model.invalid/v1/chat/completions",
-        frames=chat_completion_frames(response_id="chatcmpl-distribution-session", model="distribution-session",
-            deltas=[{"role": "assistant", "content": "发行会话恢复成功。"}], finish_reason="stop"))
-    (assets / "session.json").write_text(json.dumps(cassette.raw, ensure_ascii=False), encoding="utf-8")
-    (assets / "scenarios/basic-chat-tool-loop.jsonc").write_text(json.dumps({
-        "scenario_id": "basic-chat-tool-loop", "asset": "session.json",
-        "business_assertion": "relocated-distribution-session-reopen",
-    }), encoding="utf-8")
-    config_path = prepare_e2e_model_stream_config(
-        Path.cwd() / "configs/tests/model_stream/model_stream_web_basic_chat_tool_loop.jsonc",
-        runtime_root=runtime, artifacts_dir=context.artifacts_dir,
-        mode="replay",
-    ).resolve()
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["model_stream"]["transport"]["fixture_root"] = str(assets)
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    return config_path
-
-
-@pytest.fixture
-def distribution_gateway(request: pytest.FixtureRequest,
-    distribution_model_stream: Path,
-) -> Iterator[tuple[httpx.Client, TestRunContext, Path, Path]]:
-    asset_input = os.environ.get("BOXTEAM_TEST_RUNTIME_ASSET")
-    if not asset_input:
-        pytest.skip("需要 BOXTEAM_TEST_RUNTIME_ASSET 指向当前平台已构建的 runtime tgz")
-    asset = Path(asset_input).resolve(strict=True)
-    launcher_input = os.environ.get("BOXTEAM_TEST_PREPARED_LAUNCHER")
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    runtime = context.runtime_root_for_node(request.node.nodeid)
-    initial = runtime / "installed"
-    initial.mkdir(parents=True)
-    if launcher_input:
-        # 安装阶段准备一次 Launcher 依赖；运行阶段仅复制不可变制品，不使用包管理器。
-        shutil.copytree(Path(launcher_input).resolve(strict=True), initial / "launcher")
-    with tarfile.open(asset) as archive:
-        archive.extractall(initial, filter="data")
-    relocated = runtime / "relocated distribution"
-    initial.rename(relocated)
-    package = relocated / "package"
-    manifest_path = package / "runtime-manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    application = package / manifest["application_root"]
-    python = package / manifest["python_executable"]
-    node = package / manifest["node"]["executable"]
-    ports = integration_port_block_for_file(Path(request.node.path))
-    gateway_port = 8014 if launcher_input else ports.port(21)
-    backend_port = 8010 if launcher_input else ports.port(20)
-    gateway_url = f"http://127.0.0.1:{gateway_port}"
-    readiness_seconds = 180 if sys.platform == "win32" else 60
-    workspace = prepare_test_workspace(workspace_root=context.workspace_root,
-        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", template_items=())
-    config_path = install_test_workspace_config(workspace_root=workspace,
-        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
-        schema_path=application / "configs/workspace_schema.jsonc")
-    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    provider = next(item for item in config["llm"]["providers"] if item["id"] == "primary")
-    provider.update(endpoint="http://distribution-model.invalid/v1", model="distribution-session",
-        api_key="distribution-plugin-unused-key", custom_llm_provider="openai")
-    for item in config["llm"]["providers"]:
-        if "api_key" in item:
-            item["api_key"] = "distribution-plugin-unused-key"
-    for agent in config["agents"].values():
-        agent["model"] = {"primary_provider": "primary", "fallback_providers": []}
-    config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    (workspace / "distribution-debug.mjs").write_text(
-        "const state = { counter: 1 };\nstate.counter += 2;\nstate.counter += 3;\n"
-        "console.log('distribution-debug-result', state.counter);\nsetInterval(() => {}, 1000);\n",
-        encoding="utf-8",
-    )
-    # 公共装具会初始化开发版 Home；发行验收必须从发行物自己的初始化入口建新 Home。
-    home = runtime / "distribution-home"
-    empty_path = runtime / "empty-path"
-    empty_path.mkdir()
-    environment = {key: value for key, value in os.environ.items()
-        if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith(("BOXTEAM_", "UV_", "BUN_", "npm_"))}
-    environment.update({"BOXTEAM_HOME": str(home), "HOME": str(runtime / "user-home"),
-        "BOXTEAM_PROJECT_ROOT": str(application), "BOXTEAM_RUNTIME_MANIFEST": str(manifest_path),
-        "BOXTEAM_DISTRIBUTION": manifest["distribution"], "BOXTEAM_NODE_BIN": str(node),
-        "BOXTEAM_PYTHON_BIN": str(python), "BOXTEAM_WEB_ASSETS": str(package / manifest["web_assets"]),
-        "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": str(package / manifest["chromium_executable"]),
-        "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace), "WORKSPACE_ROOT": str(workspace),
-        "BOXTEAM_GATEWAY_URL": gateway_url, "BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
-        "PATH": str(empty_path), "XDG_CACHE_HOME": str(runtime / "empty-cache"),
-        "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(distribution_model_stream),
-        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"})
-    command = [str(python), "-m", "configs.boxteam", "initialize", "--project-root", str(application)]
-    initialized = subprocess.run(command, cwd=application, env=environment,
-        text=True, capture_output=True, check=False, timeout=readiness_seconds)
-    (context.artifacts_dir / "initialize.stdout.raw").write_text(initialized.stdout, encoding="utf-8")
-    (context.artifacts_dir / "initialize.stderr.raw").write_text(initialized.stderr, encoding="utf-8")
-    assert initialized.returncode == 0, initialized.stderr
-    with asset.open("rb") as stream:
-        asset_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    (context.artifacts_dir / "distribution.json").write_text(json.dumps({
-        "asset": str(asset), "sha256": asset_digest,
-        "runtime_manifest": manifest, "application": str(application), "python": str(python), "node": str(node),
-        "gateway_url": gateway_url, "path": str(empty_path), "home": str(home),
-        "entrypoint": "launcher" if launcher_input else "gateway",
-    }, indent=2) + "\n", encoding="utf-8")
-    with (context.artifacts_dir / "gateway.stdout.raw").open("w") as stdout, (
-        context.artifacts_dir / "gateway.stderr.raw"
-    ).open("w") as stderr:
-        command = ([str(node), str(relocated / "launcher/bin/boxteam.mjs"), "--no-open"]
-            if launcher_input else [str(python), "-m", "app.runtime.http_server", "app.gateway.main:app",
-                "--host", "127.0.0.1", "--port", str(gateway_port), "--shutdown-on-stdin-eof"])
-        process = subprocess.Popen(command, cwd=application, env=environment,
-            stdin=subprocess.PIPE, text=True, stdout=stdout, stderr=stderr)
-        try:
-            if launcher_input:
-                # Launcher由子进程监听；直接Gateway装具的根PID监听检查不适用于它。
-                deadline = time.monotonic() + readiness_seconds
-                with httpx.Client(timeout=1, trust_env=False) as readiness:
-                    while True:
-                        assert process.poll() is None, "Launcher在就绪前退出"
-                        try:
-                            response = readiness.get(gateway_url + "/api/gateway/health")
-                        except httpx.TransportError:
-                            assert time.monotonic() < deadline, "Launcher的Gateway未在期限内就绪"
-                            time.sleep(0.2)
-                            continue
-                        response.raise_for_status()
-                        break
-            else:
-                wait_for_http_ok(gateway_url + "/api/gateway/health", process, timeout_seconds=readiness_seconds)
-            with httpx.Client(base_url=gateway_url, timeout=90, trust_env=False) as client:
-                credential = client.get("/api/gateway/auth/local-credential",
-                    headers={"Sec-Fetch-Site": "same-origin"}).raise_for_status().json()["data"]["token"]
-                client.headers["X-Local-Token"] = credential
-                active = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["active_workspace"]
-                client.headers.update({"X-BoxTeam-Target-Gateway-Id": active["gateway_id"],
-                    "X-BoxTeam-Gateway-Id": active["gateway_id"], "X-BoxTeam-Workspace-Id": active["workspace_id"]})
-                client.get("/api/v1/workspace").raise_for_status()
-                yield client, context, package, home
-        finally:
-            if launcher_input:
-                # 正式停止命令等待Launcher PID消失；先收割本测试持有的Popen。
-                with subprocess.Popen([str(node), str(relocated / "launcher/bin/boxteam.mjs"), "stop"],
-                    cwd=application, env=environment, text=True, stdout=stdout, stderr=stderr) as stopper:
-                    process.wait(timeout=150)
-                    assert stopper.wait(timeout=20) == 0
-            else:
-                terminate_process(process, timeout_seconds=150, stdin_eof=True)
 
 
 def test_relocated_distribution_completes_service_plugin_lifecycle(
@@ -211,19 +56,25 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
     gateway_id = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
     workspace_id = client.headers["X-BoxTeam-Workspace-Id"]
     manifest = json.loads((distribution / "runtime-manifest.json").read_text(encoding="utf-8"))
+    bundled_developer_tools, = [entry for entry in manifest["bundled_plugins"]
+        if entry["package_id"] == DEVELOPER_TOOLS_PACKAGE_ID]
+    developer_tools_version = bundled_developer_tools["package_version"]
+    bundled_package = home / "plugins/packages" / DEVELOPER_TOOLS_PACKAGE_ID / developer_tools_version
     python = distribution / manifest["python_executable"]
     node = distribution / manifest["node"]["executable"]
-    python_target = subprocess.run([str(python), "-c",
+    python_target = subprocess.run([process_path(python), "-c",
         "import json,platform,sys;print(json.dumps({'version':platform.python_version(),'abi':f'cp{sys.version_info.major}{sys.version_info.minor}'}))"],
         text=True, capture_output=True, check=True, timeout=10)
-    node_target = subprocess.run([str(node), "--print",
+    node_target = subprocess.run([process_path(node), "--print",
         "JSON.stringify({version:process.versions.node,abi:process.versions.modules})"],
         text=True, capture_output=True, check=True, timeout=10)
     target = {**native_plugin_target(), "python": json.loads(python_target.stdout), "node": json.loads(node_target.stdout)}
 
-    def exchange(method: str, path: str, body: dict[str, object] | None = None) -> httpx.Response:
+    def exchange(method: str, path: str, body: dict[str, object] | None = None,
+        headers: dict[str, str] | None = None) -> httpx.Response:
         request_id = f"distribution-plugin-{len(evidence)}"
-        response = client.request(method, path, json=body, headers={"X-Request-ID": request_id})
+        response = client.request(method, path, json=body,
+            headers={"X-Request-ID": request_id, **(headers or {})})
         assert response.headers["X-Request-ID"] == request_id
         payload = response.json()
         if "request_id" in payload:
@@ -231,16 +82,26 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         evidence.append({"method": method, "path": path, "status": response.status_code, "body": payload})
         return response
 
-    def states() -> dict[str, dict]:
+    def states(*, workspace: bool = False) -> dict[str, dict]:
         result = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status()
-        return {item["binding"]["plugin_id"]: item for item in result.json()["data"]["plugins"]}
+        owner_id = workspace_id if workspace else None
+        return {item["binding"]["plugin_id"]: item for item in result.json()["data"]["plugins"]
+            if item["binding"].get("workspace_id") == owner_id}
 
-    def bind(entries: list[dict[str, object]], *, workspace: bool = False) -> dict[str, dict]:
+    def bind(entries: list[dict[str, object]], *,
+        scope: Literal["gateway", "workspace", "defaults"] = "gateway",
+    ) -> dict[str, dict]:
+        workspace = scope == "workspace"
         source_key = "workspace_root_mutable_override" if workspace else "gateway_mutable_override"
         path = f"/api/v1/workspaces/{workspace_id}/config/sources/{source_key}" if workspace else f"/api/gateway/config/sources/{source_key}"
         document = exchange("GET", path).raise_for_status().json()["data"]
         source = commentjson.loads(document["jsonc"])
-        source.setdefault("plugins", {})["runtime"] = {"entries": entries}
+        if workspace:
+            source["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": entries}
+        else:
+            source.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})[
+                "workspace_defaults" if scope == "defaults" else "runtime"
+            ] = {"entries": entries}
         reply = exchange("PUT", path, {"gateway_id": gateway_id,
             **({"workspace_id": workspace_id} if workspace else {}), "source_key": source_key,
             "jsonc": json.dumps(source), "base_file_digest": document["file_digest"],
@@ -248,7 +109,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             "expected_active_revision": document["active_revision"], "expected_active_digest": document["active_digest"],
             "idempotency_key": f"distribution-bind-{len(evidence)}"}).raise_for_status()
         assert reply.json()["data"]["edit"]["state"] == "active"
-        return states()
+        return states(workspace=workspace)
 
     def install(path: Path) -> None:
         with path.open("rb") as stream:
@@ -296,12 +157,12 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             archive.writestr("plugin.jsonc", json.dumps(probe))
             archive.writestr("pyproject.toml", "[project]\nname='plugin-dependency-fixture'\nversion='1.0.0'\n"
                 "requires-python='==3.12.*'\ndependencies=['plugin-dependency==1.0.0']\n")
-            archive.writestr("uv.lock", _python_lock())
+            archive.writestr("uv.lock", probe_python_lock())
             archive.writestr("entry.py", PYTHON_PLUGIN)
             archive.writestr("entry.mjs", NODE_PLUGIN)
             archive.writestr("local_module.py", "from plugin_dependency import VALUE\nassert VALUE == 'locked-dependency-ready'\n")
             if missing_dependency != "python":
-                with ZipFile(BytesIO(_dependency_wheel())) as dependency:
+                with ZipFile(BytesIO(probe_dependency_wheel())) as dependency:
                     for entry in dependency.infolist():
                         archive.writestr(f"python/site-packages/{entry.filename}", dependency.read(entry.filename))
             if missing_dependency == "node":
@@ -310,14 +171,22 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
                 archive.writestr("bun.lock", json.dumps({"lockfileVersion": 1,
                     "workspaces": {"": {"name": "distribution-probe", "dependencies": dependencies}},
                     "packages": {"distribution-dependency": ["distribution-dependency@1.0.0", "", {}, "sha512-fixture"]}}))
+            else:
+                write_prepared_node_dependencies(archive, bundled_package)
         return archive_path
 
     try:
+        installed = exchange("POST", "/api/gateway/service-plugins/inventory",
+            {"gateway_id": gateway_id}).raise_for_status().json()["data"]["packages"]
+        bundled, = [item["manifest"] for item in installed if item["manifest"]["package_id"] == DEVELOPER_TOOLS_PACKAGE_ID]
+        assert bundled["version"] == developer_tools_version
+        terminal = wait_for_terminal_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready")
+        assert terminal["binding"]["package_version"] == developer_tools_version
         install(package("1.0.0"))
         assert states() == {}, "安装及读取不能启动插件"
         original = bind(entries("1.0.0"))
         for runtime, executable in (("python", python), ("node", node)):
-            assert original[runtime]["state"] == "ready"
+            assert original[runtime]["state"] == "ready", original[runtime]
             result = echo(original[runtime])
             process = psutil.Process(result["pid"])
             assert Path(process.exe()).resolve() == executable.resolve()
@@ -352,7 +221,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             for item in original.values():
                 echo(item)
         candidate = commentjson.loads(source["jsonc"])
-        candidate["plugins"]["runtime"]["entries"] = entries("99.0.0")
+        candidate["settings"]["gateway"]["plugins"]["runtime"]["entries"] = entries("99.0.0")
         rejected = exchange("PUT", source_path, {"gateway_id": gateway_id, "source_key": "gateway_mutable_override",
             "jsonc": json.dumps(candidate), "base_file_digest": source["file_digest"],
             "base_layer_revision": source["layer_revision"], "base_layer_digest": source["layer_digest"],
@@ -395,19 +264,13 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         uninstall("distribution.probe", "2.0.0")
 
         # 正式自带包真正加载 node-pty 原生模块并创建 PTY，而不止探针 ready。
-        developer_tools = distribution / "application/resources/plugins/developer-tools.zip"
-        install(developer_tools)
-        bind([{"package_id": "boxteam.developer-tools", "package_version": "0.1.0",
-            "plugin_id": "terminal", "enabled": True}], workspace=True)
-        terminal = _wait_for_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready")
-        assert terminal["state"] == "ready"
         session = exchange("POST", "/api/v1/sessions", {"title": "源码外发行 PTY"}).raise_for_status().json()["data"]
         resource = exchange("POST", "/api/v1/resources/terminals", {"session_id": session["session_id"],
             "thread_id": session["thread_id"], "retention_scope": "workspace", "title": "发行 node-pty",
             "cwd_relative": ".", "cols": 100, "rows": 30}).raise_for_status().json()["data"]
         grant = exchange("POST", f"/api/v1/resources/{resource['resource_id']}/transport-grant",
             {"expected_revision": resource["owner_revision"]}).raise_for_status().json()["data"]
-        query = urlencode({"workspace_id": workspace_id, "package_version": "0.1.0",
+        query = urlencode({"workspace_id": workspace_id, "package_version": developer_tools_version,
             "token": client.headers["X-Local-Token"], "target_gateway_id": gateway_id})
         socket_url = str(client.base_url).rstrip("/").replace("http://", "ws://") + (
             f"/api/gateway/service-plugins/boxteam.developer-tools/terminal/instances/"
@@ -420,22 +283,23 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             terminal_command = ("set distribution_part=native-ready\r\necho distribution-%distribution_part%\r\n"
                 if sys.platform == "win32" else "printf 'distribution-%s\\n' 'native-ready'\n")
             socket.send(json.dumps({"type": "input", "data": terminal_command}))
-            output = _receive_output(socket, "distribution-native-ready")
+            output = receive_terminal_output(socket, "distribution-native-ready")
             evidence.append({"terminal_output": output})
         latest = exchange("GET", f"/api/v1/resources/{resource['resource_id']}").raise_for_status().json()["data"]
         exchange("POST", f"/api/v1/resources/{resource['resource_id']}/stop",
             {"expected_revision": latest["owner_revision"]}).raise_for_status()
         # 同一发行包的 Debug 插件也必须在空 PATH 下真实启动目标，不能只验管理 ready。
-        bind([{"package_id": "boxteam.developer-tools", "package_version": "0.1.0",
-            "plugin_id": "debugging", "enabled": True}], workspace=True)
+        bind([{"package_id": "boxteam.developer-tools", "package_version": developer_tools_version,
+            "plugin_id": "debugging", "enabled": True}], scope="workspace")
         require_exited({"terminal": terminal})
-        debug_plugin = states()["debugging"]
+        debug_plugin: dict | None = None
         deadline = time.monotonic() + 30
-        while debug_plugin["state"] != "ready":
-            assert debug_plugin["state"] != "failed", debug_plugin
+        while debug_plugin is None or debug_plugin["state"] != "ready":
+            assert debug_plugin is None or debug_plugin["state"] != "failed", debug_plugin
             assert time.monotonic() < deadline, debug_plugin
             time.sleep(0.1)
-            debug_plugin = states()["debugging"]
+            debug_plugin = states(workspace=True).get("debugging")
+        assert debug_plugin is not None
         owner = {"session_id": session["session_id"], "thread_id": session["thread_id"]}
         configured = exchange("POST", "/api/v1/debug/node/configurations", {**owner,
             "name": "源码外发行 Debug", "script_path": "distribution-debug.mjs", "working_directory": ".",
@@ -461,7 +325,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         stopped = exchange("POST", "/api/v1/debug/node/action", {**owner, "action": "stop"}).raise_for_status().json()["data"]
         assert stopped["status"] == "exited" and not psutil.pid_exists(run["pid"]), stopped
         restarted = exchange("POST", "/api/gateway/service-plugins/restart", {"gateway_id": gateway_id,
-            "package_id": "boxteam.developer-tools", "package_version": "0.1.0", "plugin_id": "debugging",
+            "package_id": "boxteam.developer-tools", "package_version": developer_tools_version, "plugin_id": "debugging",
             "workspace_id": workspace_id, "revision": debug_plugin["revision"]}).raise_for_status().json()["data"]
         assert restarted["state"] == "ready"
         assert restarted["instance"]["instance_id"] != debug_plugin["instance"]["instance_id"]
@@ -474,18 +338,38 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         evidence.append({"debug_runs": [run["run_id"], second_run["run_id"]],
             "debug_pids_exited": [run["pid"], second_run["pid"]],
             "debug_instances": [debug_plugin["instance"]["instance_id"], restarted["instance"]["instance_id"]]})
-        bind([{"package_id": "boxteam.developer-tools", "package_version": "0.1.0",
-            "plugin_id": "browser", "enabled": True}], workspace=True)
+        bind([{"package_id": "boxteam.developer-tools", "package_version": developer_tools_version,
+            "plugin_id": "browser", "enabled": True}], scope="workspace")
         require_exited({"debugging": restarted})
         deadline = time.monotonic() + 30
         while True:
-            browser_plugin = states()["browser"]
-            if browser_plugin["state"] == "ready":
+            browser_plugin = states(workspace=True).get("browser")
+            if browser_plugin is not None and browser_plugin["state"] == "ready":
                 break
-            assert browser_plugin["state"] != "failed" and time.monotonic() < deadline, browser_plugin
+            assert (browser_plugin is None or browser_plugin["state"] != "failed") and time.monotonic() < deadline, browser_plugin
             time.sleep(0.1)
-        browser_resource = exchange("POST", "/api/v1/resources/browsers", {**owner,
-            "retention_scope": "workspace", "title": "源码外发行 Browser", "url": "about:blank"}).raise_for_status().json()["data"]
+        browser_create = exchange("POST", "/api/v1/resources/browsers", {**owner,
+            "retention_scope": "workspace", "title": "源码外发行 Browser", "url": "about:blank"})
+        if browser_create.status_code == 503 and "browser_creation_paused_memory_pressure" in browser_create.text:
+            rejection: dict[str, object] = {"incident_observed_at_unix_ns": time.time_ns()}
+            try:
+                browser_process = psutil.Process(browser_plugin["instance"]["process_id"])
+                browser_port = int(browser_process.environ()["BOXTEAM_PLUGIN_PORT"])
+                rejection["health_requested_at_unix_ns"] = time.time_ns()
+                browser_health = httpx.get(f"http://127.0.0.1:{browser_port}/health", timeout=5, trust_env=False)
+                browser_health.raise_for_status()
+                rejection["health_received_at_unix_ns"] = time.time_ns()
+                rejection["browser_health"] = browser_health.json()
+            except (psutil.Error, KeyError, TypeError, ValueError, httpx.HTTPError) as error:
+                rejection["browser_health_capture_error"] = f"{type(error).__name__}: {error}"
+            if sys.platform == "win32":
+                try:
+                    rejection["windows_host_memory_observed_at_unix_ns"] = time.time_ns()
+                    rejection["windows_host_memory"] = psutil.virtual_memory()._asdict()
+                except psutil.Error as error:
+                    rejection["windows_host_memory_capture_error"] = f"{type(error).__name__}: {error}"
+            evidence.append({"browser_memory_pressure_rejection": rejection})
+        browser_resource = browser_create.raise_for_status().json()["data"]
         operated = exchange("POST", f"/api/v1/resources/{browser_resource['resource_id']}/browser-operation", {
             "expected_revision": browser_resource["owner_revision"], "thread": browser_resource["source_thread"],
             "action": "navigate", "payload": {"type": "url", "url": "data:text/html,<title>distribution-browser-api</title>"},
@@ -497,29 +381,31 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             result_path = context.artifacts_dir / "workbench.json"
             temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
             electron_asset = os.environ.get("BOXTEAM_TEST_ELECTRON_ASSET")
-            native: dict[str, str] = {}
-            if electron_asset:
-                destination = context.runtime_root_for_node(request.node.nodeid) / "electron"
-                with tarfile.open(electron_asset) as archive:
-                    archive.extractall(destination, filter="data")
-                executable, = destination.glob("*/boxteam.exe" if sys.platform == "win32" else "*/boxteam")
-                native = {"electron": str(executable), "cwd": str(temporary),
-                    "profile": str(temporary / "electron-home"), "emptyPath": str(temporary / "empty-path")}
-                Path(native["emptyPath"]).mkdir(parents=True)
-            environment = {**os.environ, "HOME": str(temporary),
-                "XDG_CACHE_HOME": str(temporary / "cache"),
-                "BOXTEAM_DISTRIBUTION_WORKBENCH": json.dumps({"baseUrl": str(client.base_url),
-                    "application": str(distribution / manifest["application_root"]),
-                    "chromium": str(distribution / manifest["chromium_executable"]),
-                    "browserResource": {"resourceId": browser_resource["resource_id"], "workspaceId": workspace_id,
-                        "gatewayId": gateway_id, "instanceId": browser_plugin["instance"]["instance_id"]},
-                    "packages": [str(context.artifacts_dir / f"distribution-probe-{version}.zip")
-                        for version in ("1.0.0", "2.0.0")],
-                    "resultPath": str(result_path), "screenshot": str(context.artifacts_dir / "workbench.png"), **native})}
-            command = [str(node), "tests/integration/packaging/service_plugin_distribution_workbench.mjs"]
+            command = [process_path(node), "tests/integration/packaging/service_plugin_distribution_workbench.mjs"]
             if electron_asset and sys.platform == "linux":
                 command = ["/usr/bin/xvfb-run", "-a", *command]
             with chromium_temporary_environment(temporary) as browser_environment:
+                native: dict[str, str] = {}
+                if electron_asset:
+                    destination = context.runtime_root_for_node(request.node.nodeid) / "electron"
+                    with tarfile.open(electron_asset) as archive:
+                        archive.extractall(destination, filter="data")
+                    executable, = destination.glob("*/boxteam.exe" if sys.platform == "win32" else "*/boxteam")
+                    # Chromium 的存储子目录也受路径限长约束，复用同一正式 runtime 的短别名。
+                    native = {"electron": process_path(executable), "cwd": str(temporary),
+                        "profile": str(Path(browser_environment["TEMP"]) / "electron-home"),
+                        "emptyPath": str(temporary / "empty-path")}
+                    Path(native["emptyPath"]).mkdir(parents=True)
+                environment = {**os.environ, "HOME": str(temporary),
+                    "XDG_CACHE_HOME": str(temporary / "cache"),
+                    "BOXTEAM_DISTRIBUTION_WORKBENCH": json.dumps({"baseUrl": str(client.base_url),
+                        "application": str(distribution / manifest["application_root"]),
+                        "chromium": process_path(distribution / manifest["chromium_executable"]),
+                        "browserResource": {"resourceId": browser_resource["resource_id"], "workspaceId": workspace_id,
+                            "gatewayId": gateway_id, "instanceId": browser_plugin["instance"]["instance_id"]},
+                        "packages": [str(context.artifacts_dir / f"distribution-probe-{version}.zip")
+                            for version in ("1.0.0", "2.0.0")],
+                        "resultPath": str(result_path), "screenshot": str(context.artifacts_dir / "workbench.png"), **native})}
                 browser = subprocess.run(command, env=environment | browser_environment,
                     capture_output=True, text=True, timeout=180, check=False)
             (context.artifacts_dir / "browser.stdout.raw").write_text(browser.stdout, encoding="utf-8")
@@ -538,9 +424,13 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             "expected_revision": latest_browser["owner_revision"],
         }).raise_for_status().json()["data"]
         assert stopped_browser["status"] == "closed"
-        bind([], workspace=True)
+        bind([], scope="workspace")
         require_exited({"browser": browser_plugin})
-        uninstall("boxteam.developer-tools", "0.1.0")
+        blocked = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
+            "package_id": "boxteam.developer-tools", "package_version": developer_tools_version})
+        assert blocked.status_code == 409, "新建工作区模板仍引用自带包，不能卸载"
+        bind([], scope="defaults")
+        uninstall(DEVELOPER_TOOLS_PACKAGE_ID, developer_tools_version)
         context.write_result("passed", {"target": target, "exchanges": len(evidence)})
     finally:
         (context.artifacts_dir / "lifecycle.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

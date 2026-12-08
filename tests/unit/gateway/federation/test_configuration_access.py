@@ -15,8 +15,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Message
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.config import GatewayConfigReloadService, load_gateway_config
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -28,6 +28,7 @@ from app.gateway.routes import health_config
 from app.gateway.routes.health_config import router as config_router
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import router as proxy_router
+from app.protocol.event_stream import encode_event
 from app.schemas.gateway.config import GatewayConfigEventDTO
 from app.services.infrastructure.config.state import ConfigEventInput, ConfigEventRecord
 
@@ -47,7 +48,7 @@ class Backend:
         if self.before_response is not None:
             self.before_response()
         if self.stream is not None:
-            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=self.stream)
+            return httpx.Response(200, headers={"content-type": "application/x-ndjson"}, stream=self.stream)
         return httpx.Response(200, json={"data": {"source_key": "native-source"}})
 
 
@@ -82,7 +83,10 @@ async def configuration_access(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     ).token
     config_path = home / "config/gateway.jsonc"
     config_path.parent.mkdir(parents=True)
-    config_path.write_text(json.dumps({"config_version": 4, "workspaces": []}))
+    config_path.write_text(json.dumps({
+        "config_version": 6, "extends": "builtin:gateway",
+        "settings": {"gateway": {"workspaces": []}},
+    }))
     schema_path = Path.cwd() / "configs/gateway_schema.jsonc"
     state = GatewayStateStore(path=root / "gateway.sqlite")
     config = load_gateway_config(config_path=config_path, schema_path=schema_path, state_store=state)
@@ -259,14 +263,16 @@ class ConfigurationStream(httpx.AsyncByteStream):
         self.closed = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        for index in (1, 2):
-            yield f'event: config\ndata: {{"event_seq":{index},"source":"private-{index}"}}\n\n'.encode()
+        first = encode_event("config", {"event_seq": 1, "source": "private-1"}).encode()
+        second = encode_event("config", {"event_seq": 2, "source": "private-2"}).encode()
+        yield first + second[:20]
+        yield second[20:]
 
     async def aclose(self) -> None:
         self.closed = True
 
 
-async def _consume_sse_with_revocation(case: ConfigurationAccess, path: str) -> bytes:
+async def _consume_events_with_revocation(case: ConfigurationAccess, path: str) -> bytes:
     frames: list[bytes] = []
     delivered_request = False
 
@@ -282,7 +288,7 @@ async def _consume_sse_with_revocation(case: ConfigurationAccess, path: str) -> 
         if message["type"] == "http.response.body":
             frame = message.get("body", b"")
             frames.append(frame)
-            if b"event: config\n" in frame:
+            if frame and json.loads(frame).get("event") == "config":
                 case.policy.publish({"rules": []})
 
     await asyncio.wait_for(case.app({
@@ -294,7 +300,7 @@ async def _consume_sse_with_revocation(case: ConfigurationAccess, path: str) -> 
 
 
 @pytest.mark.parametrize("gateway_owned", [False, True])
-async def test_production_configuration_sse_revocation_emits_public_error_and_stops_disclosure(
+async def test_production_configuration_events_revocation_emits_public_error_and_stops_disclosure(
     configuration_access: ConfigurationAccess, gateway_owned: bool,
 ) -> None:
     case = configuration_access
@@ -308,17 +314,20 @@ async def test_production_configuration_sse_revocation_emits_public_error_and_st
             source=f"private-{index}", result="applied",
         ))
     path = "/api/gateway/config/events/stream" if gateway_owned else "/api/v1/config/events/stream"
-    body = await _consume_sse_with_revocation(case, path)
-    assert body.count(b"event: config\n") == 1 and b"private-1" in body and b"private-2" not in body
-    error_frame = body.split(b"event: error\ndata: ")[1].split(b"\n\n")[0]
-    assert "configuration_read" in json.loads(error_frame)["message"]
+    body = await _consume_events_with_revocation(case, path)
+    events = [json.loads(line) for line in body.splitlines()]
+    assert sum(event.get("event") == "config" for event in events) == 1
+    assert b"private-1" in body and b"private-2" not in body
+    assert [event["event"] for event in events] == ["config", "error"]
+    expected = "目标 Gateway 已撤销 configuration_read" if gateway_owned else "目标 Gateway 已撤销此订阅的读取权限"
+    assert events[-1]["data"]["message"] == expected
     if not gateway_owned:
         assert stream.closed and case.registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
     denied = await case.client.get(path)
     assert denied.status_code == 403
 
 
-async def test_native_gateway_sse_rechecks_read_after_frame_serialization(
+async def test_native_gateway_events_rechecks_read_after_frame_serialization(
     configuration_access: ConfigurationAccess, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """授权在本帧构造期间撤销时，实际披露点不能沿用构造前的结果。"""
@@ -337,6 +346,8 @@ async def test_native_gateway_sse_rechecks_read_after_frame_serialization(
         return dto
 
     monkeypatch.setattr(health_config, "_gateway_config_event_dto", revoke_during_serialization)
-    body = await _consume_sse_with_revocation(case, "/api/gateway/config/events/stream")
-    assert b"event: config\n" not in body and b"never-disclose-after-revocation" not in body
-    assert b"event: error\n" in body and b"configuration_read" in body
+    body = await _consume_events_with_revocation(case, "/api/gateway/config/events/stream")
+    events = [json.loads(line) for line in body.splitlines()]
+    assert not any(event.get("event") == "config" for event in events)
+    assert b"never-disclose-after-revocation" not in body
+    assert any(event.get("event") == "error" for event in events) and b"configuration_read" in body

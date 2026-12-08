@@ -37,12 +37,14 @@ async def team_runtime(
     integration_workspace_root_path: str,
 ) -> AsyncIterator[tuple[AppContainer, str, dict[str, BaseTool]]]:
     root = Path(integration_workspace_root_path)
-    # 本例不创建外部资源，后台监控也只能访问本测试端口块，不能触达开发服务。
+    # 本例不创建外部资源，后台监控也只能访问本测试持有的端口，不能触达开发服务。
     mount = MountedWorkspace(load_or_create_workspace_id(root), root)
     async with workspace_tool_runtime(root, startup_mount=mount) as (container, session_id, invocation):
-        session = await container.session_service.get(session_id)
+        session_service = container.session_service
+        thread_id = await session_service.resolve_main_thread(session_id)
+        selection = await session_service.thread_selection(session_id, thread_id)
         tools = create_team_tools(
-            session_id=session_id, agent_id=session.current_agent_id,
+            session_id=session_id, agent_id=selection.agent_id,
             team_service=container.team_service, invocation_context=invocation,
         )
         yield container, session_id, {tool.name: tool for tool in tools}

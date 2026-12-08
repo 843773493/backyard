@@ -179,9 +179,9 @@ async def test_agent_loop_control_coordinator_rejects_late_non_interrupt_control
     writer = AsyncMock()
     coordinator = AgentLoopControlCoordinator(scope, inbox, writer)
     command = await inbox.accept(
-        command_id="cmd_steer",
-        kind="steer",
-        idempotency_key="idem_steer",
+        command_id="cmd_resume",
+        kind="resume",
+        idempotency_key="idem_resume",
     )
 
     await scope.cancel("user_requested")

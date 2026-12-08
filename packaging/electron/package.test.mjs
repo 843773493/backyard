@@ -1,14 +1,17 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createZipArchive } from '../archives/zip.mjs';
 
 const outputRoot = path.resolve('out/tests/packaging/electron/package');
 const runId = randomUUID();
 const entry = new URL('./package.mjs', import.meta.url).href;
+const targetPlatform = ({ win32: 'windows', darwin: 'macos' })[process.platform] ?? process.platform;
+const nsis = process.env.BOXTEAM_NSIS_BIN ?? Bun.which('makensis');
 
-function fixture(scenario) {
+function fixture(scenario, platform = process.platform, installerFailure = false) {
   const workspace = path.join(outputRoot, 'workspace', runId, scenario);
   const artifacts = path.join(outputRoot, 'artifacts', runId, scenario);
   const output = path.join(workspace, '发布 with spaces %&');
@@ -20,13 +23,28 @@ function fixture(scenario) {
     writeFileSync(file, JSON.stringify(value));
   };
   json(path.relative(workspace, path.join(output, 'app/package.json')), { version: '1.2.3' });
-  json(path.relative(workspace, path.join(output, 'app/build.json')), { sourceFingerprint: 'fixture-source' });
+  json(path.relative(workspace, path.join(output, 'app/build.json')), { version: '1.2.3', workbench: { commit: 'fixture' } });
   json('src/clients/electron/package.json', { devDependencies: { electron: '39.0.0' } });
   json('src/clients/electron/node_modules/electron/checksums.json', {});
+  const iconName = platform === 'win32' ? 'icon.ico' : platform === 'darwin' ? 'icon.icns' : 'icon.png';
+  const icon = path.join(output, 'app/renderer/out/branding', iconName);
+  mkdirSync(path.dirname(icon), { recursive: true });
+  writeFileSync(icon, readFileSync(new URL(`../../resources/branding/${iconName}`, import.meta.url)));
+
+  mkdirSync(path.join(workspace, 'packaging/installers'), { recursive: true });
+  writeFileSync(path.join(workspace, 'packaging/installers/windows-lifecycle.mjs'), readFileSync(new URL('../installers/windows-lifecycle.mjs', import.meta.url)));
+  writeFileSync(path.join(workspace, 'packaging/installers/windows-processes.nsh'), readFileSync(new URL('../installers/windows-processes.nsh', import.meta.url)));
+  writeFileSync(path.join(workspace, 'packaging/installers/windows.nsi'), installerFailure
+    ? '!error "installer build failure probe"\n' : readFileSync(new URL('../installers/windows.nsi', import.meta.url)));
   const driver = path.join(artifacts, 'packager-driver.mjs');
-  // 只替代 Electron 下载和平台 bundle 生成；归档、摘要和清单走真实发布入口。
+  // 只替代 Electron 下载和平台 bundle 生成；归档、NSIS、摘要和清单走真实发布入口。
   writeFileSync(driver, `import { mock } from 'bun:test';
-mock.module('@electron/packager', () => ({ packager: async () => [${JSON.stringify(bundle)}] }));
+mock.module('@electron/packager', () => ({ packager: async (options) => {
+  if (options.icon !== ${JSON.stringify(icon)}) throw new Error('没有使用本平台品牌图标');
+  return [${JSON.stringify(bundle)}];
+} }));
+await import(${JSON.stringify(new URL('../archives/zip.mjs', import.meta.url).href)});
+Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
 process.argv = [process.execPath, ${JSON.stringify(entry)}, '--project-root', ${JSON.stringify(workspace)}, '--output-root', ${JSON.stringify(output)}];
 await import(${JSON.stringify(entry)});
 `);
@@ -43,7 +61,7 @@ await import(${JSON.stringify(entry)});
     return result;
   }
   return { workspace, artifacts, output, bundle, run,
-    package() { return run('package', [process.execPath, driver], { ...process.env, PATH: '' }); },
+    package() { return run('package', [process.execPath, driver], { ...process.env, PATH: '', ...(nsis ? { BOXTEAM_NSIS_BIN: nsis } : {}) }); },
   };
 }
 
@@ -63,13 +81,13 @@ test('没有外部 tar 时仍生成可迁移归档，保留正文、执行位、
   const result = probe.package();
   expect(result.status).toBe(0);
   const manifest = JSON.parse(readFileSync(path.join(probe.output, 'release.json'), 'utf8'));
-  expect(manifest.sourceFingerprint).toBe('fixture-source');
+  expect(manifest.workbench).toEqual({ commit: 'fixture' });
   expect(manifest.platform).toBe(process.platform);
   expect(manifest.arch).toBe(process.arch);
   expect(manifest.archives).toHaveLength(1);
   const { archive, sha256, bundle } = manifest.archives[0];
   expect(bundle).toBe(probe.bundle);
-  expect(path.basename(archive)).toBe(`BoxTeam-1.2.3-${process.platform}-${process.arch}.tar.gz`);
+  expect(path.basename(archive)).toBe(`boxteam-desktop-${targetPlatform}-${process.arch}-1.2.3.tar.gz`);
   expect(sha256).toBe(createHash('sha256').update(readFileSync(archive)).digest('hex'));
   expect(readFileSync(`${archive}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(archive)}\n`);
   const verifier = path.join(probe.artifacts, 'verify-archive.py');
@@ -103,6 +121,50 @@ test('bundle 缺失时归档失败，不能生成摘要或成功清单', () => {
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain('ENOENT');
   expect(() => readFileSync(path.join(probe.output, 'release.json'))).toThrow();
-  const archive = path.join(probe.output, 'releases', `BoxTeam-1.2.3-${process.platform}-${process.arch}.tar.gz`);
+  const archive = path.join(probe.output, 'releases', `boxteam-desktop-${targetPlatform}-${process.arch}-1.2.3.tar.gz`);
   expect(() => readFileSync(`${archive}.sha256`)).toThrow();
+});
+
+test.skipIf(!nsis)('Windows 安装器合并本机 runtime，构建失败则不发布成功清单', async () => {
+  for (const failure of [false, true]) {
+    const probe = fixture(`windows-installer-${failure}`, 'win32', failure);
+    mkdirSync(probe.bundle, { recursive: true });
+    writeFileSync(path.join(probe.bundle, 'boxteam.exe'), 'MZ application fixture');
+    if (failure) writeFileSync(path.join(probe.output, 'release.json'), '{"version":"stale"}');
+    const runtimeOutput = path.join(probe.output, 'runtime');
+    const runtimePackage = path.join(runtimeOutput, 'boxteam-runtime-windows-x64-1.2.3');
+    mkdirSync(path.join(runtimePackage, 'runtime'), { recursive: true });
+    const installerIcon = path.join(runtimePackage, 'runtime/application/resources/branding/icon.ico');
+    mkdirSync(path.dirname(installerIcon), { recursive: true });
+    writeFileSync(installerIcon, readFileSync(new URL('../../resources/branding/icon.ico', import.meta.url)));
+
+    writeFileSync(path.join(runtimePackage, 'BoxTeam.exe'), 'MZ launcher fixture');
+    writeFileSync(path.join(runtimePackage, 'runtime/runtime-manifest.json'), JSON.stringify({ version: '1.2.3' }));
+    const archive = path.join(runtimeOutput, 'standalone.zip');
+    await createZipArchive(runtimePackage, archive);
+    writeFileSync(path.join(runtimeOutput, 'build-result.json'), JSON.stringify({ version: '1.2.3', standalone_assets: [{ path: archive }] }));
+    const result = probe.package();
+    if (failure) {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('Windows 安装器构建失败');
+      expect(() => readFileSync(path.join(probe.output, 'release.json'))).toThrow();
+      continue;
+    }
+    expect(result.status).toBe(0);
+    const manifest = JSON.parse(readFileSync(path.join(probe.output, 'release.json'), 'utf8'));
+    expect(manifest.installers).toHaveLength(1);
+    const { installer, sha256 } = manifest.installers[0];
+    expect(path.basename(installer)).toBe(`boxteam-desktop-windows-${process.arch}-1.2.3-setup.exe`);
+    expect(sha256).toBe(createHash('sha256').update(readFileSync(installer)).digest('hex'));
+    expect(readFileSync(`${installer}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(installer)}\n`);
+  }
+});
+
+test('品牌资源缺失时拒绝打包，不隐式使用 Electron 默认图标', () => {
+  const probe = fixture('missing-branding');
+  rmSync(path.join(probe.output, 'app/renderer/out/branding'), { recursive: true });
+  const result = probe.package();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('ENOENT');
+  expect(() => readFileSync(path.join(probe.output, 'release.json'))).toThrow();
 });

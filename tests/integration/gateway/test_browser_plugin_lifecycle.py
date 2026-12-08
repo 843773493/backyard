@@ -13,19 +13,19 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 from tests.harness.python.run_context import TestRunContext
+from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
+from tests.support.service_plugin_probe import receive_plugin_socket_message
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
 )
 
 PACKAGE_ID = "boxteam.developer-tools"
-PACKAGE_VERSION = "0.1.0"
 PLUGIN_ID = "browser"
 
 
@@ -37,14 +37,14 @@ def _json(response: httpx.Response) -> dict[str, Any]:
     return value
 
 
-def _enable_browser(client: httpx.Client, *, gateway_id: str, workspace_id: str, idempotency_key: str) -> None:
+def _enable_browser(client: httpx.Client, *, gateway_id: str, workspace_id: str, package_version: str, idempotency_key: str) -> None:
     path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
     headers = {"X-BoxTeam-Workspace-Id": workspace_id}
     document = _json(client.get(path, headers=headers))["data"]
     config = commentjson.loads(str(document["jsonc"]))
-    config.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
+    config["settings"]["workspace"].setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
         "package_id": PACKAGE_ID,
-        "package_version": PACKAGE_VERSION,
+        "package_version": package_version,
         "plugin_id": PLUGIN_ID,
         "enabled": True,
     }]
@@ -79,18 +79,6 @@ def _wait_for_browser_plugin(client: httpx.Client, *, gateway_id: str, workspace
     return last
 
 
-def _receive_message(socket, expected: str, timeout: float = 20) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        message = socket.recv(timeout=max(0.1, deadline - time.monotonic()))
-        if isinstance(message, bytes):
-            continue
-        value = json.loads(message)
-        if value.get("type") == expected:
-            return value
-    raise TimeoutError(f"Browser WebSocket 未收到 {expected}")
-
-
 def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
     request: pytest.FixtureRequest,
     unused_tcp_port: int,
@@ -105,7 +93,10 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
     workspace = prepare_test_workspace(
         workspace_root=context.workspace_root / "browser-workspace", template_root=template, template_items=(),
     )
-    for root in (gateway_workspace, workspace):
+    peer_workspace = prepare_test_workspace(
+        workspace_root=context.workspace_root / "peer-browser-workspace", template_root=template, template_items=(),
+    )
+    for root in (gateway_workspace, workspace, peer_workspace):
         install_test_workspace_config(
             workspace_root=root,
             config_path=project_root / "configs/tests/workspace/default.jsonc",
@@ -113,13 +104,14 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
         )
         config_path = root / ".boxteam/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
+        config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
             "url"
         ] = f"http://127.0.0.1:{unused_tcp_port}"
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     gateway_home = context.boxteam_home_for_node(request.node.nodeid)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
+    package_version = prepared_developer_tools_package.name
+    seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     gateway = start_gateway_process(
         workspace_root=gateway_workspace,
         default_backend_url=None,
@@ -141,12 +133,30 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
             }, timeout=75))["data"]
             workspace_id = next(item["workspace_id"] for item in managed["items"]
                 if item["gateway_id"] == gateway_id and item["name"] == "Browser plugin lifecycle")
+            peers = _json(client.post("/api/gateway/managed-workspaces", json={
+                "root_path": str(peer_workspace), "name": "Peer Browser plugin", "create_directory": False,
+            }, timeout=75))["data"]
+            peer_id = next(item["workspace_id"] for item in peers["items"]
+                if item["gateway_id"] == gateway_id and item["name"] == "Peer Browser plugin")
+            _enable_browser(client, gateway_id=gateway_id, workspace_id=peer_id,
+                package_version=package_version, idempotency_key="peer-browser-enable")
+            peer_plugin = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=peer_id)
+            peer_headers = {"X-BoxTeam-Workspace-Id": peer_id}
+            peer_session = _json(client.post("/api/v1/sessions", headers=peer_headers,
+                json={"title": "Peer Browser owner"}))["data"]
+            peer_resource = _json(client.post("/api/v1/resources/browsers", headers=peer_headers, json={
+                "session_id": peer_session["session_id"], "thread_id": peer_session["thread_id"],
+                "retention_scope": "workspace", "title": "Independent peer Browser",
+                "url": "data:text/html,<title>peer-browser-preserved</title>",
+            }))["data"]
 
             # 包已由 session fixture 准备并复制到本场景隔离 Home；此用例证明 Browser 业务路由。
             _enable_browser(client, gateway_id=gateway_id, workspace_id=workspace_id,
-                idempotency_key="browser-plugin-lifecycle-enable")
+                package_version=package_version, idempotency_key="browser-plugin-lifecycle-enable")
             plugin = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id)
             instance = plugin["instance"]
+            assert instance["instance_id"] != peer_plugin["instance"]["instance_id"]
+            assert instance["process_id"] != peer_plugin["instance"]["process_id"]
             assert instance["services"] == [
                 {"service_id": "http", "service_type": "browser", "protocol": "http"},
                 {"service_id": "socket", "service_type": "browser", "protocol": "websocket"},
@@ -172,12 +182,12 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 json={"expected_revision": resource["owner_revision"]})) ["data"]
             service = grant["service"]
             assert service == {
-                "gateway_id": gateway_id, "package_id": PACKAGE_ID, "package_version": PACKAGE_VERSION,
+                "gateway_id": gateway_id, "package_id": PACKAGE_ID, "package_version": package_version,
                 "plugin_id": PLUGIN_ID, "instance_id": instance["instance_id"],
                 "service_id": "socket", "workspace_id": workspace_id,
             }
             query = urlencode({
-                "workspace_id": workspace_id, "package_version": PACKAGE_VERSION,
+                "workspace_id": workspace_id, "package_version": package_version,
                 "target_gateway_id": gateway_id, "token": client.headers["X-Local-Token"],
             })
             socket_url = (
@@ -189,7 +199,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                     "type": "attach", "browserId": resource["resource_id"],
                     "grantToken": grant["grant_token"],
                 }))
-                attached = _receive_message(socket, "attached")
+                attached = receive_plugin_socket_message(socket, "attached")
                 assert attached["browserId"] == resource["resource_id"]
 
                 operated = _json(client.post(
@@ -208,7 +218,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                     f"/api/gateway/service-plugins/{PACKAGE_ID}/{PLUGIN_ID}"
                     f"/instances/{instance['instance_id']}/services/http"
                 )
-                service_params = {"workspace_id": workspace_id, "package_version": PACKAGE_VERSION}
+                service_params = {"workspace_id": workspace_id, "package_version": package_version}
                 owner_headers = {
                     "X-BoxTeam-Workspace-Id": workspace_id,
                     "X-BoxTeam-Target-Gateway-Id": gateway_id,
@@ -285,7 +295,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 assert recovered["owner_revision"] > operated["owner_revision"]
                 assert recovered["metadata"]["pages"] == navigated["browser"]["pages"]
                 with pytest.raises(ConnectionClosed):
-                    _receive_message(socket, "attached", timeout=10)
+                    receive_plugin_socket_message(socket, "attached", timeout=10)
                 recovered_grant = _json(client.post(
                     f"/api/v1/resources/{resource['resource_id']}/transport-grant",
                     headers=workspace_headers, json={"expected_revision": recovered["owner_revision"]},
@@ -296,7 +306,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                         "type": "attach", "browserId": resource["resource_id"],
                         "grantToken": recovered_grant["grant_token"],
                     }))
-                    assert _receive_message(recovered_socket, "attached")["browserId"] == resource["resource_id"]
+                    assert receive_plugin_socket_message(recovered_socket, "attached")["browserId"] == resource["resource_id"]
                     assert client.get(
                         f"{service_root}/api/browsers/{resource['resource_id']}/screenshots/{screenshot_id}",
                         params=service_params, headers=owner_headers,
@@ -323,15 +333,15 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
             with connect(socket_url, open_timeout=10, close_timeout=3) as old_socket:
                 old_socket.send(json.dumps({"type": "attach", "browserId": survivor["resource_id"],
                     "grantToken": survivor_grant["grant_token"]}))
-                assert _receive_message(old_socket, "attached")["browserId"] == survivor["resource_id"]
+                assert receive_plugin_socket_message(old_socket, "attached")["browserId"] == survivor["resource_id"]
                 restarted = _json(client.post("/api/gateway/service-plugins/restart", json={
                     "gateway_id": gateway_id, "workspace_id": workspace_id, "package_id": PACKAGE_ID,
-                    "package_version": PACKAGE_VERSION, "plugin_id": PLUGIN_ID, "revision": retained["revision"],
+                    "package_version": package_version, "plugin_id": PLUGIN_ID, "revision": retained["revision"],
                 }))["data"]
                 assert restarted["state"] == "ready"
                 assert restarted["instance"]["instance_id"] != instance["instance_id"]
                 with pytest.raises(ConnectionClosed):
-                    _receive_message(old_socket, "attached", timeout=10)
+                    receive_plugin_socket_message(old_socket, "attached", timeout=10)
             with pytest.raises(InvalidStatus) as retired_route:
                 connect(socket_url, open_timeout=5, close_timeout=1)
             assert retired_route.value.response.status_code == 409
@@ -350,7 +360,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
             with connect(current_socket_url, open_timeout=10, close_timeout=3) as current_socket:
                 current_socket.send(json.dumps({"type": "attach", "browserId": survivor["resource_id"],
                     "grantToken": unused_survivor_grant["grant_token"]}))
-                assert _receive_message(current_socket, "error")["type"] == "error"
+                assert receive_plugin_socket_message(current_socket, "error")["type"] == "error"
             rejected = client.post(f"/api/v1/resources/{resource['resource_id']}/transport-grant",
                 headers=workspace_headers, json={"expected_revision": stopped["owner_revision"]})
             assert rejected.status_code == 409, rejected.text
@@ -358,5 +368,13 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
             records = _json(client.get(f"{current_root}/api/browsers", params=service_params,
                 headers=owner_headers))["data"]
             assert {record["browser_id"] for record in records} == {resource["resource_id"], survivor["resource_id"]}
+            # 一个实例重启及资源停止不能扰动另一工作区的同包 Browser 实例。
+            peer_after = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=peer_id)
+            assert peer_after["instance"] == peer_plugin["instance"]
+            peer_state = _json(client.get(f"/api/v1/resources/{peer_resource['resource_id']}",
+                headers=peer_headers))["data"]
+            assert peer_state["status"] == "running" and peer_state["reconciliation_status"] == "verified"
+            assert peer_state["source_thread"] == peer_resource["source_thread"]
+            assert peer_state["metadata"]["pages"][0]["title"] == "peer-browser-preserved"
     finally:
         close_gateway_process(gateway)

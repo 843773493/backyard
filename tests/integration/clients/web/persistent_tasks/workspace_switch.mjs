@@ -38,36 +38,45 @@ try {
   const primary = initialization.find((row) => row.url === "/api/gateway/workspaces").data.items.find((row) => row.gateway_id === fixture.owner.gatewayId && row.workspace_id === fixture.owner.workspaceId);
   assert(primary);
   let summary;
-  const activate = async (owner) => {
+  const activate = async (owner, workspaceName) => {
     const row = page.getByTestId(`workspace-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}`);
     if (await row.getAttribute("aria-current") !== "location") {
       const response = page.waitForResponse((entry) => entry.request().method() === "POST"
         && new URL(entry.url()).pathname === `/api/gateway/workspaces/${owner.workspaceId}/activate`
         && entry.request().headers()["x-boxteam-target-gateway-id"] === owner.gatewayId);
-      await row.locator(".workspace-label").click();
+      await page.evaluate(target => globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", target),
+        { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId });
       assert.equal((await response).status(), 200);
     }
     await expect(row).toHaveAttribute("aria-current", "location");
-    if (await row.locator("..").getAttribute("aria-expanded") === "false") await row.locator(".session-resource-chevron").click();
+    if (await row.locator("..").getAttribute("aria-expanded") === "false") await row.locator(".session-resource-expand-toggle").click();
     summary = await sessionTasks(page, owner, 0);
-    return automation(page);
+    const panel = await automation(page);
+    const surface = page.locator('.native-workspace-panel[data-panel-kind="automation"]');
+    if (await surface.getAttribute("data-workspace-id") !== owner.workspaceId) {
+      await page.locator('[data-scope-command="boxteam.panel.selectWorkspace"]').click();
+      await page.getByRole("menuitemcheckbox", { name: workspaceName, exact: true }).click();
+    }
+    await expect(surface).toHaveAttribute("data-workspace-id", owner.workspaceId);
+    return panel;
   };
-  let panel = await activate(fixture.owner);
+  let panel = await activate(fixture.owner, "home");
   await panel.getByRole("button", { name: /工作区 A 原任务/ }).click();
   await panel.getByText("暂无运行记录。", { exact: true }).waitFor();
   await summary.getByRole("button", { name: "工作区 A 原任务", exact: true }).waitFor();
-  assert.equal(await summary.getByRole("button", { name: /暂停目标/ }).count(), 1);
+  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toHaveCount(1);
+  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toContainText("工作区 A 暂停目标");
 
-  panel = await activate(fixture.otherOwner);
+  panel = await activate(fixture.otherOwner, "持久任务第二工作区");
   await panel.getByRole("button", { name: /工作区 B 原任务/ }).click();
   await panel.getByRole("heading", { name: "工作区 B 原任务", exact: true }).waitFor();
   await summary.getByRole("button", { name: "工作区 B 原任务", exact: true }).waitFor();
-  assert.equal(await summary.getByRole("button", { name: /暂停目标/ }).count(), 1);
+  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toHaveCount(1);
   assert.equal(await panel.getByRole("button", { name: /工作区 A 原任务/ }).count(), 0);
   assert.equal(await summary.getByRole("button", { name: "工作区 A 原任务", exact: true }).count(), 0);
-  await summary.getByRole("button", { name: "工作区 B 暂停目标", exact: true }).waitFor();
+  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toContainText("工作区 B 暂停目标");
   await panel.getByRole("button", { name: "编辑任务", exact: true }).click();
-  const form = panel.getByRole("form", { name: "编辑持久任务" });
+  const form = panel.getByRole("form", { name: "编辑任务" });
   assert.equal(await form.getByLabel("工作 Thread URI", { exact: true }).inputValue(), secondary.targetUri);
   await form.getByLabel("任务名称", { exact: true }).fill("工作区 B 编辑任务");
   await form.getByRole("button", { name: "保存任务", exact: true }).click();
@@ -80,14 +89,14 @@ try {
   await panel.getByRole("button", { name: "恢复任务", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "workspace-b.png"), fullPage: true });
 
-  panel = await activate(fixture.owner);
+  panel = await activate(fixture.owner, "home");
   await panel.getByRole("button", { name: /工作区 A 原任务/ }).click();
   await panel.getByText("暂无运行记录。", { exact: true }).waitFor();
   await summary.getByRole("button", { name: "工作区 A 原任务", exact: true }).waitFor();
-  assert.equal(await summary.getByRole("button", { name: /暂停目标/ }).count(), 1);
+  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toHaveCount(1);
   assert.equal(await panel.getByRole("button", { name: /工作区 B 编辑任务/ }).count(), 0);
   assert.equal(await summary.getByRole("button", { name: "工作区 B 编辑任务", exact: true }).count(), 0);
-  await summary.getByRole("button", { name: "工作区 A 暂停目标", exact: true }).waitFor();
+  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toContainText("工作区 A 暂停目标");
   await panel.getByRole("button", { name: "暂停任务", exact: true }).click();
   await panel.getByRole("button", { name: "恢复任务", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "workspace-a.png"), fullPage: true });

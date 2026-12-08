@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
-import httpProxy from 'http-proxy';
+import { createProxyServer } from 'http-proxy-3';
 import { _electron, expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
@@ -33,6 +33,7 @@ const draft = 'ELECTRON_PACKAGED_UNSENT_DRAFT';
 const pageErrors = [], consoleErrors = [], proxyErrors = [], heldRequests = [], launches = [], receipts = [];
 const storageErrors = () => consoleErrors.filter(entry => /IndexedDB|database.*closed/i.test(entry.text));
 const checks = {};
+const appearance = {};
 const imageReads = [];
 const readonlyReads = [], readonlyDocuments = readonlyDocumentProbe(readonlyReads, checks);
 let owner, app, page, delay = false, release = () => {}, failure;
@@ -42,12 +43,7 @@ await mkdir(cwd, { recursive: true });
 await mkdir(emptyPath, { recursive: true });
 
 // 延迟点位于原生应用启动之前，避免 firstWindow 返回时初始化请求已完成。
-const proxy = httpProxy.createProxyServer({ target: gateway, ws: true, xfwd: true });
-scope.addCleanup('Electron 测试转发器', () => proxy.close());
-proxy.on('proxyReq', (outgoing, _request, response) => {
-  // 关闭原生窗口后也取消上游 SSE，避免只关闭客户端而留下驱动保活连接。
-  response.once('close', () => outgoing.destroy());
-});
+const proxy = createProxyServer({ target: gateway, ws: true, xfwd: true });
 proxy.on('error', (error, _request, response) => {
   proxyErrors.push(String(error));
   if (response && 'writeHead' in response && !response.headersSent) response.writeHead(502);
@@ -81,6 +77,28 @@ function holdBootstrap() {
 function threadSurface(target) {
   return target.locator(`section.boxteam-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${owner.session_id}"][data-thread-id="${owner.thread_id}"]`);
 }
+async function showConversation(thread) {
+  const toggle = thread.getByRole('button', { name: '切换会话资源', exact: true });
+  if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+  await expect(thread.getByTestId('composer-input')).toBeVisible();
+}
+async function expectRestoredAnswer(thread) {
+  const transcript = thread.locator('.chat-stream-shell');
+  await transcript.locator('.chat-markdown-show-full[aria-expanded="false"]').click();
+  await expect(transcript).toContainText(answer);
+}
+const chooseTheme = async (target, name, scheme) => {
+  const command = target.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+  await target.locator('.quick-input-widget input').fill(name);
+  await target.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
+  await command;
+  await expect(target.locator('.monaco-workbench')).toHaveClass(scheme === 'dark' ? /\bvs-dark\b/ : /\bvs\b(?!-dark)/);
+};
+const surfaceColor = target => target.evaluate(node => {
+  const style = getComputedStyle(node);
+  return [style.colorScheme, style.getPropertyValue('--bt-reading-background').trim(),
+    style.getPropertyValue('--bt-reading-foreground').trim()];
+});
 async function payload(response) {
   assert.equal(response.status(), 200, await response.text());
   const value = await response.json();
@@ -89,17 +107,60 @@ async function payload(response) {
   receipts.push({ path: new URL(response.url()).pathname, requestId: value.request_id });
   return value.data;
 }
-async function api(target, path) {
-  return target.evaluate(async ({ path, gatewayId, workspaceId }) => {
+async function api(target, path, body) {
+  return target.evaluate(async ({ path, gatewayId, workspaceId, body }) => {
     const credential = await fetch('/api/gateway/auth/local-credential');
     if (!credential.ok) throw new Error(`本地凭据 HTTP ${credential.status}`);
     const token = (await credential.json()).data.token;
-    const response = await fetch(path, { headers: { 'X-Local-Token': token, 'X-BoxTeam-Target-Gateway-Id': gatewayId, 'X-BoxTeam-Workspace-Id': workspaceId } });
+    const headers = { 'X-Local-Token': token, 'X-BoxTeam-Target-Gateway-Id': gatewayId, 'X-BoxTeam-Workspace-Id': workspaceId };
+    const request = body === undefined ? { headers }
+      : { method: 'POST', body: JSON.stringify(body), headers: { ...headers, 'Content-Type': 'application/json' } };
+    const response = await fetch(path, request);
     const value = await response.json();
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${JSON.stringify(value)}`);
     if (!value.request_id || response.headers.get('x-request-id') !== value.request_id) throw new Error(`request_id 不一致：${path}`);
     return value;
-  }, { path, gatewayId, workspaceId });
+  }, { path, gatewayId, workspaceId, body });
+}
+async function removeResource(target, resource) {
+  const path = `/api/v1/resources/${resource.resource_id}`;
+  for (const { session_id, thread_id } of resource.thread_associations) {
+    const { data, request_id: requestId } = await api(target, `${path}/detach`, {
+      expected_revision: resource.owner_revision, thread: { session_id, thread_id },
+    });
+    receipts.push({ path: `${path}/detach`, requestId });
+    resource = data;
+  }
+  const { request_id: requestId } = await api(target, `${path}/delete`, { expected_revision: resource.owner_revision });
+  receipts.push({ path: `${path}/delete`, requestId });
+}
+async function terminalColors(target, frame) {
+  const ansi = frame.locator('.xterm-rows .xterm-fg-1').filter({ hasText: 'ANSI_NATIVE' });
+  const plain = frame.locator('.xterm-rows span').filter({ hasText: 'PLAIN_NATIVE' });
+  await expect(ansi).toBeVisible();
+  const readColor = (locator, property) => locator.evaluate((node, name) => getComputedStyle(node).getPropertyValue(name), property);
+  const ansiColor = await readColor(ansi, 'color');
+  const plainColor = await readColor(plain, 'color');
+  const bounds = await ansi.boundingBox();
+  assert.ok(bounds);
+  await target.mouse.dblclick(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  const selection = frame.locator('.xterm-selection div').first();
+  await expect(selection).toBeVisible();
+  const colors = {
+    ansi: ansiColor,
+    plain: plainColor,
+    selection: await readColor(selection, 'background-color'),
+  };
+  await frame.locator('.xterm-helper-textarea').focus();
+  const cursor = frame.locator('.xterm-rows .xterm-cursor-block');
+  await expect(cursor).toBeVisible();
+  await expect.poll(async () => {
+    colors.cursor = await readColor(cursor, 'background-color');
+    return colors.cursor;
+  }).not.toBe('rgba(0, 0, 0, 0)');
+  assert.notEqual(colors.ansi, colors.plain);
+  assert.notEqual(colors.selection, 'rgba(0, 0, 0, 0)');
+  return colors;
 }
 async function launch(home) {
   const args = ['--no-sandbox', `--gateway=${proxyOrigin}`];
@@ -145,8 +206,9 @@ async function launch(home) {
   await page.waitForURL(url => url.protocol === 'http:' && url.hostname === '127.0.0.1'
     && url.pathname === '/' && url.search === '', { waitUntil: 'domcontentloaded' });
   launchRecord.url = page.url();
+  await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
   await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   return page;
 }
 async function closeNative() {
@@ -164,6 +226,37 @@ try {
   await once(server, 'listening');
   proxyOrigin = `http://127.0.0.1:${server.address().port}`;
   await launch(profile);
+  const blockRenderer = route => route.abort();
+  await page.route('**/out/main.js', blockRenderer);
+  try {
+    await page.reload();
+    const diagnostic = page.locator('#startup-error');
+    await diagnostic.locator('summary').click();
+    const details = diagnostic.locator('pre');
+    await expect(details).toContainText('/out/main.js');
+    appearance.startup = {};
+    for (const scheme of ['light', 'dark']) {
+      // 在同一个打包 renderer 中固定首屏的媒体条件，避免依赖 Xvfb 的桌面主题通知。
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForFunction(scheme => matchMedia('(prefers-color-scheme: ' + scheme + ')').matches, scheme);
+      appearance.startup[scheme] = await diagnostic.evaluate(node => {
+        const { color, backgroundColor } = getComputedStyle(node);
+        return { color, backgroundColor };
+      });
+      await page.screenshot({ path: join(artifacts, `native-startup-${scheme}.png`) });
+    }
+    assert.notDeepEqual(appearance.startup.light, appearance.startup.dark);
+    await diagnostic.getByRole('button', { name: '复制安全诊断', exact: true }).click();
+    await expect(diagnostic.getByRole('status')).toHaveText('已复制');
+    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), await details.textContent());
+  } finally {
+    await page.emulateMedia({ colorScheme: null });
+    await page.unroute('**/out/main.js', blockRenderer);
+  }
+  await page.locator('#startup-error').getByRole('button', { name: '重试', exact: true }).click();
+  await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible();
+  checks.startupRetry = true;
   let probeImage = await observeImageCache(page, imageReads);
   checks.packagedAsar = true;
   const origin = new URL(page.url()).origin;
@@ -195,6 +288,15 @@ try {
   let thread = threadSurface(page);
   // 与正式 Web Composer 初始化同为 30 秒；新 profile 还需完成模型目录读取。
   await expect(thread.getByTestId('composer-input')).toBeVisible({ timeout: 30_000 });
+  await chooseTheme(page, 'Dark Modern', 'dark');
+  const agent = thread.locator('.composer-agent-button');
+  await agent.click();
+  const agentMenu = thread.locator('.composer-agent-menu');
+  await expect(agentMenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(agentMenu).toBeHidden();
+  await expect(agent).toBeFocused();
+  checks.themeAndOverlay = true;
   const modelCallIds = await testControl({ action: 'plan_model', session_id: owner.session_id,
     thread_id: owner.thread_id, interactions: JSON.parse(required('BOXTEAM_ELECTRON_INTERACTIONS')) });
   assert.equal(modelCallIds.length, 2);
@@ -236,6 +338,8 @@ try {
   await row.click();
   await expect(thread.getByRole('region', { name: '文件代码预览区', exact: true })).toContainText('统一测试工作区');
   await expect(page.locator('.tabs-container .tab[data-resource-name="README.md"]')).toHaveCount(0);
+  const backToFiles = thread.getByRole('button', { name: '返回文件树', exact: true });
+  if (await backToFiles.isVisible()) await backToFiles.click();
   await row.click({ button: 'right' });
   await thread.getByRole('menuitem', { name: 'VS Code', exact: true }).click();
   await page.getByRole('menuitem', { name: '在编辑器中打开', exact: true }).click({ delay: 160 });
@@ -263,8 +367,104 @@ try {
   const warmImage = await probeImage(imageOwner, 'warm', 304);
   assert.equal(warmImage.response.etag, coldImage.response.etag);
   checks.imageRevalidated = true;
+  thread = threadSurface(page);
+  await showConversation(thread);
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.splitEditorRight'));
+  const split = thread.locator('.new-chat-input-area');
+  await expect(split).toHaveCount(2);
+  await expect(split.nth(1)).toBeVisible();
+  assert.deepEqual(await surfaceColor(split.first()), await surfaceColor(split.nth(1)));
+  const firstBounds = await split.first().boundingBox();
+  const secondBounds = await split.nth(1).boundingBox();
+  assert.ok(firstBounds && secondBounds && Math.abs(firstBounds.width - secondBounds.width) < 2);
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.joinAllGroups'));
+  await expect(split).toHaveCount(1);
+  checks.splitTheme = true;
+  await chooseTheme(page, 'Light Modern', 'light');
+  const panel = page.locator('.part.panel');
+  const attached = {};
+  const resourceIds = new Set();
+  for (const [kind, name, iframe] of [
+    ['terminal', '新建终端', '.terminal-panel-frame'],
+    ['browser', '新建浏览器', 'iframe.workspace-runtime-preview-frame.browser'],
+  ]) {
+    if (kind === 'browser') {
+      // 冷启动共享 Chromium 可能超过 UI 的普通请求期限。经真实 Gateway 预热，随后由原按钮创建验收资源。
+      const path = '/api/v1/resources/browsers';
+      const { data: warm, request_id: requestId } = await api(page, path, {
+        session_id: owner.session_id, thread_id: owner.thread_id, title: '原生验收预热',
+      });
+      receipts.push({ path, requestId });
+      await removeResource(page, warm);
+    }
+    await page.evaluate(kind => globalThis.workbench.commands.executeCommand(`boxteam.${kind}.focus`), kind);
+    const [createdResource] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === `/api/v1/resources/${kind}s`, { timeout: 45_000 }),
+      panel.locator(':scope > .title').getByRole('button', { name, exact: true })
+        .and(panel.locator(':not([aria-haspopup])')).click(),
+    ]);
+    resourceIds.add((await payload(createdResource)).resource_id);
+    const frame = panel.frameLocator(iframe);
+    await expect(frame.locator('#attach-toggle.is-attached')).toBeAttached();
+    await expect.poll(async () => (await surfaceColor(frame.locator('html')))[0]).toBe('light');
+    const light = await surfaceColor(frame.locator('html'));
+    await chooseTheme(page, 'Dark Modern', 'dark');
+    await expect.poll(async () => (await surfaceColor(frame.locator('html')))[0]).toBe('dark');
+    await expect(frame.locator('#attach-toggle.is-attached')).toBeAttached();
+    const dark = await surfaceColor(frame.locator('html'));
+    assert.equal(light[0], 'light');
+    assert.notEqual(light[1], dark[1]);
+    attached[kind] = { light, dark };
+    await chooseTheme(page, 'Light Modern', 'light');
+  }
+  appearance.attached = attached;
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closePanel'));
+  await chooseTheme(page, 'Dark Modern', 'dark');
+  checks.attachedTheme = true;
+  const popup = app.waitForEvent('window');
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.copyEditorToNewWindow'));
+  const auxiliary = await popup;
+  const auxiliaryThread = threadSurface(auxiliary);
+  const auxiliaryComposer = auxiliaryThread.locator('.new-chat-input-area');
+  await expect(auxiliaryComposer).toBeVisible();
+  appearance.auxiliaryDark = await surfaceColor(auxiliaryComposer);
+  assert.deepEqual(appearance.auxiliaryDark, await surfaceColor(thread.locator('.new-chat-input-area')));
+  await auxiliaryThread.getByRole('button', { name: '切换会话资源', exact: true }).click();
+  await auxiliaryThread.getByRole('tab', { name: '运行与连接', exact: true }).click();
+  await auxiliaryThread.locator('.resource-tree-item[data-resource-kind="terminal"] .resource-tree-main').click();
+  const terminalFrame = auxiliaryThread.frameLocator('iframe.workspace-runtime-preview-frame.terminal');
+  await expect(terminalFrame.locator('#attach-toggle.is-attached')).toBeAttached();
+  await expect.poll(() => surfaceColor(terminalFrame.locator('html'))).toEqual(attached.terminal.dark);
+  const terminalInput = terminalFrame.locator('.xterm-helper-textarea');
+  await terminalInput.focus();
+  await terminalInput.pressSequentially("printf '\\033[31mANSI_%s\\033[0m\\nPLAIN_%s\\n\\033[?25h' NATIVE NATIVE; read -r theme_line");
+  await terminalInput.press('Enter');
+  const darkTerminal = await terminalColors(auxiliary, terminalFrame);
+  await page.bringToFront();
+  await chooseTheme(page, 'Light Modern', 'light');
+  await expect.poll(() => surfaceColor(terminalFrame.locator('html'))).toEqual(attached.terminal.light);
+  await expect(terminalFrame.locator('#attach-toggle.is-attached')).toBeAttached();
+  await auxiliary.bringToFront();
+  const lightTerminal = await terminalColors(auxiliary, terminalFrame);
+  assert.notEqual(lightTerminal.plain, darkTerminal.plain);
+  assert.notEqual(lightTerminal.cursor, darkTerminal.cursor);
+  assert.notEqual(lightTerminal.selection, darkTerminal.selection);
+  await terminalInput.press('Enter');
+  appearance.auxiliaryTerminal = { shell: attached.terminal, xterm: { light: lightTerminal, dark: darkTerminal } };
+  await auxiliaryThread.getByRole('button', { name: '切换会话资源', exact: true }).click();
+  await expect.poll(() => surfaceColor(auxiliaryComposer)).toEqual(await surfaceColor(thread.locator('.new-chat-input-area')));
+  appearance.auxiliaryLight = await surfaceColor(auxiliaryComposer);
+  assert.notDeepEqual(appearance.auxiliaryLight, appearance.auxiliaryDark);
+  await auxiliary.screenshot({ path: join(artifacts, 'native-auxiliary-theme.png') });
+  await auxiliary.close();
+  checks.auxiliaryTheme = true;
+
+  await chooseTheme(page, 'Dark Modern', 'dark');
+  // 保留只读 Diff 的两个编辑器组供下一次原生启动核对。
   await readonlyDocuments.prepare(page, { owner, gatewayId: imageOwner.gatewayId, turnId: accepted.turn_id });
   thread = threadSurface(page);
+  await showConversation(thread);
   await thread.getByTestId('composer-input').fill(draft);
   await page.screenshot({ path: join(artifacts, 'native-synced.png') });
   await closeNative();
@@ -272,8 +472,11 @@ try {
   const state = JSON.parse(await readFile(join(profile, 'clients/electron/renderer-origin.json'), 'utf8'));
   assert.equal(origin, `http://127.0.0.1:${state.port}`);
 
+  readonlyDocuments.restarting();
   holdBootstrap();
   await launch(profile);
+  await expect(page.locator('.monaco-workbench')).toHaveClass(/\bvs-dark\b/);
+  checks.themeRestored = true;
   probeImage = await observeImageCache(page, imageReads);
   assert.equal(new URL(page.url()).origin, origin);
   checks.stableOrigin = true;
@@ -282,9 +485,16 @@ try {
   await expect(cached).toBeVisible();
   await expect(cached).toContainText(answer);
   await expect.poll(() => heldRequests.length).toBeGreaterThan(0);
-  await expect(cached.locator('fieldset')).toHaveJSProperty('disabled', true);
-  const controls = await cached.locator('button, input, textarea, select').evaluateAll(nodes => nodes.map(node => node.matches(':disabled')));
-  assert.ok(controls.length > 0 && controls.every(Boolean));
+  const cachedContent = cached.locator('fieldset');
+  await expect(cachedContent).toHaveJSProperty('disabled', true);
+  await expect(cached.locator('.chat-markdown-show-full')).toBeDisabled();
+  await expect(cachedContent.locator('button:enabled, input:enabled, textarea:enabled, select:enabled')).toHaveCount(0);
+  const syncStatus = cached.getByRole('button', { name: '同步', exact: true });
+  await expect(cached.locator('button:enabled, input:enabled, textarea:enabled, select:enabled')).toHaveCount(1);
+  await syncStatus.click();
+  const syncDetails = cached.getByRole('region', { name: '同步', exact: true });
+  await expect(syncDetails).toContainText('同步中');
+  await expect(syncDetails).toContainText('正在显示本机历史缓存');
   await expect(thread.getByTestId('composer-input')).toHaveCount(0);
   checks.cacheBeforeSync = true;
   checks.cacheReadOnly = true;
@@ -297,8 +507,15 @@ try {
   assert.equal(bootstrap.session.workspace_id, owner.workspace_id);
   await expect(cached).toHaveCount(0);
   await expect(thread.getByTestId('composer-input')).toHaveValue(draft);
-  await expect(thread.locator('.chat-stream-shell')).toContainText(answer);
+  await expectRestoredAnswer(thread);
   checks.liveAfterSync = true;
+  const restoredResources = (await api(page, '/api/v1/resources')).data.items;
+  assert.deepEqual(new Set(restoredResources.filter(resource => resourceIds.has(resource.resource_id))
+    .map(resource => resource.resource_id)), resourceIds);
+  checks.attachedResourcesRestored = true;
+  for (const resource of restoredResources.filter(resource => resourceIds.has(resource.resource_id))) {
+    await removeResource(page, resource);
+  }
   const restartedImage = await probeImage(imageOwner, 'restart', 304);
   assert.equal(restartedImage.response.etag, coldImage.response.etag);
   assert.notEqual(restartedImage.response['x-request-id'], warmImage.response['x-request-id']);
@@ -320,7 +537,7 @@ try {
   await expect(thread.locator('.chat-stream-empty-title')).toHaveText('正在加载最新 Turn');
   delay = false;
   release();
-  await expect(thread.locator('.chat-stream-shell')).toContainText(answer);
+  await expectRestoredAnswer(thread);
   await expect(thread.getByTestId('composer-input')).toHaveValue('');
   checks.profileIsolation = true;
   await probeImage(imageOwner, 'independent-profile', 200);
@@ -331,7 +548,7 @@ try {
   assert.deepEqual(proxyErrors, []);
   await writeFile(join(artifacts, 'native-result.json'), JSON.stringify({ classification: 'Integration',
     checks, owner, modelCallIds, jobId: accepted.job_id, file, preferences, launches, heldRequests,
-    receipts, imageReads, readonlyReads, pageErrors, consoleErrors, storageErrors: storageErrors(), proxyErrors }, null, 2));
+    receipts, imageReads, readonlyReads, appearance, pageErrors, consoleErrors, storageErrors: storageErrors(), proxyErrors }, null, 2));
 } catch (error) {
   failure = error;
 } finally {
@@ -344,7 +561,7 @@ try {
   }
   if (failure) await writeFile(join(artifacts, 'native-diagnostics.json'), JSON.stringify({ error: String(failure),
     pageUrl: page?.url(), checks, owner, launches, heldRequests, receipts, pageErrors,
-    consoleErrors, imageReads, readonlyReads, storageErrors: storageErrors(), proxyErrors }, null, 2));
+    consoleErrors, imageReads, readonlyReads, appearance, storageErrors: storageErrors(), proxyErrors }, null, 2));
   try { await scope.close(); } catch (error) { errors.push(error); }
   if (errors.length) throw new AggregateError(errors, '便携 Electron 原生回归失败');
 }

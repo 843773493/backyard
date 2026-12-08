@@ -174,8 +174,8 @@ def _fetch_execution_intent_row_by_job_id(
 class ThreadExecutionIntent:
     """thread_execution_intents 表行的不可变投影（8.5-A admission intent）。
 
-    ``state`` 闭集为 ``pending/bound``；创建流只写 ``pending``，
-    ``bound`` 由 8.5-B worker 经 claim + CAS 推进。``admission_idempotency_key``
+    创建流只写 ``pending``，绑定 worker 推进为 ``bound``，
+    归档可将尚未绑定的意图结算为 ``cancelled``。``admission_idempotency_key``
     是 worker 幂等键（创建流以 creation idempotency key 派生），
     ``thread_id`` 上有唯一索引——同一 child thread 至多一条初始 execution
     intent，崩溃不会留下重复初始 Job 的持久侧入口。
@@ -448,18 +448,29 @@ class ExecutionIntentMixin:
         )
 
     def list_initial_execution_intents(
-        self,
+        self, *, active_threads_only: bool = False,
     ) -> tuple[ThreadExecutionIntent, ...]:
         """只读返回全部 intent（API 投影用；确定性排序）。"""
         self._ensure_open()
         rows = self._connection.execute(
             f"SELECT {_THREAD_EXECUTION_INTENT_COLUMNS} "
             "FROM thread_execution_intents "
-            "ORDER BY intent_created_at, admission_idempotency_key"
+            + ("WHERE thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL) " if active_threads_only else "")
+            + "ORDER BY intent_created_at, admission_idempotency_key"
         ).fetchall()
         return tuple(
             self._thread_execution_intent_from_row(row) for row in rows
         )
+
+    def cancel_pending_initial_executions(self, thread_id: str | None) -> None:
+        """保留原发布与执行身份，终结尚未绑定的初始任务。"""
+        with self._write_transaction() as connection:
+            connection.execute(
+                "UPDATE thread_execution_intents SET state = 'cancelled', intent_updated_at = ? "
+                "WHERE state = 'pending' AND initial_state = 'running' "
+                "AND (? IS NULL OR thread_id = ?)",
+                (datetime.now(UTC).isoformat(), thread_id, thread_id),
+            )
 
     def claim_initial_execution_intent(
         self,
@@ -598,6 +609,8 @@ class ExecutionIntentMixin:
                     f"admission_key={admission_idempotency_key!r}"
                 )
             state = str(row["state"])
+            if state == "cancelled":
+                raise RuntimeError(f"初始 execution 已取消，拒绝提交绑定: {admission_idempotency_key}")
             self.validate_initial_execution_readiness(self._thread_execution_intent_from_row(row))
             if row["claim_owner"] is None:
                 raise RuntimeError(

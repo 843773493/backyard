@@ -16,9 +16,9 @@ import pytest
 from fastapi import FastAPI
 
 from app.api import workspace as workspace_api
-from app.api import workspace_observation as observation_api
 from app.api.deps import (
     get_config_service,
+    get_session_catalog_service,
     get_session_service,
     get_workspace_activity_service,
     get_workspace_file_watch_service,
@@ -64,7 +64,7 @@ class _WatchService:
         self._source = source
         self._root = root
 
-    def resolve_watch_roots(self, extra_paths: list[str]) -> tuple[Path, ...]:
+    def resolve_watch_roots(self, extra_paths: list[str], *, include_workspace: bool) -> tuple[Path, ...]:
         return (self._root,)
 
     def subscribe_roots(
@@ -72,7 +72,9 @@ class _WatchService:
         roots: tuple[Path, ...],
         *,
         include_internal_paths: bool = False,
+        ready: asyncio.Event,
     ) -> _Source:
+        ready.set()
         return self._source
 
 
@@ -82,7 +84,7 @@ async def _open_stream(
     workspace_service: WorkspaceService,
 ) -> tuple[object, _Source]:
     # 端点内联使用模块级常量，这里缩短间隔以观测空闲窗口。
-    monkeypatch.setattr(workspace_api, "SSE_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(workspace_api, "EVENT_HEARTBEAT_INTERVAL_SECONDS", 0.01)
     response = await stream_workspace_file_events(
         WorkspaceFileWatchRequest(paths=[]),
         "local-dev-token",
@@ -98,7 +100,7 @@ async def test_workspace_file_sse_uses_shared_no_cache_headers(
     workspace_service: WorkspaceService,
 ) -> None:
     """文件流与其它 SSE 端点必须发出同一份反缓存响应头。"""
-    monkeypatch.setattr(workspace_api, "SSE_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(workspace_api, "EVENT_HEARTBEAT_INTERVAL_SECONDS", 0.01)
     response = await stream_workspace_file_events(
         WorkspaceFileWatchRequest(paths=[]),
         "local-dev-token",
@@ -109,7 +111,7 @@ async def test_workspace_file_sse_uses_shared_no_cache_headers(
     try:
         assert response.headers["Cache-Control"] == "no-cache"
         assert response.headers["X-Accel-Buffering"] == "no"
-        assert response.media_type == "text/event-stream"
+        assert response.media_type == "application/x-ndjson"
     finally:
         await response.body_iterator.aclose()
 
@@ -122,9 +124,10 @@ async def test_workspace_file_sse_emits_heartbeat_while_idle(
     """无文件变更时在心跳间隔后收到 SSE 注释心跳。"""
     stream, source = await _open_stream(monkeypatch, _Source([]), workspace_service)
 
+    assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
-    assert frame == ": heartbeat\n\n"
+    assert frame == '{"type":"heartbeat"}\n'
     # 心跳必须是 SSE 注释，不得伪装成业务事件。
     assert "event:" not in frame
     assert "data:" not in frame
@@ -147,11 +150,12 @@ async def test_workspace_file_sse_emits_changes_frame(
     )
     stream, _ = await _open_stream(monkeypatch, source, workspace_service)
 
+    assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
-    assert frame.startswith("event: changes\ndata: ")
+    assert json.loads(frame)["event"] == "changes"
     assert '"kind":"create"' in frame
-    assert frame.endswith("\n\n")
+    assert frame.endswith("\n")
     assert ": heartbeat" not in frame
     await stream.aclose()
 
@@ -165,9 +169,10 @@ async def test_workspace_file_sse_error_frame_closes_source(
     source = _Source([WorkspaceFileChangeBatch(error="监听失败")])
     stream, _ = await _open_stream(monkeypatch, source, workspace_service)
 
+    assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
-    assert frame.startswith("event: error\ndata: ")
+    assert json.loads(frame)["event"] == "error"
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(anext(stream), timeout=0.5)
     # workspace 流与 trace/message 流的差异：收尾必须主动 aclose 源迭代器。
@@ -206,17 +211,17 @@ async def workspace_service(empty_workspace_scope: tuple[str, Path]):
 
 
 @pytest.mark.asyncio
-async def test_real_watch_failure_keeps_native_path_in_log_only(
+async def test_real_watch_failure_reports_native_diagnostic(
     monkeypatch: pytest.MonkeyPatch, workspace_service: WorkspaceService, caplog: pytest.LogCaptureFixture,
 ) -> None:
     import app.services.infrastructure.workspace_file_watch_service as watch_module
 
     root = Path(workspace_service.root_path)
-    async def failing_watch(*_roots, **_options):
+    async def failing_watch(_runtime, *_roots, **_options):
         yield set()
         raise PermissionError(13, "Permission denied", str(root / "private.txt"))
 
-    monkeypatch.setattr(watch_module, "awatch", failing_watch)
+    monkeypatch.setattr(watch_module.FileWatchRuntime, "watch", failing_watch)
     watcher = watch_module.WorkspaceFileWatchService(workspace_root=root)
     response = await stream_workspace_file_events(
         WorkspaceFileWatchRequest(paths=[]), "local-dev-token",
@@ -224,9 +229,11 @@ async def test_real_watch_failure_keeps_native_path_in_log_only(
     )
     try:
         frame = await asyncio.wait_for(anext(response.body_iterator), timeout=3)
-        assert frame.startswith("event: error\ndata: ")
+        if json.loads(frame)["event"] == "ready":
+            frame = await asyncio.wait_for(anext(response.body_iterator), timeout=3)
+        assert json.loads(frame)["event"] == "error"
         assert "PermissionError" in frame and "errno=13" in frame
-        assert str(root) not in frame
+        assert str(root / "private.txt") in frame
         assert str(root / "private.txt") in caplog.text
     finally:
         await response.body_iterator.aclose()
@@ -238,11 +245,12 @@ async def file_observation_client(workspace_service: WorkspaceService):
     watcher = WorkspaceFileWatchService(workspace_root=Path(workspace_service.root_path))
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
-    app.include_router(observation_api.router, prefix="/api/v1")
+    app.include_router(workspace_api.router, prefix="/api/v1")
     app.dependency_overrides[get_workspace_service] = lambda: workspace_service
     app.dependency_overrides[get_workspace_file_watch_service] = lambda: watcher
     app.dependency_overrides[get_config_service] = lambda: object()
     app.dependency_overrides[get_session_service] = lambda: object()
+    app.dependency_overrides[get_session_catalog_service] = lambda: object()
     app.dependency_overrides[get_workspace_activity_service] = lambda: object()
     app.dependency_overrides[verify_local_token] = lambda: "local-test"
     try:
@@ -254,7 +262,7 @@ async def file_observation_client(workspace_service: WorkspaceService):
 
 @pytest.mark.parametrize("stage", ["open", "stream"])
 @pytest.mark.parametrize("failure_kind", ["filesystem", "unexpected"])
-async def test_file_observation_failure_serialization_preserves_diagnostic_without_native_locator(
+async def test_file_observation_failure_serialization_preserves_native_diagnostic(
     file_observation_client: httpx.AsyncClient, workspace_service: WorkspaceService,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     stage: str, failure_kind: str,
@@ -268,23 +276,23 @@ async def test_file_observation_failure_serialization_preserves_diagnostic_witho
     def fail(*_args, **_kwargs):
         raise error
 
-    store = workspace_service.file_operations.store
-    monkeypatch.setattr(store, "latest_event_id" if stage == "open" else "events", fail)
+    if stage == "open":
+        monkeypatch.setattr(workspace_service.file_paths, "resolve", fail)
+    else:
+        async def fail_subscribe(*_args, **_kwargs):
+            raise error
+            yield
+
+        monkeypatch.setattr(WorkspaceFileWatchService, "subscribe_roots", fail_subscribe)
     response = await file_observation_client.post(
-        "/api/v1/workspace/observations/stream",
-        json={"subscriptions": [{"subscription_id": "files", "kind": "workspace_files"}]},
+        "/api/v1/workspace/files/events",
+        json={"paths": []},
         headers={"X-Request-ID": "file-observation-failure"},
     )
-    assert response.status_code == 200
+    assert response.status_code == (500 if stage == "open" else 200)
     assert response.headers["X-Request-ID"] == "file-observation-failure"
-    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-    assert [frame["state"] for frame in frames] == (["error"] if stage == "open" else ["connected", "error"])
-    failed = frames[-1]
-    assert (failed["subscription_id"], failed["status"]) == ("files", 500)
-    assert json.loads(failed["detail_json"]) == {
-        "owner": "workspace_observation", "stage": stage, "type": type(error).__name__,
-        "errno": error.errno if isinstance(error, OSError) else None,
-    }
-    assert str(root) not in response.text and filename not in response.text
+    assert type(error).__name__ in response.text
+    assert filename in response.text
     assert filename in caplog.text
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
+    origin = "in fail" if stage == "open" else "in fail_subscribe"
+    assert any(str(error) in record.getMessage() and origin in record.getMessage() for record in caplog.records)

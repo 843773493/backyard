@@ -1,0 +1,112 @@
+.settings-editor.boxteam-settings.no-results:not(.narrow-width) > .settings-body .settings-toc-container {
+  display: block;
+}
+
+.settings-editor.boxteam-settings > .settings-body .settings-tree-container {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.settings-editor.boxteam-settings .settings-tree-container > .no-results-message {
+  display: none;
+  padding: 12px 24px;
+}
+
+.settings-editor.boxteam-settings.no-results .settings-tree-container > .no-results-message {
+  display: block;
+}
+
+
+/* 搜索和左右分栏共享固定结构。 */
+.settings-editor.boxteam-settings > .settings-header > .settings-header-controls {
+  min-height: 28px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-editor.boxteam-settings .settings-category-context {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-category-context > div {
+  flex: 0 1 240px;
+  min-width: 0;
+}
+
+.settings-category-context .monaco-select-box,
+.settings-compact-navigation .monaco-select-box {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+/* 只有显式打开项目后，编辑器设置才有多个原生作用域。 */
+.settings-editor .settings-target-container[hidden],
+.settings-editor.boxteam-business-settings .settings-target-container,
+.settings-editor.boxteam-settings-appearance:not(.boxteam-settings-show-search) .settings-target-container {
+  display: none;
+}
+
+.settings-editor .settings-tree-container > .settings-target-container,
+.settings-editor .settings-tree-container > .settings-context-label {
+  flex: 0 0 auto;
+  padding: 0 16px;
+}
+
+.settings-editor .settings-tree-container > .settings-context-label {
+  max-height: 35%;
+  overflow: auto;
+}
+
+.settings-editor :is(.settings-workspace-prompt, .settings-section-prompt) {
+  display: none;
+  margin: 12px 24px;
+  color: var(--bt-reading-muted);
+}
+
+.settings-editor.boxteam-settings-pick-scope .settings-workspace-prompt {
+  display: block;
+}
+
+.settings-editor.boxteam-settings-section-unavailable:not(.boxteam-settings-pick-scope) .settings-section-prompt {
+  display: block;
+}
+
+.settings-editor.boxteam-settings-section-unavailable:not(.boxteam-settings-pick-scope) .settings-tree-container > :not(.settings-section-prompt),
+.settings-editor.boxteam-settings-pick-scope .settings-tree-container > :not(.settings-workspace-prompt) {
+  display: none;
+}
+
+.settings-editor .settings-tree-container .settings-tabs-widget .action-label {
+  padding: 4px 8px;
+  color: var(--bt-text-muted);
+  border-bottom: 1px solid transparent;
+}
+
+.settings-editor .settings-tree-container .settings-tabs-widget .action-label:is(.checked, :hover) {
+  color: var(--bt-text-body);
+}
+
+.settings-editor .settings-tree-container .settings-tabs-widget .action-label.checked {
+  border-bottom-color: currentColor;
+}
+
+.settings-editor.boxteam-settings .settings-context-label summary {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.settings-compact-navigation > div:not([hidden]) {
+  padding-block: 4px;
+}
+
+.settings-editor.boxteam-settings-show-search .settings-management-view {
+  display: none;
+}

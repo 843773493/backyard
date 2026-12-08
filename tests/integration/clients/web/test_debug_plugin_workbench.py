@@ -18,15 +18,12 @@ import pytest
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
-)
-from tests.support.e2e_control.harness import E2EProcessLease
+from tests.harness.python.web_workbench import source_workbench_assets
+from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -46,53 +43,73 @@ def debug_model(request: pytest.FixtureRequest) -> Iterator[ModelStreamReplay]:
 @pytest.fixture
 def debug_gateway_port(request: pytest.FixtureRequest) -> Iterator[int]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    ports = integration_port_block_for_file(Path(request.node.path))
-    lease, probes = E2EProcessLease.acquire_available(
-        context.runtime_root_for_node(request.node.nodeid) / "gateway-port.json",
-        range(ports.port(20), ports.end + 1),
+    port = integration_ports_for_file(Path(request.node.path)).port(20)
+    (context.artifacts_dir / "port-allocation.json").write_text(
+        json.dumps({"gateway": port}) + "\n", encoding="utf-8",
     )
-    try:
-        (context.artifacts_dir / "port-allocation.json").write_text(
-            json.dumps({"port": lease.ports[0], "probes": probes}), encoding="utf-8",
-        )
-        yield lease.ports[0]
-    finally:
-        lease.release()
+    yield port
 
 
-def _model_interactions() -> list[dict[str, object]]:
-    calls = [
-        ("skill_load", {"name": "debugging"}),
-        ("search_tools", {"tool_ids": ["get_variables_values", "evaluate_expression"], "limit": 10}),
-        ("invoke_extension_tool", {"tool_name": "get_variables_values", "arguments": {"variableNames": ["state"], "scope": "local"}}),
-        ("invoke_extension_tool", {"tool_name": "evaluate_expression", "arguments": {"expression":
-            "(() => { console.log('debug-race-entered'); const end = Date.now() + 1200; "
-            "while (Date.now() < end) {} console.log('debug-race-leaving'); return state.counter += 10; })()"}}),
-    ]
+def _extension_call(tool: str, **arguments: object) -> tuple[str, dict[str, object]]:
+    return ("invoke_extension_tool", {"tool_name": tool, "arguments": arguments})
+
+
+def _native_collaboration_interactions() -> dict[str, list[dict[str, object]]]:
+    return {
+        "workspace": _model_interactions([
+            ("search_tools", {"tool_ids": ["list_debug_runs", "select_debug_run", "get_variables_values", "step_over"], "limit": 10}),
+            _extension_call("list_debug_runs"),
+            _extension_call("select_debug_run", runReference="WORKSPACE_RUN_REFERENCE"),
+            _extension_call("get_variables_values", variableNames=["state"], scope="local"),
+            _extension_call("step_over"),
+            _extension_call("select_debug_run", runReference=None),
+        ], prefix="debug-native-workspace"),
+        "thread": _model_interactions([
+            ("search_tools", {"tool_ids": ["start_debugging"], "limit": 10}),
+            _extension_call("start_debugging", fileFullPath="debug-ui.mjs", workingDirectory=".",
+                debugConfigurationId="THREAD_CONFIGURATION_REFERENCE"),
+        ], prefix="debug-native-thread"),
+    }
+
+
+def _model_interactions(
+    calls: list[tuple[str, dict[str, object]]] | None = None, *, prefix: str = "debug-ui-agent",
+) -> list[dict[str, object]]:
+    if calls is None:
+        calls = [
+            ("skill_load", {"name": "debugging"}),
+            ("search_tools", {"tool_ids": ["get_variables_values", "evaluate_expression"], "limit": 10}),
+            ("invoke_extension_tool", {"tool_name": "get_variables_values", "arguments": {"variableNames": ["state"], "scope": "local"}}),
+            ("invoke_extension_tool", {"tool_name": "evaluate_expression", "arguments": {"expression":
+                "(() => { console.log('debug-race-entered'); const end = Date.now() + 1200; "
+                "while (Date.now() < end) {} console.log('debug-race-leaving'); return state.counter += 10; })()"}}),
+        ]
     interactions = []
     for index in range(len(calls) + 1):
         if index < len(calls):
             name, arguments = calls[index]
-            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"debug-ui-agent-{index}", "type": "function",
+            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"{prefix}-{index}", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(arguments)}}]}
         else:
             delta = {"role": "assistant", "content": "DEBUG_SHARED_RUN_OK"}
-        asset = build_cassette(asset_id=f"debug-ui-agent-{index}", model="debug-ui-model",
+        asset = build_cassette(asset_id=f"{prefix}-{index}", model="debug-ui-model",
             url="https://opencode.ai/zen/v1/chat/completions",
-            frames=chat_completion_frames(response_id=f"chatcmpl-debug-ui-{index}", model="debug-ui-model",
+            frames=chat_completion_frames(response_id=f"chatcmpl-{prefix}-{index}", model="debug-ui-model",
                 deltas=(delta,), finish_reason="tool_calls" if index < len(calls) else "stop"))
         encoded = cast(list[dict[str, object]], asset.raw["interactions"])
         interactions.append(encoded[0])
     return interactions
 
 
+@pytest.mark.parametrize("scenario", ["base", "native-collaboration", "native-ux"])
 def test_workbench_debug_ui_and_agent_share_plugin_run(
-    request: pytest.FixtureRequest, web_workbench_assets: Path, debug_model: ModelStreamReplay,
+    request: pytest.FixtureRequest, scenario: str, debug_model: ModelStreamReplay,
     debug_gateway_port: int, prepared_developer_tools_package: Path,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "Debug Workbench 验收需要真实 Chromium"
+    web_workbench_assets = source_workbench_assets(request, os.environ.get("BOXTEAM_TEST_WEB_ASSETS"))
     port = debug_gateway_port
     base_url = f"http://127.0.0.1:{port}"
     workspace = prepare_test_workspace(workspace_root=context.workspace_root,
@@ -102,17 +119,29 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         schema_path=context.project_root / "configs/workspace_schema.jsonc")
     configuration = workspace / ".boxteam/workspace.jsonc"
     source = commentjson.loads(configuration.read_text(encoding="utf-8"))
-    source["llm"]["providers"] = [{"id": "debug-ui", "endpoint": "https://opencode.ai/zen/v1", "model": "debug-ui-model",
-        "api_key": "debug-ui-test-key", "custom_llm_provider": "openai",
-        "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True, "supports_reasoning": False},
-            "supports_reasoning": {"reasoning_content": False}}}]
-    for agent in source["agents"].values():
-        if "model" in agent:
-            agent["model"] = {"primary_provider": "debug-ui", "fallback_providers": []}
+    workspace_settings = source["settings"]["workspace"]
+    workspace_settings["llm"]["providers"] = {"debug-ui": {
+        "config_ref": "#/profiles/provider.debug-ui",
+        "models": {"default": {"model": "debug-ui-model", "config_ref": "context:provider/debug-ui"}},
+    }}
+    source["profiles"]["provider.debug-ui"] = {
+        "extends": "context:workspace",
+        "settings": {"model_options": {"endpoint": "https://opencode.ai/zen/v1", "api_key": "",
+            "custom_llm_provider": "openai",
+            "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True, "supports_reasoning": False},
+                "supports_reasoning": {"reasoning_content": False}}}},
+    }
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "debug-ui", "model_id": "default"}, "fallbacks": [],
+    }}
+    for agent in workspace_settings["agents"].values():
         if "custom" in agent["tools"]:
             agent["tools"]["custom"] = [tool for tool in agent["tools"]["custom"]
-                if tool.get("name") in {"get_variables_values", "evaluate_expression"}]
-    source.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {"url": base_url, "timeout_seconds": 5}
+                if tool.get("name") in {"get_variables_values", "evaluate_expression", *(
+                    ("list_debug_runs", "select_debug_run", "step_over", "start_debugging")
+                    if scenario == "native-collaboration" else ()
+                )}]
+    workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {"url": base_url, "timeout_seconds": 5}
     configuration.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (workspace / "debug-ui.mjs").write_text(
         "const state = { counter: 1 };\nstate.counter += 2;\nstate.counter += 3;\nconsole.log('debug-result', state.counter);\nsetInterval(() => {}, 1000);\n",
@@ -129,20 +158,21 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         encoding="utf-8",
     )
     gateway_home = context.boxteam_home_for_node(request.node.nodeid)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
+    seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     # 复用已准备原件构造确切新版，不重新下载／编译；安装与换绑仍走产品入口。
-    upgraded_manifest = commentjson.loads((prepared_developer_tools_package / "plugin.jsonc").read_text(encoding="utf-8"))
-    upgraded_manifest["version"] = "0.2.0"
-    debugger = next(plugin for plugin in upgraded_manifest["plugins"] if plugin["id"] == "debugging")["contributes"]["debuggers"][0]
-    debugger["label"] = "Node.js v2"
-    debugger["configuration_schema"]["properties"]["v2Only"] = {"type": "string"}
     upgraded_archive = context.artifacts_dir / "developer-tools-0.2.0.zip"
-    with ZipFile(upgraded_archive, "w", compression=ZIP_STORED) as archive:
-        archive.writestr("plugin.jsonc", json.dumps(upgraded_manifest))
-        for path in sorted(prepared_developer_tools_package.rglob("*")):
-            relative = path.relative_to(prepared_developer_tools_package).as_posix()
-            if path.is_file() and relative not in {"plugin.jsonc", ".boxteam-plugin.json"}:
-                archive.write(path, relative)
+    if scenario == "base":
+        upgraded_manifest = commentjson.loads((prepared_developer_tools_package / "plugin.jsonc").read_text(encoding="utf-8"))
+        upgraded_manifest["version"] = "0.2.0"
+        debugger = next(plugin for plugin in upgraded_manifest["plugins"] if plugin["id"] == "debugging")["contributes"]["debuggers"][0]
+        debugger["label"] = "Node.js v2"
+        debugger["configuration_schema"]["properties"]["v2Only"] = {"type": "string"}
+        with ZipFile(upgraded_archive, "w", compression=ZIP_STORED) as archive:
+            archive.writestr("plugin.jsonc", json.dumps(upgraded_manifest))
+            for path in sorted(prepared_developer_tools_package.rglob("*")):
+                relative = path.relative_to(prepared_developer_tools_package).as_posix()
+                if path.is_file() and relative not in {"plugin.jsonc", ".boxteam-plugin.json"}:
+                    archive.write(path, relative)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
         boxteam_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
         asgi_app="tests.support.e2e_control.gateway_app:app",
@@ -156,6 +186,9 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
                 env={**os.environ, **debug_model.environment, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
                     "BOXTEAM_DEBUG_UI_INPUT": json.dumps({"baseUrl": base_url, "artifacts": str(context.artifacts_dir),
                         "modelInteractions": _model_interactions(), "upgradedPackage": str(upgraded_archive),
+                        "scenario": scenario,
+                        "collaborationInteractions": _native_collaboration_interactions(),
+                        "installedVersion": prepared_developer_tools_package.name,
                         "siblingWorkspace": str(sibling_workspace)})})
         (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout, encoding="utf-8")
         (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr, encoding="utf-8")
@@ -163,7 +196,30 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         assert result.returncode == 0, result.stdout + result.stderr
         receipt = json.loads((context.artifacts_dir / "debug-ui.json").read_text(encoding="utf-8"))
         assert receipt["phase"] == "complete" and receipt["pageErrors"] == []
+        if scenario == "native-ux":
+            stages = receipt["ux"]["stages"]
+            stopped = next(stage for stage in stages if stage["step"] == "显式停止后核对终态")
+            assert any(stage["step"] == "删除后禁止写入，显式重新选择恢复" for stage in stages)
+            assert stages[-1]["step"] == "配置切换后旧条件断点草稿不得改写新配置"
+            claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
+                / f"{stopped['configurationId']}.json").read_text(encoding="utf-8"))
+            assert claim["run_id"] == stopped["runId"] and claim["phase"] == "settled"
+            assert not psutil.pid_exists(claim["pid"])
+            return
+        if scenario == "native-collaboration":
+            assert receipt["workspaceExited"] and receipt["workspaceRun"]["duplicateReused"]
+            assert receipt["nativeCollaboration"]["breakpointWritesAtAttach"] == 0
+            assert receipt["nativeCollaboration"]["retainedAfterWindowClosed"]
+            assert receipt["nativeCollaboration"]["concurrentWorkspaceRun"]
+            assert not psutil.pid_exists(receipt["nativeCollaboration"]["threadPid"])
+            claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
+                / f"{receipt['workspaceRun']['configurationId']}.json").read_text(encoding="utf-8"))
+            assert claim["run_id"] == receipt["workspaceRun"]["runId"] and claim["phase"] == "settled"
+            assert not psutil.pid_exists(claim["pid"])
+            assert "session_id" not in claim and "thread_id" not in claim
+            return
         assert receipt["initialBreakpoint"] and receipt["stepOver"] and receipt["agentSharedRun"] and receipt["actualExit"]
+        assert receipt["readOnlyAttach"]["paused"] and receipt["readOnlyAttach"]["runId"] == receipt["runId"]
         assert receipt["continueResponseLoss"]["response"]["success"]
         assert receipt["continueResponseLoss"]["requestCount"] == 1
         assert receipt["agentRace"]["uiRequestDuringEvaluation"]
@@ -174,7 +230,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         assert not psutil.pid_exists(receipt["staleLaunch"]["oldPluginPid"])
         assert not psutil.pid_exists(receipt["instance"]["process_id"])
         assert len(receipt["uninstalled"]) == 2
-        for version in ("0.1.0", "0.2.0"):
+        for version in (prepared_developer_tools_package.name, "0.2.0"):
             assert not (gateway_home / "plugins/packages/boxteam.developer-tools" / version).exists()
         assert isinstance(receipt["pid"], int) and not psutil.pid_exists(receipt["pid"]), receipt
         assert not psutil.pid_exists(receipt["parallelThread"]["pid"]), receipt

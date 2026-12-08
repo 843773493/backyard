@@ -86,15 +86,11 @@ class ContextSourceControlOwnerMixin:
         storage = self._storage.storage
         with storage.read_connection(session_id, thread_id) as connection:
             def read(source_id: str, revision: str) -> str:
-                row = connection.execute(
-                    "SELECT item_id FROM item_catalog WHERE source_revision=? "
-                    "AND json_extract(producer_ref_json,'$.producer_id')=? AND item_id GLOB 'item-rstate_*' "
-                    "ORDER BY item_sequence LIMIT 1", (revision, source_id),
-                ).fetchone()
-                if row is None:
+                item_id = storage.find_runtime_state_item_id(connection, source_id, revision)
+                if item_id is None:
                     raise RuntimeError(f"runtime-state-unavailable: source_id={source_id}, revision={revision}")
                 item = storage._read_canonical_item_from_catalog(
-                    connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=row[0],
+                    connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=item_id,
                 )
                 if (not isinstance(item.payload, str) or item.turn_scope != TurnScope.AMBIENT
                         or item.semantic_kind != SemanticKind.RUNTIME_NOTICE or item.turn_id is not None

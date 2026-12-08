@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.support.communication.probe import CommunicationProbe
+
 if TYPE_CHECKING:
     from deepagents.middleware.filesystem import FilesystemMiddleware
 
@@ -15,12 +17,18 @@ if TYPE_CHECKING:
     from app.services.infrastructure.resource_platform.sources.resource_navigation import (
         ResourceNavigation,
     )
+    from app.services.infrastructure.workspace_files.paths import (
+        AttachmentDirectoryPaths,
+    )
 
 
 @pytest.fixture
-def configure_filesystem_tools(
-    text_mutations_factory,
-) -> Iterator[Callable[..., ResourceNavigation]]:
+def communication_probe() -> CommunicationProbe:
+    return CommunicationProbe()
+
+
+@pytest.fixture
+def configure_filesystem_tools() -> Iterator[Callable[..., ResourceNavigation]]:
     from app.agents.workspace_filesystem_tools import (
         configure_workspace_filesystem_tools,
     )
@@ -33,6 +41,9 @@ def configure_filesystem_tools(
         ResourceNavigation,
     )
     from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
+    from app.services.infrastructure.workspace_files.text_owner import (
+        WorkspaceTextMutationOwner,
+    )
 
     token = set_current_gateway_id("gateway_0123456789abcdef0123456789abcdef")
 
@@ -42,21 +53,22 @@ def configure_filesystem_tools(
         workspace_root: Path,
         project_root: Path | None = None,
         artifact_reader: ResourceFileReader | None = None,
+        attachments: AttachmentDirectoryPaths | None = None,
     ) -> ResourceNavigation:
         workspace_id = load_or_create_workspace_id(workspace_root)
+        paths = WorkspaceFilePaths(workspace=workspace_root, workspace_id=workspace_id, bindings=None, attachments=attachments)
         navigation = ResourceNavigation(
             workspace_root=workspace_root,
             workspace_id=workspace_id,
             project_root=project_root,
-            file_paths=WorkspaceFilePaths(
-                workspace=workspace_root, workspace_id=workspace_id, bindings=None
-            ),
+            file_paths=paths,
+            artifact_reader=artifact_reader,
         )
         configure_workspace_filesystem_tools(
             middleware,
             workspace_root=workspace_root,
             resource_navigation=navigation,
-            text_mutations=text_mutations_factory(workspace_root),
+            text_mutations=WorkspaceTextMutationOwner(paths=paths),
             artifact_reader=artifact_reader,
         )
         return navigation

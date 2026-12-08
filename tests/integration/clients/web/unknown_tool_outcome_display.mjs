@@ -57,7 +57,7 @@ async function api(page, pathname, init = {}) {
 
 async function openWorkbenchPage(page) {
   await page.goto(new URL("/", baseUrl).href, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
+  await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
 }
 
 async function waitUntil(predicate, label, timeout = 30_000) {
@@ -100,7 +100,7 @@ try {
     },
   );
   const historyItem = history.data.items.find((item) => item.turn_id === turnId);
-  const unknownToolPart = historyItem?.response_parts?.find(
+  const unknownToolPart = historyItem?.response_items?.find(
     (part) => part.kind === "tool_call" && part.outcome_unknown === true,
   );
   if (historyItem?.status !== "failed" || !unknownToolPart) {
@@ -118,45 +118,40 @@ try {
   // 认证和 Gateway 会话目录同步可能晚于首次页面挂载；确认 API 已就绪后重新加载，
   // 让前端从同一份权威会话列表启动，而不是把启动竞态误判为 UI 缺陷。
   await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
   await page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`)
     .locator("..").locator(`button[data-session-id="${sessionId}"]`).dblclick();
   const thread = page.locator(`section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"]`);
   await expect(thread).toBeVisible();
   const boundaryTurn = thread.locator(`.chat-turn[data-turn-id="${turnId}"]`);
   await boundaryTurn.waitFor({ state: "visible", timeout: 30_000 });
-  await waitUntil(
-    async () => (await boundaryTurn.innerText()).includes("工具执行结果未知"),
-    "折叠态工具异常提示",
-  );
+  const processText = "我已经启动大输出工具，正在等待结果。";
+  await expect(boundaryTurn.locator('.chat-turn-activity[data-status-kind="turn-failed"]')).toBeVisible();
   const collapsedText = await boundaryTurn.innerText();
-  const unknownStatus = boundaryTurn.locator(
-    '[data-status-kind="tool-outcome-unknown"]',
-  );
-  const unknownStatusVisible = await unknownStatus.isVisible();
-  const backendCompletionWarningVisible = collapsedText.includes(
-    "large_test_output：后端未返回结果，无法确认是否成功",
-  );
-  const finalResponseVisible = collapsedText.includes(
-    "我已经启动大输出工具，正在等待结果。",
-  );
-
-  await boundaryTurn
-    .getByRole("button", { name: /^展开 Turn 中间消息/ })
-    .click();
-  await waitUntil(
-    async () => (await boundaryTurn.innerText()).includes("large_test_output 结果未知"),
-    "展开态工具异常提示",
-  );
+  const turnFailureVisible = collapsedText.includes("本轮执行失败");
+  const processHiddenWhenCollapsed = !collapsedText.includes(processText);
+  await boundaryTurn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle").click();
+  await expect(boundaryTurn.locator(".chat-activity-group").first()).toBeVisible();
+  for (const group of await boundaryTurn.locator('.chat-activity-group > button').all()) {
+    if (await group.getAttribute('aria-expanded') === 'false') await group.click();
+  }
+  const tool = boundaryTurn.locator('.chat-tool-row.is-unknown');
+  await expect(tool).toContainText("large_test_output 结果未知");
+  await tool.locator('.chat-tool-summary').click();
+  const toolDetails = tool.locator(".chat-tool-details");
+  const unknownReason = "工具已启动，未确认返回结果。";
+  await expect(toolDetails).toContainText(unknownReason);
   const expandedText = await boundaryTurn.innerText();
   const expandedToolStatusVisible = expandedText.includes("large_test_output 结果未知");
-  const expandedUnknownDetailVisible = expandedText.includes("未确认返回结果");
+  const expandedUnknownDetailVisible = (await toolDetails.innerText()).includes(unknownReason);
+  const processVisibleWhenExpanded = expandedText.includes(processText);
 
   result = {
     apiFailed: historyItem.status === "failed",
     apiUnknownTool: unknownToolPart.tool_name === "large_test_output",
-    unknownStatusVisible,
-    backendCompletionWarningVisible,
-    finalResponseVisible,
+    turnFailureVisible,
+    processHiddenWhenCollapsed,
+    processVisibleWhenExpanded,
     expandedToolStatusVisible,
     expandedUnknownDetailVisible,
     noPageErrors: pageErrors.length === 0,
@@ -169,9 +164,9 @@ try {
   if (
     !result.apiFailed
     || !result.apiUnknownTool
-    || !result.unknownStatusVisible
-    || !result.backendCompletionWarningVisible
-    || !result.finalResponseVisible
+    || !result.turnFailureVisible
+    || !result.processHiddenWhenCollapsed
+    || !result.processVisibleWhenExpanded
     || !result.expandedToolStatusVisible
     || !result.expandedUnknownDetailVisible
     || !result.noPageErrors

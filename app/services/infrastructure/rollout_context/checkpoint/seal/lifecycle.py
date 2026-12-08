@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from uuid import uuid4
 
 from app.agents.providers.wire_finalize import (
     WIRE_PROJECTOR_ID,
@@ -12,9 +11,12 @@ from app.agents.providers.wire_finalize import (
     ChatWireProfile,
     ResponsesWireProfile,
 )
+from app.core.identifier import create_uuid_hex
+from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.plans.request import ContextRequestPlan
+from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
 from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
@@ -25,6 +27,7 @@ from app.services.infrastructure.rollout_context.assembly.plans.types import (
 )
 from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
     ContextProjectionResult,
+    ProviderContextRequest,
 )
 from app.services.infrastructure.rollout_context.checkpoint.seal.assembly import (
     seal_snapshot,
@@ -65,6 +68,9 @@ def seal_registered_plan(
     context_preparation: ContextSealPreparation | None = None,
     registered: ContextPlanRegistration | None = None,
     validated_predecessors: _ValidatedPredecessors | None = None,
+    model_capacity: ModelCapacity | None = None,
+    prepared_request: ProviderContextRequest | None = None,
+    composer_supplements: tuple[CanonicalItemRecord, ...] = (),
 ) -> ContextPlanSealResult:
     require_key(seal_idempotency_key, field="seal_idempotency_key")
     if (wire_profile is None) != (wire_params is None):
@@ -151,6 +157,7 @@ def seal_registered_plan(
                 None if wire_profile is None else owner.project_context_plan_for_dispatch(
                     session_id, thread_id, retry.as_sealed_plan(),
                     target_format=retry.target_format, checkpoint_ns=checkpoint_ns,
+                    wire_profile=wire_profile,
                 ),
             )
         # activation 正文必须在 assemble 之前准备：正文写入失败不能留下已完成
@@ -160,7 +167,7 @@ def seal_registered_plan(
             _, activation_binding = owner.prepare_resource_activation_binding(
                 activation_snapshot, checkpoint_ns=checkpoint_ns
             )
-        assembly_id = f"assembly-{uuid4().hex}"
+        assembly_id = f"assembly-{create_uuid_hex()}"
         try:
             bound, prepared_details, detail_refs = owner._bind_request_detail_refs(
                 session_id,
@@ -208,6 +215,8 @@ def seal_registered_plan(
             seal_input_hash=input_hash,
             checkpoint_ns=checkpoint_ns,
             wire=wire_projection,
+            model_capacity=model_capacity,
+            prepared_request=prepared_request, composer_supplements=composer_supplements,
             detail=None, required_detail=False, sensitive_detail=False,
             activation_binding=activation_binding,
             prepared_details=prepared_details,

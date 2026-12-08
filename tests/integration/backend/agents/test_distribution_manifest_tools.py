@@ -50,7 +50,7 @@ def manifest_tools(integration_workspace_root_path, text_mutations_factory, tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
-@pytest.mark.parametrize("tool_name", ["ls", "read_file"])
+@pytest.mark.parametrize("tool_name", ["glob", "read_file"])
 @pytest.mark.parametrize("failure", ["json", "object", "distribution", "version"])
 async def test_inline_tool_rejection_and_same_owner_repair(manifest_tools, caplog, synchronous, tool_name, failure):
     case = manifest_tools
@@ -63,7 +63,7 @@ async def test_inline_tool_rejection_and_same_owner_repair(manifest_tools, caplo
         payload = json.loads(case.original)
         payload[failure] = private
         damaged = json.dumps(payload).encode()
-    uri = case.uri if tool_name == "ls" else case.uri + "/SKILL.md"
+    uri = case.uri if tool_name == "glob" else case.uri + "/SKILL.md"
     call = {"name": tool_name, "args": {"path": uri, "runtime": SimpleNamespace(tool_call_id="manifest-tool")},
             "id": "manifest-tool", "type": "tool_call"}
     tool = case.tools[tool_name]

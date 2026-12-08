@@ -13,13 +13,15 @@ import pytest
 
 from app.gateway.federation import build_remote_gateway_connection_id
 from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     reset_gateway_persistent_state,
     start_gateway_process,
 )
+from tests.support.processes.workspace import TEST_READY_TIMEOUT_SECONDS
+from tests.support.workspaces import clear_test_provider_api_keys
 
 
 @pytest.fixture
@@ -40,17 +42,21 @@ def gateway(
     # 本场景不调用模型，工作区启动不能依赖开发者的个人凭据。
     config_path = Path(integration_workspace_config_path)
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    for provider in config["llm"]["providers"]:
-        provider["api_key"] = "private-key-preflight-unused-key"
-        provider.pop("auth", None)
+    clear_test_provider_api_keys(config)
     config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
-    port = integration_port_block_for_file(Path(request.node.path)).port(0)
+    port = integration_ports_for_file(Path(request.node.path)).port(0)
     handle = start_gateway_process(
         workspace_root=context.workspace_root, default_backend_url=None,
         port=port, artifacts_dir=context.artifacts_dir,
     )
     try:
+        # Gateway 健康不代表托管工作区已恢复；启动等待与后续错误请求分开计时。
+        with httpx.Client(headers=LOCAL_TOKEN_HEADERS, timeout=TEST_READY_TIMEOUT_SECONDS, trust_env=False) as client:
+            response = client.get(f"http://127.0.0.1:{port}/api/gateway/workspaces")
+            assert response.status_code == 200, response.text
+            items = response.json()["data"]["items"]
+            assert len(items) == 1 and items[0]["status"] == "ready", response.text
         yield context, f"http://127.0.0.1:{port}"
     finally:
         close_gateway_process(handle)

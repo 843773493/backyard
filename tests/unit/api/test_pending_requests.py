@@ -24,7 +24,7 @@ from app.schemas.internal_v2.pending_request import (
 
 class _JobService:
     def __init__(self, *, error: RuntimeError | None = None) -> None:
-        self.calls: list[tuple[str, str, str, int | None]] = []
+        self.calls: list[tuple[str, str, str, str, int]] = []
         self.error = error
 
     async def update_pending_policy(
@@ -32,13 +32,14 @@ class _JobService:
         session_id: str,
         message_id: str,
         *,
-        delivery_policy: str,
-        expected_snapshot_version: int | None,
+        queue_dispatch_policy: str,
+        thread_id: str,
+        expected_thread_revision: int,
     ) -> PendingRequestListDTO:
         if self.error is not None:
             raise self.error
         self.calls.append(
-            (session_id, message_id, delivery_policy, expected_snapshot_version)
+            (session_id, message_id, queue_dispatch_policy, thread_id, expected_thread_revision)
         )
         return PendingRequestListDTO(
             session_id=session_id,
@@ -46,11 +47,11 @@ class _JobService:
         )
 
 
-class _SessionOrchestrator:
+class _SessionMessageOrchestrator:
     def __init__(self) -> None:
         self.payload: MessageRunRequest | None = None
 
-    async def create_message(
+    async def submit_user_message(
         self,
         session_id: str,
         payload: MessageRunRequest,
@@ -141,7 +142,10 @@ async def test_pending_read_maps_deleting_and_preserves_real_owner_failure(
             )
     except HTTPException as error:
         assert error.status_code == 409
-        assert error.detail == "session_deletion_pending: 原 catalog 正在删除"
+        assert error.detail == {
+            "code": "session_deletion_pending",
+            "message": "session_deletion_pending: 原 catalog 正在删除",
+        }
     except RuntimeError as error:
         assert type(error) is RuntimeError
         assert str(error) == "原 pending owner 完整性故障"
@@ -151,14 +155,15 @@ async def test_pending_read_maps_deleting_and_preserves_real_owner_failure(
 
 
 @pytest.mark.asyncio
-async def test_policy_api_forwards_only_policy_and_snapshot_version() -> None:
+async def test_policy_api_forwards_target_thread_and_revision() -> None:
     service = _JobService()
     response = await update_pending_request_policy(
         "session_1",
         "message_1",
         PendingRequestPolicyUpdateRequest(
-            delivery_policy="after_tool_result",
-            expected_snapshot_version=3,
+            queue_dispatch_policy="after_execution_interrupt",
+            thread_id="thr_018f0000000070008000000000000001",
+            expected_thread_revision=3,
         ),
         _="local",
         request_id="request_1",
@@ -166,7 +171,7 @@ async def test_policy_api_forwards_only_policy_and_snapshot_version() -> None:
     )
 
     assert response.data.snapshot_version == 4
-    assert service.calls == [("session_1", "message_1", "after_tool_result", 3)]
+    assert service.calls == [("session_1", "message_1", "after_execution_interrupt", "thr_018f0000000070008000000000000001", 3)]
 
 
 @pytest.mark.asyncio
@@ -177,7 +182,8 @@ async def test_policy_api_maps_stale_snapshot_to_conflict() -> None:
         await update_pending_request_policy(
             "session_1",
             "message_1",
-            PendingRequestPolicyUpdateRequest(delivery_policy="after_turn"),
+            PendingRequestPolicyUpdateRequest(queue_dispatch_policy="after_execution",
+                thread_id="thr_018f0000000070008000000000000001", expected_thread_revision=3),
             _="local",
             request_id="request_1",
             job_service=service,
@@ -188,15 +194,16 @@ async def test_policy_api_maps_stale_snapshot_to_conflict() -> None:
 
 
 @pytest.mark.asyncio
-async def test_message_api_forwards_delivery_policy() -> None:
-    orchestrator = _SessionOrchestrator()
+async def test_message_api_forwards_queue_dispatch_policy() -> None:
+    orchestrator = _SessionMessageOrchestrator()
     payload = MessageRunRequest.model_validate(
         {
+            "operation_id": "op_test_queue_dispatch_policy",
             "message": {"content": "按工具结果投递"},
             "run": {
                 "mode": "single_agent",
                 "agent_id": "default",
-                "delivery_policy": "after_tool_result",
+                "queue_dispatch_policy": "after_execution_interrupt",
             },
         }
     )
@@ -206,19 +213,19 @@ async def test_message_api_forwards_delivery_policy() -> None:
         payload,
         _="local",
         request_id="request_1",
-        message_service=object(),
         session_orchestrator=orchestrator,
     )
 
     assert response.data == {"status": "queued"}
     assert orchestrator.payload is payload
-    assert payload.run.delivery_policy == "after_tool_result"
+    assert payload.run.queue_dispatch_policy == "after_execution_interrupt"
 
 
 def test_old_dispatch_fields_are_rejected_explicitly() -> None:
     with pytest.raises(ValidationError):
         MessageRunRequest.model_validate(
             {
+                "operation_id": "op_test_old_dispatch_fields",
                 "message": {"content": "旧字段不能静默兼容"},
                 "run": {
                     "mode": "single_agent",
@@ -228,13 +235,14 @@ def test_old_dispatch_fields_are_rejected_explicitly() -> None:
             }
         )
 
-    with pytest.raises(ValidationError):
-        PendingRequestPolicyUpdateRequest.model_validate(
-            {
-                "delivery_policy": "after_turn",
-                "enqueue_sequence": 99,
-            }
-        )
+    for field in ("expected_snapshot_version", "enqueue_sequence"):
+        with pytest.raises(ValidationError):
+            PendingRequestPolicyUpdateRequest.model_validate({
+                "queue_dispatch_policy": "after_execution",
+                "thread_id": "thr_018f0000000070008000000000000001",
+                "expected_thread_revision": 3,
+                field: 99,
+            })
 
 
 @pytest.mark.asyncio

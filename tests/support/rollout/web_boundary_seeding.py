@@ -308,7 +308,7 @@ def _seed_case_0003(sessions_dir: Path) -> None:
         sessions_dir,
         session_id="ses_019bc1148cec71b78b1aaa3b19b60363",
         turn_id="boundary-turn-0003",
-        user_content="模拟工具已经启动但后端在 tool.completed 前退出。",
+        user_content="模拟工具已经启动，但本轮失败时仍未取得工具回执。",
         items=(
             boundary_item(
                 item_id="item-boundary-text-0003",
@@ -338,6 +338,22 @@ def _seed_case_0003(sessions_dir: Path) -> None:
                     + "call-boundary-unknown-tool",
                     block_index=0,
                 ),
+            ),
+            boundary_item(
+                item_id="item-boundary-result-0003",
+                semantic_kind=SemanticKind.TOOL_RESULT,
+                payload_kind=PayloadKind.TOOL_RESULT,
+                status=CanonicalItemStatus.COMPLETED,
+                payload={
+                    **tool_result_payload(
+                        "call-boundary-unknown-tool", "large_test_output", "工具已启动，未确认返回结果。",
+                        model_call_id="model-call-boundary-turn-0003",
+                    ),
+                    "tool_outcome": "unknown",
+                    "execution_confirmed": False,
+                },
+                turn_id="boundary-turn-0003",
+                wire_role="tool",
             ),
         ),
         outcome="failed",

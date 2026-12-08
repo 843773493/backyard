@@ -8,17 +8,27 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from langchain_core.messages import ToolMessage
 
+from app.abstractions.terminal.resources import (
+    TerminalPluginDisabled,
+    TerminalRequestError,
+)
+from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
+from app.agents.policy import resolve_agent_custom_tool_specs
 from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
     ToolInvocationContext,
 )
+from app.agents.tools.extension_invocation import (
+    create_extension_catalog_resolver_from_tools,
+    create_extension_tool_invoker_tool,
+)
 from app.agents.tools.terminal import (
     create_exec_command_tool,
-    create_kill_terminal_tool,
-    create_list_terminal_sessions_tool,
     create_write_stdin_tool,
 )
 from app.agents.tools.terminal_command import _build_terminal_input
@@ -34,11 +44,14 @@ from app.core.turn_execution_scope import (
 )
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
+from app.services.mapping.tool_catalog import tools_to_catalog_definitions
 from tests.support.resource_owners.sessions import (
     SESSION_A,
     SESSION_B,
@@ -185,10 +198,10 @@ class _FakeTerminalClient:
     async def get_resource(self, terminal_id: str) -> dict[str, Any]:
         return dict(self.terminals[terminal_id])
 
-    async def list_resources(self) -> list[dict[str, Any]]:
-        return [dict(terminal) for terminal in self.terminals.values()]
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, Any]]:
+        return [dict(terminal) for rid, terminal in self.terminals.items() if resource_ids is None or rid in resource_ids]
 
-    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool) -> None:
+    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool, retained_associations: list[str | None] | None = None) -> None:
         self.terminals[terminal_id]["transport_owner_revision"] = owner_revision
 
     async def read_terminal(self, terminal_id: str) -> dict[str, Any]:
@@ -591,20 +604,142 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(terminal_env
         title="foreign",
         holder_id="request:terminal-setup", operation_id="terminal-setup",
     )
-    list_tool = create_list_terminal_sessions_tool(
-        session_id=SESSION_A,
-        terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    factory_context = CustomToolFactoryContext(
+        agent_id="default", sender_agent_id="default", workspace_root=terminal_env.root,
+        background_task_registry=MagicMock(), background_message_bus=MagicMock(),
+        job_event_bus=MagicMock(), job_service=None, session_context_query_service=MagicMock(),
+        workspace_session_context_client=MagicMock(), session_orchestrator=MagicMock(),
+        config_service=MagicMock(), browser_resource_owner=MagicMock(),
+        terminal_resource_owner=terminal_env.owner,
+        invocation_context=terminal_env.context,
     )
-    kill_tool = create_kill_terminal_tool(
-        session_id=SESSION_A,
-        terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    specs = resolve_agent_custom_tool_specs([])
+    tools = build_custom_tools(specs, context=factory_context)
+    definitions = tools_to_catalog_definitions([
+        create_exec_command_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        ),
+        create_write_stdin_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        ),
+        *tools,
+    ], custom_specs=specs)
+    assert {item["id"]: item["group_id"] for item in definitions} == {
+        "exec_command": "default", "write_stdin": "default",
+        "list_terminal_sessions": "extension:terminal", "kill_terminal": "extension:terminal",
+    }
+    assert {item["id"]: (item["origin"], item["kind"]) for item in definitions} == {
+        "exec_command": ("builtin", "default"), "write_stdin": ("builtin", "default"),
+        "list_terminal_sessions": ("custom", "extension"), "kill_terminal": ("custom", "extension"),
+    }
+    invoker = create_extension_tool_invoker_tool(
+        tools,
+        catalog_binding_resolver=create_extension_catalog_resolver_from_tools(tools),
+        invocation_context=terminal_env.context,
     )
+    call_id = terminal_env.context.require_tool_call_id()
 
-    listed = await list_tool.ainvoke({})
-    killed = await kill_tool.ainvoke({"session_id": owned["terminal_id"]})
+    async def call(tool_name: str, arguments: dict[str, object]) -> dict[str, Any]:
+        result = await invoker.ainvoke({
+            "name": invoker.name, "id": call_id, "type": "tool_call",
+            "args": {"tool_name": tool_name, "arguments": arguments},
+        })
+        assert isinstance(result, ToolMessage)
+        assert result.tool_call_id == call_id
+        assert result.name == invoker.name
+        assert result.status == "success"
+        return json.loads(result.content)
 
+    listed = await call("list_terminal_sessions", {})
+    killed = await call("kill_terminal", {"session_id": owned["terminal_id"]})
     assert [item["session_id"] for item in listed["sessions"]] == [
         owned["terminal_id"]
     ]
     assert killed["status"] == "terminated"
     assert killed["release_reason"] == "model_requested"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["disabled", "create", "disabled_before_write", "write"])
+async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, stage: str,
+) -> None:
+    write_error = TerminalPluginDisabled() if stage == "disabled_before_write" else ConnectionError("终端连接中断")
+    write = AsyncMock(side_effect=write_error)
+    monkeypatch.setattr(terminal_env.client, "write_terminal", write)
+    if stage == "disabled":
+        transport = TerminalManagerClient(
+            workspace_id=WORKSPACE_ID, gateway_url="http://terminal.test",
+            binding=PluginBinding(
+                workspace_id=WORKSPACE_ID, package_id="boxteam.developer-tools",
+                package_version="0.1.1", plugin_id="terminal", enabled=False,
+            ),
+        )
+        monkeypatch.setattr(terminal_env.client, "create_terminal", transport.create_terminal)
+    elif stage == "create":
+        monkeypatch.setattr(terminal_env.client, "create_terminal", AsyncMock(side_effect=TerminalRequestError(
+            method="POST", path="/api/terminals", status=409, response_body="",
+        )))
+    terminal_tool = create_exec_command_tool(
+        session_id=SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    call_id = terminal_env.context.require_tool_call_id()
+
+    result = await terminal_tool.ainvoke({
+        "name": terminal_tool.name, "id": call_id, "type": "tool_call", "args": {"cmd": "echo ready"},
+    })
+
+    assert isinstance(result, ToolMessage)
+    assert result.tool_call_id == call_id
+    assert result.status == "error"
+    record, = terminal_env.owner._store.all()
+    leases = terminal_env.owner._leases.leases_for_resource(record.resource_id)
+    if stage == "disabled":
+        assert (record.status, record.reconciliation_status) == ("deleted", "verified")
+        assert record.thread_associations == []
+        assert not leases
+    elif stage == "disabled_before_write":
+        assert (record.status, record.reconciliation_status) == ("running", "verified")
+        assert not leases
+    else:
+        assert record.reconciliation_status == "unknown"
+        assert [lease.status for lease in leases] == ["reconcile_required"]
+    if stage == "write":
+        write.assert_awaited_once()
+        assert "先核实原终端" in result.content
+        assert "命令尚未提交" not in result.content
+    elif stage == "disabled_before_write":
+        write.assert_awaited_once()
+        assert "命令尚未提交" in result.content
+        assert "启用终端插件" in result.content
+    else:
+        write.assert_not_awaited()
+        assert "命令尚未提交" in result.content
+        assert ("启用终端插件" if stage == "disabled" else "检查当前工作区的终端插件运行状态") in result.content
+
+
+@pytest.mark.asyncio
+async def test_write_stdin_with_disabled_plugin_preserves_original_terminal(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal = await terminal_env.owner.create_terminal(
+        session_id=SESSION_A, thread_id=SOURCE_THREAD_ID, retention_scope="thread",
+        title="original terminal", holder_id="request:terminal-setup", operation_id="terminal-setup",
+    )
+    terminal_id = str(terminal["terminal_id"])
+    original = terminal_env.owner._store.get(terminal_id)
+    monkeypatch.setattr(
+        terminal_env.client, "get_resource", AsyncMock(side_effect=TerminalPluginDisabled()),
+    )
+    tool = create_write_stdin_tool(
+        session_id=SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    result = await tool.ainvoke({
+        "name": tool.name, "id": terminal_env.context.require_tool_call_id(), "type": "tool_call",
+        "args": {"session_id": terminal_id, "chars": "test"},
+    })
+
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert terminal_env.owner._store.get(terminal_id) == original
+    assert not terminal_env.owner._leases.leases_for_resource(terminal_id)

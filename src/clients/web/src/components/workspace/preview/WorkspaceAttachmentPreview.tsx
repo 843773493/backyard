@@ -1,16 +1,19 @@
 import React from "react";
+import { t } from "../../../../../shared/core/i18n/index.js";
 import {
   addSessionFileTreeShortcut,
+  createWorkspaceFileDownloadRequest,
   getSessionAttachmentBlob,
   getSessionAttachmentTextPreview,
 } from "../../../api";
 import type { AttachmentRef } from "../../../types/backend";
 import { errorMessage } from "../../../utils/errorMessage";
+import { getFileTransferHost } from "../../../utils/fileTransferHost";
 
 const MAX_TEXT_PREVIEW_CODE_UNITS = 200_000;
 
 function attachmentName(attachment: AttachmentRef): string {
-  return attachment.name || attachment.file_id || "附件";
+  return attachment.name || attachment.file_id || t("workspace.attachment.nameFallback");
 }
 
 function isTextContent(contentType: string): boolean {
@@ -23,18 +26,20 @@ export default function WorkspaceAttachmentPreview({
   attachment,
   apiPort,
   sessionId,
+  threadId,
   workspaceId,
   onDirectoryShortcutUpdated,
 }: {
   attachment: AttachmentRef;
   apiPort: number;
   sessionId: string;
+  threadId?: string;
   workspaceId?: string | null;
   onDirectoryShortcutUpdated?: () => void;
 }): React.ReactNode {
   const [shortcutBusy, setShortcutBusy] = React.useState(false);
-  const [shortcutAdded, setShortcutAdded] = React.useState(false);
   const [shortcutError, setShortcutError] = React.useState<string | null>(null);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [source, setSource] = React.useState<string | null>(null);
   const [text, setText] = React.useState<string | null>(null);
   const [truncated, setTruncated] = React.useState(false);
@@ -52,6 +57,7 @@ export default function WorkspaceAttachmentPreview({
     setTruncated(false);
     setLoading(true);
     setError(null);
+    setDownloadError(null);
 
     void (async () => {
       if (isTextContent(contentType)) {
@@ -93,16 +99,25 @@ export default function WorkspaceAttachmentPreview({
     };
   }, [apiPort, attachment.file_id, contentType, sessionId, workspaceId]);
 
+  async function downloadOriginal() {
+    setDownloadError(null);
+    try {
+      await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(
+        apiPort, attachment.file_id, name, workspaceId, { sessionId, threadId },
+      ));
+    } catch (reason) {
+      setDownloadError(errorMessage(reason));
+    }
+  }
+
   const addDirectoryShortcut = async () => {
     if (!attachment.directory_uri) return;
     setShortcutBusy(true);
     setShortcutError(null);
-    setShortcutAdded(false);
     try {
       await addSessionFileTreeShortcut(apiPort, sessionId, {
-        path: attachment.directory_uri, label: `附件：${name}`,
+        path: attachment.directory_uri, label: t("workspace.attachment.directoryShortcutLabel", name),
       }, workspaceId);
-      setShortcutAdded(true);
     } catch (reason: unknown) {
       setShortcutError(errorMessage(reason));
     } finally {
@@ -113,7 +128,7 @@ export default function WorkspaceAttachmentPreview({
   };
 
   return (
-    <section className="workspace-attachment-preview" aria-label={`附件预览：${name}`}>
+    <section className="workspace-attachment-preview panel-feedback-host" aria-busy={loading} aria-label={t("workspace.attachment.preview", name)}>
       <header className="workspace-attachment-preview-header">
         <div>
           <strong title={name}>{name}</strong>
@@ -122,31 +137,23 @@ export default function WorkspaceAttachmentPreview({
         {attachment.directory_uri && onDirectoryShortcutUpdated ? (
           <button type="button" disabled={shortcutBusy}
             onClick={() => void addDirectoryShortcut()}>
-            {shortcutBusy ? "正在添加目录…" : "添加附件目录快捷路径"}
+            {shortcutBusy ? t("workspace.attachment.addingDirectory") : t("workspace.attachment.addDirectoryShortcut")}
           </button>
         ) : null}
-        {source ? (
-          <a
-            href={source}
-            download={name}
-            className="workspace-attachment-download"
-          >
-            下载原件
-          </a>
-        ) : null}
+        <button type="button" className="workspace-attachment-download" onClick={() => void downloadOriginal()}>
+          {t("workspace.attachment.downloadOriginal")}
+        </button>
       </header>
-      {shortcutAdded ? <div role="status">附件目录已添加到当前会话文件树</div> : null}
-      {shortcutError ? <div role="alert">附件目录添加失败：{shortcutError}</div> : null}
-      {loading ? <div className="workspace-attachment-preview-status" role="status">正在读取附件原件…</div> : null}
-      {error ? (
-        <div className="workspace-attachment-preview-error" role="alert">
-          附件原件读取失败：{error}
-        </div>
-      ) : null}
+
+      <div className="panel-feedback" role="alert">
+        {shortcutError ? <p>{t("workspace.attachment.addDirectoryFailed", shortcutError)}</p> : null}
+        {downloadError ? <p>{t("fileTree.menu.downloadFailed")} · {downloadError}</p> : null}
+        {error ? <p>{t("workspace.attachment.readOriginalFailed", error)}</p> : null}
+      </div>
       {!loading && !error && text !== null ? (
         <div className="workspace-attachment-text-preview">
           <pre>{text}</pre>
-          {truncated ? <div role="status">文本预览已截断，原件仍可下载。</div> : null}
+          {truncated ? <div role="status">{t("workspace.attachment.textTruncated")}</div> : null}
         </div>
       ) : null}
       {!loading && !error && source && contentType.startsWith("image/") ? (
@@ -158,7 +165,7 @@ export default function WorkspaceAttachmentPreview({
         <iframe
           className="workspace-attachment-document-preview"
           src={source}
-          title={`PDF 附件：${name}`}
+          title={t("workspace.attachment.pdfTitle", name)}
         />
       ) : null}
       {!loading && !error && source
@@ -166,8 +173,7 @@ export default function WorkspaceAttachmentPreview({
         && contentType !== "application/pdf" ? (
         <div className="workspace-attachment-generic-preview">
           <span className="codicon codicon-file" aria-hidden="true" />
-          <span>当前浏览器没有该 MIME 类型的内置预览器，请下载原件后使用现有工具查看。</span>
-          <a href={source} download={name}>下载原件</a>
+          <span>{t("workspace.attachment.unsupportedMime")}</span>
         </div>
       ) : null}
     </section>

@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from json import JSONDecodeError
 from os import utime
@@ -8,21 +9,23 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
-from app.core.logging_contract import load_runtime_log_contract
 from app.gateway.control import router as control_router
 from app.gateway.credentials import FederationCredential, FederationCredentialStore
 from app.gateway.diagnostics import (
+    _MAX_READ_BYTES,
     _candidate_gateway_logs,
     _launcher_log_path,
     _LogCandidate,
     _process_log_path,
+    _read_log,
     _scope_log_candidates,
     collect_gateway_diagnostics,
 )
-from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogSource
 
 
@@ -69,10 +72,70 @@ def test_empty_workspace_scope_keeps_all_log_sources() -> None:
     assert scoped == [*gateway_candidates, *workspace_candidates]
 
 
-def test_diagnostics_finds_role_logs_and_launcher_override(
+def test_large_process_log_reads_only_bounded_suffix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_path = tmp_path / "large-backend.log"
+    with log_path.open("wb") as stream:
+        stream.write(b"old-process-output\n")
+        stream.write(b"ordinary record\n" * 200_000)
+        stream.write(b"tail-one\ntail-two\ntail-three\n")
+    file_size = log_path.stat().st_size
+    assert file_size > _MAX_READ_BYTES * 4
+
+    read_sizes: list[int] = []
+    seek_offsets: list[int] = []
+    original_open = Path.open
+
+    class ReadTracker:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def seek(self, offset: int, *args):
+            seek_offsets.append(offset)
+            return self.stream.seek(offset, *args)
+
+        def read(self, size: int = -1):
+            read_sizes.append(size)
+            return self.stream.read(size)
+
+    def tracked_open(path: Path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        return ReadTracker(stream) if path == log_path else stream
+
+    monkeypatch.setattr(Path, "open", tracked_open)
+    candidate = _LogCandidate(
+        log_id="gateway:large-process",
+        source="gateway",
+        service="workspace_api",
+        label="Backend 日志",
+        log_path=log_path,
+    )
+
+    result = _read_log(candidate, 3, include_tail=True)
+
+    assert read_sizes == [_MAX_READ_BYTES]
+    assert seek_offsets == [file_size - _MAX_READ_BYTES]
+    assert result.tail == "tail-one\ntail-two\ntail-three"
+    assert result.line_count == 3
+    assert result.size_bytes == file_size
+    assert result.truncated is True
+
+
+async def test_diagnostics_finds_role_logs_and_launcher_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    control_root = tmp_path / "原控制面覆盖"
+    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(control_root))
     override = tmp_path / "显式路径/launcher.log"
     monkeypatch.setenv("BOXTEAM_SERVICE_LOG_PATH", str(override))
     contract = load_runtime_log_contract()
@@ -85,6 +148,61 @@ def test_diagnostics_finds_role_logs_and_launcher_override(
     assert _launcher_log_path() == override
     candidates = _candidate_gateway_logs({paths[1].name})
     assert {candidate.log_path for candidate in candidates} == {override, paths[0], paths[2]}
+    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
+    payload = (await collect_gateway_diagnostics(registry, gateway_id="gateway_diagnostic_paths")).model_dump(mode="json")
+    assert payload["control_directory"] == str(control_root)
+    assert payload["log_directory"] == str(root)
+
+
+async def test_metadata_diagnostics_does_not_open_any_log_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    contract = load_runtime_log_contract()
+    log_path = contract.path_for(contract.root_for(tmp_path), "gateway")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("actual log body\n")
+    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
+    original_open = Path.open
+
+    def reject_body_read(path: Path, *args, **kwargs):
+        if path == log_path:
+            raise AssertionError("诊断元数据入口不得打开日志正文")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", reject_body_read)
+    result = await collect_gateway_diagnostics(registry, gateway_id="gateway_diagnostic_paths", include_tail=False)
+    selected = next(log for log in result.logs if log.log_id == result.selected_log_id)
+    assert selected.status == "available" and selected.size_bytes == log_path.stat().st_size
+    assert selected.tail == "" and selected.line_count == 0
+
+
+async def test_workspace_diagnostics_probes_only_selected_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    gateway_id = "gateway_" + "1" * 32
+    workspace_id = "00000000-0000-4000-8000-000000000001"
+    requests: list[tuple[str, str | None]] = []
+    original_client = httpx.AsyncClient
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        owner = request.headers.get("X-BoxTeam-Workspace-Id")
+        requests.append((request.url.path, owner))
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "workspace_id": owner})
+        return httpx.Response(200, json={"data": {"healthy": True}})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: original_client(
+        **options, transport=httpx.MockTransport(respond),
+    ))
+    with closing(GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=gateway_id)) as registry:
+        for index, owner in enumerate((workspace_id, "00000000-0000-4000-8000-000000000002")):
+            registry.upsert(WorkspaceTarget(
+                gateway_id=gateway_id, workspace_id=owner, name=owner,
+                root_path=str(tmp_path / owner), connection_kind="local",
+                backend_url=f"http://127.0.0.1:{41000 + index}",
+            ), activate=False)
+        result = await collect_gateway_diagnostics(registry, gateway_id=gateway_id, selected_workspace_id=workspace_id)
+
+    assert [(item.workspace_id, item.status) for item in result.workspaces] == [(workspace_id, "ready")]
+    assert requests == [("/api/v1/health", workspace_id), ("/api/v1/config/reload-status", workspace_id)]
 
 
 def test_explicit_instance_log_stays_readable_outside_recent_log_limit(
@@ -127,11 +245,14 @@ async def test_missing_diagnostic_selection_does_not_expand_the_raw_log_exceptio
             selected_log_id=native_path if selector == "log" else None,
         )
     assert type(caught.value) is LookupError
-    assert "diagnostic-selector-marker" not in str(caught.value)
+    assert native_path in str(caught.value)
     assert f"stage=gateway-diagnostic-{selector}" in str(caught.value)
     cause = caught.value.__cause__
     assert type(cause) is LookupError and native_path in cause.args[0]
-    assert any(record.exc_info is not None and record.exc_info[1] is cause for record in caplog.records)
+    diagnostic, = [record for record in caplog.records if record.name == "app.core.failures"]
+    assert diagnostic.exc_info is None
+    assert native_path in diagnostic.getMessage()
+    assert "LookupError" in diagnostic.getMessage()
     assert registry.targets() == () and registry.registry_revision == 0
 
 
@@ -162,7 +283,7 @@ def remote_diagnostics(monkeypatch: pytest.MonkeyPatch) -> Iterator[
 
     client_class = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client_class(
-        **options, transport=httpx.MockTransport(respond), trust_env=False,
+        **options, transport=httpx.MockTransport(respond),
     ))
     yield registry, responses, requests
 
@@ -195,6 +316,7 @@ async def test_remote_diagnostics_failure_keeps_raw_logs_in_their_named_boundary
     diagnostics = {
         "gateway_id": "gateway_peer", "gateway_name": "来源", "connection_kind": "local",
         "status": "ready", "checked_at": "2026-10-29T00:00:00Z",
+        "control_directory": r"C:\BoxTeam\state\gateway", "log_directory": r"C:\BoxTeam\state\logs",
         "logs": [{"log_id": "gateway-stderr", "source": "gateway", "service": "gateway",
                   "label": "原始日志", "status": "available", "tail": native_path}],
     }
@@ -218,18 +340,22 @@ async def test_remote_diagnostics_failure_keeps_raw_logs_in_their_named_boundary
         return await control_router.get_gateway_diagnostics(
             request=diagnostics_request,
             gateway_connection_id="rgw_diagnostics", workspace_id=None, log_id=None,
-            tail_lines=300, _="local-token", request_id="req_diagnostics_boundary", registry=registry,
+            tail_lines=300, include_tail=True, _="local-token", request_id="req_diagnostics_boundary", registry=registry,
         )
 
     with pytest.raises(HTTPException) as caught:
         await invoke()
     assert caught.value.status_code == status
-    assert "diagnostics-marker" not in str(caught.value.detail)
+    if failure == "transport":
+        assert native_path in str(caught.value.detail)
+    else:
+        assert "diagnostics-marker" not in str(caught.value.detail)
     assert f"stage={stage}" in str(caught.value.detail)
     assert isinstance(caught.value.__cause__, category)
     original = caught.value.__cause__
     diagnostic, = [record for record in caplog.records if record.name == "app.core.failures"]
-    assert diagnostic.exc_info is not None and diagnostic.exc_info[1] is original
+    assert diagnostic.exc_info is None
+    assert category.__name__ in diagnostic.getMessage()
     if failure == "transport":
         assert original is native_error
     if failure.startswith("http-"):
@@ -239,13 +365,17 @@ async def test_remote_diagnostics_failure_keeps_raw_logs_in_their_named_boundary
         assert f"status={original.response.status_code}" in str(caught.value.detail)
     if isinstance(original, ValidationError):
         assert original.errors()[0]["input"] == native_path
-    if failure != "json":
+    if failure in {"transport", "http-403", "http-503"}:
         assert "diagnostics-marker" in caplog.text
+    if failure == "validation":
+        assert "diagnostics-marker" not in caplog.text
     recovered = await invoke()
     assert recovered.data is not None
     assert recovered.data.logs[0].tail == native_path
     assert recovered.data.gateway_name == "原远端"
     assert recovered.data.gateway_connection_id == "rgw_diagnostics"
+    assert recovered.data.control_directory == diagnostics["control_directory"]
+    assert recovered.data.log_directory == diagnostics["log_directory"]
     assert [request.headers["X-Request-ID"] for request in requests] == ["req_diagnostics_boundary"] * 2
     assert all(request.headers["X-BoxTeam-Federation-Token"] == "private-test-token" for request in requests)
     assert not responses
@@ -262,7 +392,7 @@ async def test_remote_diagnostics_preflight_preserves_business_rejection(
         await control_router.get_gateway_diagnostics(
             request=diagnostics_request,
             gateway_connection_id="rgw_diagnostics", workspace_id=None, log_id=None,
-            tail_lines=300, _="local-token", request_id="req_diagnostics_preflight", registry=registry,
+            tail_lines=300, include_tail=True, _="local-token", request_id="req_diagnostics_preflight", registry=registry,
         )
     assert caught.value.status_code == status and caught.value.detail == str(error)
     assert caught.value.__cause__ is error and not requests
@@ -280,9 +410,26 @@ async def test_remote_diagnostics_rejects_conflicting_or_invalid_gateway_before_
         await control_router.get_gateway_diagnostics(
             request=diagnostics_request,
             gateway_connection_id="rgw_diagnostics", workspace_id=None, log_id=None,
-            tail_lines=300, _="local-token", request_id="req_diagnostics_target",
+            tail_lines=300, include_tail=True, _="local-token", request_id="req_diagnostics_target",
             registry=registry, target_gateway_id=target_gateway_id,
         )
     assert caught.value.status_code == 400
     registry.remote_gateway_url.assert_not_called()
     assert not requests
+
+
+async def test_two_log_catalog_readers_never_trigger_health_or_full_diagnostics(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.gateway import diagnostics
+
+    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path))
+    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
+
+    async def reject_probe(*args, **kwargs):
+        raise AssertionError("日志目录不能触发健康探测或完整诊断")
+
+    monkeypatch.setattr(registry, "list_dtos", reject_probe)
+    monkeypatch.setattr(diagnostics, "collect_gateway_diagnostics", reject_probe)
+    first, second = await asyncio.gather(*[diagnostics.collect_gateway_log_catalog(registry) for _ in range(2)])
+    assert first == second

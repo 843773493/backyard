@@ -20,11 +20,11 @@ const ownerB = { ...ownerA, gateway_id: "gateway-b" };
 const keyA = gatewayWorkspaceKey(ownerA);
 const keyB = gatewayWorkspaceKey(ownerB);
 
-function page(name: string, revision = 4): Response {
+function page(name: string, revision = 4, owner = ownerA): Response {
   return catalogChildrenResponse(`revision-${revision}`, [{
     node_id: name, folder_id: name, kind: "folder", name, parent_node_id: null,
     has_children: true, node_revision: 1, state: "active",
-  }], null, revision);
+  }], null, revision, owner);
 }
 
 async function mountOwners(currentSessionId = "") {
@@ -67,8 +67,12 @@ describe("目录页随登记 owner 释放", () => {
   });
 
   test("移除一个 Gateway 的工作区只释放其目录页与展开态", async () => {
-    installGatewayFetch(withDefaultGatewayApiResponses(({ path, init }) => path.endsWith("/children")
-      ? page(new Headers(init?.headers).get("X-BoxTeam-Target-Gateway-Id")!) : undefined));
+    installGatewayFetch(withDefaultGatewayApiResponses(({ path, init }) => {
+      if (!path.endsWith("/children")) return undefined;
+      const gateway = new Headers(init?.headers).get("X-BoxTeam-Target-Gateway-Id");
+      const owner = [ownerA, ownerB].find(target => target.gateway_id === gateway);
+      return owner ? page(owner.gateway_id, 4, owner) : undefined;
+    }));
     const mounted = await mountOwners();
     try {
       await act(async () => {
@@ -172,7 +176,7 @@ describe("目录页随登记 owner 释放", () => {
       return catalogChildrenResponse("r4", [{
         node_id: "selected", session_id: "selected", kind: "session", name: "selected",
         parent_node_id: null, has_children: false, node_revision: 1, state: "active",
-      }], null, 4);
+      }], null, 4, ownerA);
     }));
     const mounted = await mountOwners("selected");
     try {

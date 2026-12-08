@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import (
@@ -19,12 +19,13 @@ from pydantic import (
 
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.time_schedule import MisfirePolicy, TimeSchedule
-from app.schemas.internal_v2.goal import SessionGoalDTO
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.goal import SessionGoalDTO, SessionGoalSnapshotDTO
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.session_navigation.models import (
     SessionGenerationActionConfigDTO,
     SessionGenerationExecuteResultDTO,
 )
+from app.schemas.internal_v2.task_usage import TaskUsageDTO
 
 TaskLifecycle = Literal["active", "paused", "complete", "terminated", "needs_attention"]
 TaskRunPhase = Literal["pending", "checking", "delivering", "delivered", "checked", "failed", "suppressed", "skipped"]
@@ -135,7 +136,7 @@ class RuntimeSourceActionDTO(TaskComponentDTO):
     type_id: Literal["builtin.runtime_source"]
     target_uri: _TaskThreadURI
     delivery_mode: Literal["context_only", "context_and_run"]
-    delivery_policy: DeliveryPolicy = "after_turn"
+    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
 
 class SessionGenerationActionDTO(TaskComponentDTO):
@@ -163,6 +164,7 @@ class PersistentTaskConfigurationDTO(BaseModel):
     context: TaskContextDTO
     action: TaskActionDTO
     policies: TaskPoliciesDTO = Field(default_factory=TaskPoliciesDTO)
+    token_budget: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def isolate_model_thread(self) -> PersistentTaskConfigurationDTO:
@@ -188,11 +190,12 @@ class PersistentTaskConfigurationDTO(BaseModel):
         return self
 
 
-class PersistentTaskDTO(BaseModel, frozen=True):
+class PersistentTaskDTO(TaskUsageDTO, frozen=True):
     task_id: str
     workspace_id: str
     revision: int
     definition_revision: int
+    sync_version: int = 0
     application_type: Literal["automation", "goal"] = "automation"
     application_version: Literal["1"] = "1"
     configuration: PersistentTaskConfigurationDTO | None = None
@@ -223,11 +226,14 @@ class AutomationTaskDTO(PersistentTaskDTO, frozen=True):
     goal: None = None
 
 
-class TaskDecisionDTO(BaseModel):
+class TaskDecisionSummaryDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     decision: Literal["wait", "proceed", "complete", "needs_attention"]
     reason: str = Field(min_length=1)
+
+
+class TaskDecisionDTO(TaskDecisionSummaryDTO):
     result: dict[str, JsonValue] = Field(default_factory=dict)
 
 
@@ -244,9 +250,17 @@ class TaskEvaluationDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     thread_uri: _TaskThreadURI
-    source_item_id: str
-    job_id: str
-    execution_id: str
+    source_item_id: str | None = None
+    job_id: str | None = None
+    execution_id: str | None = None
+    derived_task_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_reference(self) -> Self:
+        previous = (self.source_item_id, self.job_id, self.execution_id)
+        if (self.derived_task_id is None and not all(previous)) or (self.derived_task_id is not None and any(previous)):
+            raise ValueError("模型判断必须引用一次实际受理")
+        return self
 
 
 class PersistentTaskRunDTO(BaseModel):
@@ -339,10 +353,38 @@ class TaskRuntimeStatusDTO(BaseModel, frozen=True):
     error: str | None = None
 
 
+class PersistentTaskRunSummaryDTO(BaseModel):
+    run_id: str
+    task_id: str
+    run_sequence: int
+    definition_revision: int
+    check_only: bool
+    phase: TaskRunPhase
+    trigger_type: Literal["manual", "interval", "cron", "external", "execution_end"]
+    scheduled_for: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    decision: TaskDecisionSummaryDTO | None = None
+    delivery: TaskDeliveryDTO | None = None
+    evaluation: TaskEvaluationDTO | None = None
+    generation: SessionGenerationExecuteResultDTO | None = None
+    error: str | None = None
+
+
 class PersistentTaskListDTO(BaseModel):
     items: list[PersistentTaskDTO]
     runtime: TaskRuntimeStatusDTO
+    active_runs: list[PersistentTaskRunSummaryDTO] = Field(default_factory=list)
+    session_goal: SessionGoalSnapshotDTO | None = None
+    history_invalidated: bool = True
 
 
 class PersistentTaskRunListDTO(BaseModel):
-    items: list[PersistentTaskRunDTO]
+    items: list[PersistentTaskRunSummaryDTO]
+    next_before: str | None = None
+
+
+class PersistentTaskChangedDTO(BaseModel):
+    task_id: str
+    task: PersistentTaskDTO | None = None
+    run: PersistentTaskRunSummaryDTO | None = None

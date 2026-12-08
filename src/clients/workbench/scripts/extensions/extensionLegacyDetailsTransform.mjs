@@ -78,6 +78,19 @@ export function transformLegacyExtensionDetails(root, path, source, replaceOnce)
   if (result !== undefined) return result;
 
   result = edit('contrib/issue/browser/issueQuickAccess.ts', null, (text, replace) => {
+    text = replace(text, '\t\tconst marketPlaceLabel = localize("reportExtensionMarketplace", "Extension Marketplace");\n', '');
+    text = replace(text, '\t\tconst marketPlaceFilter = matchesFuzzy(filter, marketPlaceLabel, true);\n', '');
+    text = replace(text, `		// Add marketplace pick if marketplace filter matches
+		if (marketPlaceFilter) {
+			issuePicksConst.push({
+				label: marketPlaceLabel,
+				ariaLabel: marketPlaceLabel,
+				highlights: { label: marketPlaceFilter },
+				accept: () => this.commandService.executeCommand('workbench.action.openIssueReporter', { issueSource: IssueSource.Marketplace })
+			});
+		}
+
+`, '');
     text = replace(text, `\t\tconst buttons = [{
 \t\t\ticonClass: ThemeIcon.asClassName(Codicon.info),
 \t\t\ttooltip: localize('contributedIssuePage', "Open Extension Page")

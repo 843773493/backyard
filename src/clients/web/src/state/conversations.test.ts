@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import {
   appendTraceEventsToPendingConversations,
   getConversationsForSession,
-  messageStreamTurnIdForSession,
   pendingSnapshotToConversations,
   preservePendingTerminalConversation,
   removePendingForTraceEvent,
@@ -17,12 +16,60 @@ import {
   isLiveConversationView,
 } from "./trace/traceAggregation";
 import {
+  applyMessageStreamEvent,
   createMessageStreamState,
+  writeMessageStreamCache,
   type MessageStreamState,
 } from "./messageStream/index";
 import type { AppState, ConversationView } from "../types/frontend";
 import type { AttachmentRef, PendingRequestList, TraceEvent } from "../types/backend";
 import { updateSessionAttachmentSummary, updateAttachmentSummariesFromTraces } from "./attachments";
+
+test("正文增量保持先前投影，计时使用执行开始而非用户消息时间", () => {
+  const sessionId = "ses_projection_versions";
+  const threadId = "thr_projection";
+  const turnId = "turn_projection";
+  let stream = createMessageStreamState(sessionId, turnId, "stream_projection", sessionId, threadId);
+  const conversation: ConversationView = {
+    conversationId: turnId, sessionId, threadId, turnId, displayMode: "live",
+    userMessage: null, events: [], status: "running", jobId: null, pending: true, source: "pending",
+  };
+  const state = {
+    turnTimelinesBySession: new Map(),
+    pendingConversations: new Map([[sessionId, [conversation]]]),
+    messageStreamsByTurnStream: new Map(),
+  } as unknown as AppState;
+  const append = (text: string, second: number) => {
+    stream = applyMessageStreamEvent(stream, {
+      event_id: `event_${second}`, session_id: sessionId, thread_id: threadId, turn_id: turnId,
+      turn_stream_id: stream.turnStreamId, event_seq: stream.lastEventSeq + 1,
+      emitted_at: `2026-11-17T00:00:0${second}Z`, type: "block.delta",
+      payload: { block_id: "text", carrier_type: "text", operation: "append", text },
+    });
+    state.messageStreamsByTurnStream!.set(stream.turnStreamId, stream);
+    return getConversationsForSession(sessionId, state)[0]!;
+  };
+  const first = append("甲", 2);
+  expect(first.responseItems?.[0]?.text).toBe("甲");
+  expect(first.activityStats?.duration_ms).toBeNull();
+  const second = append("乙", 3);
+  expect(second.responseItems?.[0]?.text).toBe("甲乙");
+  expect(first.responseItems?.[0]?.text).toBe("甲");
+  state.pendingConversations.set(sessionId, [{
+    ...conversation,
+    userMessage: {
+      message_id: "input", session_id: sessionId, thread_id: threadId, role: "user", content: "输入",
+      metadata: {},
+      created_at: "2026-11-17T00:00:01Z", updated_at: "2026-11-17T00:00:01Z",
+    },
+  }]);
+  const timed = getConversationsForSession(sessionId, state)[0]!;
+  expect(timed.activityStats?.duration_ms).toBeNull();
+  state.messageStreamsByTurnStream!.set(stream.turnStreamId, { ...stream, startedAt: "2026-11-17T00:00:02Z" });
+  expect(getConversationsForSession(sessionId, state)[0]?.turnStartedAt).toBe("2026-11-17T00:00:02Z");
+  expect(timed.responseItems).toEqual(second.responseItems);
+  expect(second.activityStats?.duration_ms).toBeNull();
+});
 
 test("附件摘要保留同 ID 跨工作区归属并拒绝其它会话的 Trace", () => {
   const summaries: AppState["sessionAttachmentSummaries"] = new Map();
@@ -45,7 +92,7 @@ test("附件摘要保留同 ID 跨工作区归属并拒绝其它会话的 Trace"
   expect(summaries.has("ses_same")).toBe(false);
 });
 
-test("同 session/turn ID 的消息流投影和尾帧订阅按 Gateway 会话隔离", () => {
+test("同 session/turn ID 的消息流投影按 Gateway 会话隔离", () => {
   const sessionId = "ses_same";
   const turnId = "turn_same";
   const leftKey = "gateway_a::ses_same";
@@ -67,9 +114,6 @@ test("同 session/turn ID 的消息流投影和尾帧订阅按 Gateway 会话隔
   } as unknown as AppState;
   expect(getConversationsForSession(sessionId, state, leftKey)[0]?.messageStream).toBeUndefined();
   expect(getConversationsForSession(sessionId, state, rightKey)[0]?.messageStream?.failure?.message).toBe("其它工作区的失败");
-  state.messageStreamsByTurnStream!.set("right", { ...foreignStream, streamStatus: "open" });
-  expect(messageStreamTurnIdForSession(sessionId, state, leftKey)).toBeNull();
-  expect(messageStreamTurnIdForSession(sessionId, state, rightKey)).toBe(turnId);
 });
 
 test("pending 合并按消息或 Job 归属匹配并更新身份索引", () => {
@@ -135,38 +179,6 @@ test("历史 Turn 不显示实时事件流等待状态", () => {
   };
 
   expect(buildPendingStatusItem(historyConversation)).toBeNull();
-});
-
-test("Job/Trace 先结束时仍保留未完成的消息流订阅目标", () => {
-  const sessionId = "ses_message_stream_tail";
-  const sessionCacheKey = "workspace_message_stream_tail::ses_message_stream_tail";
-  const state = {
-    activeJobIdsBySession: new Map(),
-    pendingConversations: new Map([[sessionCacheKey, [{ threadId: "thr_conversation",
-      conversationId: "msg_message_stream_tail",
-      displayMode: "live" as const,
-      sessionId,
-      userMessage: null,
-      events: [],
-      status: "done" as const,
-      jobId: "job_message_stream_tail",
-      turnId: "turn_message_stream_tail",
-      pending: false,
-      source: "pending" as const,
-    }]]]),
-    messageStreamsByTurnStream: new Map([[
-      "stream_message_stream_tail",
-      {
-        ...createMessageStreamState(sessionId, "turn_message_stream_tail", "stream_message_stream_tail", sessionCacheKey, "thr_conversation"),
-        lastEventSeq: 9,
-        streamStatus: "open" as const,
-      },
-    ]]),
-  } as unknown as AppState;
-
-  expect(messageStreamTurnIdForSession(sessionId, state, sessionCacheKey)).toBe(
-    "turn_message_stream_tail",
-  );
 });
 
 test("非 pending 来源即使带有 live 标记也不显示实时等待状态", () => {
@@ -291,10 +303,13 @@ test("历史提交期间的终态 live Turn 不会被空 pending 快照删除", 
     source: "pending",
   };
   const pendingMap = new Map([[sessionId, [terminalConversation]]]);
+  const queueVersions = new Map<string, Map<string, number>>();
   writePendingSnapshot(
     pendingMap,
     new Map(),
     { session_id: sessionId, thread_id: "thr_018f0000000070008000000000000001", active_job_id: null, requests: [], snapshot_version: 1 },
+    sessionId,
+    queueVersions,
   );
 
   expect(pendingMap.get(sessionId)).toEqual([terminalConversation]);
@@ -355,40 +370,6 @@ test("历史 stale_turn_reference 期间保留超时回合及可见错误", () =
   expect(fallback?.events).toEqual([timeoutEvent]);
 });
 
-test("内部 Goal continuation 不构造用户可见会话", () => {
-  const state = {
-    messages: [],
-    pendingConversations: new Map(),
-    traceEvents: [
-      {
-        event_id: "evt_internal_goal",
-        session_id: "ses_goal",
-        job_id: "job_goal",
-        type: "message_created",
-        phase: "message",
-        title: "用户消息已创建",
-        content: "<system_reminder>继续 Goal</system_reminder>",
-        status: "completed",
-        tool_name: null,
-        skill_names: [],
-        step_id: null,
-        timestamp: "2026-07-27T00:00:00Z",
-        raw: {
-          payload: {
-            message_id: "msg_internal_goal",
-            session_id: "ses_goal",
-            role: "user",
-            content: "<system_reminder>继续 Goal</system_reminder>",
-            metadata: { internal: true, goal_continuation: true },
-          },
-        },
-      },
-    ],
-  } as unknown as AppState;
-
-  expect(getConversationsForSession("ses_goal", state)).toEqual([]);
-});
-
 test("排队中的内部准入不会伪造用户聊天回合", () => {
   const conversations = pendingSnapshotToConversations({
     session_id: "ses_report",
@@ -403,8 +384,8 @@ test("排队中的内部准入不会伪造用户聊天回合", () => {
       execution_binding: { message_id: "msg_report", execution_id: "execution_report", admission_idempotency_key: "admission_report" },
       content: "生成分支已结束，主会话正在处理返回结果。",
       attachments: [],
-      delivery_policy: "after_turn",
-      enqueue_sequence: 1,
+      queue_dispatch_policy: "after_execution",
+      reorderable: true, enqueue_sequence: 1,
       status: "queued",
       position: 0,
       agent_id: "default",
@@ -461,20 +442,6 @@ test("Turn detail 恢复内部展示消息时保留展示类型", () => {
     messages: [],
     pendingConversations: new Map(),
     turnTimelinesBySession: new Map([["ses_child", timeline]]),
-    traceEvents: [{
-      event_id: "evt_stale",
-      session_id: "ses_child",
-      job_id: "job_stale",
-      type: "message_created",
-      phase: "message",
-      title: "用户消息已创建",
-      content: "不应从 Trace 恢复的旧消息",
-      status: "completed",
-      tool_name: null,
-      skill_names: [],
-      step_id: null,
-      timestamp: "2026-07-28T00:00:00Z",
-    }],
   } as unknown as AppState;
 
   const conversations = getConversationsForSession("ses_child", state);
@@ -678,7 +645,7 @@ test("活动 Turn 的正反和重复快照顺序只消费当前视图坐标并�
       updated_at: "2026-10-09T00:00:01Z",
     }],
     thinkingBlocks: [{ kind: "reasoning", text: "已收到的实时思考" }],
-    responseParts: [],
+    responseItems: [],
     events: [{
       event_id: "evt_active_identity", session_id: sessionId, thread_id: "thr_018f0000000070008000000000000001", job_id: jobId,
       type: "text_delta", phase: "text", title: "文本增量", content: "实时事件正文",
@@ -696,7 +663,7 @@ test("活动 Turn 的正反和重复快照顺序只消费当前视图坐标并�
       session_id: sessionId, thread_id: threadId, job_id: jobId, turn_id: turnId,
       message_id: "msg_active_identity", content: "权威用户消息", attachments: [],
       execution_binding: { job_id: jobId, turn_id: turnId, admission_idempotency_key: "admission_active_identity" },
-      delivery_policy: "after_turn", enqueue_sequence: 2, position: 0, status: "queued",
+      queue_dispatch_policy: "after_execution", reorderable: true, enqueue_sequence: 2, position: 0, status: "queued",
       agent_id: "default", message_created_at: "2026-10-09T00:00:00Z",
       message_metadata: { updated_at: "2026-10-09T00:00:01Z" },
       created_at: "2026-10-09T00:00:00Z", updated_at: "2026-10-09T00:00:01Z", snapshot_version: 2,
@@ -717,6 +684,7 @@ test("活动 Turn 的正反和重复快照顺序只消费当前视图坐标并�
   for (const order of ["turn_first", "snapshot_first"] as const) {
     const state = {
       pendingConversations: new Map([[mapKey, [live]]]),
+      pendingQueueVersions: new Map<string, Map<string, number>>(),
       activeJobIdsBySession: new Map<string, string>(),
       turnTimelinesBySession: new Map([[mapKey, createSessionTurnTimeline(mapKey)]]),
     } as unknown as AppState;
@@ -725,17 +693,17 @@ test("活动 Turn 的正反和重复快照顺序只消费当前视图坐标并�
       syncActiveJobConversation(state.pendingConversations, sessionId, jobId, mapKey, activeTurn, threadId);
     };
     if (order === "turn_first") projectTurn();
-    writePendingSnapshot(state.pendingConversations, state.activeJobIdsBySession, snapshot, mapKey);
+    writePendingSnapshot(state.pendingConversations, state.activeJobIdsBySession, snapshot, mapKey, state.pendingQueueVersions);
     if (order === "snapshot_first") projectTurn();
     for (const version of [2, 3, 1]) {
       writePendingSnapshot(state.pendingConversations, state.activeJobIdsBySession,
-        { ...snapshot, snapshot_version: version }, mapKey);
+        { ...snapshot, snapshot_version: version }, mapKey, state.pendingQueueVersions);
       const projected = getConversationsForSession(sessionId, state, mapKey)[0]!;
       expect(projected).toMatchObject(expected);
       expect(projected.assistantMessages).toBe(live.assistantMessages);
       expect(projected.events).toBe(live.events);
       expect(projected.thinkingBlocks).toBe(live.thinkingBlocks);
-      expect(projected.responseParts).toBe(live.responseParts);
+      expect(projected.responseItems).toBe(live.responseItems);
       expect(state.pendingConversations.get(mapKey)?.[0]?.rootLogicalItemOrdinal).toBeUndefined();
     }
     state.turnTimelinesBySession.set(mapKey, upsertTurn({ ...createSessionTurnTimeline(mapKey), threadId: "thr_018f0000000070008000000000000001" },
@@ -745,11 +713,12 @@ test("活动 Turn 的正反和重复快照顺序只消费当前视图坐标并�
     expect(getConversationsForSession(sessionId, state, mapKey)[0]?.rootLogicalItemOrdinal).toBeUndefined();
     const before = state.pendingConversations.get(mapKey);
     expect(() => writePendingSnapshot(state.pendingConversations, state.activeJobIdsBySession,
-      { ...snapshot, thread_id: "thr_other" }, mapKey)).toThrow("范围之外的消息");
+      { ...snapshot, thread_id: "thr_other", snapshot_version: 4 }, mapKey, state.pendingQueueVersions)).toThrow("范围之外的消息");
     expect(state.pendingConversations.get(mapKey)).toBe(before);
   }
   const freshState = {
     pendingConversations: new Map<string, ConversationView[]>(),
+    pendingQueueVersions: new Map<string, Map<string, number>>(),
     turnTimelinesBySession: new Map([[mapKey, upsertTurn({ ...createSessionTurnTimeline(mapKey), threadId: "thr_018f0000000070008000000000000001" }, activeTurn)]]),
   } as unknown as AppState;
   syncActiveJobConversation(freshState.pendingConversations, sessionId, jobId, mapKey, activeTurn, threadId);
@@ -874,8 +843,8 @@ test("terminal 历史投影替换 live 镜像并保留权威 Item 统计", () =>
           created_at: "2026-09-08T00:00:00Z",
         }],
         response_preview: "OK",
-        response_parts: [{
-          part_id: "final-history",
+        response_items: [{
+          id: "final-history",
           kind: "final_text" as const,
           projection: "summary" as const,
           status: "completed" as const,
@@ -902,8 +871,8 @@ test("terminal 历史投影替换 live 镜像并保留权威 Item 统计", () =>
       created_at: "2026-09-08T00:00:00Z",
       updated_at: "2026-09-08T00:00:00Z",
     },
-    responseParts: [{
-      part_id: "reasoning-live",
+    responseItems: [{
+      id: "reasoning-live",
       kind: "reasoning",
       projection: "streaming",
       status: "completed",
@@ -928,10 +897,10 @@ test("terminal 历史投影替换 live 镜像并保留权威 Item 统计", () =>
   expect(conversation?.displayMode).toBe("history");
   expect(conversation?.source).toBe("turn");
   expect(conversation?.activityStats).toEqual({ duration_ms: 7100, item_count: 5 });
-  expect(conversation?.responseParts?.map((part) => part.text)).toEqual(["OK"]);
+  expect(conversation?.responseItems?.map((part) => part.text)).toEqual(["OK"]);
 });
 
-test("terminal live 与 history Item 数不一致时显式报告协议错误", () => {
+test("已结算历史的 Item 数覆盖有限实时窗口中的 Item 数", () => {
   const sessionId = "ses_item_count_mismatch";
   const turnId = "job_item_count_mismatch";
   const timeline = {
@@ -981,12 +950,11 @@ test("terminal live 与 history Item 数不一致时显式报告协议错误", (
   const [conversation] = getConversationsForSession(sessionId, state);
 
   expect(conversation?.activityStats?.item_count).toBe(2);
-  expect(conversation?.messageStream?.protocolError).toBe(
-    "Turn Item 统计不一致: live=1 history=2",
-  );
+  expect(conversation?.source).toBe("turn");
+  expect(conversation?.messageStream?.protocolError).toBeNull();
 });
 
-test("同一 terminal Turn 保留历史正文并选择最高序号消息流作为诊断", () => {
+test("同一 terminal Turn 使用历史正文，诊断取最后一次执行的消息流", () => {
   const sessionId = "ses_duplicate_message_stream";
   const turnId = "job_duplicate_message_stream";
   const timeline = {
@@ -1023,8 +991,9 @@ test("同一 terminal Turn 保留历史正文并选择最高序号消息流作�
   };
   const stale: MessageStreamState = {
     ...createMessageStreamState(sessionId, turnId, "strm_stale", sessionId, "thr_conversation"),
-    lastEventSeq: 12,
-    connectionStatus: "gap" as const,
+    lastEventSeq: 99,
+    streamStatus: "interrupted",
+    connectionStatus: "terminal",
   };
   const terminal: MessageStreamState = {
     ...createMessageStreamState(sessionId, turnId, "strm_terminal", sessionId, "thr_conversation"),
@@ -1046,17 +1015,16 @@ test("同一 terminal Turn 保留历史正文并选择最高序号消息流作�
   const state = {
     pendingConversations: new Map(),
     turnTimelinesBySession: new Map([[sessionId, timeline]]),
-    messageStreamsByTurnStream: new Map([
-      [stale.turnStreamId, stale],
-      [terminal.turnStreamId, terminal],
-    ]),
+    messageStreamsByTurnStream: writeMessageStreamCache(
+      new Map([[stale.turnStreamId, stale]]), terminal.turnStreamId, terminal,
+    ),
   } as unknown as AppState;
 
   const [conversation] = getConversationsForSession(sessionId, state);
 
   expect(conversation?.messageStream?.streamStatus).toBe("completed");
   expect(conversation?.assistantMessages?.[0]?.content).toBe("历史正文");
-  expect(conversation?.responseParts).toEqual([]);
+  expect(conversation?.responseItems).toEqual([]);
 });
 
 test("Job failed 镜像优先于迟到的 open message stream", () => {
@@ -1120,6 +1088,17 @@ test("Job failed 镜像优先于迟到的 open message stream", () => {
   expect(conversation?.activeJobOverlay).toBe(false);
   expect(conversation?.events[0]?.content).toContain("No tool call found");
   expect(conversation?.messageStream?.streamStatus).toBe("open");
+});
+
+test("消息创建及队列汇总通知不能把未领取消息显示为运行中", () => {
+  const events: TraceEvent[] = ["job_created", "message_created", "status_change"].map((type, index) => ({
+    event_id: `evt_accepted_${index}`, session_id: "ses_queued", thread_id: "thr_queued", job_id: "job_queued",
+    type, phase: "job", title: "已接受", content: "", timestamp: `2026-11-17T00:00:0${index}Z`,
+    raw: { payload: { status: "running", queue_snapshot_version: 10 } },
+  }));
+  expect(statusForConversationEvents(events, "queued")).toBe("queued");
+  expect(statusForConversationEvents([...events, { ...events[0]!, event_id: "evt_started", type: "job_started",
+    timestamp: "2026-11-17T00:00:03Z" }], "queued")).toBe("running");
 });
 
 test("终态事件之后的迟到 running 事件不能恢复转圈", () => {

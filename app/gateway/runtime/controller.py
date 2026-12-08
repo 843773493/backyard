@@ -6,11 +6,11 @@ import zlib
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
 
 import httpx
 
 from app.core.failures import failure_detail
+from app.core.identifier import create_uuid_hex
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
@@ -79,7 +79,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         group_request: GatewayRuntimeGroupRequest | None = None,
     ) -> GatewayRuntimeStateResultDTO:
         result = await self._managed_group_action(workspace_id, "start", request_id=request_id, group_request=group_request)
-        await self._reconcile_registry_dependents()
+        await self.reconcile_registry_dependents()
         return result
 
     async def stop_managed_backend(
@@ -87,7 +87,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         group_request: GatewayRuntimeGroupRequest | None = None,
     ) -> GatewayRuntimeStateResultDTO:
         result = await self._managed_group_action(workspace_id, "stop", request_id=request_id, group_request=group_request)
-        await self._reconcile_registry_dependents()
+        await self.reconcile_registry_dependents()
         return result
 
     async def safe_restart_managed_backend(
@@ -96,7 +96,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeRestartResultDTO:
         result = await self._managed_group_action(workspace_id, "restart-safe", request_id=request_id, group_request=group_request, authorize_configuration_write=authorize_configuration_write)
-        await self._reconcile_registry_dependents()
+        await self.reconcile_registry_dependents()
         return result
 
     async def force_restart_managed_backend(
@@ -105,7 +105,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeRestartResultDTO:
         result = await self._managed_group_action(workspace_id, "restart-force", request_id=request_id, group_request=group_request, authorize_configuration_write=authorize_configuration_write)
-        await self._reconcile_registry_dependents()
+        await self.reconcile_registry_dependents()
         return result
 
     async def remove_managed_workspace(
@@ -116,7 +116,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
             workspace_id, "restart-force" if force else "restart-safe",
             request_id=request_id, group_request=group_request, remove_target=True,
         )
-        await self._reconcile_registry_dependents()
+        await self.reconcile_registry_dependents()
         return result
 
     def update_health_controller_config(
@@ -419,7 +419,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         if data.get("gateway_id") != target.gateway_id or data.get("workspace_id") != target.workspace_id:
             raise RuntimeError("远程生命周期响应的工作区归属不匹配")
         await refresh_remote_gateway_projections(registry=self._registry, connection_id=connection.connection_id)
-        await self._reconcile_registry_dependents()
+        await self.reconcile_registry_dependents()
 
         def validate_member(workspace_id: object) -> str:
             if not isinstance(workspace_id, str):
@@ -492,7 +492,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 if not published:
                     raise
                 try:
-                    await self._reconcile_registry_dependents()
+                    await self.reconcile_registry_dependents()
                 # 异步对账普通失败附加原错；取消必须传播给请求调用方。
                 except Exception as secondary_error:  # noqa: BLE001
                     note = (
@@ -501,7 +501,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                     )
                     error.add_note(note)
                 raise
-            await self._reconcile_registry_dependents()
+            await self.reconcile_registry_dependents()
 
     async def probe_external_backend(self, workspace_id: WorkspaceSelector) -> None:
         async with self._lock(workspace_id):
@@ -539,7 +539,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
 
     async def _delegated_probe(self, target: WorkspaceTarget) -> None:
         connection_id = self._registry.remote_connection_for_target(target).connection_id
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(timeout=10, trust_env=False, verify=httpx.create_ssl_context(trust_env=True)) as client:
             response = await client.post(
                 (
                     f"{self._registry.remote_gateway_url(connection_id)}"
@@ -567,7 +567,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         connection_id = self._registry.remote_connection_for_target(target).connection_id
         gateway_url = self._registry.remote_gateway_url(connection_id)
         path = "restart-force" if forced else "restart-safe"
-        async with httpx.AsyncClient(timeout=40) as client:
+        async with httpx.AsyncClient(timeout=40, trust_env=False, verify=httpx.create_ssl_context(trust_env=True)) as client:
             response = await client.post(
                 (
                     f"{gateway_url}/api/gateway/workspaces/"
@@ -598,7 +598,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         if not target.managed:
             raise ValueError("远程 Gateway 报告该工作区不是托管目标")
         connection_id = self._registry.remote_connection_for_target(target).connection_id
-        async with httpx.AsyncClient(timeout=45) as client:
+        async with httpx.AsyncClient(timeout=45, trust_env=False, verify=httpx.create_ssl_context(trust_env=True)) as client:
             response = await client.post(
                 (
                     f"{self._registry.remote_gateway_url(connection_id)}"
@@ -632,7 +632,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                     raise ValueError("远端完整组成员必须属于同一已登记 Gateway 投影")
         return request.model_dump()
 
-    async def _reconcile_registry_dependents(self) -> None:
+    async def reconcile_registry_dependents(self) -> None:
         if self._on_registry_reconciled is not None:
             await self._on_registry_reconciled()
 
@@ -675,7 +675,7 @@ async def reconnect_gateway_workspace(
             expected_backend_generation=owner.contract.generation,
             expected_workspace_ids=list(owner.contract.workspace_ids),
         ) if owner is not None else None
-        await controller.start_managed_backend(target.key, request_id=f"reconnect_{uuid4().hex}", group_request=request)
+        await controller.start_managed_backend(target.key, request_id=f"reconnect_{create_uuid_hex()}", group_request=request)
         return
     actual_workspace_id = await asyncio.to_thread(
         resolve_backend_workspace_id,

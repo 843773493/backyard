@@ -1,19 +1,25 @@
+import './resources/itemDocuments.js';
 import { create, URI, commands } from '../upstream/src/vs/workbench/workbench.web.main.internal.js';
-import { workspaceFolder } from './filesystem.js';
-import './thread.contribution.js';
-import './resourceOpener.js';
-import './composerActions.js';
-import './changeFiles.js';
-import { installReadonlyDocumentSerialization } from './readonlyDocuments.js';
-import './search/nameModes.js';
-import './search/workspaceQuickAccess.js';
+import { workspaceFolder } from './workspace/filesystem.js';
+import './sessions/thread.contribution.js';
+import './resources/resourceOpener.js';
+import './sessions/composerActions.js';
+import './resources/changeFiles.js';
+import { installReadonlyDocumentSerialization } from './resources/readonlyDocuments.js';
+import './resources/readonlyDocuments.contribution.js';
+import './search/quickAccess/nameModes.js';
+import './search/quickAccess/workspaceQuickAccess.js';
 import './automation/contribution.js';
 import './resources/quickAccess.js';
+import './resources/skillManagement.js';
 import './extensions/contribution.js';
 import './extensions/pluginCommands.js';
 import './debug/contribution.js';
-import './managementTarget.js';
-import './theme.js';
+import './workspace/managementTarget.js';
+import './theme/appearance.contribution.js';
+import './shell/statusbar.js';
+import './shell/layout.js';
+import './panels/panelToolbar.js';
 
 installReadonlyDocumentSerialization();
 
@@ -27,10 +33,11 @@ export async function startWorkbench(): Promise<void> {
   const container = document.getElementById('workbench');
   if (!container) throw new Error('缺少 Workbench 容器');
   create(container, {
-    // 避开底部 Composer，防止错误通知在消失前阻挡输入和发送。
-    configurationDefaults: { 'workbench.notifications.position': 'top-right' },
-    // TODO：为音视频及扩展 Webview 配置匹配固定上游的隔离宿主；现有 CDN Worker v4 与本版 v6 不兼容。
-    // 不可直接改为 Gateway 同源地址，否则 Webview 正文会获得控制面的同源访问能力。
+    configurationDefaults: {
+      'window.menuBarVisibility': 'visible',
+      // 避开底部 Composer，防止错误通知在消失前阻挡输入和发送。
+      'workbench.notifications.position': 'top-right',
+    },
     // TODO：辅助侧边栏的 Agent 内容待后续设计；会话资源只放入对应 Thread 编辑器。
     workspaceProvider: {
       workspace, trusted: folder || workspaceFile ? undefined : true,

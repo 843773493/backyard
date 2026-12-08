@@ -5,19 +5,25 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.mcp_connection_wait import McpWaitCheckpoint, McpWaitPayload
 from app.agents.policy.tool_capability import ToolPolicyResolver
-from app.core.background_task_contracts import (
+from app.core.session_control_store.contracts import (
+    ThreadSelection,
+    ThreadSelectionChangedError,
+)
+from app.core.trace_middleware import get_current_gateway_id
+from app.domain.background_work import (
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
 )
-from app.core.trace_middleware import get_current_gateway_id, get_current_request_id
 from app.schemas.internal_v2.mcp import McpConnectionOperationDTO
 from app.services.orchestration.mcp_wait.handler import McpConnectionWaitHandler
 
@@ -53,11 +59,13 @@ def wait_case():
     subscription = SimpleNamespace(get=AsyncMock())
     events = SimpleNamespace(subscribe=AsyncMock(return_value=subscription), unsubscribe=AsyncMock())
     config = SimpleNamespace(
+        publication_lock=nullcontext(),
+        validate_agent_id=Mock(return_value="default"),
         resolve_agent_tool_policy=Mock(return_value=SimpleNamespace(enabled_names={"connections.manage"})),
         get_tool_policy_resolver=Mock(return_value=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={})),
     )
     selection = SimpleNamespace(snapshot=Mock(return_value=SimpleNamespace(execution_overrides={})))
-    sessions = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(current_agent_id="default")))
+    sessions = SimpleNamespace(thread_selection=AsyncMock(return_value=ThreadSelection("default", "default")))
     dispatcher = SimpleNamespace(submitted=Mock(return_value=None), submit=AsyncMock(), dispatch=AsyncMock())
     handler = McpConnectionWaitHandler(
         connections=connections, saver=saver, events=events, config=config, selection=selection, sessions=sessions,
@@ -78,7 +86,7 @@ async def test_completion_checkpoint_and_mailbox_precede_dispatch(wait_case):
     async def submitted(*args, **kwargs):
         assert get_current_gateway_id() == "gateway_0123456789abcdef0123456789abcdef"
         assert get_current_request_id() == "original-request"
-        assert kwargs["delivery_policy"] == "after_turn" and kwargs["idempotency_key"] == "bgt_wait"
+        assert kwargs["queue_dispatch_policy"] == "after_execution" and kwargs["idempotency_key"] == "bgt_wait"
         message = args[2]
         assert message.metadata["structured_prompt_kind"] == "mcp_connection_completed"
         assert "结果未知" in message.content
@@ -115,14 +123,18 @@ async def test_subscribe_then_reread_original_commit_closes_lost_wakeup(wait_cas
     case.subscription.get.assert_not_called()
 
 
-@pytest.mark.parametrize("reason", ["deadline", "failure", "disconnected", "cancelled_origin", "agent", "hard_permission", "selection"])
+@pytest.mark.parametrize("reason", [
+    "deadline", "failure", "disconnected", "cancelled_origin", "deleted_previous_agent",
+    "deleted_current_agent", "hard_permission", "selection",
+])
 async def test_invalid_continuation_cannot_create_new_execution(wait_case, reason):
     case = wait_case
     first = await case.handler.step(case.handle)
     case.handle.checkpoint = first.checkpoint
     expected = {
         "deadline": "deadline_exceeded", "failure": "operation_failed", "disconnected": "connection_not_ready",
-        "cancelled_origin": "origin_execution_invalid", "agent": "agent_changed",
+        "cancelled_origin": "origin_execution_invalid", "deleted_previous_agent": "agent_changed",
+        "deleted_current_agent": "permission_revoked",
         "hard_permission": "permission_revoked", "selection": "permission_revoked",
     }[reason]
     if reason == "deadline":
@@ -133,8 +145,10 @@ async def test_invalid_continuation_cannot_create_new_execution(wait_case, reaso
         case.connections.list_connections.return_value = [{"status": "failed"}]
     elif reason == "cancelled_origin":
         case.saver.runtime_execution_outcome.return_value = "cancelled"
-    elif reason == "agent":
-        case.sessions.get.return_value.current_agent_id = "other"
+    elif reason in {"deleted_previous_agent", "deleted_current_agent"}:
+        case.config.validate_agent_id.side_effect = ValueError("agent default 不存在")
+        if reason == "deleted_previous_agent":
+            case.sessions.thread_selection.return_value = ThreadSelection("other", "default")
     elif reason == "hard_permission":
         case.config.get_tool_policy_resolver.return_value = ToolPolicyResolver(
             policy_defaults={}, policy_rules={}, restrictions={"execution_disabled": ["connections.manage"]},
@@ -144,6 +158,17 @@ async def test_invalid_continuation_cannot_create_new_execution(wait_case, reaso
     step = await case.handler.step(case.handle)
     assert step.completed and step.result["delivery"] == expected
     case.dispatcher.submit.assert_not_called()
+
+
+async def test_changed_agent_at_dispatch_ends_without_replacing_the_connection_receipt(wait_case):
+    case = wait_case
+    first = await case.handler.step(case.handle)
+    case.handle.checkpoint = first.checkpoint
+    case.dispatcher.submit.side_effect = ThreadSelectionChangedError("唤醒来源的 Agent 已变化")
+    step = await case.handler.step(case.handle)
+    assert step.completed and step.result["delivery"] == "agent_changed"
+    assert step.result["operation"]["operation_id"] == case.operation.operation_id
+    assert case.dispatcher.submit.await_args.kwargs["expected_agent_id"] == "default"
 
 
 async def test_accepted_dispatch_replays_existing_identity_after_crash(wait_case):

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import NoReturn, TypedDict, cast
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from app.core.failures import failure_detail
 from app.schemas.gateway.ui_settings import GatewayUIAssetDTO
@@ -112,17 +112,18 @@ def _write_manifest(gateway_root: Path, manifest: dict[str, _AssetRecord]) -> No
         raise _asset_io_error("manifest-write", error) from error
 
 
-def _validate_image(content: bytes) -> tuple[str, str, str]:
+def validate_ui_image(content: bytes) -> tuple[str, str, str, tuple[int, int]]:
     if not content:
         raise ValueError("背景图片内容为空")
     _validate_image_size(len(content))
     with Image.open(io.BytesIO(content)) as image:
         image.verify()
         image_format = image.format
+        dimensions = image.size
     if image_format not in SUPPORTED_FORMATS:
         raise ValueError("背景图片仅支持 PNG、JPEG、WebP 和 GIF")
     content_type, extension = SUPPORTED_FORMATS[image_format]
-    return image_format, content_type, extension
+    return image_format, content_type, extension, dimensions
 
 
 def _validate_image_size(size: int) -> None:
@@ -137,7 +138,7 @@ def import_ui_asset(
     gateway_root: Path,
     declared_content_type: str | None = None,
 ) -> GatewayUIAssetDTO:
-    image_format, content_type, extension = _validate_image(content)
+    image_format, content_type, extension, _ = validate_ui_image(content)
     if declared_content_type is not None and declared_content_type != content_type:
         raise ValueError(
             "背景图片声明的 MIME type 与实际内容不匹配: "
@@ -221,6 +222,25 @@ def resolve_ui_asset(
     if actual_digest != asset_id:
         raise ValueError(f"Gateway UI 资源摘要不匹配: {asset_id}")
     return asset_path, _asset_dto(asset_record)
+
+
+def render_ui_asset_thumbnail(path: Path) -> bytes:
+    """图库只解码首帧；限制预览的解码内存，不改变原图的读写契约。"""
+    try:
+        with Image.open(path, formats=list(SUPPORTED_FORMATS)) as image:
+            if image.width * image.height > 40_000_000:
+                raise ValueError("图片尺寸过大，无法生成图库缩略图")
+            image.thumbnail((256, 256))
+            with io.BytesIO() as output:
+                preview = ImageOps.exif_transpose(image)
+                preview.convert("RGBA" if "A" in preview.getbands() or "transparency" in preview.info else "RGB").save(
+                    output, format="WEBP", quality=80,
+                )
+                return output.getvalue()
+    except Image.DecompressionBombError as error:
+        raise ValueError("图片尺寸过大，无法生成图库缩略图") from error
+    except OSError as error:
+        raise ValueError("无法读取图片缩略图") from error
 
 
 def delete_ui_asset(asset_id: str, *, gateway_root: Path) -> None:

@@ -28,16 +28,19 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
   const projectRoot = process.cwd();
   for (const [relative, content] of [
     ["package.json", '{"version":"fixture"}\n'], ["bun.lock", "bun\n"],
-    ["uv.lock", "uv\n"], ["pyproject.toml", "[project]\n"],
+    ["LICENSE", "fixture license\n"], ["uv.lock", "uv\n"], ["pyproject.toml", "[project]\n"],
     ["app/source.py", "source\n"], ["configs/input.jsonc", "{}\n"],
     ["resources/input.txt", "resource\n"], ["src/shared/sse.js", "export {};\n"],
     ["src/clients/web/index.ts", "export {};\n"],
     ["src/clients/workbench/src/main.ts", "export {};\n"],
-    ["src/workspace-services/input.mjs", "export {};\n"],
+    ["plugins/input.mjs", "export {};\n"],
+    ["packages/ui/package.json", "{}"],
     ["packages/launcher/package.json", '{"name":"boxteam","version":"fixture"}\n'],
     ["packaging/runtime/node-package.json", "{}\n"],
     [`packages/runtime-${mode === "linux" ? "linux-x64" : "windows-x64"}/package.json`, "{}\n"],
-    [`scripts/release/package-${mode === "linux" ? "linux-x64" : "windows-x64"}.mjs`, "export {};\n"],
+    ["scripts/release/package-runtime.mjs", "export {};\n"],
+    ["scripts/release/internal/package-product.mjs", "export {};\n"],
+    ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);
@@ -45,6 +48,10 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
     writeFileSync(file, content);
   }
   mkdirSync(path.join(projectRoot, "scripts/plugins"), { recursive: true });
+  mkdirSync(path.join(projectRoot, "sdk"), { recursive: true });
+  mkdirSync(path.join(projectRoot, "packaging/archives"), { recursive: true });
+  mkdirSync(path.join(projectRoot, "packaging/installers"), { recursive: true });
+  mkdirSync(path.join(projectRoot, "src/clients/shared"), { recursive: true });
   process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
   const target = mode === "linux" ? "linux-x64" : "windows-x64";
   const defaultDownloadRoot = path.join(projectRoot, "out/packaging", target, "downloads");
@@ -105,7 +112,7 @@ with tarfile.open(node_archive, 'w:gz') as output:
         } : {}),
       },
       platform: mode === "windows-native" ? "win32" : "linux", arch: "x64",
-      argv: mode === "windows-cross" ? ["--cross"] : [], cwd: () => projectRoot,
+      argv: ["node", "builder", ...(mode === "windows-cross" ? ["--cross"] : [])], cwd: () => projectRoot,
     },
   });
   // 原构建入口全文执行；下载返回本地归档，解包使用真实库，源码复制前停止。
@@ -114,8 +121,8 @@ with tarfile.open(node_archive, 'w:gz') as output:
     let exports;
     if (specifier === "./pinned-archive-download.mjs") {
       exports = Object.fromEntries([
-        ["downloadPinnedLinuxPython", "linux-python"],
-        ["downloadPinnedLinuxNode", "linux-node"],
+        ["downloadPinnedPosixPython", "linux-python"],
+        ["downloadPinnedPosixNode", "linux-node"],
         ["downloadPinnedWindowsPython", "windows-python"],
         ["downloadPinnedWindowsNode", "windows-node"],
       ].map(([name, kind]) => [name, async (root) => {
@@ -129,7 +136,7 @@ with tarfile.open(node_archive, 'w:gz') as output:
         await extract(options, entries);
       } };
     } else if (specifier === "./application-sources.mjs") {
-      exports = { copyApplicationSources() { copied = true; throw stopAfterExtract; } };
+      exports = { copyApplicationSources() { copied = true; throw stopAfterExtract; }, writeApplicationNodeManifest() {} };
     } else if (specifier === "../../scripts/plugins/pack-developer-tools.mjs") {
       exports = { async packDeveloperTools() { throw new Error("归档检查应在源码复制前结束"); } };
     } else if (specifier === "../../scripts/plugins/pack-mcp-stdio.mjs") {
@@ -230,7 +237,7 @@ describe("构建入口将下载目录交给唯一归档owner", () => {
         mkdirSync(path.dirname(directory), { recursive: true });
         mkdirSync(directory);
       }
-      const scriptUrl = new URL(mode === "linux" ? "./build-linux-x64.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
+      const scriptUrl = new URL(mode === "linux" ? "./build-posix.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
       const inputPath = path.join(artifactsRoot, "input.json");
       writeFileSync(inputPath, `${JSON.stringify([scriptUrl, mode, overrideRoots, extraction, process.cwd()])}\n`, { flag: "wx" });
       const args = ["--experimental-vm-modules", observerPath, inputPath];

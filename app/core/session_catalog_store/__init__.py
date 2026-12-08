@@ -29,6 +29,7 @@ import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
 
 from app.core.atomic_fs import native_io_path
 from app.core.failures import failure_detail
@@ -40,14 +41,18 @@ from app.core.session_catalog_store._schema import (
     _FORK_SOURCE_CAPTURES_TABLE_DDL,
     _IDX_CREATION_RECORDS_STATE_DDL,
     _IDX_FORK_RETENTION_SOURCE_DDL,
+    _IDX_NAVIGATION_ARCHIVE_TARGET_DDL,
+    _IDX_NODES_ARCHIVED_DDL,
     _IDX_NODES_PARENT_DDL,
     _IDX_NODES_SESSION_LIST_DDL,
     _IDX_NODES_WORKSPACE_DDL,
     _IDX_SUBTREE_DELETE_STATE_DDL,
     _NAVIGATION_QUEUE_DDLS,
     _NAVIGATION_REVISION_TRIGGER_DDLS,
+    _NODES_ARCHIVE_COLUMN_DDL,
     _NODES_TABLE_DDL,
     _SUBTREE_DELETE_RECORDS_TABLE_DDL,
+    _WORKSPACE_COPY_DDLS,
 )
 from app.core.session_catalog_store.backup import CatalogBackupMixin
 from app.core.session_catalog_store.contracts import (
@@ -84,6 +89,7 @@ from app.core.session_catalog_store.validators import (
     validate_path_budget,
     validate_storage_relative_locator,
 )
+from app.core.session_catalog_store.workspace_copy import WorkspaceCopyMixin
 from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
     sqlite_file_uri,
@@ -119,6 +125,7 @@ class SessionCatalogStore(
     SubtreeDeleteMixin,
     CatalogQueriesMixin,
     CatalogBackupMixin,
+    WorkspaceCopyMixin,
 ):
     """session-catalog.sqlite 的 nodes 表与 creation record journal 基础设施。
 
@@ -127,13 +134,20 @@ class SessionCatalogStore(
     创建和删除 journal 与 nodes 同库，由事务保证目录可见性和恢复进度的一致性。
     """
 
-    SCHEMA_VERSION = 11
+    SCHEMA_VERSION: Annotated[
+        int,
+        "boxteam.version:session.catalog.sqlite",
+        "boxteam.contract-files:_schema.py",
+        "boxteam.contract-files:migrations/*.sql",
+    ] = 17
 
-    def __init__(self, database_path: Path, sessions_root: Path) -> None:
+    def __init__(self, database_path: Path, sessions_root: Path, *, read_only: bool = False) -> None:
         self.database_path = database_path.expanduser().resolve()
         self.sessions_root = sessions_root.expanduser().resolve()
         validate_sqlite_path_budget(self.database_path)
-        native_io_path(self.database_path.parent).mkdir(parents=True, exist_ok=True)
+        self._read_only = read_only
+        if not read_only:
+            native_io_path(self.database_path.parent).mkdir(parents=True, exist_ok=True)
         self._closed = False
         self._rollback_failure: BaseException | None = None
         # R18-3：单连接跨线程串行锁（可重入）。本 store 只持有一条共享
@@ -197,7 +211,7 @@ class SessionCatalogStore(
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
-            sqlite_file_uri(self.database_path), uri=True,
+            sqlite_file_uri(self.database_path) + ("?mode=ro" if self._read_only else ""), uri=True,
             timeout=SQLITE_BUSY_TIMEOUT_MS / 1000,
             isolation_level=None,
             check_same_thread=False,
@@ -210,24 +224,12 @@ class SessionCatalogStore(
             # 半损坏的权威表继续读写（8.1-F「绝不默默失败」）。
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
-            journal_mode = str(
-                connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-            )
+            connection.execute("PRAGMA schema_version").fetchone()
         except sqlite3.DatabaseError as error:
             connection.close()
             raise CatalogMaintenanceRequiredError(catalog_failure(
                 error, database_path=self.database_path, stage="catalog-open",
                 reason="session catalog 无法打开（文件损坏或被外部改写，须从备份恢复或进入维护模式核对）",
-            )) from error
-        if journal_mode.lower() != "wal":
-            connection.close()
-            error = RuntimeError(
-                "session catalog 无法启用 WAL: "
-                f"path={self.database_path}, journal_mode={journal_mode}"
-            )
-            raise RuntimeError(catalog_failure(
-                error, database_path=self.database_path, stage="catalog-journal",
-                reason="session catalog 无法启用 WAL",
             )) from error
         return connection
 
@@ -236,7 +238,7 @@ class SessionCatalogStore(
         current = int(
             self._connection.execute("PRAGMA user_version").fetchone()[0]
         )
-        if current not in (0, self.SCHEMA_VERSION):
+        if current != self.SCHEMA_VERSION and (current != 0 or self._read_only):
             if current < self.SCHEMA_VERSION:
                 error = CatalogMaintenanceRequiredError(
                     "session catalog schema 旧版不受支持，拒绝自动迁移；"
@@ -284,9 +286,23 @@ class SessionCatalogStore(
                     connection, database_path=self.database_path, current=current,
                     database_label="session catalog",
                 )
+        if self._read_only:
+            return
+        try:
+            journal_mode = str(self._connection.execute("PRAGMA journal_mode = WAL").fetchone()[0])
+            if journal_mode.lower() != "wal":
+                raise RuntimeError(f"SQLite 拒绝 WAL: journal_mode={journal_mode}")
+        except (RuntimeError, sqlite3.DatabaseError) as error:
+            raise RuntimeError(catalog_failure(
+                error, database_path=self.database_path, stage="catalog-journal",
+                reason="session catalog 无法启用 WAL",
+            )) from error
         self._connection.execute("BEGIN IMMEDIATE")
         try:
             self._connection.execute(_NODES_TABLE_DDL)
+            if current == 0:
+                self._connection.execute(_NODES_ARCHIVE_COLUMN_DDL)
+            self._connection.execute(_IDX_NODES_ARCHIVED_DDL)
             self._connection.execute(_IDX_NODES_PARENT_DDL)
             self._connection.execute(_IDX_NODES_WORKSPACE_DDL)
             self._connection.execute(_IDX_NODES_SESSION_LIST_DDL)
@@ -304,6 +320,10 @@ class SessionCatalogStore(
                 self._connection.execute(trigger_ddl)
             for queue_ddl in _NAVIGATION_QUEUE_DDLS:
                 self._connection.execute(queue_ddl)
+            if current == 0:
+                for copy_ddl in _WORKSPACE_COPY_DDLS:
+                    self._connection.execute(copy_ddl)
+            self._connection.execute(_IDX_NAVIGATION_ARCHIVE_TARGET_DDL)
             if current != self.SCHEMA_VERSION:
                 self._connection.execute(
                     f"PRAGMA user_version = {self.SCHEMA_VERSION}"

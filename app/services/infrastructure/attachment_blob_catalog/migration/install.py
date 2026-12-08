@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from dataclasses import asdict
@@ -23,6 +22,7 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
 from app.services.infrastructure.attachment_blob_catalog.migration.backup import (
     _copy,
     _json,
+    offline_attachment_workspace,
 )
 from app.services.infrastructure.attachment_blob_catalog.migration.catalog import (
     verify_converted_catalog,
@@ -36,22 +36,12 @@ from app.services.infrastructure.attachment_blob_catalog.migration.directories i
 from app.services.infrastructure.attachment_blob_catalog.migration.preflight import (
     BackupSource,
     checked_path,
+    database_content,
     file_digest,
     plan_backup,
     read_database,
     wal_digest,
 )
-
-
-def _database_content(path: Path, *, frozen: bool = False) -> str:
-    """backup API 可改变页头；逐句 hash 核对 schema 与完整行值，不比较 SQLite 页布局。"""
-    digest = hashlib.sha256()
-    with read_database(path, frozen=frozen) as connection:
-        for statement in connection.iterdump():
-            data = statement.encode()
-            digest.update(len(data).to_bytes(8, "big"))
-            digest.update(data)
-    return digest.hexdigest()
 
 
 def _binding(backup: Path, plan: DirectoryPlan) -> dict[str, object]:
@@ -81,7 +71,8 @@ def _sources_match_backup(workspace: Path, backup: Path, plan: DirectoryPlan) ->
             raise RuntimeError("附件离线安装来源文件种类已改变")
         frozen = checked_path(backup / "data", source.locator)
         if source.kind == "sqlite":
-            equal = _database_content(source.path) == _database_content(frozen, frozen=True)
+            with read_database(source.path) as live, read_database(frozen, frozen=True) as original:
+                equal = database_content(live) == database_content(original)
         else:
             equal = source.digest == row["sha256"] and source.path.stat().st_size == row["length"]
         if not equal:
@@ -117,7 +108,7 @@ def install_converted_catalog(workspace: Path, backup: Path) -> dict[str, object
     """安装期间不启动业务 owner；发布前后的重试均不覆盖已有数据。"""
     workspace, backup = workspace.expanduser().resolve(strict=True), backup.expanduser().resolve(strict=True)
     root = workspace / ".boxteam"
-    with AttachmentMaintenanceLock(root / "attachments", exclusive=True), AttachmentMaintenanceLock(backup / "converted", exclusive=False):
+    with offline_attachment_workspace(workspace), AttachmentMaintenanceLock(backup / "converted", exclusive=False):
         verify_converted_catalog(backup)
         plan = _plan(backup)
         binding = _binding(backup, plan)
@@ -198,7 +189,7 @@ def rollback_install(workspace: Path, backup: Path) -> dict[str, object]:
     """只撤销可证明未被后续写入的安装，原库和新目录均保全，不删除任一副本。"""
     workspace, backup = workspace.expanduser().resolve(strict=True), backup.expanduser().resolve(strict=True)
     root = workspace / ".boxteam"
-    with AttachmentMaintenanceLock(root / "attachments", exclusive=True), AttachmentMaintenanceLock(backup / "converted", exclusive=False):
+    with offline_attachment_workspace(workspace), AttachmentMaintenanceLock(backup / "converted", exclusive=False):
         verify_converted_catalog(backup)
         plan = _plan(backup)
         binding = _binding(backup, plan)

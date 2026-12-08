@@ -123,7 +123,7 @@ def test_model_patch_lock_failure_preserves_actual_publication(
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(case.root))
     result = json.loads(tool.invoke({
         "input": "*** Begin Patch\n*** Add File: written.txt\n+written\n+\n*** End Patch",
-        "target": ".", "expected_versions": {"written.txt": "absent"}, "explanation": "检查真实效果",
+        "target": ".", "explanation": "检查真实效果",
     }))
     assert result["status"] == "error"
     assert str(case.root) not in json.dumps(result)

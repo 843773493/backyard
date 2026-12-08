@@ -25,12 +25,12 @@ def deadline_tools(configure_filesystem_tools, tmp_path: Path, monkeypatch):
     original_input, original_parse = owner.input_uri, owner._parse_target
 
     def resolve_input(value):
-        clock[0] += 0.4
+        clock[0] += 4
         return original_input(value)
 
     def parse_target(request, gateway_id):
-        assert request.timeout_ms == 1000, "执行预算不能改写分页查询合同"
-        clock[0] += 0.7
+        assert request.timeout_ms == 10000, "执行预算不能改写分页查询合同"
+        clock[0] += 7
         return original_parse(request, gateway_id)
 
     def forbidden_root(*args, **kwargs):
@@ -43,9 +43,9 @@ def deadline_tools(configure_filesystem_tools, tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
-@pytest.mark.parametrize("name", ["ls", "read_file", "glob", "grep"])
+@pytest.mark.parametrize("name", ["read_file", "glob", "grep"])
 async def test_tool_resolution_cannot_renew_owner_budget(deadline_tools, synchronous, name):
-    arguments = {"path": "src", "timeout_ms": 1000, "runtime": SimpleNamespace(tool_call_id="shared-deadline")}
+    arguments = {"path": "src", "runtime": SimpleNamespace(tool_call_id="shared-deadline")}
     if name in {"glob", "grep"}:
         arguments["pattern"] = "needle"
     call = {"name": name, "args": arguments, "id": "shared-deadline", "type": "tool_call"}

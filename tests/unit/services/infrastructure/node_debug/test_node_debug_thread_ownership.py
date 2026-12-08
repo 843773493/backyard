@@ -58,6 +58,7 @@ from tests.support.catalog_session_bundle import (
 )
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING_JSON
 from tests.support.node_debug_dependencies import TEST_THREAD_ID, node_debug_file_paths
+from tests.support.workspaces import install_test_workspace_config
 
 _PARENT_SESSION_ID = "ses_00000000400070008000000000000001"
 _CHILD_SESSION_ID = "ses_00000000400070008000000000000002"
@@ -97,7 +98,9 @@ class _ResolverSessionLifecycle:
         self._lifecycle_gate = SessionLifecycleGate(resolver.sessions_root)
 
     @asynccontextmanager
-    async def session_write_admission(self, session_id: str) -> AsyncIterator[None]:
+    async def session_write_admission(
+        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
+    ) -> AsyncIterator[None]:
         async with AsyncExitStack() as session_gate:
             async with self._topology_gate.shared():
                 await session_gate.enter_async_context(
@@ -166,6 +169,11 @@ def session_tree(tmp_path: Path) -> tuple[object, Path, Path]:
 def workspace_root(tmp_path: Path) -> Path:
     root = tmp_path / "workspace"
     root.mkdir()
+    install_test_workspace_config(
+        workspace_root=root,
+        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    )
     (root / "main.mjs").write_text("console.log('main');\n", encoding="utf-8")
     (root / "child.mjs").write_text(
         "console.log('child');\nconsole.log('child-2');\n",
@@ -667,6 +675,7 @@ def _publish_catalog_child_thread(session_node: Path) -> str:
 @pytest.mark.asyncio
 async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
     tmp_path: Path,
+    workspace_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """删除 drain 排空 main 与已发布 child owner，不触碰其它 Session。"""
@@ -675,17 +684,7 @@ async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
     session_node = _create_session(resolver, _PARENT_SESSION_ID)
     parent_thread_id = resolver.main_thread_id(_PARENT_SESSION_ID)
     child_thread_id = _publish_catalog_child_thread(session_node)
-    service = NodeDebugService(
-        workspace_root=tmp_path,
-        file_paths=node_debug_file_paths(tmp_path),
-        config_service=ConfigService(workspace_root=tmp_path),
-        session_store=NodeDebugSessionStore(resolver),
-        session_admission=NodeDebugSessionAdmission(
-            session_service=_ResolverSessionLifecycle(resolver),
-            path_resolver=resolver,
-        ),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
+    service = _service(workspace_root, resolver)
     owners = (
         (_PARENT_SESSION_ID, parent_thread_id),
         (_PARENT_SESSION_ID, child_thread_id),
@@ -730,7 +729,7 @@ async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
     monkeypatch.setattr(service._lifecycle, "stop_runtime", stop_runtime)
     monkeypatch.setattr(
         service._session_state,
-        "persist_runtime_state",
+        "write_session_manifest",
         lambda *args: None,
     )
     monkeypatch.setattr(service._lifecycle, "reconcile_persisted_claim", reconcile)
@@ -749,13 +748,14 @@ async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
 @pytest.mark.asyncio
 async def test_drain_session_blocks_when_child_claim_cannot_be_verified(
     tmp_path: Path,
+    workspace_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolver = get_session_path_resolver(tmp_path / "sessions")
     resolver.initialize()
     session_node = _create_session(resolver, _PARENT_SESSION_ID)
     child_thread_id = _publish_catalog_child_thread(session_node)
-    service = _service(tmp_path, resolver)
+    service = _service(workspace_root, resolver)
     reconciled: list[tuple[str, str]] = []
 
     async def reconcile(owner: tuple[str, str]) -> object | None:
@@ -783,6 +783,7 @@ async def test_drain_session_blocks_when_child_claim_cannot_be_verified(
 @pytest.mark.parametrize("catalog_state", ["missing", "directory", "symlink"])
 async def test_drain_session_fails_closed_when_control_catalog_is_missing(
     tmp_path: Path,
+    workspace_root: Path,
     catalog_state: str,
 ) -> None:
     resolver = get_session_path_resolver(tmp_path / "sessions")
@@ -797,7 +798,7 @@ async def test_drain_session_fails_closed_when_control_catalog_is_missing(
     elif catalog_state == "symlink":
         target_path.write_bytes(original_bytes)
         control_path.symlink_to(target_path)
-    service = _service(tmp_path, resolver)
+    service = _service(workspace_root, resolver)
 
     with pytest.raises(RuntimeError, match="无法核实全部 thread owners") as caught:
         await service.drain_session(_PARENT_SESSION_ID)

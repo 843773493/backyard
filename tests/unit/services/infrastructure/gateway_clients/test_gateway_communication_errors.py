@@ -10,11 +10,12 @@ import httpx
 import pytest
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
-from app.core.session_control_communication_ledger.observations import (
+from app.domain.communication_observation import (
     OBSERVATION_ERROR_CODES,
     RemoteObservationError,
 )
 from app.services.business.communication.addresses import GlobalThreadAddress
+from app.services.business.communication.errors import CommunicationRelayRefused
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
 )
@@ -181,7 +182,11 @@ async def test_communication_error_codes_require_matching_response_identity(
     assert any(responses[0].text[:2000] in record.getMessage() for record in caplog.records)
 
 
-@pytest.mark.parametrize("communication_invocation", ["discovery", "send", "read", "wait"], indirect=True)
+@pytest.mark.parametrize(
+    ("communication_invocation", "is_send"),
+    [("discovery", False), ("send", True), ("read", False), ("wait", False)],
+    indirect=["communication_invocation"],
+)
 @pytest.mark.parametrize("failure_type", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError])
 @pytest.mark.parametrize("native_path", ["/private/communication/socket", r"C:\private\communication\socket", r"\\server\private\communication\socket"])
 @pytest.mark.parametrize("with_request", [True, False])
@@ -189,6 +194,7 @@ async def test_communication_connection_failure_preserves_original_type_request_
     communication_invocation: tuple[Callable[[], Awaitable[object]], dict[str, object]],
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     failure_type: type[httpx.RequestError], native_path: str, with_request: bool,
+    is_send: bool,
 ) -> None:
     invoke, valid = communication_invocation
     requests: list[dict[str, object]] = []
@@ -209,20 +215,26 @@ async def test_communication_connection_failure_preserves_original_type_request_
         return httpx.Response(200, request=request, json={"request_id": REQUEST_ID, "data": valid}, headers={"X-Request-ID": REQUEST_ID})
 
     monkeypatch.setattr(httpx.AsyncClient, "request", respond)
-    with pytest.raises(failure_type) as caught:
+    with pytest.raises(CommunicationRelayRefused if is_send else failure_type) as caught:
         await invoke()
-    assert type(caught.value) is failure_type and caught.value.__cause__ is failures[0]
+    transport_error = caught.value
+    if is_send:
+        assert isinstance(caught.value, CommunicationRelayRefused)
+        assert caught.value.code == "gateway_transport_failure" and caught.value.unconfirmed
+        transport_error = caught.value.__cause__
+    assert type(transport_error) is failure_type and transport_error.__cause__ is failures[0]
     assert native_path in str(failures[0])
     if with_request:
-        assert caught.value.request is failures[0].request
+        assert transport_error.request is failures[0].request
     else:
         with pytest.raises(RuntimeError, match="request property has not been set"):
-            _ = caught.value.request
+            _ = transport_error.request
     public = str(caught.value)
     assert native_path not in public and "private" not in public
     assert f"request_id={REQUEST_ID}, stage=connection, error_type={failure_type.__name__}" in public
     assert "path=" + httpx.URL(requests[0]["url"]).path in public
     assert any(record.exc_info and record.exc_info[1] is failures[0] for record in caplog.records)
+    assert len(requests) == 1
     rejected = False
     assert await invoke() is not None
     assert requests[0] == requests[1]

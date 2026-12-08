@@ -10,6 +10,7 @@ import {
   normalizePageResult,
   requestJson,
 } from "./http";
+import { errorDiagnostic, errorSummary } from "../utils/errorMessage";
 import { restoreGlobalDescriptor } from "../tests/testGlobals";
 
 const originalFetch = globalThis.fetch;
@@ -37,6 +38,27 @@ test("刷新失效凭据撤销原连接，释放后的监听不再接收后续�
     invalidateGatewayToken(port);
     expect(invalidations).toBe(1);
   } finally { release(); globalThis.fetch = originalFetch; invalidateGatewayToken(port); }
+});
+
+test("已被替换的凭据请求迟到失败时保留当前凭据", async () => {
+  const port = 49_397;
+  const oldResponse = Promise.withResolvers<Response>();
+  const failure = new TypeError("Failed to fetch");
+  let requests = 0;
+  globalThis.fetch = Object.assign(async () => {
+    requests += 1;
+    return requests === 1 ? oldResponse.promise : Response.json({ data: { token: "fresh" } });
+  }, { preconnect: originalFetch.preconnect });
+  try {
+    const old = getGatewayToken(port);
+    invalidateGatewayToken(port);
+    const current = getGatewayToken(port);
+    await expect(current).resolves.toBe("fresh");
+    oldResponse.reject(failure);
+    await expect(old).rejects.toBe(failure);
+    expect(getGatewayToken(port)).toBe(current);
+    expect(requests).toBe(2);
+  } finally { globalThis.fetch = originalFetch; invalidateGatewayToken(port); }
 });
 
 test("持续拒绝本机 token 时只刷新一次，不初始化游客或无限重试", async () => {
@@ -93,6 +115,56 @@ function withFetchPreconnect(
 afterEach(() => {
   globalThis.fetch = originalFetch;
   restoreGlobalDescriptor("window", originalWindowDescriptor);
+});
+
+test("统一请求保留远端错误来源，转成文字仍能定位请求", async () => {
+  const port = 49_397;
+  const context = {
+    source: { component: "gateway", gateway_id: "gateway-B" },
+    target: { gateway_id: "gateway-B", workspace_id: "W2" },
+    stage: "upstream_request", error_type: "ConnectError",
+  };
+  globalThis.fetch = withFetchPreconnect(async (input) => {
+    if (resolveTestUrl(input, port).pathname === "/api/gateway/auth/local-credential") return tokenResponse();
+    return Response.json({ detail: "上游连接失败", request_id: "req-two-hop" }, {
+      status: 502,
+      headers: { "X-Request-ID": "req-two-hop", "X-BoxTeam-Error-Context": JSON.stringify(context) },
+    });
+  });
+  let failure: unknown;
+  try { await requestJson(port, "/api/v1/session-catalog/children"); }
+  catch (error) { failure = error; }
+  expect(failure).toBeInstanceOf(HttpRequestError);
+  const error = failure as HttpRequestError;
+  expect(error.context).toEqual(context);
+  expect(error.detail).toBe("上游连接失败");
+  expect(error.requestId).toBe("req-two-hop");
+  for (const fact of ["gateway-B", "W2", "upstream_request", "req-two-hop", "/api/v1/session-catalog/children"]) {
+    expect(errorDiagnostic(error)).toContain(fact);
+  }
+});
+
+test("错误来源响应头损坏时显式说明，仍保留原状态、正文和请求ID", () => {
+  const error = new HttpRequestError(409, "Conflict", "目录版本冲突", "/catalog", "req-conflict", "{");
+  expect(error.status).toBe(409);
+  expect(error.detail).toBe("目录版本冲突");
+  expect(error.context).toBeNull();
+  expect(error.contextDiagnostic).toBe("错误来源元数据无效");
+  expect(error.message).toContain("目录版本冲突");
+  expect(errorDiagnostic(error)).toContain("req-conflict");
+  expect(error.message).toBe("目录版本冲突");
+  expect(new HttpRequestError(409, "Conflict", "目录版本冲突", "/catalog", null).contextDiagnostic).toBeUndefined();
+});
+
+test("来源组件与目标身份保留各自角色，不要求目标重复来源组件", () => {
+  const context = { source: { component: "workspace_backend", backend_id: "backend-original" },
+    target: { gateway_id: "gateway-route", workspace_id: "workspace-route" }, stage: "upstream_request" };
+  const failure = new HttpRequestError(503, "Unavailable", "原业务失败", "/resource", "request-role", JSON.stringify(context));
+  expect(failure.context).toEqual(context);
+  expect(failure.contextDiagnostic).toBeUndefined();
+  expect(errorSummary(failure)).toBe("原业务失败");
+  expect(errorDiagnostic(failure)).toContain("source.backend_id: backend-original");
+  expect(errorDiagnostic(failure)).toContain("target.gateway_id: gateway-route");
 });
 
 describe("requestJson 请求取消", () => {
@@ -162,7 +234,10 @@ describe("requestJson 请求取消", () => {
     });
     await downloadStarted;
 
-    await expect(pending).rejects.toThrow("请求超时: /api/v1/slow-download");
+    const failure = await pending.catch(error => error) as HttpRequestError;
+    expect(failure.message).toBe("响应正文读取超时");
+    expect(failure.status).toBe(200);
+    expect(failure.path).toBe("/api/v1/slow-download");
     expect((requestSignal as AbortSignal | null)?.aborted).toBe(true);
   });
 
@@ -196,7 +271,8 @@ describe("requestJson 请求取消", () => {
 
     expect(result).not.toBe("hung");
     expect(result).toBeInstanceOf(Error);
-    expect((result as Error).message).toBe("请求超时: /api/v1/stalled-body");
+    expect((result as Error).message).toBe("响应正文读取超时");
+    expect(result).toMatchObject({ status: 200, path: "/api/v1/stalled-body" });
   });
 
   test("本地凭据响应体不结束时超时会终止 token 解析并清除缓存", async () => {
@@ -211,7 +287,7 @@ describe("requestJson 请求取消", () => {
         start(controller) {
           bodyController = controller;
         },
-      })),
+      }), { headers: { "X-Request-ID": "credential-body-timeout" } }),
     );
 
     try {
@@ -224,8 +300,10 @@ describe("requestJson 请求取消", () => {
       );
 
       expect(result).toBeInstanceOf(Error);
-      expect((result as Error).message).toBe("请求超时: /api/gateway/auth/local-credential");
-      invalidateGatewayToken(port);
+      expect(result).toMatchObject({ status: 200, requestId: "credential-body-timeout",
+        path: "/api/gateway/auth/local-credential", message: "响应正文读取超时" });
+      globalThis.fetch = withFetchPreconnect(async () => tokenResponse());
+      await expect(getGatewayToken(port)).resolves.toBe("http-test-token");
     } finally {
       globalThis.setTimeout = originalSetTimeout;
     }
@@ -275,6 +353,74 @@ describe("requestJson 请求取消", () => {
 });
 
 describe("HttpRequestError 错误体诊断", () => {
+  test.each([401, 409, 200])("%s 正文中断保留原响应关联，不按 AbortError 名称视为用户取消", async status => {
+    const port = 49_410 + status;
+    let requests = 0;
+    const context = { source: { component: "gateway", gateway_id: "gateway-original" }, stage: "http_request" };
+    globalThis.fetch = withFetchPreconnect(async input => {
+      if (resolveTestUrl(input, port).pathname === "/api/gateway/auth/local-credential") return tokenResponse();
+      requests += 1;
+      return new Response(new ReadableStream({ start(controller) {
+        controller.error(new DOMException("正文连接中断 api_key=private-body-key", "AbortError"));
+      } }), { status, headers: { "Content-Type": "application/json", "X-Request-ID": `body-interrupted-${status}`,
+        "X-BoxTeam-Error-Context": JSON.stringify(context) } });
+    });
+    const failure = await requestJson(port, "/interrupted-body").catch(error => error) as HttpRequestError;
+    expect(failure).toBeInstanceOf(HttpRequestError);
+    expect(failure).toMatchObject({ status, requestId: `body-interrupted-${status}`, path: "/interrupted-body", context });
+    expect(failure.message).toBe(status === 200 ? "响应正文无法读取" : "未提供错误原因");
+    expect(errorDiagnostic(failure)).toContain("正文连接中断 api_key=[redacted]");
+    expect(errorDiagnostic(failure)).not.toContain("private-body-key");
+    expect(requests).toBe(1);
+  });
+
+  test.each(["<html>api_key=private-credential-key</html>", '{"data":'])("本机凭据解包失败也保留响应关联且清除失败缓存：%s", async body => {
+    const port = 49_999;
+    invalidateGatewayToken(port);
+    let requests = 0;
+    globalThis.fetch = withFetchPreconnect(async () => ++requests === 1
+      ? new Response(body, { headers: { "X-Request-ID": "credential-parse-original" } }) : tokenResponse());
+    const failure = await getGatewayToken(port).catch(error => error) as HttpRequestError;
+    expect(failure).toBeInstanceOf(HttpRequestError);
+    expect(failure).toMatchObject({ status: 200, requestId: "credential-parse-original",
+      path: "/api/gateway/auth/local-credential", message: "响应无法按 JSON 解包" });
+    expect(errorSummary(failure)).not.toMatch(/html|private-credential-key/);
+    expect(errorDiagnostic(failure)).toContain("credential-parse-original");
+    expect(errorDiagnostic(failure)).not.toContain("private-credential-key");
+    await expect(getGatewayToken(port)).resolves.toBe("http-test-token");
+    expect(requests).toBe(2);
+  });
+
+  test("已收到409后正文期限失败仍保留响应身份，读取故障不是业务原因", async () => {
+    const port = 49_348;
+    installWindow(port);
+    let reads = 0;
+    globalThis.fetch = withFetchPreconnect(async input => {
+      if (resolveTestUrl(input, port).pathname === "/api/gateway/auth/local-credential") return tokenResponse();
+      reads += 1;
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"detail":'));
+      } }), { status: 409, headers: { "Content-Type": "application/json", "X-Request-ID": "original-conflict" } });
+    });
+    const failure = await requestJson(port, "/catalog", { timeoutMs: 20 }).catch(error => error) as HttpRequestError;
+    expect(failure).toBeInstanceOf(HttpRequestError);
+    expect(failure).toMatchObject({ status: 409, path: "/catalog", requestId: "original-conflict" });
+    expect(failure.message).toBe("未提供错误原因");
+    expect(failure.bodyDiagnostic).toContain("请求超时");
+    expect(reads).toBe(1);
+  });
+
+  test("只有code或损坏来源头不充当原因，诊断不复制原头及任意data", () => {
+    const failure = new HttpRequestError(409, "Conflict", { code: "rejected", data: { token: "private-data" } },
+      "/private/path", "original-id", '{"secret":"private-header"');
+    expect(errorSummary(failure)).toBe("未提供错误原因");
+    const diagnostic = errorDiagnostic(failure);
+    expect(diagnostic).toContain("错误来源元数据无效");
+    expect(diagnostic).toContain("original-id");
+    expect(diagnostic).toContain("/private/path");
+    expect(diagnostic).not.toMatch(/private-header|private-data/);
+  });
+
   function installErrorResponse(port: number, body: BodyInit | null, contentType?: string, headers: Record<string, string> = {}): void {
     globalThis.fetch = withFetchPreconnect(
       async (...args: Parameters<typeof fetch>) => {
@@ -306,8 +452,8 @@ describe("HttpRequestError 错误体诊断", () => {
     }).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(HttpRequestError);
-    expect((error as Error).message).toContain("响应体不是 JSON");
-    expect((error as Error).message).toContain("上游中断");
+    expect((error as HttpRequestError).bodyDiagnostic).toContain("响应体不是 JSON");
+    expect((error as HttpRequestError).bodyDiagnostic).toContain("上游中断");
   });
 
   test("HTML 错误页保留可诊断片段且截断超长正文", async () => {
@@ -319,8 +465,9 @@ describe("HttpRequestError 错误体诊断", () => {
     const error = await requestJson(port, "/api/v1/html-error", {
     }).catch((caught: unknown) => caught);
 
-    expect((error as Error).message).toContain("响应体不是 JSON");
-    expect((error as Error).message).toContain("502 Bad Gateway");
+    expect((error as HttpRequestError).bodyDiagnostic).toContain("响应体看起来是 HTML");
+    expect((error as HttpRequestError).bodyDiagnostic).toContain("502 Bad Gateway");
+    expect(errorSummary(error)).not.toContain("<html>");
     expect((error as Error).message.length).toBeLessThan(html.length);
   });
 
@@ -332,7 +479,8 @@ describe("HttpRequestError 错误体诊断", () => {
     const error = await requestJson(port, "/api/v1/empty-error", {
     }).catch((caught: unknown) => caught);
 
-    expect((error as Error).message).toContain("响应体为空");
+    expect((error as HttpRequestError).bodyDiagnostic).toBe("响应体为空");
+    expect((error as Error).message).toBe("未提供错误原因");
   });
 
   test("合法 JSON 信封仍优先取 detail", async () => {
@@ -352,6 +500,35 @@ describe("HttpRequestError 错误体诊断", () => {
     expect((error as Error).message).toContain("目录读取失败");
   });
 
+  test("顶层公共错误保留 details，巨型 data 不进入展示摘要", async () => {
+    const port = 49_346;
+    installWindow(port);
+    const detail = { code: "upstream_failed", message: "上游策略拒绝", details: { stage: "model", data: "x".repeat(100_000) } };
+    installErrorResponse(port, JSON.stringify(detail), "application/json");
+    const failure = await requestJson(port, "/upstream").catch(error => error) as HttpRequestError;
+    expect(failure.detail).toEqual(detail);
+    expect(failure.message).toContain("上游策略拒绝");
+    expect(new TextEncoder().encode(failure.message).length).toBeLessThanOrEqual(8192);
+  });
+
+  test("状态文本与关联后缀不能突破展示字节预算", () => {
+    const failure = new HttpRequestError(500, "状态".repeat(10_000), "原因".repeat(10_000), "/" + "路径".repeat(10_000), "request-original");
+    expect(new TextEncoder().encode(failure.message).length).toBeLessThanOrEqual(8192);
+    expect(failure.message).toContain("原因");
+    expect(errorDiagnostic(failure)).toContain("request_id: request-original");
+    expect(failure.requestId).toBe("request-original");
+  });
+
+  test("非 JSON 摘要在截断前清除 URL 凭据", async () => {
+    const port = 49_347;
+    installWindow(port);
+    const secret = "credential".repeat(180);
+    installErrorResponse(port, `连接失败 https://user:${secret}@example.invalid/path`, "text/plain");
+    const failure = await requestJson(port, "/upstream").catch(error => error) as HttpRequestError;
+    expect(failure.bodyDiagnostic).toContain("[redacted]@");
+    expect(errorDiagnostic(failure)).not.toContain("credential");
+  });
+
   test.each(["request-original", null])("HTTP 错误保留原 request_id，不从正文补造身份：%s", async (requestId) => {
     const port = 49_345;
     installWindow(port);
@@ -365,11 +542,31 @@ describe("HttpRequestError 错误体诊断", () => {
     expect(failure.requestId).toBe(requestId);
     expect(failure.path).toBe("/api/v1/session-catalog/snapshot");
     expect(failure.detail).toBe("目录读取失败");
-    expect(failure.message).toBe("请求失败 500 Internal Server Error: 目录读取失败");
+    expect(failure.message).toBe("目录读取失败");
+    expect(failure.message).not.toContain("body-only");
   });
 });
 
 describe("2xx 非 JSON 响应体的可诊断错误", () => {
+  for (const status of [200, 500]) {
+    test(`${status} 非 JSON 错误摘要不能在 200 字符上限切坏 emoji`, async () => {
+      const port = 49_600 + status;
+      invalidateGatewayToken(port);
+      const prefix = "a".repeat(199);
+      globalThis.fetch = withFetchPreconnect(async input => (
+        resolveTestUrl(input, port).pathname === "/api/gateway/auth/local-credential"
+          ? tokenResponse()
+          : new Response(`${prefix}😀tail`, { status })
+      ));
+      let failure: unknown;
+      try { await requestJson(port, "/api/v1/unicode-diagnostic"); }
+      catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as HttpRequestError).bodyDiagnostic).toContain(`${prefix}😀…`);
+      expect((failure as Error).message).not.toMatch(/[\uD800-\uDFFF]/u);
+    });
+  }
+
   function installSuccessResponse(
     port: number,
     body: BodyInit | null,
@@ -412,12 +609,13 @@ describe("2xx 非 JSON 响应体的可诊断错误", () => {
     const error = await requestJson(port, "/api/v1/workspace", {
     }).catch((caught: unknown) => caught);
 
-    const message = (error as Error).message;
+    const message = errorDiagnostic(error);
     expect(message).toContain("/api/v1/workspace");
     expect(message).toContain("200");
     expect(message).toContain("响应体看起来是 HTML");
     expect(message).toContain("<!doctype html");
     expect(message).not.toContain("is not valid JSON");
+    expect(errorSummary(error)).toBe("响应无法按 JSON 解包");
   });
 
   test("2xx 空响应体时显式报告为空而不是 EOF 解析错误", async () => {
@@ -428,7 +626,7 @@ describe("2xx 非 JSON 响应体的可诊断错误", () => {
     const error = await requestJson(port, "/api/v1/workspace", {
     }).catch((caught: unknown) => caught);
 
-    const message = (error as Error).message;
+    const message = errorDiagnostic(error);
     expect(message).toContain("/api/v1/workspace");
     expect(message).toContain("响应体为空");
     expect(message).not.toContain("Unexpected end of JSON input");
@@ -442,7 +640,7 @@ describe("2xx 非 JSON 响应体的可诊断错误", () => {
     const error = await requestJson(port, "/api/v1/workspace", {
     }).catch((caught: unknown) => caught);
 
-    const message = (error as Error).message;
+    const message = errorDiagnostic(error);
     expect(message).toContain("响应体不是 JSON");
     expect(message).toContain("gateway is down");
   });
@@ -505,7 +703,7 @@ describe("2xx 非 JSON 响应体的可诊断错误", () => {
     const error = await requestJson(port, "/api/v1/workspace", {
     }).catch((caught: unknown) => caught);
 
-    const message = (error as Error).message;
+    const message = errorDiagnostic(error);
     expect(message).toContain("响应体看起来是 HTML");
     expect(message.length).toBeLessThan(huge.length);
   });

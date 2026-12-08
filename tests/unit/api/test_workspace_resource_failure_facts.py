@@ -20,25 +20,24 @@ from tests.support.resource_owners.sessions import SESSION_A, WORKSPACE_ID
 @pytest.fixture(params=[False, True], ids=["logging", "broken-logging"])
 def resource_failure_sink(
     browser_owner_bundle: BrowserOwnerFixture, request: pytest.FixtureRequest,
-) -> Iterator[tuple[Path, list[BaseException]] | None]:
+) -> Iterator[tuple[Path, list[str]] | None]:
     if not request.param:
         yield None
         return
     blocked = browser_owner_bundle.root / "blocked-resource-diagnostics"
     blocked.write_bytes(b"keep obstruction")
-    errors: list[BaseException] = []
+    diagnostics: list[str] = []
 
     class FailingHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            assert record.exc_info is not None and record.exc_info[1] is not None
-            errors.append(record.exc_info[1])
+            diagnostics.append(record.getMessage())
             with (blocked / "service.log").open("a", encoding="utf-8"):
                 pass
 
     handler = FailingHandler(level=logging.ERROR)
     failures.logger.addHandler(handler)
     try:
-        yield blocked, errors
+        yield blocked, diagnostics
     finally:
         failures.logger.removeHandler(handler)
         handler.close()
@@ -52,7 +51,7 @@ def resource_failure_sink(
 @pytest.mark.parametrize("error_type, status", [(ValueError, 400), (KeyError, 404)])
 def test_unknown_builtin_error_never_becomes_public_text_or_loses_its_lease(
     browser_resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
-    caplog: pytest.LogCaptureFixture, resource_failure_sink: tuple[Path, list[BaseException]] | None,
+    caplog: pytest.LogCaptureFixture, resource_failure_sink: tuple[Path, list[str]] | None,
     native_path: str, error_type: type[Exception], status: int,
 ) -> None:
     created = browser_resource_api_client.post("/api/v1/resources/browsers", json={"session_id": SESSION_A})
@@ -72,13 +71,14 @@ def test_unknown_builtin_error_never_becomes_public_text_or_loses_its_lease(
     assert "resource-state.json" not in failed.text and "读取状态失败" not in failed.text
     assert error.__cause__ is cause
     if resource_failure_sink is None:
-        assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
-        assert str(error) in caplog.text and str(cause) in caplog.text
+        diagnostics = [record.getMessage() for record in caplog.records if record.name == "app.core.failures"]
     else:
-        blocked, logged = resource_failure_sink
-        assert logged == [error, error]
+        blocked, diagnostics = resource_failure_sink
         assert str(blocked) in "\n".join(error.__notes__)
         assert "diagnostic_sink_error=NotADirectoryError" in detail
+    diagnostic, = diagnostics
+    assert f"{error_type.__name__}: {error}" in diagnostic
+    assert f"原因: {type(cause).__name__}: {cause}" in diagnostic
     saved = json.loads((browser_owner_bundle.root / ".boxteam/browser-resources.json").read_text())
     assert saved["records"][0]["error"] == detail
     assert "resource-state.json" not in json.dumps(saved)
@@ -98,7 +98,7 @@ def test_unknown_builtin_error_never_becomes_public_text_or_loses_its_lease(
 def test_known_transport_timeout_keeps_recovery_message_when_diagnostics_fail(
     browser_resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
     browser_manager_client: BrowserManagerClient, monkeypatch: pytest.MonkeyPatch, resource_http,
-    resource_failure_sink: tuple[Path, list[BaseException]] | None,
+    resource_failure_sink: tuple[Path, list[str]] | None,
 ) -> None:
     created = browser_resource_api_client.post("/api/v1/resources/browsers", json={"session_id": SESSION_A})
     assert created.status_code == 200, created.text
@@ -122,9 +122,9 @@ def test_known_transport_timeout_keeps_recovery_message_when_diagnostics_fail(
     assert "code=browser_tool_timeout" in detail and "retryable=true" in detail and "recovery=page_reset" in detail
     assert "transport-state.json" not in detail
     if resource_failure_sink is not None:
-        blocked, logged = resource_failure_sink
-        assert len(logged) == 2 and logged[0] is logged[1]
-        assert logged[0].__cause__ is cause and str(blocked) in "\n".join(logged[0].__notes__)
+        _, diagnostics = resource_failure_sink
+        diagnostic, = diagnostics
+        assert f"原因: ReadTimeout: {cause}" in diagnostic
     browser_owner_bundle.restart()
     current = browser_resource_api_client.get(f"/api/v1/resources/{rid}").json()["data"]
     assert current["error"] == detail and current["reconciliation_status"] == "unknown"

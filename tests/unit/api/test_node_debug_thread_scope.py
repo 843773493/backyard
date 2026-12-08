@@ -57,12 +57,24 @@ from tests.support.catalog_session_bundle import (
     seed_catalog_session_bundle,
 )
 from tests.support.node_debug_dependencies import node_debug_file_paths
+from tests.support.workspaces import install_test_workspace_config
 
 _SESSION_ID = "ses_00000000400070008000000000000001"
 _MAIN_THREAD_ID = fixture_main_thread_id(_SESSION_ID)
 _CHILD_THREAD_ID = "thr_00000000700070008000000000000002"
 _CHILD_SESSION_ID = "ses_00000000400070008000000000000002"
 _MISSING_SESSION_ID = "ses_00000000400070008000000000000003"
+
+
+@pytest.fixture
+def workspace_root(empty_workspace_scope: tuple[str, Path]) -> Path:
+    workspace_root = empty_workspace_scope[1]
+    install_test_workspace_config(
+        workspace_root=workspace_root,
+        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    )
+    return workspace_root
 
 
 def _create_session(
@@ -88,7 +100,9 @@ class _ResolverSessionLifecycle:
         self._lifecycle_gate = SessionLifecycleGate(resolver.sessions_root)
 
     @asynccontextmanager
-    async def session_write_admission(self, session_id: str) -> AsyncIterator[None]:
+    async def session_write_admission(
+        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
+    ) -> AsyncIterator[None]:
         async with AsyncExitStack() as session_gate:
             async with self._topology_gate.shared():
                 await session_gate.enter_async_context(
@@ -172,9 +186,8 @@ async def test_explicit_main_thread_reads_main_owner(
 
 @pytest.mark.asyncio
 async def test_session_only_api_resolves_catalog_main_thread(
-    empty_workspace_scope: tuple[str, Path],
+    workspace_root: Path,
 ) -> None:
-    workspace_root = empty_workspace_scope[1]
     (workspace_root / "entry.mjs").write_text(
         "console.log('entry');\n", encoding="utf-8"
     )
@@ -256,9 +269,8 @@ async def test_explicit_thread_parameter_locates_child_thread(
 
 @pytest.mark.asyncio
 async def test_mutation_requires_existing_session(
-    empty_workspace_scope: tuple[str, Path],
+    workspace_root: Path,
 ) -> None:
-    workspace_root = empty_workspace_scope[1]
     (workspace_root / "entry.mjs").write_text(
         "console.log('entry');\n", encoding="utf-8"
     )
@@ -350,10 +362,9 @@ async def test_mutation_requires_existing_session(
 
 @pytest.mark.asyncio
 async def test_session_only_addresses_resolve_distinct_session_owners(
-    empty_workspace_scope: tuple[str, Path],
+    workspace_root: Path,
 ) -> None:
     """父、子 Session 的 Session-only 地址各自解析 catalog main owner。"""
-    workspace_root = empty_workspace_scope[1]
     (workspace_root / "child.mjs").write_text(
         "console.log('child');\n", encoding="utf-8"
     )

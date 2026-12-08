@@ -12,7 +12,7 @@ from pathlib import Path
 from time import monotonic, time
 from typing import BinaryIO, Literal
 
-from app.runtime.log_file_identity import (
+from boxteam_plugin_sdk.logging import (
     runtime_log_file_identity,
     runtime_log_path_identity,
 )
@@ -191,8 +191,10 @@ def query_runtime_log(
     return LogFileQueryPage(current, items, offset, match_offset, reason)
 
 
-def read_runtime_log_record(path: Path, reference: LogRecordReference) -> str:
-    """只读目标区间及边界；完整行摘要允许追加后的原记录继续定位。"""
+@contextmanager
+def open_runtime_log_record(
+    path: Path, reference: LogRecordReference,
+) -> Iterator[tuple[BinaryIO, LogFileObservation, bytes, str]]:
     def stale(reason: str, message: str) -> RuntimeLogQueryError:
         return RuntimeLogQueryError("stale_runtime_log_reference", reason, message)
 
@@ -214,16 +216,23 @@ def read_runtime_log_record(path: Path, reference: LogRecordReference) -> str:
                 not raw.endswith(b"\n") and stream.read(1)
             ):
                 raise stale("record_changed", "原运行日志记录已改写")
-            text = raw.removesuffix(b"\n").removesuffix(b"\r").decode("utf-8", errors="replace")
+            content = raw.removesuffix(b"\n").removesuffix(b"\r")
+            text = content.decode("utf-8", errors="replace")
             if not 0 <= reference.start < reference.end <= len(text):
                 raise stale("position_out_of_bounds", "运行日志命中位置已失效")
+            yield stream, observation, content, text
             current = path.stat(follow_symlinks=False)
             if not stat.S_ISREG(current.st_mode) or runtime_log_path_identity(path) != observation.identity:
                 raise stale("file_replaced", "原运行日志已轮转或替换")
-            return text
     except FileNotFoundError as error:
         raise stale("file_deleted", "原运行日志已删除") from error
     except RuntimeLogQueryError as error:
         if error.code == "stale_runtime_log_cursor":
             raise stale(error.reason, str(error)) from error
         raise
+
+
+def read_runtime_log_record(path: Path, reference: LogRecordReference) -> str:
+    """只读目标区间及边界；完整行摘要允许追加后的原记录继续定位。"""
+    with open_runtime_log_record(path, reference) as (_, _, _, text):
+        return text

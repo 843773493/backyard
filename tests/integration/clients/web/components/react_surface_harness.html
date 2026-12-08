@@ -5,14 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ReactSurface 隔离回归</title>
     <style>
-      :root { --boxteam-color-scheme: light; --vscode-editor-background: #ffffff; --vscode-editorWidget-background: #f3f3f3; --vscode-editor-foreground: #333333; --vscode-boxteam-chat-background: var(--vscode-editor-background); }
+      :root { --bt-color-scheme: light; --bt-surface-background: #fff; --bt-surface-raised: #f3f3f3; --bt-text-primary: #333; --bt-page-background: #fff; }
       body { margin: 20px; font: 14px sans-serif; }
       main {
         display: flex; gap: 20px;
-        --vscode-editorWidget-background: rgb(40, 50, 60);
-        --vscode-editor-background: white;
-        --vscode-editor-foreground: black;
-        --vscode-font-family: sans-serif;
+        --bt-surface-raised: rgb(40, 50, 60);
+        --bt-surface-background: white;
+        --bt-text-primary: black;
+        --bt-font-family: sans-serif;
+        --bt-reading-background: #f8fafc;
+        --bt-reading-foreground: #172033;
+        --bt-focus-border: #0959b8;
+        --bt-menu-foreground: #172033;
+        --bt-button-border: #475569;
+        --boxteam-theme-button-texture-default: linear-gradient(#d63, #e83) 1;
       }
       main > section { width: 360px; height: 320px; border: 1px solid gray; }
       [data-bt-surface], .auxiliary-panel > .auxiliary-view-body { background: rgb(21, 31, 41); }

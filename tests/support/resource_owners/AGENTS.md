@@ -1,11 +1,16 @@
 # 目录用途
 
-存放 Terminal、Browser 资源 owner 的共享测试装具。业务 owner 和租约账本使用真实实现，外部传输与会话准入使用显式替身；这些装具不启动真实终端、浏览器或工作区后端。
+存放资源 owner 和工作区生命周期的共享测试装具。业务 owner 和租约账本使用真实实现，单元测试装具使用显式传输及会话准入替身。连接真实插件的用例由相应进程装具启动插件。
 
 ```text
 resource_owners/
 ├── sessions.py  共用 Session/Thread 身份、定位与写准入替身
 ├── terminal.py  TerminalOwnerFixture、真实 owner/租约、TerminalTransportFake
+├── operation_fixtures.py  多种资源操作共用的 owner 装配与单调时钟
+├── lease_storage.py  账本持久事实读取、损坏注入与事务观察
+├── api.py       将真实资源 owner 挂入正式 HTTP router
+├── cold_runtime.py  在当前工作区冷装配真实 owner 并关闭本次持有的存储和客户端
+├── workspace_lifespan.py  真实双挂载、无模型凭据的维护场景、模型回放与关闭顺序
 └── browser.py   BrowserOwnerFixture、真实 owner/租约、BrowserTransportFake
 ```
 
@@ -28,3 +33,4 @@ resource_owners/
 - Session/Thread 身份从 `sessions.py` 直接导入；`CHILD_THREAD_A` 明确属于 `SESSION_A`。
 - 用例通过 pytest fixture 创建装具，目录由调用方传入；持久状态只写入调用测试的隔离输出路径。
 - 装具的 `root` 指工作区路径，`now` 指 owner 的可控时钟；不得把它们解释为输出根或资源创建时间。
+- 冷装配由调用用例选择恢复时机，不启动周期任务；每次重开前先关闭原编排持有的压缩策略库、活动库和工具客户端，catalog 由原 registry 释放。

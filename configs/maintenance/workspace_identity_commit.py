@@ -27,8 +27,11 @@ from configs.maintenance.runtime_logging_commit import (
 )
 from configs.maintenance.workspace_identity_migration import (
     WorkspaceIdentityPreview,
-    _registry_file,
     preview_workspace_identity_migration,
+)
+from configs.maintenance.workspace_identity_receipt import (
+    WORKSPACE_IDENTITY_JOURNAL,
+    read_identity_migration_object,
 )
 from configs.maintenance.workspace_identity_storage import (
     database_digest,
@@ -84,7 +87,7 @@ def _prepare(root: Path, preview: WorkspaceIdentityPreview, connections: dict[Pa
         assets.append({"kind": "database", "path": str(database), "before": str(before), "after": str(after),
                        "before_digest": database_digest(connections[database]), "after_digest": after_digest})
     else:
-        legacy = _registry_file(root / "workspaces.json")
+        legacy = read_identity_migration_object(root / "workspaces.json")
         assert legacy is not None
         with GatewayStateStore(path=after) as store:
             store.replace_workspace_registry(migrated_registry(legacy, preview), expected_revision=0, owner="registry")
@@ -97,7 +100,7 @@ def _prepare(root: Path, preview: WorkspaceIdentityPreview, connections: dict[Pa
     validate_registry_file(candidate, preview.gateway_id)
     files = {root / "workspaces.json": payload}
     navigation = root / "navigation/workspace-tree.json"
-    source = _registry_file(navigation)
+    source = read_identity_migration_object(navigation)
     if source is not None:
         files[navigation] = migrated_navigation(source, preview)
     for index, (path, content) in enumerate(files.items()):
@@ -128,14 +131,15 @@ def commit_workspace_identity_migration(
 ) -> dict[str, object]:
     root = gateway_root.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    journal_path = root / ".workspace-identity-migration.json"
+    journal_path = root / WORKSPACE_IDENTITY_JOURNAL
     with ExitStack() as stack:
         handle = stack.enter_context((root / ".workspace-identity-migration.lock").open("a+b"))
         portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
         stack.callback(portalocker.unlock, handle)
-        journal = cast(IdentityMigrationJournal | None, _registry_file(journal_path))
+        journal = cast(IdentityMigrationJournal | None, read_identity_migration_object(journal_path))
         if journal is not None and journal["gateway_root"] != str(root):
             raise ValueError("身份迁移原件属于另一 Gateway 根，禁止重绑定")
+        restore = restore or journal is not None and journal["state"] == "restoring"
         if restore and journal is None:
             raise ValueError("没有可恢复的身份迁移原件")
         # completed 只读取冻结回执；显式恢复仍须经过原 CAS、备份校验和屏障。

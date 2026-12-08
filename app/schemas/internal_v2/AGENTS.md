@@ -32,15 +32,16 @@ internal_v2/
 ├── 执行调度与协作
 │   ├── persistent_task.py            持久任务组件、定义和运行回执
 │   ├── job.py / pending_request.py   Job 执行快照与待处理请求
+│   ├── derived_execution.py          派生执行的精确归属、有限预算及有界引用回执
 │   ├── communication.py / team.py   跨 Session 通信与团队 DTO
 │   ├── tool.py / tool_test.py        工具选择与工具测试结果
 │   ├── mcp.py                        MCP 工具和 Server 目录 DTO
 │   └── node_debug.py                 Node 调试请求与动作 DTO
 └── 工作区与资源
-    ├── workspace.py / workspace_observation.py
+    ├── workspace.py
     │                                 工作区信息与观察订阅
     ├── workspace_file_operations.py / text_mutation.py
-    │                                 文件集合操作与条件文本修改
+    │                                 文件集合操作与文本修改
     ├── workspace_resource.py / resource_navigation.py
     │                                 工作区资源归属与只读资源导航
     └── artifact.py                   内部 Artifact 描述

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
 from langchain_core.tools import BaseTool, tool
@@ -17,11 +18,16 @@ from app.schemas.internal_v2.session import SessionTaskContext
 
 def create_session_subagent_tool(
     *,
-    parent_session_id: str,
+    parent_session_id: str | None,
     parent_agent_id: str,
     session_subagent_service: SessionSubagentProtocol,
     invocation_context: ToolInvocationContext,
+    agents: Mapping[str, Mapping[str, object]] | None = None,
 ) -> BaseTool:
+    agent_choices = "；".join(
+        f"{agent_id}: {agent['name']} {' '.join(str(agent.get('description') or '').split())[:120]}".strip()
+        for agent_id, agent in sorted((agents or {}).items())
+    )
     @tool(
         "task",
         description=(
@@ -34,6 +40,7 @@ def create_session_subagent_tool(
             "thread binder 时本工具直接报错（fail closed），不会创建无法执行 "
             "的 child thread；"
             "不要为寒暄、简单问题或单步操作创建 child thread。"
+            + (f"可选 Agent：{agent_choices}" if agent_choices else "")
         ),
     )
     async def task(
@@ -49,14 +56,20 @@ def create_session_subagent_tool(
             SessionTaskContext | None,
             Field(description="上下文初始化选择；省略或 empty 为空历史。仅继承当前调用 Thread，不复制活跃执行或 Goal。"),
         ] = None,
+        agent_id: Annotated[
+            str | None, Field(description="目标 Agent 的稳定 ID；省略时继承父执行的 Agent 和模型方案。", min_length=1),
+        ] = None,
     ) -> dict[str, Any]:
         tool_call_id = invocation_context.require_tool_call_id()
         parent_job_id = get_current_job_id()
         if not parent_job_id:
             raise RuntimeError("task 工具调用缺少当前 job_id")
 
+        binding = invocation_context.thread_binding
+        if binding is None or binding.session_id != parent_session_id:
+            raise RuntimeError("task 缺少精确 source thread binding")
         accepted = await session_subagent_service.delegate(
-            parent_session_id=parent_session_id,
+            parent_session_id=binding.session_id,
             parent_thread_id=require_current_execution_admission().thread_id,
             parent_agent_id=parent_agent_id,
             parent_job_id=parent_job_id,
@@ -64,6 +77,7 @@ def create_session_subagent_tool(
             description=description,
             subagent_type=subagent_type,
             context=context,
+            agent_id=agent_id,
         )
         return {
             "child_thread_id": accepted.child_thread_id,

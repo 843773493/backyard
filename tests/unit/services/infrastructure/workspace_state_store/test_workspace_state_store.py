@@ -64,7 +64,7 @@ def test_workspace_state_uses_workspace_boundary_and_activity_cursor(workspace_r
             item.event_id
             for item in store.read_activity_page(after=first.event_seq).records
         ] == [second.event_id]
-        assert store.diagnostics().schema_version == 24
+        assert store.diagnostics().schema_version == 25
     finally:
         store.close()
 
@@ -174,7 +174,7 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
             "context": {"type_id": "builtin.literal", "version": "1", "content": "冻结正文"},
             "action": {"type_id": "builtin.runtime_source", "version": "1",
                        "target_uri": thread_resource_uri("ws_old", "ses_old", "thr_old"),
-                       "delivery_mode": "context_only", "delivery_policy": "after_turn"},
+                       "delivery_mode": "context_only", "queue_dispatch_policy": "after_execution"},
             "policies": {"completion": "continuous"},
         },
     }
@@ -217,6 +217,10 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
         scheduled = request.configuration.model_copy(update={"trigger": TaskTriggerDTO(type_id="builtin.interval", version="1", interval_seconds=60)})
         tasks.update(task.task_id, expected_revision=1, configuration=scheduled, now=now)
         due = now + timedelta(seconds=60)
+        assert tasks.schedule_due(due, excluded_task_ids={task.task_id}) == []
+        assert tasks.get(task.task_id).next_run_at == due
+        assert tasks.next_schedule_at(excluded_task_ids={task.task_id}) is None
+        assert tasks.runs(task.task_id) == [run]
         with closing(store.connection()) as connection:
             connection.execute("CREATE TRIGGER stop_cursor BEFORE UPDATE OF next_run_at ON persistent_task_schedules BEGIN SELECT RAISE(ABORT,'cursor-write-fault'); END")
         with pytest.raises(sqlite3.IntegrityError, match="cursor-write-fault"):
@@ -225,7 +229,8 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
         assert tasks.get(task.task_id).next_run_at == due
         with closing(store.connection()) as connection:
             connection.execute("DROP TRIGGER stop_cursor")
-        assert tasks.schedule_due(due) == [task.task_id]
+        accepted, = tasks.schedule_due(due)
+        assert accepted == (task.task_id, tasks.runs(task.task_id)[-1].run_id)
         assert tasks.schedule_due(due) == []
         manual, automatic = tasks.runs(task.task_id)
         assert manual == run and automatic.scheduled_for == due and automatic.trigger_type == "interval"

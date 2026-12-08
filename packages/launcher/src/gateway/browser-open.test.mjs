@@ -6,7 +6,7 @@ import path from "node:path";
 
 const root = path.resolve("out/tests/packages/launcher/src/gateway/browser-open");
 const runId = randomUUID();
-const supervisorUrl = new URL("./supervisor.mjs", import.meta.url).href;
+const supervisorUrl = new URL("./client.mjs", import.meta.url).href;
 
 async function observeBrowser(supervisorUrl, platform, scenario) {
   const assert = await import("node:assert/strict");

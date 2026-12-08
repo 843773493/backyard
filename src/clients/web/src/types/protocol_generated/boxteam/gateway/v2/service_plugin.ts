@@ -5,6 +5,7 @@
 // source: boxteam/gateway/v2/service_plugin.proto
 
 /* eslint-disable */
+import { PluginServiceUi } from "../../common/v1/tool_ui.js";
 
 export const protobufPackage = "boxteam.gateway.v2";
 
@@ -18,6 +19,21 @@ export interface PluginExtensionRequirement {
 }
 
 export interface PluginServiceContribution {
+  service_id: string;
+  service_type: string;
+  protocol: string;
+  ui?: PluginServiceUi | undefined;
+  observations: PluginServiceObservation[];
+}
+
+/** 只读端点固定为 observations/{id}/events，首个业务事件交付现态。 */
+export interface PluginServiceObservation {
+  id: string;
+  query: string[];
+}
+
+/** 运行握手只携带服务路由；展示声明由宿主从包中读取。 */
+export interface PluginServiceDescriptor {
   service_id: string;
   service_type: string;
   protocol: string;
@@ -45,6 +61,14 @@ export interface PluginCommandContribution {
   result_schema: { [key: string]: any } | undefined;
   required_capabilities: string[];
   enablement?: string | undefined;
+}
+
+/** 命令执行只消费路由和输入输出合同，展示与权限声明由宿主负责。 */
+export interface PluginCommandDescriptor {
+  id: string;
+  handler: string;
+  arguments_schema: { [key: string]: any } | undefined;
+  result_schema: { [key: string]: any } | undefined;
 }
 
 export interface PluginMenuContribution {
@@ -75,6 +99,105 @@ export interface PluginDebuggerContribution {
   capabilities: string[];
 }
 
+export interface PluginChannelContribution {
+  id: string;
+  name: string;
+  service_id: string;
+  contract_version: number;
+  registration_methods: string[];
+  capabilities: string[];
+}
+
+/** 通道启动合同不消费展示名称，仍保留服务路由与能力版本。 */
+export interface PluginChannelDescriptor {
+  id: string;
+  service_id: string;
+  contract_version: number;
+  registration_methods: string[];
+  capabilities: string[];
+}
+
+export interface PluginThemeScene {
+  path: string;
+}
+
+export interface PluginThemeBackground {
+  image: string;
+  position?: string | undefined;
+  size?: string | undefined;
+  overlay?: string | undefined;
+  scene: PluginThemeScene | undefined;
+}
+
+export interface PluginThemeTint {
+  top?: string | undefined;
+  middle?: string | undefined;
+  bottom?: string | undefined;
+}
+
+export interface PluginThemeSurface {
+  radius?: number | undefined;
+  blur?: number | undefined;
+  border_width?: number | undefined;
+  border_color?: string | undefined;
+  shadow?: string | undefined;
+  tint?: PluginThemeTint | undefined;
+  saturation?: number | undefined;
+  fade?:
+    | string
+    | undefined;
+  /** Composer 的五组包内图片；空对象撤销装饰，非空时整组替换。 */
+  ornament: { [key: string]: string };
+}
+
+export interface PluginThemeSurface_OrnamentEntry {
+  key: string;
+  value: string;
+}
+
+export interface PluginThemeButtonTexture {
+  mode: string;
+  path?: string | undefined;
+  slice?: number | undefined;
+}
+
+export interface PluginThemeButtonStyle {
+  border_texture?: PluginThemeButtonTexture | undefined;
+}
+
+export interface PluginThemeButton {
+  default?: PluginThemeButtonStyle | undefined;
+  slots: { [key: string]: PluginThemeButtonStyle };
+}
+
+export interface PluginThemeButton_SlotsEntry {
+  key: string;
+  value: PluginThemeButtonStyle | undefined;
+}
+
+export interface PluginThemeControls {
+  button?: PluginThemeButton | undefined;
+}
+
+export interface PluginThemeContribution {
+  id: string;
+  name: string;
+  colors: { [key: string]: string };
+  background?: PluginThemeBackground | undefined;
+  surfaces: { [key: string]: PluginThemeSurface };
+  controls?: PluginThemeControls | undefined;
+}
+
+export interface PluginThemeContribution_ColorsEntry {
+  key: string;
+  value: string;
+}
+
+export interface PluginThemeContribution_SurfacesEntry {
+  key: string;
+  value: PluginThemeSurface | undefined;
+}
+
 export interface PluginContributions {
   commands: PluginCommandContribution[];
   menus: PluginMenuContribution[];
@@ -83,6 +206,8 @@ export interface PluginContributions {
   services: PluginServiceContribution[];
   debuggers: PluginDebuggerContribution[];
   skills: PluginSkillContribution[];
+  channels: PluginChannelContribution[];
+  themes: PluginThemeContribution[];
 }
 
 export interface ServicePluginManifest {
@@ -126,6 +251,21 @@ export interface PluginBinding {
   package_version: string;
   workspace_id?: string | undefined;
   enabled: boolean;
+  pinned?: boolean | undefined;
+}
+
+/** 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。 */
+export interface PluginRuntimeIdentity {
+  package_id: string;
+  package_version: string;
+  plugin_id: string;
+  instance_scope: string;
+  workspace_id?: string | undefined;
+  instance_id: string;
+  management_protocol_version: number;
+  extension_contract_version: number;
+  services: PluginServiceDescriptor[];
+  gateway_id: string;
 }
 
 export interface PluginInstanceStatus {
@@ -141,6 +281,7 @@ export interface PluginInstanceStatus {
   process_id: number;
   log_sink?: { [key: string]: any } | undefined;
   capabilities: string[];
+  /** 保留既有 wire 类型；运行回执只发布路由字段，省略可选 ui。 */
   services: PluginServiceContribution[];
   gateway_id: string;
 }
@@ -164,12 +305,14 @@ export interface PluginInstanceView {
   status: string;
   process_id: number;
   capabilities: string[];
+  /** 保留既有 wire 类型；运行视图只发布路由字段，省略可选 ui。 */
   services: PluginServiceContribution[];
 }
 
 export interface InstalledPluginPackageDTO {
   manifest: PluginPackageManifest | undefined;
   digest: string;
+  bundled_state?: string | undefined;
 }
 
 export interface PluginSourceStatusDTO {
@@ -200,6 +343,13 @@ export interface PluginSourceCatalogRequest {
   source_id: string;
   query: string;
   cursor?: string | undefined;
+  compatible_only?: boolean | undefined;
+}
+
+export interface PluginInventoryRequest {
+  gateway_id: string;
+  gateway_connection_id?: string | undefined;
+  compatible_only?: boolean | undefined;
 }
 
 export interface PluginSourceCatalogDTO {
@@ -266,6 +416,21 @@ export interface WorkspacePluginConfigurationDTO {
   state: string;
   revision?: string | undefined;
   error?: string | undefined;
+  service_ui: PluginBindingUi[];
+}
+
+export interface PluginBindingUi {
+  binding: PluginBinding | undefined;
+  services: { [key: string]: PluginServiceUi };
+}
+
+export interface PluginBindingUi_ServicesEntry {
+  key: string;
+  value: PluginServiceUi | undefined;
+}
+
+export interface WorkspacePluginRefreshRequest {
+  bindings: PluginBinding[];
 }
 
 export interface PluginUninstallResultDTO {
@@ -399,7 +564,7 @@ export const PluginExtensionRequirement: MessageFns<PluginExtensionRequirement> 
 };
 
 function createBasePluginServiceContribution(): PluginServiceContribution {
-  return { service_id: "", service_type: "", protocol: "" };
+  return { service_id: "", service_type: "", protocol: "", ui: undefined, observations: [] };
 }
 
 export const PluginServiceContribution: MessageFns<PluginServiceContribution> = {
@@ -408,6 +573,10 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
       service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
       service_type: isSet(object.service_type) ? globalThis.String(object.service_type) : "",
       protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      ui: isSet(object.ui) ? PluginServiceUi.fromJSON(object.ui) : undefined,
+      observations: globalThis.Array.isArray(object?.observations)
+        ? object.observations.map((e: any) => PluginServiceObservation.fromJSON(e))
+        : [],
     };
   },
 
@@ -422,6 +591,12 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
     if (message.protocol !== "") {
       obj.protocol = message.protocol;
     }
+    if (message.ui !== undefined) {
+      obj.ui = PluginServiceUi.toJSON(message.ui);
+    }
+    if (message.observations?.length) {
+      obj.observations = message.observations.map((e) => PluginServiceObservation.toJSON(e));
+    }
     return obj;
   },
 
@@ -430,6 +605,83 @@ export const PluginServiceContribution: MessageFns<PluginServiceContribution> = 
   },
   fromPartial<I extends Exact<DeepPartial<PluginServiceContribution>, I>>(object: I): PluginServiceContribution {
     const message = createBasePluginServiceContribution();
+    message.service_id = object.service_id ?? "";
+    message.service_type = object.service_type ?? "";
+    message.protocol = object.protocol ?? "";
+    message.ui = (object.ui !== undefined && object.ui !== null) ? PluginServiceUi.fromPartial(object.ui) : undefined;
+    message.observations = object.observations?.map((e) => PluginServiceObservation.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBasePluginServiceObservation(): PluginServiceObservation {
+  return { id: "", query: [] };
+}
+
+export const PluginServiceObservation: MessageFns<PluginServiceObservation> = {
+  fromJSON(object: any): PluginServiceObservation {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      query: globalThis.Array.isArray(object?.query)
+        ? object.query.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PluginServiceObservation): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.query?.length) {
+      obj.query = message.query;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginServiceObservation>, I>>(base?: I): PluginServiceObservation {
+    return PluginServiceObservation.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginServiceObservation>, I>>(object: I): PluginServiceObservation {
+    const message = createBasePluginServiceObservation();
+    message.id = object.id ?? "";
+    message.query = object.query?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBasePluginServiceDescriptor(): PluginServiceDescriptor {
+  return { service_id: "", service_type: "", protocol: "" };
+}
+
+export const PluginServiceDescriptor: MessageFns<PluginServiceDescriptor> = {
+  fromJSON(object: any): PluginServiceDescriptor {
+    return {
+      service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
+      service_type: isSet(object.service_type) ? globalThis.String(object.service_type) : "",
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+    };
+  },
+
+  toJSON(message: PluginServiceDescriptor): unknown {
+    const obj: any = {};
+    if (message.service_id !== "") {
+      obj.service_id = message.service_id;
+    }
+    if (message.service_type !== "") {
+      obj.service_type = message.service_type;
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginServiceDescriptor>, I>>(base?: I): PluginServiceDescriptor {
+    return PluginServiceDescriptor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginServiceDescriptor>, I>>(object: I): PluginServiceDescriptor {
+    const message = createBasePluginServiceDescriptor();
     message.service_id = object.service_id ?? "";
     message.service_type = object.service_type ?? "";
     message.protocol = object.protocol ?? "";
@@ -593,6 +845,50 @@ export const PluginCommandContribution: MessageFns<PluginCommandContribution> = 
     message.result_schema = object.result_schema ?? undefined;
     message.required_capabilities = object.required_capabilities?.map((e) => e) || [];
     message.enablement = object.enablement ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginCommandDescriptor(): PluginCommandDescriptor {
+  return { id: "", handler: "", arguments_schema: undefined, result_schema: undefined };
+}
+
+export const PluginCommandDescriptor: MessageFns<PluginCommandDescriptor> = {
+  fromJSON(object: any): PluginCommandDescriptor {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      handler: isSet(object.handler) ? globalThis.String(object.handler) : "",
+      arguments_schema: isObject(object.arguments_schema) ? object.arguments_schema : undefined,
+      result_schema: isObject(object.result_schema) ? object.result_schema : undefined,
+    };
+  },
+
+  toJSON(message: PluginCommandDescriptor): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.handler !== "") {
+      obj.handler = message.handler;
+    }
+    if (message.arguments_schema !== undefined) {
+      obj.arguments_schema = message.arguments_schema;
+    }
+    if (message.result_schema !== undefined) {
+      obj.result_schema = message.result_schema;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginCommandDescriptor>, I>>(base?: I): PluginCommandDescriptor {
+    return PluginCommandDescriptor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginCommandDescriptor>, I>>(object: I): PluginCommandDescriptor {
+    const message = createBasePluginCommandDescriptor();
+    message.id = object.id ?? "";
+    message.handler = object.handler ?? "";
+    message.arguments_schema = object.arguments_schema ?? undefined;
+    message.result_schema = object.result_schema ?? undefined;
     return message;
   },
 };
@@ -766,6 +1062,770 @@ export const PluginDebuggerContribution: MessageFns<PluginDebuggerContribution> 
   },
 };
 
+function createBasePluginChannelContribution(): PluginChannelContribution {
+  return { id: "", name: "", service_id: "", contract_version: 0, registration_methods: [], capabilities: [] };
+}
+
+export const PluginChannelContribution: MessageFns<PluginChannelContribution> = {
+  fromJSON(object: any): PluginChannelContribution {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
+      contract_version: isSet(object.contract_version) ? globalThis.Number(object.contract_version) : 0,
+      registration_methods: globalThis.Array.isArray(object?.registration_methods)
+        ? object.registration_methods.map((e: any) => globalThis.String(e))
+        : [],
+      capabilities: globalThis.Array.isArray(object?.capabilities)
+        ? object.capabilities.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PluginChannelContribution): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.service_id !== "") {
+      obj.service_id = message.service_id;
+    }
+    if (message.contract_version !== 0) {
+      obj.contract_version = Math.round(message.contract_version);
+    }
+    if (message.registration_methods?.length) {
+      obj.registration_methods = message.registration_methods;
+    }
+    if (message.capabilities?.length) {
+      obj.capabilities = message.capabilities;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginChannelContribution>, I>>(base?: I): PluginChannelContribution {
+    return PluginChannelContribution.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginChannelContribution>, I>>(object: I): PluginChannelContribution {
+    const message = createBasePluginChannelContribution();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.service_id = object.service_id ?? "";
+    message.contract_version = object.contract_version ?? 0;
+    message.registration_methods = object.registration_methods?.map((e) => e) || [];
+    message.capabilities = object.capabilities?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBasePluginChannelDescriptor(): PluginChannelDescriptor {
+  return { id: "", service_id: "", contract_version: 0, registration_methods: [], capabilities: [] };
+}
+
+export const PluginChannelDescriptor: MessageFns<PluginChannelDescriptor> = {
+  fromJSON(object: any): PluginChannelDescriptor {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      service_id: isSet(object.service_id) ? globalThis.String(object.service_id) : "",
+      contract_version: isSet(object.contract_version) ? globalThis.Number(object.contract_version) : 0,
+      registration_methods: globalThis.Array.isArray(object?.registration_methods)
+        ? object.registration_methods.map((e: any) => globalThis.String(e))
+        : [],
+      capabilities: globalThis.Array.isArray(object?.capabilities)
+        ? object.capabilities.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PluginChannelDescriptor): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.service_id !== "") {
+      obj.service_id = message.service_id;
+    }
+    if (message.contract_version !== 0) {
+      obj.contract_version = Math.round(message.contract_version);
+    }
+    if (message.registration_methods?.length) {
+      obj.registration_methods = message.registration_methods;
+    }
+    if (message.capabilities?.length) {
+      obj.capabilities = message.capabilities;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginChannelDescriptor>, I>>(base?: I): PluginChannelDescriptor {
+    return PluginChannelDescriptor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginChannelDescriptor>, I>>(object: I): PluginChannelDescriptor {
+    const message = createBasePluginChannelDescriptor();
+    message.id = object.id ?? "";
+    message.service_id = object.service_id ?? "";
+    message.contract_version = object.contract_version ?? 0;
+    message.registration_methods = object.registration_methods?.map((e) => e) || [];
+    message.capabilities = object.capabilities?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBasePluginThemeScene(): PluginThemeScene {
+  return { path: "" };
+}
+
+export const PluginThemeScene: MessageFns<PluginThemeScene> = {
+  fromJSON(object: any): PluginThemeScene {
+    return { path: isSet(object.path) ? globalThis.String(object.path) : "" };
+  },
+
+  toJSON(message: PluginThemeScene): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeScene>, I>>(base?: I): PluginThemeScene {
+    return PluginThemeScene.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeScene>, I>>(object: I): PluginThemeScene {
+    const message = createBasePluginThemeScene();
+    message.path = object.path ?? "";
+    return message;
+  },
+};
+
+function createBasePluginThemeBackground(): PluginThemeBackground {
+  return { image: "", position: undefined, size: undefined, overlay: undefined, scene: undefined };
+}
+
+export const PluginThemeBackground: MessageFns<PluginThemeBackground> = {
+  fromJSON(object: any): PluginThemeBackground {
+    return {
+      image: isSet(object.image) ? globalThis.String(object.image) : "",
+      position: isSet(object.position) ? globalThis.String(object.position) : undefined,
+      size: isSet(object.size) ? globalThis.String(object.size) : undefined,
+      overlay: isSet(object.overlay) ? globalThis.String(object.overlay) : undefined,
+      scene: isSet(object.scene) ? PluginThemeScene.fromJSON(object.scene) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeBackground): unknown {
+    const obj: any = {};
+    if (message.image !== "") {
+      obj.image = message.image;
+    }
+    if (message.position !== undefined) {
+      obj.position = message.position;
+    }
+    if (message.size !== undefined) {
+      obj.size = message.size;
+    }
+    if (message.overlay !== undefined) {
+      obj.overlay = message.overlay;
+    }
+    if (message.scene !== undefined) {
+      obj.scene = PluginThemeScene.toJSON(message.scene);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeBackground>, I>>(base?: I): PluginThemeBackground {
+    return PluginThemeBackground.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeBackground>, I>>(object: I): PluginThemeBackground {
+    const message = createBasePluginThemeBackground();
+    message.image = object.image ?? "";
+    message.position = object.position ?? undefined;
+    message.size = object.size ?? undefined;
+    message.overlay = object.overlay ?? undefined;
+    message.scene = (object.scene !== undefined && object.scene !== null)
+      ? PluginThemeScene.fromPartial(object.scene)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeTint(): PluginThemeTint {
+  return { top: undefined, middle: undefined, bottom: undefined };
+}
+
+export const PluginThemeTint: MessageFns<PluginThemeTint> = {
+  fromJSON(object: any): PluginThemeTint {
+    return {
+      top: isSet(object.top) ? globalThis.String(object.top) : undefined,
+      middle: isSet(object.middle) ? globalThis.String(object.middle) : undefined,
+      bottom: isSet(object.bottom) ? globalThis.String(object.bottom) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeTint): unknown {
+    const obj: any = {};
+    if (message.top !== undefined) {
+      obj.top = message.top;
+    }
+    if (message.middle !== undefined) {
+      obj.middle = message.middle;
+    }
+    if (message.bottom !== undefined) {
+      obj.bottom = message.bottom;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeTint>, I>>(base?: I): PluginThemeTint {
+    return PluginThemeTint.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeTint>, I>>(object: I): PluginThemeTint {
+    const message = createBasePluginThemeTint();
+    message.top = object.top ?? undefined;
+    message.middle = object.middle ?? undefined;
+    message.bottom = object.bottom ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeSurface(): PluginThemeSurface {
+  return {
+    radius: undefined,
+    blur: undefined,
+    border_width: undefined,
+    border_color: undefined,
+    shadow: undefined,
+    tint: undefined,
+    saturation: undefined,
+    fade: undefined,
+    ornament: {},
+  };
+}
+
+export const PluginThemeSurface: MessageFns<PluginThemeSurface> = {
+  fromJSON(object: any): PluginThemeSurface {
+    return {
+      radius: isSet(object.radius) ? globalThis.Number(object.radius) : undefined,
+      blur: isSet(object.blur) ? globalThis.Number(object.blur) : undefined,
+      border_width: isSet(object.border_width) ? globalThis.Number(object.border_width) : undefined,
+      border_color: isSet(object.border_color) ? globalThis.String(object.border_color) : undefined,
+      shadow: isSet(object.shadow) ? globalThis.String(object.shadow) : undefined,
+      tint: isSet(object.tint) ? PluginThemeTint.fromJSON(object.tint) : undefined,
+      saturation: isSet(object.saturation) ? globalThis.Number(object.saturation) : undefined,
+      fade: isSet(object.fade) ? globalThis.String(object.fade) : undefined,
+      ornament: isObject(object.ornament)
+        ? (globalThis.Object.entries(object.ornament) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PluginThemeSurface): unknown {
+    const obj: any = {};
+    if (message.radius !== undefined) {
+      obj.radius = Math.round(message.radius);
+    }
+    if (message.blur !== undefined) {
+      obj.blur = Math.round(message.blur);
+    }
+    if (message.border_width !== undefined) {
+      obj.border_width = Math.round(message.border_width);
+    }
+    if (message.border_color !== undefined) {
+      obj.border_color = message.border_color;
+    }
+    if (message.shadow !== undefined) {
+      obj.shadow = message.shadow;
+    }
+    if (message.tint !== undefined) {
+      obj.tint = PluginThemeTint.toJSON(message.tint);
+    }
+    if (message.saturation !== undefined) {
+      obj.saturation = Math.round(message.saturation);
+    }
+    if (message.fade !== undefined) {
+      obj.fade = message.fade;
+    }
+    if (message.ornament) {
+      const entries = globalThis.Object.entries(message.ornament) as [string, string][];
+      if (entries.length > 0) {
+        obj.ornament = {};
+        entries.forEach(([k, v]) => {
+          obj.ornament[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeSurface>, I>>(base?: I): PluginThemeSurface {
+    return PluginThemeSurface.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeSurface>, I>>(object: I): PluginThemeSurface {
+    const message = createBasePluginThemeSurface();
+    message.radius = object.radius ?? undefined;
+    message.blur = object.blur ?? undefined;
+    message.border_width = object.border_width ?? undefined;
+    message.border_color = object.border_color ?? undefined;
+    message.shadow = object.shadow ?? undefined;
+    message.tint = (object.tint !== undefined && object.tint !== null)
+      ? PluginThemeTint.fromPartial(object.tint)
+      : undefined;
+    message.saturation = object.saturation ?? undefined;
+    message.fade = object.fade ?? undefined;
+    message.ornament = (globalThis.Object.entries(object.ornament ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePluginThemeSurface_OrnamentEntry(): PluginThemeSurface_OrnamentEntry {
+  return { key: "", value: "" };
+}
+
+export const PluginThemeSurface_OrnamentEntry: MessageFns<PluginThemeSurface_OrnamentEntry> = {
+  fromJSON(object: any): PluginThemeSurface_OrnamentEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: PluginThemeSurface_OrnamentEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeSurface_OrnamentEntry>, I>>(
+    base?: I,
+  ): PluginThemeSurface_OrnamentEntry {
+    return PluginThemeSurface_OrnamentEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeSurface_OrnamentEntry>, I>>(
+    object: I,
+  ): PluginThemeSurface_OrnamentEntry {
+    const message = createBasePluginThemeSurface_OrnamentEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBasePluginThemeButtonTexture(): PluginThemeButtonTexture {
+  return { mode: "", path: undefined, slice: undefined };
+}
+
+export const PluginThemeButtonTexture: MessageFns<PluginThemeButtonTexture> = {
+  fromJSON(object: any): PluginThemeButtonTexture {
+    return {
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      path: isSet(object.path) ? globalThis.String(object.path) : undefined,
+      slice: isSet(object.slice) ? globalThis.Number(object.slice) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeButtonTexture): unknown {
+    const obj: any = {};
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.path !== undefined) {
+      obj.path = message.path;
+    }
+    if (message.slice !== undefined) {
+      obj.slice = Math.round(message.slice);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButtonTexture>, I>>(base?: I): PluginThemeButtonTexture {
+    return PluginThemeButtonTexture.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButtonTexture>, I>>(object: I): PluginThemeButtonTexture {
+    const message = createBasePluginThemeButtonTexture();
+    message.mode = object.mode ?? "";
+    message.path = object.path ?? undefined;
+    message.slice = object.slice ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeButtonStyle(): PluginThemeButtonStyle {
+  return { border_texture: undefined };
+}
+
+export const PluginThemeButtonStyle: MessageFns<PluginThemeButtonStyle> = {
+  fromJSON(object: any): PluginThemeButtonStyle {
+    return {
+      border_texture: isSet(object.border_texture)
+        ? PluginThemeButtonTexture.fromJSON(object.border_texture)
+        : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeButtonStyle): unknown {
+    const obj: any = {};
+    if (message.border_texture !== undefined) {
+      obj.border_texture = PluginThemeButtonTexture.toJSON(message.border_texture);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButtonStyle>, I>>(base?: I): PluginThemeButtonStyle {
+    return PluginThemeButtonStyle.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButtonStyle>, I>>(object: I): PluginThemeButtonStyle {
+    const message = createBasePluginThemeButtonStyle();
+    message.border_texture = (object.border_texture !== undefined && object.border_texture !== null)
+      ? PluginThemeButtonTexture.fromPartial(object.border_texture)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeButton(): PluginThemeButton {
+  return { default: undefined, slots: {} };
+}
+
+export const PluginThemeButton: MessageFns<PluginThemeButton> = {
+  fromJSON(object: any): PluginThemeButton {
+    return {
+      default: isSet(object.default) ? PluginThemeButtonStyle.fromJSON(object.default) : undefined,
+      slots: isObject(object.slots)
+        ? (globalThis.Object.entries(object.slots) as [string, any][]).reduce(
+          (acc: { [key: string]: PluginThemeButtonStyle }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: PluginThemeButtonStyle.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PluginThemeButton): unknown {
+    const obj: any = {};
+    if (message.default !== undefined) {
+      obj.default = PluginThemeButtonStyle.toJSON(message.default);
+    }
+    if (message.slots) {
+      const entries = globalThis.Object.entries(message.slots) as [string, PluginThemeButtonStyle][];
+      if (entries.length > 0) {
+        obj.slots = {};
+        entries.forEach(([k, v]) => {
+          obj.slots[k] = PluginThemeButtonStyle.toJSON(v);
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButton>, I>>(base?: I): PluginThemeButton {
+    return PluginThemeButton.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButton>, I>>(object: I): PluginThemeButton {
+    const message = createBasePluginThemeButton();
+    message.default = (object.default !== undefined && object.default !== null)
+      ? PluginThemeButtonStyle.fromPartial(object.default)
+      : undefined;
+    message.slots = (globalThis.Object.entries(object.slots ?? {}) as [string, PluginThemeButtonStyle][]).reduce(
+      (acc: { [key: string]: PluginThemeButtonStyle }, [key, value]: [string, PluginThemeButtonStyle]) => {
+        if (value !== undefined) {
+          acc[key] = PluginThemeButtonStyle.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePluginThemeButton_SlotsEntry(): PluginThemeButton_SlotsEntry {
+  return { key: "", value: undefined };
+}
+
+export const PluginThemeButton_SlotsEntry: MessageFns<PluginThemeButton_SlotsEntry> = {
+  fromJSON(object: any): PluginThemeButton_SlotsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? PluginThemeButtonStyle.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeButton_SlotsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = PluginThemeButtonStyle.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeButton_SlotsEntry>, I>>(base?: I): PluginThemeButton_SlotsEntry {
+    return PluginThemeButton_SlotsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeButton_SlotsEntry>, I>>(object: I): PluginThemeButton_SlotsEntry {
+    const message = createBasePluginThemeButton_SlotsEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? PluginThemeButtonStyle.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeControls(): PluginThemeControls {
+  return { button: undefined };
+}
+
+export const PluginThemeControls: MessageFns<PluginThemeControls> = {
+  fromJSON(object: any): PluginThemeControls {
+    return { button: isSet(object.button) ? PluginThemeButton.fromJSON(object.button) : undefined };
+  },
+
+  toJSON(message: PluginThemeControls): unknown {
+    const obj: any = {};
+    if (message.button !== undefined) {
+      obj.button = PluginThemeButton.toJSON(message.button);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeControls>, I>>(base?: I): PluginThemeControls {
+    return PluginThemeControls.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeControls>, I>>(object: I): PluginThemeControls {
+    const message = createBasePluginThemeControls();
+    message.button = (object.button !== undefined && object.button !== null)
+      ? PluginThemeButton.fromPartial(object.button)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeContribution(): PluginThemeContribution {
+  return { id: "", name: "", colors: {}, background: undefined, surfaces: {}, controls: undefined };
+}
+
+export const PluginThemeContribution: MessageFns<PluginThemeContribution> = {
+  fromJSON(object: any): PluginThemeContribution {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      colors: isObject(object.colors)
+        ? (globalThis.Object.entries(object.colors) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      background: isSet(object.background) ? PluginThemeBackground.fromJSON(object.background) : undefined,
+      surfaces: isObject(object.surfaces)
+        ? (globalThis.Object.entries(object.surfaces) as [string, any][]).reduce(
+          (acc: { [key: string]: PluginThemeSurface }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: PluginThemeSurface.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      controls: isSet(object.controls) ? PluginThemeControls.fromJSON(object.controls) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeContribution): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.colors) {
+      const entries = globalThis.Object.entries(message.colors) as [string, string][];
+      if (entries.length > 0) {
+        obj.colors = {};
+        entries.forEach(([k, v]) => {
+          obj.colors[k] = v;
+        });
+      }
+    }
+    if (message.background !== undefined) {
+      obj.background = PluginThemeBackground.toJSON(message.background);
+    }
+    if (message.surfaces) {
+      const entries = globalThis.Object.entries(message.surfaces) as [string, PluginThemeSurface][];
+      if (entries.length > 0) {
+        obj.surfaces = {};
+        entries.forEach(([k, v]) => {
+          obj.surfaces[k] = PluginThemeSurface.toJSON(v);
+        });
+      }
+    }
+    if (message.controls !== undefined) {
+      obj.controls = PluginThemeControls.toJSON(message.controls);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeContribution>, I>>(base?: I): PluginThemeContribution {
+    return PluginThemeContribution.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeContribution>, I>>(object: I): PluginThemeContribution {
+    const message = createBasePluginThemeContribution();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.colors = (globalThis.Object.entries(object.colors ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.background = (object.background !== undefined && object.background !== null)
+      ? PluginThemeBackground.fromPartial(object.background)
+      : undefined;
+    message.surfaces = (globalThis.Object.entries(object.surfaces ?? {}) as [string, PluginThemeSurface][]).reduce(
+      (acc: { [key: string]: PluginThemeSurface }, [key, value]: [string, PluginThemeSurface]) => {
+        if (value !== undefined) {
+          acc[key] = PluginThemeSurface.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.controls = (object.controls !== undefined && object.controls !== null)
+      ? PluginThemeControls.fromPartial(object.controls)
+      : undefined;
+    return message;
+  },
+};
+
+function createBasePluginThemeContribution_ColorsEntry(): PluginThemeContribution_ColorsEntry {
+  return { key: "", value: "" };
+}
+
+export const PluginThemeContribution_ColorsEntry: MessageFns<PluginThemeContribution_ColorsEntry> = {
+  fromJSON(object: any): PluginThemeContribution_ColorsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: PluginThemeContribution_ColorsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeContribution_ColorsEntry>, I>>(
+    base?: I,
+  ): PluginThemeContribution_ColorsEntry {
+    return PluginThemeContribution_ColorsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeContribution_ColorsEntry>, I>>(
+    object: I,
+  ): PluginThemeContribution_ColorsEntry {
+    const message = createBasePluginThemeContribution_ColorsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBasePluginThemeContribution_SurfacesEntry(): PluginThemeContribution_SurfacesEntry {
+  return { key: "", value: undefined };
+}
+
+export const PluginThemeContribution_SurfacesEntry: MessageFns<PluginThemeContribution_SurfacesEntry> = {
+  fromJSON(object: any): PluginThemeContribution_SurfacesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? PluginThemeSurface.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: PluginThemeContribution_SurfacesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = PluginThemeSurface.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginThemeContribution_SurfacesEntry>, I>>(
+    base?: I,
+  ): PluginThemeContribution_SurfacesEntry {
+    return PluginThemeContribution_SurfacesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginThemeContribution_SurfacesEntry>, I>>(
+    object: I,
+  ): PluginThemeContribution_SurfacesEntry {
+    const message = createBasePluginThemeContribution_SurfacesEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? PluginThemeSurface.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
 function createBasePluginContributions(): PluginContributions {
   return {
     commands: [],
@@ -775,6 +1835,8 @@ function createBasePluginContributions(): PluginContributions {
     services: [],
     debuggers: [],
     skills: [],
+    channels: [],
+    themes: [],
   };
 }
 
@@ -799,6 +1861,12 @@ export const PluginContributions: MessageFns<PluginContributions> = {
         : [],
       skills: globalThis.Array.isArray(object?.skills)
         ? object.skills.map((e: any) => PluginSkillContribution.fromJSON(e))
+        : [],
+      channels: globalThis.Array.isArray(object?.channels)
+        ? object.channels.map((e: any) => PluginChannelContribution.fromJSON(e))
+        : [],
+      themes: globalThis.Array.isArray(object?.themes)
+        ? object.themes.map((e: any) => PluginThemeContribution.fromJSON(e))
         : [],
     };
   },
@@ -826,6 +1894,12 @@ export const PluginContributions: MessageFns<PluginContributions> = {
     if (message.skills?.length) {
       obj.skills = message.skills.map((e) => PluginSkillContribution.toJSON(e));
     }
+    if (message.channels?.length) {
+      obj.channels = message.channels.map((e) => PluginChannelContribution.toJSON(e));
+    }
+    if (message.themes?.length) {
+      obj.themes = message.themes.map((e) => PluginThemeContribution.toJSON(e));
+    }
     return obj;
   },
 
@@ -841,6 +1915,8 @@ export const PluginContributions: MessageFns<PluginContributions> = {
     message.services = object.services?.map((e) => PluginServiceContribution.fromPartial(e)) || [];
     message.debuggers = object.debuggers?.map((e) => PluginDebuggerContribution.fromPartial(e)) || [];
     message.skills = object.skills?.map((e) => PluginSkillContribution.fromPartial(e)) || [];
+    message.channels = object.channels?.map((e) => PluginChannelContribution.fromPartial(e)) || [];
+    message.themes = object.themes?.map((e) => PluginThemeContribution.fromPartial(e)) || [];
     return message;
   },
 };
@@ -1093,7 +2169,14 @@ export const PluginPackageTarget: MessageFns<PluginPackageTarget> = {
 };
 
 function createBasePluginBinding(): PluginBinding {
-  return { package_id: "", plugin_id: "", package_version: "", workspace_id: undefined, enabled: false };
+  return {
+    package_id: "",
+    plugin_id: "",
+    package_version: "",
+    workspace_id: undefined,
+    enabled: false,
+    pinned: undefined,
+  };
 }
 
 export const PluginBinding: MessageFns<PluginBinding> = {
@@ -1104,6 +2187,7 @@ export const PluginBinding: MessageFns<PluginBinding> = {
       package_version: isSet(object.package_version) ? globalThis.String(object.package_version) : "",
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
       enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : false,
+      pinned: isSet(object.pinned) ? globalThis.Boolean(object.pinned) : undefined,
     };
   },
 
@@ -1124,6 +2208,9 @@ export const PluginBinding: MessageFns<PluginBinding> = {
     if (message.enabled !== false) {
       obj.enabled = message.enabled;
     }
+    if (message.pinned !== undefined) {
+      obj.pinned = message.pinned;
+    }
     return obj;
   },
 
@@ -1137,6 +2224,98 @@ export const PluginBinding: MessageFns<PluginBinding> = {
     message.package_version = object.package_version ?? "";
     message.workspace_id = object.workspace_id ?? undefined;
     message.enabled = object.enabled ?? false;
+    message.pinned = object.pinned ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginRuntimeIdentity(): PluginRuntimeIdentity {
+  return {
+    package_id: "",
+    package_version: "",
+    plugin_id: "",
+    instance_scope: "",
+    workspace_id: undefined,
+    instance_id: "",
+    management_protocol_version: 0,
+    extension_contract_version: 0,
+    services: [],
+    gateway_id: "",
+  };
+}
+
+export const PluginRuntimeIdentity: MessageFns<PluginRuntimeIdentity> = {
+  fromJSON(object: any): PluginRuntimeIdentity {
+    return {
+      package_id: isSet(object.package_id) ? globalThis.String(object.package_id) : "",
+      package_version: isSet(object.package_version) ? globalThis.String(object.package_version) : "",
+      plugin_id: isSet(object.plugin_id) ? globalThis.String(object.plugin_id) : "",
+      instance_scope: isSet(object.instance_scope) ? globalThis.String(object.instance_scope) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      instance_id: isSet(object.instance_id) ? globalThis.String(object.instance_id) : "",
+      management_protocol_version: isSet(object.management_protocol_version)
+        ? globalThis.Number(object.management_protocol_version)
+        : 0,
+      extension_contract_version: isSet(object.extension_contract_version)
+        ? globalThis.Number(object.extension_contract_version)
+        : 0,
+      services: globalThis.Array.isArray(object?.services)
+        ? object.services.map((e: any) => PluginServiceDescriptor.fromJSON(e))
+        : [],
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+    };
+  },
+
+  toJSON(message: PluginRuntimeIdentity): unknown {
+    const obj: any = {};
+    if (message.package_id !== "") {
+      obj.package_id = message.package_id;
+    }
+    if (message.package_version !== "") {
+      obj.package_version = message.package_version;
+    }
+    if (message.plugin_id !== "") {
+      obj.plugin_id = message.plugin_id;
+    }
+    if (message.instance_scope !== "") {
+      obj.instance_scope = message.instance_scope;
+    }
+    if (message.workspace_id !== undefined) {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.instance_id !== "") {
+      obj.instance_id = message.instance_id;
+    }
+    if (message.management_protocol_version !== 0) {
+      obj.management_protocol_version = Math.round(message.management_protocol_version);
+    }
+    if (message.extension_contract_version !== 0) {
+      obj.extension_contract_version = Math.round(message.extension_contract_version);
+    }
+    if (message.services?.length) {
+      obj.services = message.services.map((e) => PluginServiceDescriptor.toJSON(e));
+    }
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginRuntimeIdentity>, I>>(base?: I): PluginRuntimeIdentity {
+    return PluginRuntimeIdentity.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginRuntimeIdentity>, I>>(object: I): PluginRuntimeIdentity {
+    const message = createBasePluginRuntimeIdentity();
+    message.package_id = object.package_id ?? "";
+    message.package_version = object.package_version ?? "";
+    message.plugin_id = object.plugin_id ?? "";
+    message.instance_scope = object.instance_scope ?? "";
+    message.workspace_id = object.workspace_id ?? undefined;
+    message.instance_id = object.instance_id ?? "";
+    message.management_protocol_version = object.management_protocol_version ?? 0;
+    message.extension_contract_version = object.extension_contract_version ?? 0;
+    message.services = object.services?.map((e) => PluginServiceDescriptor.fromPartial(e)) || [];
+    message.gateway_id = object.gateway_id ?? "";
     return message;
   },
 };
@@ -1409,7 +2588,7 @@ export const PluginInstanceView: MessageFns<PluginInstanceView> = {
 };
 
 function createBaseInstalledPluginPackageDTO(): InstalledPluginPackageDTO {
-  return { manifest: undefined, digest: "" };
+  return { manifest: undefined, digest: "", bundled_state: undefined };
 }
 
 export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = {
@@ -1417,6 +2596,7 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
     return {
       manifest: isSet(object.manifest) ? PluginPackageManifest.fromJSON(object.manifest) : undefined,
       digest: isSet(object.digest) ? globalThis.String(object.digest) : "",
+      bundled_state: isSet(object.bundled_state) ? globalThis.String(object.bundled_state) : undefined,
     };
   },
 
@@ -1427,6 +2607,9 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
     }
     if (message.digest !== "") {
       obj.digest = message.digest;
+    }
+    if (message.bundled_state !== undefined) {
+      obj.bundled_state = message.bundled_state;
     }
     return obj;
   },
@@ -1440,6 +2623,7 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
       ? PluginPackageManifest.fromPartial(object.manifest)
       : undefined;
     message.digest = object.digest ?? "";
+    message.bundled_state = object.bundled_state ?? undefined;
     return message;
   },
 };
@@ -1586,7 +2770,14 @@ export const PluginSourceArtifact: MessageFns<PluginSourceArtifact> = {
 };
 
 function createBasePluginSourceCatalogRequest(): PluginSourceCatalogRequest {
-  return { gateway_id: "", gateway_connection_id: undefined, source_id: "", query: "", cursor: undefined };
+  return {
+    gateway_id: "",
+    gateway_connection_id: undefined,
+    source_id: "",
+    query: "",
+    cursor: undefined,
+    compatible_only: undefined,
+  };
 }
 
 export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> = {
@@ -1599,6 +2790,7 @@ export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> 
       source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
       query: isSet(object.query) ? globalThis.String(object.query) : "",
       cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
+      compatible_only: isSet(object.compatible_only) ? globalThis.Boolean(object.compatible_only) : undefined,
     };
   },
 
@@ -1619,6 +2811,9 @@ export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> 
     if (message.cursor !== undefined) {
       obj.cursor = message.cursor;
     }
+    if (message.compatible_only !== undefined) {
+      obj.compatible_only = message.compatible_only;
+    }
     return obj;
   },
 
@@ -1632,6 +2827,48 @@ export const PluginSourceCatalogRequest: MessageFns<PluginSourceCatalogRequest> 
     message.source_id = object.source_id ?? "";
     message.query = object.query ?? "";
     message.cursor = object.cursor ?? undefined;
+    message.compatible_only = object.compatible_only ?? undefined;
+    return message;
+  },
+};
+
+function createBasePluginInventoryRequest(): PluginInventoryRequest {
+  return { gateway_id: "", gateway_connection_id: undefined, compatible_only: undefined };
+}
+
+export const PluginInventoryRequest: MessageFns<PluginInventoryRequest> = {
+  fromJSON(object: any): PluginInventoryRequest {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      gateway_connection_id: isSet(object.gateway_connection_id)
+        ? globalThis.String(object.gateway_connection_id)
+        : undefined,
+      compatible_only: isSet(object.compatible_only) ? globalThis.Boolean(object.compatible_only) : undefined,
+    };
+  },
+
+  toJSON(message: PluginInventoryRequest): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.gateway_connection_id !== undefined) {
+      obj.gateway_connection_id = message.gateway_connection_id;
+    }
+    if (message.compatible_only !== undefined) {
+      obj.compatible_only = message.compatible_only;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginInventoryRequest>, I>>(base?: I): PluginInventoryRequest {
+    return PluginInventoryRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginInventoryRequest>, I>>(object: I): PluginInventoryRequest {
+    const message = createBasePluginInventoryRequest();
+    message.gateway_id = object.gateway_id ?? "";
+    message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    message.compatible_only = object.compatible_only ?? undefined;
     return message;
   },
 };
@@ -2056,7 +3293,7 @@ export const PluginRuntimeStatusDTO: MessageFns<PluginRuntimeStatusDTO> = {
 };
 
 function createBaseWorkspacePluginConfigurationDTO(): WorkspacePluginConfigurationDTO {
-  return { workspace_id: "", state: "", revision: undefined, error: undefined };
+  return { workspace_id: "", state: "", revision: undefined, error: undefined, service_ui: [] };
 }
 
 export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigurationDTO> = {
@@ -2066,6 +3303,9 @@ export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigur
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       revision: isSet(object.revision) ? globalThis.String(object.revision) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      service_ui: globalThis.Array.isArray(object?.service_ui)
+        ? object.service_ui.map((e: any) => PluginBindingUi.fromJSON(e))
+        : [],
     };
   },
 
@@ -2083,6 +3323,9 @@ export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigur
     if (message.error !== undefined) {
       obj.error = message.error;
     }
+    if (message.service_ui?.length) {
+      obj.service_ui = message.service_ui.map((e) => PluginBindingUi.toJSON(e));
+    }
     return obj;
   },
 
@@ -2097,6 +3340,141 @@ export const WorkspacePluginConfigurationDTO: MessageFns<WorkspacePluginConfigur
     message.state = object.state ?? "";
     message.revision = object.revision ?? undefined;
     message.error = object.error ?? undefined;
+    message.service_ui = object.service_ui?.map((e) => PluginBindingUi.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBasePluginBindingUi(): PluginBindingUi {
+  return { binding: undefined, services: {} };
+}
+
+export const PluginBindingUi: MessageFns<PluginBindingUi> = {
+  fromJSON(object: any): PluginBindingUi {
+    return {
+      binding: isSet(object.binding) ? PluginBinding.fromJSON(object.binding) : undefined,
+      services: isObject(object.services)
+        ? (globalThis.Object.entries(object.services) as [string, any][]).reduce(
+          (acc: { [key: string]: PluginServiceUi }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: PluginServiceUi.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PluginBindingUi): unknown {
+    const obj: any = {};
+    if (message.binding !== undefined) {
+      obj.binding = PluginBinding.toJSON(message.binding);
+    }
+    if (message.services) {
+      const entries = globalThis.Object.entries(message.services) as [string, PluginServiceUi][];
+      if (entries.length > 0) {
+        obj.services = {};
+        entries.forEach(([k, v]) => {
+          obj.services[k] = PluginServiceUi.toJSON(v);
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginBindingUi>, I>>(base?: I): PluginBindingUi {
+    return PluginBindingUi.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginBindingUi>, I>>(object: I): PluginBindingUi {
+    const message = createBasePluginBindingUi();
+    message.binding = (object.binding !== undefined && object.binding !== null)
+      ? PluginBinding.fromPartial(object.binding)
+      : undefined;
+    message.services = (globalThis.Object.entries(object.services ?? {}) as [string, PluginServiceUi][]).reduce(
+      (acc: { [key: string]: PluginServiceUi }, [key, value]: [string, PluginServiceUi]) => {
+        if (value !== undefined) {
+          acc[key] = PluginServiceUi.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePluginBindingUi_ServicesEntry(): PluginBindingUi_ServicesEntry {
+  return { key: "", value: undefined };
+}
+
+export const PluginBindingUi_ServicesEntry: MessageFns<PluginBindingUi_ServicesEntry> = {
+  fromJSON(object: any): PluginBindingUi_ServicesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? PluginServiceUi.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: PluginBindingUi_ServicesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = PluginServiceUi.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginBindingUi_ServicesEntry>, I>>(base?: I): PluginBindingUi_ServicesEntry {
+    return PluginBindingUi_ServicesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginBindingUi_ServicesEntry>, I>>(
+    object: I,
+  ): PluginBindingUi_ServicesEntry {
+    const message = createBasePluginBindingUi_ServicesEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? PluginServiceUi.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspacePluginRefreshRequest(): WorkspacePluginRefreshRequest {
+  return { bindings: [] };
+}
+
+export const WorkspacePluginRefreshRequest: MessageFns<WorkspacePluginRefreshRequest> = {
+  fromJSON(object: any): WorkspacePluginRefreshRequest {
+    return {
+      bindings: globalThis.Array.isArray(object?.bindings)
+        ? object.bindings.map((e: any) => PluginBinding.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspacePluginRefreshRequest): unknown {
+    const obj: any = {};
+    if (message.bindings?.length) {
+      obj.bindings = message.bindings.map((e) => PluginBinding.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspacePluginRefreshRequest>, I>>(base?: I): WorkspacePluginRefreshRequest {
+    return WorkspacePluginRefreshRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspacePluginRefreshRequest>, I>>(
+    object: I,
+  ): WorkspacePluginRefreshRequest {
+    const message = createBaseWorkspacePluginRefreshRequest();
+    message.bindings = object.bindings?.map((e) => PluginBinding.fromPartial(e)) || [];
     return message;
   },
 };

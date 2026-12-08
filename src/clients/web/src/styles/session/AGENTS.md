@@ -9,13 +9,12 @@ session/
 ├── chatMessages.css        # 对话消息
 ├── childThreadPanel.css    # 子线程会话展示
 ├── eventQueue.css          # 会话事件队列
-├── requestLog.css          # 会话模型请求记录
-└── toolControl.css         # Composer 工具选择
+└── requestLog.css          # 会话模型请求记录
 ```
 
 # 可修改内容
 
-- 会话列表、消息、子线程、事件和工具选择相关样式。
+- 会话列表、消息、子线程、事件和输入工具栏相关样式。
 
 # 不可修改内容
 

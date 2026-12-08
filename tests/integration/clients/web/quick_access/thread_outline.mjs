@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
+import { newOperationId } from '../../../../support/operation_ids.mjs';
 
 const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
 const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
@@ -55,8 +56,7 @@ try {
     return response.data;
   };
   await page.goto(base, { waitUntil: 'domcontentloaded' });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), targets = await api('/api/gateway/workspaces');
   const owner = targets.active_workspace;
   expect(owner).toEqual({ gateway_id: health.gateway_id, workspace_id: expect.any(String) });
@@ -74,7 +74,7 @@ try {
   await command('_workbench.open', resourceUri(empty.session_id, emptyThread));
   await expect(page.locator(threadSelector(empty.session_id, emptyThread)).locator('textarea')).toBeEnabled({ timeout: 30_000 });
   await command('workbench.action.quickOpen', '@');
-  await expect(quick).toContainText('No matching entries');
+  await expect(quick).toContainText(/无匹配项|No matching entries/);
   await page.keyboard.press('Escape');
   result.emptyThreadOutline = true;
   const session = await api('/api/v1/sessions', owner, { title: '大纲分页验收' });
@@ -83,7 +83,8 @@ try {
   const send = async (thread, content) => {
     const started = performance.now();
     await testControl({ action: 'plan_model', session_id: session.session_id, thread_id: thread, interactions: [interactions.shift()] });
-    const accepted = await api(`/api/v1/sessions/${session.session_id}/threads/${thread}/messages`, owner, { message: { content }, run: {} });
+    const accepted = await api(`/api/v1/sessions/${session.session_id}/threads/${thread}/messages`, owner,
+      { operation_id: newOperationId(), message: { content }, run: {} });
     await expect.poll(async () => {
       const job = await api(`/api/v1/jobs/${accepted.job_id}`, owner);
       if (['failed', 'cancelled', 'timed_out', 'execution_lost'].includes(job.status)) throw new Error(JSON.stringify(job));
@@ -140,7 +141,23 @@ try {
   await viewport(secondPane).hover(); await page.mouse.wheel(0, -420);
   await expect.poll(async () => (await position(secondPane)).top).toBeLessThan(secondBottom.top - 100);
   const originalSecond = await position(secondPane);
-  await expect.poll(async () => (await storedPosition())?.turn_anchor).toBe(originalSecond.anchor);
+  await expect.poll(async () => {
+    const record = await storedPosition();
+    if (!record?.reading_anchor || record.follow_latest) return false;
+    return viewport(secondPane).evaluate((scroller, anchor) => {
+      const element = [...scroller.querySelectorAll('[data-transcript-node]')]
+        .find(node => node.dataset.transcriptNode === JSON.stringify(anchor.node_key));
+      if (!element) return false;
+      const selector = 'p, pre, li, blockquote, h1, h2, h3, h4, table, img';
+      const blocks = [...element.querySelectorAll(selector)].filter(block => block.closest('[data-transcript-node]') === element
+        && !block.parentElement?.closest(selector)?.closest('[data-transcript-node]')?.isSameNode(element));
+      const bounds = element.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+      const block = (blocks[anchor.content_position.block] ?? element).getBoundingClientRect();
+      const point = block.top + Math.min(anchor.content_position.offset_px,block.height);
+      return bounds.bottom > view.top && bounds.top < view.bottom
+        && Math.abs(point-view.top-anchor.viewport_offset_px) < 2;
+    },record.reading_anchor);
+  }).toBe(true);
   const storedBefore = await storedPosition();
   expect(storedBefore.follow_latest).toBe(false);
   result.phase = 'outline-page-preview';
@@ -177,7 +194,7 @@ try {
   expect(outlineReads()[3].body.cursor).toBeTruthy();
   result.coverageAndExplicitPage = true;
   await page.keyboard.press('ArrowDown');
-  await expect(secondPane).toContainText(/已定位第 \d+ 轮/);
+  await expect(secondPane.locator('article.chat-turn[data-turn-id]').filter({ hasText: '共同起点😀 $(warning)' })).toBeInViewport();
   const preview = await position(secondPane);
   expect(preview.anchor).not.toBe(originalSecond.anchor);
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
@@ -198,7 +215,7 @@ try {
   await expect(match).toHaveCount(1);
   await page.keyboard.press('Enter');
   await expect(quick).not.toBeVisible();
-  await expect(secondPane).toContainText(/已定位第 \d+ 轮/);
+  await expect(secondPane.getByRole('status').filter({ hasText: '已定位指定轮次' })).toHaveText('已定位指定轮次');
   await expect.poll(async () => viewport(secondPane).evaluate(element => [...element.querySelectorAll('[data-turn-id]')].some(item => {
     const bounds = item.getBoundingClientRect(), view = element.getBoundingClientRect();
     return item.textContent.includes('child 大纲消息 05') && bounds.bottom > view.top && bounds.top < view.bottom;

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
@@ -9,26 +11,35 @@ router = APIRouter()
 
 def _terminal_asset(path: str) -> FileResponse:
     """Gateway 直接发布产品 attach 资产，不再启动第二个静态服务。"""
-    root = get_project_root()
-    client = root / "src/workspace-services/terminal/client"
+    root = get_project_root(os.environ.get("BOXTEAM_FRONTEND_ROOT"))
+    client = root / "src/clients/shared/web-ui/attach/terminal"
     fixed = {
         "": client / "index.html", "index.html": client / "index.html",
         "main.js": client / "main.js", "styles.css": client / "styles.css",
         "terminalUserActions.js": client / "terminalUserActions.js",
+        "terminalConnection.js": client / "terminalConnection.js",
         "terminalShortcuts.js": client / "terminalShortcuts.js",
-        "shared/commandText.js": root / "src/workspace-services/terminal/shared/commandText.js",
-        "protocol/messages.js": root / "src/workspace-services/terminal/protocol/messages.js",
+        "shared/commandText.js": root / "node_modules/@boxteam/plugin-sdk/dist/terminal-command-markers.js",
+        "shared/realtime.js": root / "src/shared/realtime.js",
+        "shared/resourceAppearance.js": root / "src/shared/resourceAppearance.js",
+        "shared/resourceAppearance.css": root / "src/shared/resourceAppearance.css",
+        "shared/streamReader.js": root / "src/shared/streamReader.js",
+        "shared/sseRuntime.js": root / "src/shared/sseRuntime.js",
+        "shared/sseRuntimeValidators.js": root / "src/shared/sseRuntimeValidators.js",
+        "protocol/messages.js": root / "node_modules/@boxteam/plugin-sdk/dist/terminal-protocol.js",
+        "vendor/ui/action-button.css": root / "packages/ui/src/action-button/button.css",
         "vendor/xterm/xterm.css": root / "node_modules/@xterm/xterm/css/xterm.css",
         "vendor/xterm/xterm.js": root / "node_modules/@xterm/xterm/lib/xterm.js",
         "vendor/xterm/addon-fit.js": root / "node_modules/@xterm/addon-fit/lib/addon-fit.js",
         "vendor/xterm/addon-search.js": root / "node_modules/@xterm/addon-search/lib/addon-search.js",
+        "vendor/xterm/addon-unicode11.js": root / "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js",
         "vendor/codicon/codicon.css": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
         "vendor/codicon/codicon.ttf": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
     }
     target = fixed.get(path)
     if target is None:
         if path.startswith("protocol/generated/"):
-            source = root / "src/workspace-services/protocol/generated"
+            source = root / "node_modules/@boxteam/plugin-sdk/dist/generated"
             relative = path.removeprefix("protocol/generated/")
         elif path.startswith("@bufbuild/protobuf/"):
             source = root / "node_modules/@bufbuild/protobuf/dist/esm"
@@ -56,8 +67,8 @@ def _proxy_attach_frontend(*, kind: str, path: str):
 
 def _browser_asset(path: str) -> FileResponse:
     """Gateway 直接发布 Browser attach 页面及固定产品资源。"""
-    root = get_project_root()
-    client = root / "src/workspace-services/browser/client"
+    root = get_project_root(os.environ.get("BOXTEAM_FRONTEND_ROOT"))
+    client = root / "src/clients/shared/web-ui/attach/browser"
     fixed = {
         "": client / "index.html", "index.html": client / "index.html",
         "main.js": client / "main.js", "styles.css": client / "styles.css",
@@ -65,18 +76,23 @@ def _browser_asset(path: str) -> FileResponse:
         "browserCollaborationUi.js": client / "browserCollaborationUi.js",
         "browserDebugElementTree.js": client / "browserDebugElementTree.js",
         "browserElementContext.js": client / "browserElementContext.js",
+        "browserViewportPresentation.js": client / "browserViewportPresentation.js",
         "browserInputEvents.js": client / "browserInputEvents.js",
         "browserModalUi.js": client / "browserModalUi.js",
         "browserShortcuts.js": client / "browserShortcuts.js",
         "browserToolbarEvents.js": client / "browserToolbarEvents.js",
+        "browserNativeWindow.js": client / "browserNativeWindow.js",
+        "vendor/novnc.js": root / "node_modules/.cache/boxteam/browser-window/rfb.js",
+        "shared/resourceAppearance.js": root / "src/shared/resourceAppearance.js",
+        "shared/resourceAppearance.css": root / "src/shared/resourceAppearance.css",
         "vendor/codicon/codicon.css": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
         "vendor/codicon/codicon.ttf": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
-        "protocol/messages.js": root / "src/workspace-services/browser/protocol/messages.js",
+        "protocol/messages.js": root / "node_modules/@boxteam/plugin-sdk/dist/browser-protocol.js",
     }
     target = fixed.get(path)
     if target is None:
         if path.startswith("protocol/generated/"):
-            source = root / "src/workspace-services/protocol/generated"
+            source = root / "node_modules/@boxteam/plugin-sdk/dist/generated"
             relative = path.removeprefix("protocol/generated/")
         elif path.startswith("@bufbuild/protobuf/"):
             source = root / "node_modules/@bufbuild/protobuf/dist/esm"

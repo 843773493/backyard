@@ -1,3 +1,7 @@
+import { waitForPluginWorkbench, pluginDetailAction,
+  confirmPackageUninstall, openInstalledPlugin, pluginPackageGroup, pluginQuickOption,
+  pluginScopeAction, selectPluginScope, selectPluginSource,
+} from '../../support/workbench/service_plugin_controls.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
@@ -67,7 +71,7 @@ try {
     observePage(await browser.newPage({ viewport: { width: 1500, height: 950 } }));
     await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
   }
-  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
+  await waitForPluginWorkbench(page);
   const workbenchUrl = page.url();
   const api = (url, body, raw = false) => page.evaluate(async ({ url, body, raw }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
@@ -138,7 +142,7 @@ try {
   assert.ok(browserSockets.every(({ path }) => path.includes(`/instances/${attachment.instanceId}/`)));
   result.browserAttachment = { ...attachment, pixel: await pixel(), reconnected: true, connections: browserSockets.length };
   await page.goto(workbenchUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
+  await waitForPluginWorkbench(page);
   const target = { gateway_id: active.gateway_id };
   const slots = async () => Object.fromEntries((await api('/api/gateway/service-plugins/status', target)).plugins
     .filter(item => item.binding.package_id === 'distribution.probe').map(item => [item.binding.plugin_id, item]));
@@ -155,34 +159,55 @@ try {
     await page.waitForFunction(() => typeof globalThis.workbench?.commands?.executeCommand === 'function');
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
     await expect(page.locator('.service-plugin-packages-view')).toBeVisible();
+    await selectPluginScope(page, 'gateway');
   };
   await openManagement();
-  let view = page.locator('.service-plugin-packages-view');
-  let quick = page.locator('.quick-input-widget');
+  const details = () => page.locator('.service-plugin-editor:visible');
+  const quick = page.locator('.quick-input-widget');
   const pick = async label => {
     await expect(quick).toBeVisible();
-    await quick.locator('.monaco-list-row').filter({ hasText: label }).first().click();
+    await pluginQuickOption(page, label).click();
   };
-  const row = version => view.locator('.service-plugin-package').filter({
-    has: page.getByRole('heading', { name: `发行闭环探针 · distribution.probe@${version}`, exact: true }),
-  });
+  const packageGroup = pluginPackageGroup(page, '发行闭环探针');
+  const versions = async () => (await api('/api/gateway/service-plugins/inventory', target)).packages
+    .filter(item => item.manifest?.package_id === 'distribution.probe').map(item => item.manifest.version).sort();
   const install = async (version, file) => {
-    await view.getByRole('button', { name: '安装插件包', exact: true }).click();
+    await (await pluginScopeAction(page, '安装插件包')).click({ delay: 150 });
     await pick('ZIP 文件');
     const field = quick.locator('input').first();
     await field.fill(file); await field.press('Enter');
-    await expect(row(version)).toBeVisible({ timeout: 30_000 });
+    await expect.poll(versions, { timeout: 30_000 }).toContain(version);
+    await expect(packageGroup).toBeVisible();
   };
   const open = async (version, plugin) => {
-    await row(version).getByRole('button', { name: `${plugin} · ${plugin}`, exact: true }).click();
-    await expect(view.locator('.service-plugin-details')).toBeVisible();
+    await openInstalledPlugin(page, packageGroup, plugin, version);
+    await expect(details().locator('.title .version')).toHaveText(version);
+  };
+  const uninstall = async version => {
+    const multipleVersions = (await versions()).length > 1;
+    const receipt = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/gateway/service-plugins/uninstall'
+      && response.request().postDataJSON()?.package_version === version);
+    await confirmPackageUninstall(page, packageGroup, version, { multipleVersions });
+    return receipt;
   };
   const saveBinding = async (action, expected) => {
-    await view.getByRole('button', { name: action, exact: true }).click();
-    await pick('gateway_mutable_override');
-    await pick('确认保存 Gateway 插件绑定');
+    if (action === '解除此范围绑定') {
+      await (await pluginDetailAction(page, details(), action)).click({ delay: 150 });
+    } else {
+      await details().getByRole('button', { name: action, exact: true }).click();
+    }
+    await selectPluginSource(page, 'gateway_mutable_override');
+    const saved = page.waitForResponse(response => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname === '/api/gateway/config/sources/gateway_mutable_override');
+    await pick('确认保存Gateway插件绑定');
+    const response = await saved;
+    assert.equal(response.status(), 200);
+    const receipt = await response.json();
+    assert.equal(receipt.request_id, response.headers()['x-request-id']);
+    assert.equal(receipt.data.edit.state, 'active');
     await expect(quick).not.toBeVisible();
-    await expect(view.getByLabel('插件配置与运行版本')).toContainText(expected);
+    await expect(details().getByLabel('插件配置与运行版本')).toHaveAttribute('title', new RegExp(expected));
   };
   result.phase = 'install-and-bind';
   await install('1.0.0', input.packages[0]);
@@ -227,7 +252,7 @@ try {
   assert.equal(beforeHistory.items.length, 1);
   assert.equal(beforeHistory.items[0].turn_id, accepted.turn_id);
   assert.ok(beforeHistory.items[0].source_message_ids.includes(accepted.message_id));
-  await command('workbench.action.openWorkspaceSettingsFile');
+  await command('workbench.action.openSettingsJson');
   const settings = page.getByRole('dialog', { name: /settings\.json$/ });
   const editor = settings.locator('.monaco-editor [role="textbox"]');
   await editor.focus(); await editor.press('ControlOrMeta+A');
@@ -243,7 +268,7 @@ try {
   await expect(thread()).toContainText(prompt);
   await expect(thread()).toContainText('发行会话恢复成功。');
   assert.deepEqual(await history(), beforeHistory);
-  await command('workbench.action.openWorkspaceSettingsFile');
+  await command('workbench.action.openSettingsJson');
   const restoredSettings = page.getByRole('dialog', { name: /settings\.json$/ });
   await expect(restoredSettings.locator('.view-lines')).toContainText('"editor.fontSize":19');
   await expect.poll(() => restoredSettings.locator('.view-line').first()
@@ -253,8 +278,6 @@ try {
     turnId: accepted.turn_id, messageId: accepted.message_id, requestId: acceptance.request_id,
     sourceMessageIds: beforeHistory.items[0].source_message_ids, restoredFontSize: 19 };
   await openManagement();
-  view = page.locator('.service-plugin-packages-view');
-  quick = page.locator('.quick-input-widget');
   assert.deepEqual(await slots(), original);
   result.phase = 'update-and-switch';
   await install('2.0.0', input.packages[1]);
@@ -262,6 +285,10 @@ try {
   for (const plugin of ['python', 'node']) {
     const before = await slots();
     await open('2.0.0', plugin); await saveBinding('切换到此版本（保留开关）', '配置：启用 @2.0.0');
+    await expect.poll(async () => {
+      const slot = (await slots())[plugin];
+      return slot?.binding.package_version === '2.0.0' ? slot.state : undefined;
+    }, { timeout: 20_000 }).toBe('ready');
     const current = await slots();
     assert.equal(current[plugin].binding.package_version, '2.0.0');
     assert.notEqual(current[plugin].instance.instance_id, before[plugin].instance.instance_id);
@@ -275,7 +302,7 @@ try {
   await open('2.0.0', 'python');
   const restarted = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/gateway/service-plugins/restart');
-  await view.getByRole('button', { name: '重启实例', exact: true }).click();
+  await (await pluginDetailAction(page, details(), '重启实例')).click({ delay: 150 });
   assert.equal((await restarted).status(), 200);
   const current = await slots();
   assert.notEqual(current.python.instance.instance_id, beforeRestart.python.instance.instance_id);
@@ -288,19 +315,23 @@ try {
     assert.equal((await slots())[plugin].state, 'stopped');
     result.exitedPids.push(current[plugin].instance.process_id);
   }
-  const blocked = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/gateway/service-plugins/uninstall');
-  await row('2.0.0').getByRole('button', { name: '卸载整个包', exact: true }).click(); await pick('卸载整包');
-  assert.equal((await blocked).status(), 409);
+  assert.equal((await uninstall('2.0.0')).status(), 409);
   await expect(page.locator('.notifications-toasts')).toContainText('configuration:');
   for (const plugin of ['python', 'node']) {
     await open('2.0.0', plugin); await saveBinding('解除此范围绑定', '配置：未绑定');
   }
   assert.deepEqual(await slots(), {});
   for (const version of ['1.0.0', '2.0.0']) {
-    await row(version).getByRole('button', { name: '卸载整个包', exact: true }).click(); await pick('卸载整包');
-    await expect(row(version)).toHaveCount(0);
+    const removed = await uninstall(version);
+    assert.equal(removed.status(), 200);
+    const receipt = await removed.json();
+    assert.equal(receipt.request_id, removed.headers()['x-request-id']);
+    assert.equal(receipt.data.package_id, 'distribution.probe');
+    assert.equal(receipt.data.package_version, version);
+    assert.equal(receipt.data.uninstalled, true);
+    await expect.poll(versions).not.toContain(version);
   }
+  await expect(packageGroup).toHaveCount(0);
   assert.deepEqual(result.pageErrors, []);
   assert.deepEqual(result.externalRequests, []);
   assert.deepEqual(result.native.storageErrors, []);

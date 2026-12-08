@@ -23,9 +23,9 @@ const agent = (): Agent => ({
   model: "primary",
   tools: [],
   capabilities: [],
-  providers: [
+  models: [
     {
-      provider_id: "provider_a",
+      model_ref: { provider_id: "provider_a", model_id: "default" },
       model: "model-a",
       custom_llm_provider: "openai",
       available: true,
@@ -44,7 +44,6 @@ function appState(sessionId: string = SESSION_ID): AppState {
       session_id: sessionId,
       workspace_id: WORKSPACE_ID,
       title: "回填不覆盖",
-      current_agent_id: "default",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     },
@@ -75,16 +74,16 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
     getLatestAssistantContent: () => null,
     setStatus: () => undefined,
     sendMessage: async () => undefined,
+    refreshTurnHistory: () => undefined,
     compactSession: async () => ({} as never),
     refreshGoal: async () => null,
     updateGoal: async () => undefined,
     clearGoal: async () => undefined,
-    interruptSession: async () => undefined,
     switchAgent: async () => undefined,
-    switchModel: async () => undefined,
-    refreshAgents: async () => undefined,
+    switchModelPlan: async () => undefined,
+    refreshAgents: async () => [],
     setWorkspaceDefaultAgent: async () => undefined,
-    setWorkspaceDefaultProvider: async () => undefined,
+    setWorkspaceDefaultModelPlan: async () => undefined,
     switchContentView: () => undefined,
     createSession: async () => undefined,
     renameSession: async () => undefined,
@@ -147,6 +146,29 @@ function setInputValue(renderer: ReactTestRenderer, value: string): void {
 }
 
 describe("Composer 发送失败回填：不得覆盖在途期间新输入的草稿", () => {
+  test("提交冻结写入失败时恢复输入，阻止发送前丢失草稿", async () => {
+    installComposerEnvironment();
+    let attempts = 0;
+    const renderer = mountComposer(baseActions({
+      sendMessage: async () => {
+        attempts += 1;
+        throw new DOMException("本地提交记录写入失败", "QuotaExceededError");
+      },
+    }), "session_freeze_storage_failure");
+    setInputValue(renderer, "必须保留的输入");
+
+    await act(async () => {
+      renderer.root.findByProps({ id: "sendButton" }).props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(attempts).toBe(1);
+    expect(inputValue(renderer)).toBe("必须保留的输入");
+    expect(JSON.stringify(renderer.toJSON())).toContain("本地提交记录写入失败");
+    act(() => renderer.unmount());
+  });
+
   test("在途失败回填只补空白输入，不覆盖用户新输入内容", async () => {
     installComposerEnvironment();
     let rejectSend: (error: unknown) => void = () => undefined;

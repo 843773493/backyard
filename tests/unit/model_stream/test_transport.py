@@ -69,7 +69,9 @@ def _request_json(model: str = "big-pickle") -> dict[str, object]:
     }
 
 
-def test_request_summary_keeps_chat_message_roles_without_message_content() -> None:
+@pytest.mark.parametrize("reminder", [False, True])
+def test_request_summary_keeps_chat_message_shape_without_message_content(reminder: bool) -> None:
+    user_content = "<system_reminder>\n用户问题\n</system_reminder>" if reminder else "用户问题"
     request = httpx.Request(
         "POST",
         "https://provider.example/v1/chat/completions",
@@ -78,7 +80,7 @@ def test_request_summary_keeps_chat_message_roles_without_message_content() -> N
             "stream": True,
             "messages": [
                 {"role": "system", "content": "内部提示"},
-                {"role": "user", "content": "用户问题"},
+                {"role": "user", "content": user_content},
                 {
                     "role": "assistant",
                     "tool_calls": [{"function": {"name": "read_file"}}],
@@ -99,6 +101,8 @@ def test_request_summary_keeps_chat_message_roles_without_message_content() -> N
     assert "内部提示" not in str(summary.selected_body)
     assert "用户问题" not in str(summary.selected_body)
     assert "工具输出" not in str(summary.selected_body)
+    assert summary.selected_body["first_user_is_reminder"] is reminder
+    assert "first_user_is_reminder" not in safe_request_match_fields(request)
     assert safe_request_match_fields(request)["message_roles"] == [
         "system",
         "user",
@@ -455,7 +459,7 @@ async def test_record_marks_incomplete_stream_without_promoting_cassette(
 
 
 @pytest.mark.asyncio
-async def test_record_rejects_unterminated_sse_frame_as_incomplete(
+async def test_record_rejects_unterminated_event_frame_as_incomplete(
     tmp_path: Path,
 ) -> None:
     live_transport = _FakeLiveTransport(
@@ -512,7 +516,7 @@ async def test_record_cancellation_writes_incomplete_diagnostic(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_record_rejects_invalid_utf8_sse_frame(tmp_path: Path) -> None:
+async def test_record_rejects_invalid_utf8_event_frame(tmp_path: Path) -> None:
     live_transport = _FakeLiveTransport(_FakeStream((b"data: \xff\n\n",)))
     scenario = load_scenario(FIXTURE_ROOT, "basic-text")
     transport = ModelStreamHTTPTransport(

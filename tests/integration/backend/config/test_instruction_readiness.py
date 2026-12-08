@@ -16,14 +16,15 @@ from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.service import JobService
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 工作区和产物归本文件。
 )
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 @pytest.fixture
@@ -61,7 +62,9 @@ async def test_failed_file_blocks_new_execution_without_persisting_native_diagno
         {"system_prompt_file": uri} if producer == "R01"
         else {"runtime_identity": {"description_file": uri}}
     )
-    config_path.write_text(json.dumps({"agents": {"default": {"instructions": instructions}}}), encoding="utf-8")
+    config_path.write_text(json.dumps({"config_version": 6, "extends": "builtin:workspace", "settings": {
+        "workspace": {"agents": {"default": {"instructions": instructions}}},
+    }}), encoding="utf-8")
     replay, controller = inprocess_model_replay
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
@@ -84,9 +87,9 @@ async def test_failed_file_blocks_new_execution_without_persisting_native_diagno
             thread_id = thread.json()["data"]["thread_id"]
 
             async def send():
-                response = await client.post(base + f"/sessions/{session_id}/messages", json={
+                response = await client.post(base + f"/sessions/{session_id}/messages", json=with_message_run_operation_id({
                     "message": {"content": "核对提示词来源"}, "run": {},
-                })
+                }))
                 assert response.status_code == 200, response.text
                 job = jobs._jobs[response.json()["data"]["job_id"]]
                 assert job.task is not None

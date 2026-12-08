@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from langchain_core.messages import (
     AIMessage,
@@ -14,6 +16,7 @@ from pydantic import ValidationError
 from app.agents.providers.message_content_schema import validate_content_blocks
 from app.agents.providers.output_normalization import build_ai_message_content
 from app.agents.providers.response_normalization import canonicalize_ai_message
+from app.domain.itemized.identity.model_source import ModelSource
 from app.services.mapping.itemized.provider_history import (
     reasoning_projection_rows,
     visible_text,
@@ -222,7 +225,14 @@ def test_build_content_does_not_duplicate_carrier_already_present_in_content():
     assert content[1]["reasoning_content"] == "已在正文序列"
 
 
-def test_projection_keeps_encrypted_reasoning_only_for_same_provider():
+@pytest.fixture
+def model_source() -> ModelSource:
+    return ModelSource(gateway_id="gateway-a", workspace_id="workspace-a", provider_id="backup_4",
+                       model_id="main", protocol="responses", endpoint="https://example.com/v1",
+                       model="test-model", authentication="env:MODEL_KEY")
+
+
+def test_projection_keeps_encrypted_reasoning_only_for_same_model_source(model_source: ModelSource):
     content = build_ai_message_content(
         "最终回答",
         reasoning_items=[
@@ -239,9 +249,9 @@ def test_projection_keeps_encrypted_reasoning_only_for_same_provider():
 
     same = project_ai_message_content(
         content,
-        target_provider="backup_4",
+        target_source=model_source,
         target_capabilities={"reasoning_items", "encrypted_reasoning_replay"},
-        response_metadata={"provider_id": "backup_4"},
+        response_metadata={"model_source": model_source.to_dict()},
     )
     assert same["content"] == [{"type": "text", "text": "最终回答"}]
     assert same["reasoning_items"] == [
@@ -254,9 +264,9 @@ def test_projection_keeps_encrypted_reasoning_only_for_same_provider():
 
     other = project_ai_message_content(
         content,
-        target_provider="backup_2",
+        target_source=replace(model_source, provider_id="backup_2"),
         target_capabilities={"reasoning_items", "reasoning_summary"},
-        response_metadata={"provider_id": "backup_4"},
+        response_metadata={"model_source": model_source.to_dict()},
     )
     assert other["reasoning_items"] == [
         {
@@ -278,7 +288,7 @@ def test_projection_removes_stream_runtime_fields_from_visible_blocks():
                 "extras": {"provider_part_id": "text-1"},
             }
         ],
-        target_provider="backup_1",
+        target_source=None,
         target_capabilities=set(),
     )
 
@@ -336,6 +346,12 @@ def test_stream_runtime_fields_are_removed_and_provider_item_is_restored():
     ]
     assert "reasoning_content" not in canonical.additional_kwargs
     assert "thinking_blocks" not in canonical.additional_kwargs
+    assert canonical.response_metadata["content_part_refs"] == [
+        {"id": "part_abc", "index": 0, "type": "reasoning"},
+        {"id": "part_def", "index": 1, "type": "text"},
+    ]
+    assert canonicalize_ai_message(canonical) == canonical
+    assert message.response_metadata == {}
 
 
 def test_direct_thinking_blocks_are_preserved_once():
@@ -375,7 +391,7 @@ def test_stream_thinking_block_stays_a_direct_litellm_block():
 
 
 @pytest.mark.parametrize("block_type", ["thinking", "redacted_thinking"])
-def test_stream_finalization_preserves_native_thinking_identity(block_type: str) -> None:
+def test_stream_finalization_preserves_native_thinking_identity(block_type: str, direct_proxy_routes) -> None:
     from langchain_core.messages import message_chunk_to_message
 
     from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
@@ -386,7 +402,7 @@ def test_stream_finalization_preserves_native_thinking_identity(block_type: str)
         "provider_extension": {"trace_group": "native-source"},
         **({"thinking": "原始推理", "signature": "original-signature"} if block_type == "thinking" else {"data": "sealed-native-data"}),
     }
-    model = BoxteamLiteLLMChatModel(model="openai/test-model", api_key="test-key")
+    model = BoxteamLiteLLMChatModel(model="openai/test-model", api_key="test-key", proxy_routes=direct_proxy_routes)
     chunk, = model._delta_to_message_chunks({"thinking_blocks": [original]}, part_state=_StreamPartState())
     message = message_chunk_to_message(chunk)
     assert isinstance(message, AIMessage)
@@ -600,7 +616,7 @@ def test_tool_projection_keeps_non_mapping_entries():
     assert projected["content"][1]["type"] == "text"
 
 
-def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch):
+def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch, direct_proxy_routes):
     from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 
     model = BoxteamLiteLLMChatModel(
@@ -610,6 +626,7 @@ def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch):
         provider_id="backup_1",
         streaming=True,
         invocation_purpose="tool_test",
+        proxy_routes=direct_proxy_routes,
     )
 
     def fake_stream(self, messages, stop=None, run_manager=None, **kwargs):

@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -39,7 +39,7 @@ def watched_gateway(
 ) -> Iterator[WatchedGateway]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = Path(integration_workspace_root_path)
-    ports = integration_port_block_for_file(Path(request.node.path))
+    ports = integration_ports_for_file(Path(request.node.path))
     with ExitStack() as resources:
         backend = start_backend_process(
             workspace_root=str(workspace), port=ports.port(0), log_name="config-watcher-backend",
@@ -93,7 +93,7 @@ def test_gateway_observes_repair_after_rejected_file(watched_gateway: WatchedGat
         assert "配置 JSONC 解析失败" in str(failed["last_error"])
         assert str(case.config_path) not in str(failed["last_error"])
 
-        original["logging"]["runtime"]["level"] = "debug"
+        original.setdefault("settings", {}).setdefault("gateway", {}).setdefault("logging", {}).setdefault("runtime", {})["level"] = "debug"
         case.config_path.write_text(json.dumps(original), encoding="utf-8")
         recovered = wait_for(healthy=True)
         assert recovered["state"] == "active" and recovered["last_error"] is None

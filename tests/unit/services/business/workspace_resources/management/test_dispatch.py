@@ -9,6 +9,7 @@ import pytest
 
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import ResourceLease
+from tests.support.resource_owners.lease_storage import observe_lease_commits
 from tests.support.resource_owners.sessions import (
     SESSION_A,
     SESSION_B,
@@ -42,23 +43,27 @@ async def test_unknown_write_failure_protects_exact_management_lease(
     dispatched = False
     failures = 0
 
-    async def lost(resource_id: str, owner_revision: int, *, for_stop: bool) -> None:
+    async def lost(resource_id: str, owner_revision: int, *, for_stop: bool, **revision_options: object) -> None:
         nonlocal dispatched
         observed.extend(bundle.leases.leases_for_resource(resource_id))
-        await sync(resource_id, owner_revision, for_stop=for_stop)
+        await sync(resource_id, owner_revision, for_stop=for_stop, **revision_options)
         dispatched = True
         raise failure
 
-    def unavailable(source: Path, target: Path) -> Path:
+    def reject_write(target: Path) -> None:
         nonlocal failures
         if dispatched and target == (ledger_path if storage == "ledger" else owner._store.path):
             failures += 1
             raise native
+
+    def unavailable(source: Path, target: Path) -> Path:
+        reject_write(target)
         return replace(source, target)
 
     with monkeypatch.context() as fault:
         fault.setattr(bundle.transport, "sync_owner_revision", lost)
         fault.setattr(Path, "replace", unavailable)
+        observe_lease_commits(fault, lambda target, _changes: reject_write(target))
         with pytest.raises(OSError) as caught:
             if action == "release-thread":
                 await owner.release_thread(SESSION_A, THREAD_A, 1)
@@ -118,11 +123,11 @@ async def test_successful_management_confirmation_and_original_cancellation(
     original = asyncio.CancelledError("原管理同步取消")
     observed: list[ResourceLease] = []
 
-    async def checked(resource_id: str, revision: int, *, for_stop: bool) -> None:
+    async def checked(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         lease, = bundle.leases.leases_for_resource(resource_id)
         assert lease.status == "dispatching"
         observed.append(lease)
-        await sync(resource_id, revision, for_stop=for_stop)
+        await sync(resource_id, revision, for_stop=for_stop, **revision_options)
         if cancel:
             raise original
 

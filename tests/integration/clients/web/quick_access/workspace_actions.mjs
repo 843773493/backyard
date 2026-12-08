@@ -83,7 +83,7 @@ try {
   await api(`/api/gateway/workspaces/${ownerA.workspace_id}/activate`, ownerA, {});
   await api(`/api/gateway/workspaces/${b.workspace_id}/runtime/stop`, ownerB, {});
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const current = () => api('/api/gateway/workspaces?check_health=false');
   const ready = await current();
   expect(ready.active_workspace).toEqual(ownerA);
@@ -139,9 +139,19 @@ try {
   expect((await current()).active_workspace).toEqual(ownerA);
   result.scopeOnly = true;
 
-  await checkpoint('explicit-start');
+  await checkpoint('open-backend-management');
   await show();
-  await choose('启动工作区 Backend');
+  await choose('管理后端');
+  const runtime = page.locator('[data-management-page=runtime]');
+  const backend = runtime.locator('article');
+  await expect(backend).toHaveCount(1);
+  await expect(backend).toContainText('Workspace Actions B');
+  await expect(backend).toContainText(ownerB.workspace_id);
+  expect(phaseWrites(result.phase)).toEqual([]);
+  expect((await current()).active_workspace).toEqual(ownerA);
+
+  await checkpoint('explicit-start');
+  await backend.getByRole('button', { name: '启动完整组', exact: true }).click();
   let confirmationHandled = false;
   await expect.poll(async () => {
     const dialog = page.getByRole('dialog');
@@ -156,7 +166,7 @@ try {
     return phaseWrites('explicit-start').length ? 'sent' : result.uiMessages.length ? result.uiMessages.join('\n') : 'pending';
   }, { timeout: 10_000 }).toBe('sent');
   await expect.poll(async () => (await current()).items.find(item => key(item) === key(ownerB)).status, { timeout: 40_000 }).toBe('ready');
-  await expect(page.getByTestId(`workspace-node-${key(ownerB)}`).locator('button.workspace-label')).toBeEnabled();
+  await expect(page.getByTestId(`workspace-node-${key(ownerB)}`).locator('button[aria-expanded]')).toBeEnabled();
   expect(phaseWrites(result.phase)).toEqual([expect.objectContaining({ path: `/api/gateway/workspaces/${b.workspace_id}/runtime/start`, owner: ownerB })]);
   expect((await current()).active_workspace).toEqual(ownerA);
   result.startedWithoutActivation = true;
@@ -166,12 +176,20 @@ try {
   await expect(row).toContainText('ready');
   await choose('切换到此工作区');
   await expect.poll(async () => (await current()).active_workspace).toEqual(ownerB);
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeEnabled();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   expect(phaseWrites(result.phase)).toEqual([expect.objectContaining({ path: `/api/gateway/workspaces/${b.workspace_id}/activate`, owner: ownerB })]);
   result.activatedExplicitly = true;
 
   await checkpoint('original-menu');
-  await page.getByTestId(`workspace-node-${key(ownerA)}`).locator('button.workspace-label').click();
+  await page.getByTestId(`workspace-node-${key(ownerB)}`).click({ button: 'right' });
+  const menu = page.locator('.agent-sessions-workspace-menu');
+  await expect(menu.getByRole('menuitem', { name: '管理后端', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /^(启动|关闭)工作区$/ })).toHaveCount(0);
+  await menu.getByRole('menuitem', { name: '管理后端', exact: true }).click();
+  await expect(backend).toHaveCount(1);
+  await expect(backend).toContainText(ownerB.workspace_id);
+  expect(phaseWrites(result.phase)).toEqual([]);
+  await command('boxteam.workspace.activate', { gatewayId: ownerA.gateway_id, workspaceId: ownerA.workspace_id });
   await expect.poll(async () => (await current()).active_workspace).toEqual(ownerA);
   expect(phaseWrites(result.phase)).toEqual([expect.objectContaining({ path: `/api/gateway/workspaces/${ownerA.workspace_id}/activate`, owner: ownerA })]);
   expect((await api('/api/v1/workspace')).workspace_id).toBe(ownerA.workspace_id);

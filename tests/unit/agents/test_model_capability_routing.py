@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections import Counter
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,24 +12,33 @@ from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from app.agents import model_retry_policy
 from app.agents.model_capability_routing import (
     CapabilityRoutingMiddleware,
+    ProviderCapabilityError,
     ProviderModelCandidate,
+    require_provider_capabilities,
+    route_model_candidates,
 )
+from app.agents.model_retry_policy import ModelCooldown, asend_model_request
 from app.agents.provider_capabilities import (
     detect_required_capabilities_from_messages,
     parse_provider_capabilities,
 )
 from app.core.failures import is_provider_failure, mark_provider_failure
-from app.core.model_request_context import (
-    SummaryCandidateScope,
-    summary_candidate_scope,
-)
 from app.core.turn_execution_scope import ScopeCancelledError
+from app.domain.context_compaction import (
+    ContextBudget,
+    ContextCapacityError,
+    InputTokenEstimate,
+    ModelCapacity,
+)
 
 
 def _model() -> BaseChatModel:
-    return MagicMock(spec=BaseChatModel)
+    model = MagicMock(spec=BaseChatModel)
+    model.profile = {}
+    return model
 
 
 def _candidate(
@@ -42,6 +54,163 @@ def _candidate(
     )
 
 
+@pytest.mark.asyncio
+async def test_shared_cooldown_admits_one_probe_and_switches_to_slow_ladder():
+    now = 100.0
+    primary = ProviderModelCandidate("primary", "primary", _model(), frozenset(), ModelCooldown(lambda: now))
+    backup = _candidate("backup", _model())
+    entered, release = asyncio.Event(), asyncio.Event()
+    sends: Counter[str] = Counter()
+    elapsed = 0.0
+    hold = recovered = False
+
+    async def attempt(candidate, _last):
+        async def send():
+            nonlocal now
+            sends[candidate.provider_id] += 1
+            if candidate is primary and not recovered:
+                if hold:
+                    entered.set()
+                    await release.wait()
+                now += elapsed
+                raise mark_provider_failure(TimeoutError("temporary model timeout"))
+            return candidate.provider_id
+
+        return await asend_model_request(send, limit=4)
+
+    async def ignore_event(_payload):
+        pass
+
+    async def request():
+        return await route_model_candidates((primary, backup), attempt, ignore_event)
+
+    assert await request() == "backup"
+    assert await request() == "backup"
+    assert sends == {"primary": 1, "backup": 2}
+    assert primary.cooldown.deferred().retry_at == now + 20
+    now += 20
+    assert await request() == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 40
+    now += 40
+    elapsed, hold = 12, True
+    probe = asyncio.create_task(request())
+    await entered.wait()
+    assert await request() == "backup"
+    assert sends["primary"] == 3
+    release.set()
+    assert await probe == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 60
+    hold = False
+    elapsed = 0
+    for previous, expected in [(60, 600), (600, 1200), (1200, 1200)]:
+        now += previous
+        assert await request() == "backup"
+        assert primary.cooldown.deferred().retry_at == now + expected
+    now += 1200
+    recovered = True
+    assert await request() == "primary"
+    recovered = False
+    assert await request() == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 20
+    now += 20
+    last_candidate = CapabilityRoutingMiddleware([primary])
+    reasoning = AIMessage(content=[{"type": "reasoning", "reasoning": "内部推理"}])
+
+    async def reasoning_only(_request):
+        async def send():
+            return ModelResponse(result=[reasoning])
+
+        return await asend_model_request(send, limit=4)
+
+    assert (await last_candidate.awrap_model_call(ModelRequest(model=primary.model, messages=[]), reasoning_only)).result == [reasoning]
+    assert await request() == "backup"
+    assert primary.cooldown.deferred().retry_at == now + 40
+    now += 40
+    entered.clear()
+    release.clear()
+    hold = True
+    probe = asyncio.create_task(request())
+    await entered.wait()
+    probe.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await probe
+    assert primary.cooldown.deferred() is None
+    recovered = True
+    assert await request() == "primary"
+
+
+@pytest.mark.asyncio
+async def test_pending_retry_preserves_error_when_another_request_starts_cooldown(monkeypatch):
+    candidate = _candidate("primary", _model())
+    delayed, resume = asyncio.Event(), asyncio.Event()
+    first_error = mark_provider_failure(TimeoutError("first request timed out"))
+    later_error = mark_provider_failure(TimeoutError("later request timed out"))
+    sends = []
+
+    async def delay_retry(_seconds):
+        delayed.set()
+        await resume.wait()
+
+    monkeypatch.setattr(model_retry_policy, "asyncio", SimpleNamespace(sleep=delay_retry))
+
+    async def ignore_event(_payload):
+        pass
+
+    async def request(error, *, limit):
+        async def attempt(_candidate, _last):
+            async def send():
+                sends.append(error)
+                raise error
+
+            return await asend_model_request(send, limit=limit, delay=4)
+
+        return await route_model_candidates((candidate,), attempt, ignore_event)
+
+    pending = asyncio.create_task(request(first_error, limit=2))
+    await delayed.wait()
+    with pytest.raises(TimeoutError) as later:
+        await request(later_error, limit=1)
+    assert later.value is later_error
+    assert candidate.cooldown.deferred() is not None
+    resume.set()
+    with pytest.raises(TimeoutError) as first:
+        await pending
+    assert first.value is first_error
+    assert sends == [first_error, later_error]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_local_capacity_rejection_tries_next_model_without_provider_failure_event(monkeypatch, mode):
+    primary, backup = _model(), _model()
+    middleware = CapabilityRoutingMiddleware([_candidate("primary", primary), _candidate("backup", backup)])
+    calls = []
+    error = ContextCapacityError(ContextBudget(
+        capacity=ModelCapacity(context_window=100),
+        estimate=InputTokenEstimate(known_tokens=200, source="test"),
+    ))
+
+    def event(*args, **kwargs):
+        raise AssertionError("本地容量拒绝不得发布上游失败")
+
+    monkeypatch.setattr("app.agents.model_capability_routing.dispatch_custom_event", event)
+    monkeypatch.setattr("app.agents.model_capability_routing.adispatch_custom_event", event)
+
+    def handle(request):
+        calls.append(request.model)
+        if request.model is primary:
+            raise error
+        return ModelResponse(result=[AIMessage(content="正常发送")])
+
+    async def ahandle(request):
+        return handle(request)
+
+    request = ModelRequest(model=primary, messages=[HumanMessage(content="保留")])
+    response = middleware.wrap_model_call(request, handle) if mode == "sync" else await middleware.awrap_model_call(request, ahandle)
+    assert response.result[0].content == "正常发送"
+    assert calls == [primary, backup]
+    assert not is_provider_failure(error)
+
+
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("exhausted", [False, True])
 async def test_provider_failures_publish_facts_and_preserve_original_errors(
@@ -51,10 +220,13 @@ async def test_provider_failures_publish_facts_and_preserve_original_errors(
     primary, backup = _model(), _model()
     middleware = CapabilityRoutingMiddleware([_candidate("primary", primary), _candidate("backup", backup)])
     locations = ("/private/provider.sqlite", r"C:\private\provider.sqlite", r"\\target\private\provider.sqlite")
-    original = "原始 Provider 故障: " + " | ".join(locations)
-    first = mark_provider_failure(OSError(13, original, locations[0]))
-    final = mark_provider_failure(RuntimeError(original))
+    secret = "unit-routing-credential-589620"
+    original = "Incorrect API key provided: " + secret + "; " + " | ".join(locations)
+    first = OSError(13, original, locations[0])
+    final = RuntimeError(original)
     final.__cause__ = first
+    for error in (first, final):
+        mark_provider_failure(error, secrets=(secret,), diagnostic_logger=logging.getLogger(__name__))
     events: list[tuple[str, dict[str, str]]] = []
     requested: list[BaseChatModel] = []
 
@@ -94,10 +266,13 @@ async def test_provider_failures_publish_facts_and_preserve_original_errors(
         assert payload["provider_id"] == provider and payload["model"] == provider
         assert payload["error_type"] == type(error).__name__
         assert "stage=model-provider" in payload["error"] and "provider_id=" + provider in payload["error"]
-        assert "provider.sqlite" not in json.dumps(payload)
-        assert any(record.name == "app.core.failures" and record.exc_info is not None
-                   and record.exc_info[1] is error for record in caplog.records)
-    assert "errno=13" in events[0][1]["error"] and str(first) in caplog.text
+        assert "Incorrect API key provided" in payload["error"] and "[redacted]" in payload["error"]
+        assert secret not in json.dumps(payload)
+        assert any(record.exc_info is None and type(error).__name__ in record.getMessage() for record in caplog.records)
+    assert "errno=13" in events[0][1]["error"]
+    assert secret not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+    assert str(first) == str(OSError(13, original, locations[0]))
 
 
 def test_provider_capabilities_accept_only_canonical_names() -> None:
@@ -203,6 +378,51 @@ def test_message_capability_scan_ignores_unknown_blocks_and_keeps_media_requirem
     assert capabilities == expected
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("retained_media", [False, True])
+async def test_routing_checks_projected_request_and_preserves_new_media_requirement(monkeypatch, mode, retained_media):
+    primary, fallback = _model(), _model()
+    middleware = CapabilityRoutingMiddleware([
+        _candidate("text", primary), _candidate("vision", fallback, "image_input"),
+    ])
+    media = HumanMessage(content=[{"type": "image_url", "image_url": {"url": "data:image/png;base64,eA=="}}])
+    physical = [media, HumanMessage(content="当前问题")]
+    projected = physical if retained_media else [HumanMessage(content="已采用的纯文本摘要"), physical[-1]]
+    prepared, sent = [], []
+
+    def unexpected_event(*_args, **_kwargs):
+        pytest.fail("实际请求能力不足属于本地候选拒绝，不发布上游失败")
+
+    monkeypatch.setattr("app.agents.model_capability_routing.dispatch_custom_event", unexpected_event)
+    monkeypatch.setattr("app.agents.model_capability_routing.adispatch_custom_event", unexpected_event)
+
+    def handle(request):
+        prepared.append(request.model)
+        require_provider_capabilities(request.model, projected)
+        sent.append(request.model)
+        return ModelResponse(result=[AIMessage(content="完整回答")])
+
+    async def ahandle(request):
+        return handle(request)
+
+    request = ModelRequest(model=primary, messages=physical)
+    result = middleware.wrap_model_call(request, handle) if mode == "sync" else await middleware.awrap_model_call(request, ahandle)
+    assert result.result[0].text == "完整回答"
+    assert prepared == ([primary, fallback] if retained_media else [primary])
+    assert sent == ([fallback] if retained_media else [primary])
+    assert request.messages == physical
+
+
+def test_nonrouting_capabilities_use_frozen_model_profile():
+    model = _model()
+    image = [{"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,eA=="}]}]
+    with pytest.raises(ProviderCapabilityError, match="image_input") as failure:
+        require_provider_capabilities(model, image)
+    assert not is_provider_failure(failure.value)
+    model.profile = {"image_inputs": True}
+    require_provider_capabilities(model, image)
+
+
 @pytest.mark.asyncio
 async def test_direct_image_attachment_skips_text_only_model() -> None:
     text_model = _model()
@@ -216,6 +436,7 @@ async def test_direct_image_attachment_skips_text_only_model() -> None:
     requested_models: list[BaseChatModel] = []
 
     async def handler(request: ModelRequest) -> AIMessage:
+        require_provider_capabilities(request.model, request.messages)
         requested_models.append(request.model)
         return AIMessage(content="ok")
 
@@ -252,6 +473,7 @@ async def test_tool_returned_image_uses_same_context_capability_routing() -> Non
     requested_models: list[BaseChatModel] = []
 
     async def handler(request: ModelRequest) -> AIMessage:
+        require_provider_capabilities(request.model, request.messages)
         requested_models.append(request.model)
         return AIMessage(content="ok")
 
@@ -319,7 +541,7 @@ async def test_text_request_falls_back_in_configured_order(monkeypatch: pytest.M
                 "provider_id": "primary",
                 "model": "primary",
                 "error_type": "RuntimeError",
-                "error": "模型候选调用失败: provider_id=primary, model=primary: stage=model-provider, error=RuntimeError",
+                "error": "模型候选调用失败: provider_id=primary, model=primary: stage=model-provider, error=RuntimeError, reason=primary failed",
             },
         )
     ]
@@ -379,44 +601,6 @@ async def test_reasoning_only_response_falls_back_to_next_provider(
     ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("provider_failure", [False, True])
-async def test_summary_reasoning_response_reaches_summary_owner(
-    monkeypatch: pytest.MonkeyPatch, asynchronous: bool, provider_failure: bool,
-) -> None:
-    primary, fallback = _model(), _model()
-    middleware = CapabilityRoutingMiddleware([
-        _candidate("primary", primary), _candidate("fallback", fallback),
-    ])
-    response = ModelResponse(result=[AIMessage(content=[{"type": "reasoning", "reasoning": "内部推理"}])])
-    requested: list[BaseChatModel] = []
-    failed_events: list[str] = []
-
-    def record_failure(name: str, _data: dict[str, str]) -> None:
-        failed_events.append(name)
-
-    async def arecord_failure(name: str, data: dict[str, str]) -> None:
-        record_failure(name, data)
-
-    monkeypatch.setattr("app.agents.model_capability_routing.dispatch_custom_event", record_failure)
-    monkeypatch.setattr("app.agents.model_capability_routing.adispatch_custom_event", arecord_failure)
-
-    def handler(request: ModelRequest) -> ModelResponse:
-        requested.append(request.model)
-        if provider_failure and request.model is primary:
-            raise mark_provider_failure(RuntimeError("上游请求失败"))
-        return response
-
-    async def ahandler(request: ModelRequest) -> ModelResponse:
-        return handler(request)
-
-    request = ModelRequest(model=primary, messages=[HumanMessage(content="生成摘要")])
-    with summary_candidate_scope(SummaryCandidateScope(0, "initial", True, False, canonical_messages=tuple(request.messages))):
-        actual = await middleware.awrap_model_call(request, ahandler) if asynchronous else middleware.wrap_model_call(request, handler)
-    assert actual is response
-    assert requested == ([primary, fallback] if provider_failure else [primary])
-    assert failed_events == (["boxteam_model_failed"] if provider_failure else [])
 
 
 @pytest.mark.asyncio
@@ -515,7 +699,7 @@ def test_sync_router_falls_back_for_provider_failure_and_preserves_final_error(
         "provider_id": "fallback",
         "model": "fallback",
         "error_type": "RuntimeError",
-        "error": "模型候选调用失败: provider_id=fallback, model=fallback: stage=model-provider, error=RuntimeError",
+        "error": "模型候选调用失败: provider_id=fallback, model=fallback: stage=model-provider, error=RuntimeError, reason=fallback failed",
     }
 
 
@@ -554,6 +738,7 @@ async def test_missing_context_capability_fails_before_model_request() -> None:
 
     async def handler(request: ModelRequest) -> AIMessage:
         nonlocal handler_called
+        require_provider_capabilities(request.model, request.messages)
         handler_called = True
         return AIMessage(content="unexpected")
 
@@ -573,7 +758,7 @@ async def test_missing_context_capability_fails_before_model_request() -> None:
         ],
     )
 
-    with pytest.raises(RuntimeError, match="image_input"):
+    with pytest.raises(ProviderCapabilityError, match="image_input"):
         await middleware.awrap_model_call(request, handler)
 
     assert handler_called is False

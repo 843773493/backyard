@@ -38,6 +38,16 @@ function stoppingFixture() {
 }
 
 describe("Launcher 停止", () => {
+  test("升级预检后的新实例不能被旧停止请求结束", async () => {
+    const { state, options } = stoppingFixture();
+    await expect(stopLauncher({ ...options, expectedToken: "previous-instance" }))
+      .rejects.toThrow("升级预检后 Launcher 已被其它实例替换");
+    expect(state.signals).toEqual([]);
+    expect(state.waits).toEqual([]);
+    expect(state.removed).toEqual([]);
+    expect(state.lock).toEqual(activeLock());
+  });
+
   test("Windows 停止先交认证控制请求，仍等待原 PID 退出", async () => {
     const { state, options } = stoppingFixture();
     options.platform = "win32";
@@ -72,6 +82,15 @@ describe("Launcher 停止", () => {
     expect(await stopLauncher(options)).toEqual({ status: "force-stopped", pid: 1234 });
     expect(forcedAt).toBe(25);
     expect(state.signals).toEqual(["SIGKILL"]);
+  });
+
+  test("交互退出超时保留 Launcher 进程和实例锁", async () => {
+    const { state, options } = stoppingFixture();
+    await expect(stopLauncher({ ...options, platform: "win32", allowForce: false, requestStopImpl: async () => {} }))
+      .rejects.toThrow("Launcher 在 25ms 内未正常退出");
+    expect(state.signals).toEqual([]);
+    expect(state.removed).toEqual([]);
+    expect(state.lock).toEqual(activeLock());
   });
 
   test("默认在Gateway关闭预算外再留10秒后才强杀", async () => {

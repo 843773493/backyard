@@ -17,7 +17,6 @@ import {
   blockStatusValue,
   booleanValue,
   boundedMessageStreamText,
-  cloneMessageStreamState,
   defaultedTextValue,
   failureFromValue,
   findBlock,
@@ -71,13 +70,17 @@ export function applyMessageStreamEvent(
   }
   // 终态互斥且幂等：completed/interrupted/failed 一旦确定，后续业务事件一律不得
   // 改写 streamStatus、failure 或连接镜像，否则第二个终态会覆盖第一个，乱序或重复
-  // 帧还会把连接状态翻回 connected。后端在同一状态机上以 MessageStreamTerminalError
-  // 拒绝终态后的业务事件，只放行 interrupt.rejected 与 stream.snapshot 两类控制帧
-  // （app/services/infrastructure/message_stream_store.py:1106），前端镜像同一准入集合。
-  // interrupt.rejected 是「中断请求在终态后到达」的可见反馈；快照控制帧仍是恢复权威，
-  // 二者都必须继续走各自分支，其余事件直接丢弃。
+  // 闭合后仅接收原 rollout 允许的 execution_lost 控制修正，引用必须前进。
+  const controlCorrection = current.streamStatus === "failed"
+    && current.terminalOutcome === "execution_lost"
+    && event.type === "stream.interrupted"
+    && (event.payload.terminal_outcome === "cancelled" || event.payload.terminal_outcome === "interrupted")
+    && typeof current.terminalCommitId === "number"
+    && typeof event.payload.terminal_commit_id === "number"
+    && event.payload.terminal_commit_id > current.terminalCommitId;
   if (
     isTerminalStatus(current.streamStatus)
+    && !controlCorrection
     && event.type !== "interrupt.rejected"
     && event.type !== "stream.snapshot"
   ) {
@@ -89,7 +92,8 @@ export function applyMessageStreamEvent(
   }
   if (event.event_seq <= current.lastEventSeq) return current;
 
-  const state = cloneMessageStreamState(current);
+  // 集合与实体由各自的写入点复制；新文本不再复制已结束的工具和模型历史。
+  const state = { ...current };
   if (event.event_seq !== state.lastEventSeq + 1) {
     const pendingEvents = state.pendingEvents.filter(
       (pending) => pending.event_id !== event.event_id,
@@ -110,9 +114,14 @@ export function applyMessageStreamEvent(
     };
   }
 
+  if (event.type === "stream.completed" || event.type === "stream.interrupted" || event.type === "stream.failed") {
+    state.terminalCommitId = typeof event.payload.terminal_commit_id === "number" ? event.payload.terminal_commit_id : null;
+    state.terminalOutcome = typeof event.payload.terminal_outcome === "string" ? event.payload.terminal_outcome : null;
+  }
   state.lastEventSeq = event.event_seq;
   state.workspaceId = event.workspace_id ?? state.workspaceId;
   state.turnStreamId = event.turn_stream_id;
+  state.executionId = event.execution_id ?? state.executionId;
   // 连接镜像同样只由终态决定：上一步放行的 interrupt.rejected 落在已终态的消息流上
   // 时，不得把连接状态重开。
   state.connectionStatus = isTerminalStatus(state.streamStatus) || isTerminalEvent(event.type)
@@ -123,6 +132,7 @@ export function applyMessageStreamEvent(
   switch (event.type) {
     case "stream.opened":
       state.streamStatus = "open";
+      state.startedAt = stringValue(payload.started_at) ?? undefined;
       break;
     case "model.started":
       state.currentModelCallId = stringValue(payload.model_call_id) ?? event.model_call_id ?? null;
@@ -158,15 +168,17 @@ export function applyMessageStreamEvent(
       break;
     case "model.retrying":
       state.agentLoopStatus = "retrying";
-      for (const block of state.blocks) {
-        if (block.model_call_id === state.currentModelCallId) {
-          block.projection = "intermediate";
-        }
-      }
+      state.blocks = state.blocks.map((block) => block.model_call_id === state.currentModelCallId
+        ? { ...block, projection: "intermediate" } : block);
       break;
     case "model.failed":
-      state.agentLoopStatus = "failed";
-      state.failure = failureFromPayload(payload);
+      if (payload.outcome === "interrupted" && payload.completion_reason === "steer") {
+        state.agentLoopStatus = "validating";
+        state.activeState = null;
+      } else {
+        state.agentLoopStatus = "failed";
+        state.failure = failureFromPayload(payload);
+      }
       upsertModelCall(
         state,
         event.model_call_id && !payload.model_call_id
@@ -213,13 +225,16 @@ export function applyMessageStreamEvent(
       );
       break;
     case "block.completed": {
-      const block = findBlock(state, stringValue(payload.block_id) ?? event.block_id ?? null);
-      if (block) {
-        block.status = blockStatusValue(payload.status);
-        block.completion_reason = defaultedTextValue(payload.completion_reason, "upstream_completed");
-        block.partial = booleanValue(payload.partial) ?? false;
-        applyLifecycle(block, event, true);
-      }
+      const blockId = stringValue(payload.block_id) ?? event.block_id ?? null;
+      const existing = findBlock(state, blockId);
+      state.blocks = state.blocks.map((block) => {
+        if (block !== existing) return block;
+        const completed = { ...block, status: blockStatusValue(payload.status),
+          completion_reason: defaultedTextValue(payload.completion_reason, "upstream_completed"),
+          partial: booleanValue(payload.partial) ?? false };
+        applyLifecycle(completed, event, true);
+        return completed;
+      });
       break;
     }
     case "tool_call":
@@ -227,10 +242,8 @@ export function applyMessageStreamEvent(
       const toolCallId = stringValue(payload.tool_call_id) ?? event.tool_call_id;
       if (toolCallId) {
         const toolCallPayload = withToolIdentityFallback(payload, event);
-        state.toolCalls[toolCallId] = mergeToolCall(
-          state.toolCalls[toolCallId],
-          toolCallPayload,
-        );
+        state.toolCalls = { ...state.toolCalls,
+          [toolCallId]: mergeToolCall(state.toolCalls[toolCallId], toolCallPayload) };
         applyLifecycle(state.toolCalls[toolCallId], event);
         // 逐字段对齐后端 tool_call / tool_call.delta 分支：phase 恒为 accumulating，
         // status 取 payload（tool_call.delta 的公共线格式刻意剥离 status，缺失时
@@ -251,10 +264,8 @@ export function applyMessageStreamEvent(
       const toolCallId = stringValue(payload.tool_call_id) ?? event.tool_call_id;
       if (toolCallId) {
         const toolCallPayload = withToolIdentityFallback(payload, event);
-        state.toolCalls[toolCallId] = mergeToolCall(
-          state.toolCalls[toolCallId],
-          toolCallPayload,
-        );
+        state.toolCalls = { ...state.toolCalls,
+          [toolCallId]: mergeToolCall(state.toolCalls[toolCallId], toolCallPayload) };
         applyLifecycle(state.toolCalls[toolCallId], event, true);
         // 后端 tool_call.completed 用 phase "stopping"，缺省 status "incomplete"；
         // 归属身份同样只取 payload，不额外补信封身份。
@@ -340,6 +351,9 @@ export function applyMessageStreamEvent(
       };
       break;
     case "stream.completed":
+      state.interruptState = null;
+      state.failure = null;
+      state.recovery = null;
       state.streamStatus = "completed";
       state.agentLoopStatus = "completed";
       state.resumable = false;
@@ -351,6 +365,8 @@ export function applyMessageStreamEvent(
       );
       break;
     case "stream.interrupted":
+      state.failure = null;
+      state.recovery = null;
       state.streamStatus = "interrupted";
       state.agentLoopStatus = "interrupted";
       state.resumable = false;
@@ -425,9 +441,10 @@ function upsertBlock(
   if (!blockId) return null;
   const existing = findBlock(state, blockId);
   if (existing) {
-    existing.status = status;
-    applyLifecycle(existing, event);
-    return existing;
+    const block = { ...existing, status };
+    applyLifecycle(block, event);
+    state.blocks = state.blocks.map((item) => item === existing ? block : item);
+    return block;
   }
   const block: MessageStreamBlock = {
     block_id: blockId,
@@ -443,7 +460,7 @@ function upsertBlock(
     partial: booleanValue(payload.partial) ?? false,
     ...lifecycleFromValue(payload),
   };
-  state.blocks.push(block);
+  state.blocks = [...state.blocks, block];
   applyLifecycle(block, event);
   return block;
 }
@@ -475,10 +492,9 @@ function applyBlockDelta(
     const index = itemId
       ? block.items.findIndex((existing) => existing.id === itemId)
       : -1;
-    if (index === -1) block.items.push({ ...item });
-    else block.items[index] = operation === "item_patch"
-      ? { ...block.items[index], ...item }
-      : { ...item };
+    block.items = index === -1 ? [...block.items, { ...item }]
+      : block.items.map((existing, itemIndex) => itemIndex !== index ? existing
+        : operation === "item_patch" ? { ...existing, ...item } : { ...item });
   }
 }
 
@@ -487,14 +503,13 @@ function finishRunningBlocks(
   status: "failed" | "interrupted",
   event: MessageStreamEvent,
 ): void {
-  for (const block of state.blocks) {
-    if (block.status === "running") {
-      block.status = status;
-      block.completion_reason = status === "interrupted" ? "user_interrupt" : "execution_lost";
-      block.partial = true;
-      applyLifecycle(block, event, true);
-    }
-  }
+  state.blocks = state.blocks.map((block) => {
+    if (block.status !== "running") return block;
+    const completed = { ...block, status,
+      completion_reason: status === "interrupted" ? "user_interrupt" : "execution_lost", partial: true };
+    applyLifecycle(completed, event, true);
+    return completed;
+  });
 }
 
 function failureFromPayload(payload: Record<string, unknown>): MessageStreamState["failure"] {

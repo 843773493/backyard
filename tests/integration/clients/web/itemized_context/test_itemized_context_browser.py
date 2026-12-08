@@ -28,7 +28,9 @@ from app.domain.itemized.records import (
     TurnScope,
 )
 from app.runtime.model_stream import configure_model_stream_from_environment
-from app.services.business.session_context_resource import context_assembly_identity
+from app.services.business.session_context_query.resources import (
+    context_assembly_identity,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -48,13 +50,10 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
     seed_dispatch_history,
     seed_dispatch_overlay,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    register_projection_draft,
-)
 from tests.support.e2e_control.runtime_ports import ControlledIdentifiers
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -64,6 +63,9 @@ from tests.support.processes.workspace import (
     close_backend_process,
     ensure_local_port_available,
     start_backend_process,
+)
+from tests.support.rollout.itemized_projection import (
+    register_projection_draft,
 )
 
 __all__ = ["inspection_resource_registry"]
@@ -82,8 +84,8 @@ def browser_runtime(
     workspace = Path(integration_workspace_root_path)
     assert workspace == context.workspace_root
     assert Path(integration_workspace_config_path).is_file()
-    ports = integration_port_block_for_file(Path(request.node.path))
-    ensure_local_port_available(ports.backend_port, service_name="itemized Web 后端")
+    ports = integration_ports_for_file(Path(request.node.path))
+    ensure_local_port_available(ports.port(0), service_name="itemized Web 后端")
     ensure_local_port_available(ports.port(20), service_name="itemized Web Gateway")
     runtime_home = context.boxteam_home_for_node(request.node.nodeid)
     credential = runtime_home / "state/gateway/credentials/local-token"
@@ -92,19 +94,18 @@ def browser_runtime(
     credential.chmod(0o600)
     backend = start_backend_process(
         workspace_root=str(workspace),
-        port=ports.backend_port,
+        port=ports.port(0),
         log_name="itemized-web-backend",
-        env_overrides={"BOXTEAM_HOME": str(runtime_home)},
+        boxteam_home=runtime_home,
+        refresh_user_configuration=False,
     )
     try:
         gateway = start_gateway_process(
             workspace_root=workspace,
             default_backend_url=f"http://127.0.0.1:{backend.port}",
             port=ports.port(20),
-            extra_env={
-                "BOXTEAM_HOME": str(runtime_home),
-                "BOXTEAM_WEB_ASSETS": str(web_workbench_assets),
-            },
+            boxteam_home=runtime_home,
+            extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
         )
         try:
             (context.artifacts_dir / "process-owner.json").write_text(

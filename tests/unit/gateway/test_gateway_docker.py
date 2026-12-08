@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import portalocker
 
-from tests.e2e.system.gateway import gateway_docker
+from tests.support.processes import gateway_docker
 
 
 def test_docker_target_setup_holds_portable_lock_during_provisioning(

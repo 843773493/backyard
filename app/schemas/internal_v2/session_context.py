@@ -149,7 +149,7 @@ class SessionContextReadResultDTO(BaseModel):
     revision: str
     compacted: bool = False
     compaction_cutoff: int | None = None
-    raw_message_count: int = 0
+    raw_message_count: int | None = 0
     effective_record_count: int = 0
     returned_chars: int = 0
     truncated: bool = False
@@ -166,7 +166,7 @@ class SessionContextSearchMatchDTO(BaseModel):
     scope: SessionContextScope
     preview: str
     source: SessionContextSearchSource
-    revision: str
+    revision: str = Field(description="命中来源的修订；session_catalog 只用于目录定位，展开消息时由 read_context 获取消息修订。")
     record_index: int | None = None
     match_start: int
     match_end: int

@@ -10,45 +10,42 @@ import {
 import WarmConfirmProvider from "../shell/WarmConfirmProvider";
 import type { AppState } from "../../types/frontend";
 import type { Agent } from "../../types/backend";
+import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { sessionScopeKey } from "../../state/session/sessionScope";
 import Composer from "./Composer";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 
-const WORKSPACE_ID = "workspace";
+const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
+const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });
 const SESSION_ID = "session";
-const SCOPE_KEY = "workspace::session";
+const THREAD_ID = "thr_00000000700070008000000000000001";
+const SCOPE_KEY = sessionScopeKey(WORKSPACE_KEY, SESSION_ID);
 
 const agent = (agentId: string): Agent => ({
   agent_id: agentId,
   name: agentId,
-  model: "primary",
+  default_model_plan_id: "default",
   tools: [],
   capabilities: [],
-  providers: [
-    {
-      provider_id: "provider_a",
-      model: "model-a",
-      custom_llm_provider: "openai",
-      available: true,
-      workspace_default: false,
-      configuration_error: null,
-    },
-  ],
   workspace_default: false,
 }) as unknown as Agent;
 
 function appState(): AppState {
   return {
     apiPort: 8014,
-    activeGatewayWorkspaceId: WORKSPACE_ID,
+    activeGatewayWorkspaceId: WORKSPACE_KEY,
     currentSession: {
       session_id: SESSION_ID,
+      thread_id: THREAD_ID,
       workspace_id: WORKSPACE_ID,
       title: "发送闸门",
-      current_agent_id: "default",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     },
-    currentSessionWorkspaceId: WORKSPACE_ID,
+    threadSelection: { session_id: SESSION_ID, thread_id: THREAD_ID, revision: 1,
+      agent_id: "default", model_plan_id: "default" },
+    currentSessionWorkspaceId: WORKSPACE_KEY,
     contentView: "default",
     uiSettings: {
       layout: {},
@@ -75,16 +72,16 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
     getLatestAssistantContent: () => null,
     setStatus: () => undefined,
     sendMessage: async () => undefined,
+    refreshTurnHistory: () => undefined,
     compactSession: async () => ({} as never),
     refreshGoal: async () => null,
     updateGoal: async () => undefined,
     clearGoal: async () => undefined,
-    interruptSession: async () => undefined,
     switchAgent: async () => undefined,
-    switchModel: async () => undefined,
-    refreshAgents: async () => undefined,
+    switchModelPlan: async () => undefined,
+    refreshAgents: async () => [],
     setWorkspaceDefaultAgent: async () => undefined,
-    setWorkspaceDefaultProvider: async () => undefined,
+    setWorkspaceDefaultModelPlan: async () => undefined,
     switchContentView: () => undefined,
     createSession: async () => undefined,
     renameSession: async () => undefined,
@@ -150,7 +147,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
       appState(),
       baseActions({
         sendMessage: async (content: string, _attachments, policy) => {
-          sent.push({ content, policy: policy ?? "after_turn" });
+          sent.push({ content, policy: policy ?? "after_execution" });
         },
       }),
     );
@@ -167,7 +164,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     });
 
     expect(sent.length).toBe(1);
-    expect(sent[0]).toEqual({ content: "连按测试", policy: "after_turn" });
+    expect(sent[0]).toEqual({ content: "连按测试", policy: "after_execution" });
     act(() => renderer.unmount());
   });
 
@@ -258,7 +255,14 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
       await Promise.resolve();
     });
     expect(sent.length).toBe(1);
-    expect(JSON.stringify(renderer.toJSON())).toContain("发送失败：请求失败 500 : 上游不可用");
+    const system = renderer.root.findByProps({ "data-status-section": "system" });
+    expect(system.props["aria-label"]).toBe("提示 1");
+    expect(system.props["aria-expanded"]).toBe(false);
+    act(() => system.props.onClick());
+    const detail = renderer.root.findByProps({ "data-status-panel": "system" });
+    expect(detail.props.hidden).toBe(false);
+    expect(detail.findAllByType("strong").some(heading => heading.children.includes("发送受阻"))).toBe(true);
+    expect(detail.findAllByType("p").some(row => row.children.includes("请求失败 500 : 上游不可用"))).toBe(true);
 
     // 后端恢复后用户重发同一条：失败已回填并清空闸门，必须能发出去。
     shouldFail = false;
@@ -268,7 +272,98 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
       await Promise.resolve();
     });
     expect(sent.length).toBe(2);
+    expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
     act(() => renderer.unmount());
   });
+
+  test("冻结提交结果未知时不把原输入回填成可能重复发送的新操作", async () => {
+    installComposerEnvironment();
+    const sent: string[] = [];
+    const renderer = mountComposer(appState(), baseActions({
+      sendMessage: async (content: string) => {
+        sent.push(content);
+        throw new MessageSubmissionUnknownError("op_frozen", new TypeError("连接在回执前中断"));
+      },
+    }));
+    typeInput(renderer, "结果未知的输入");
+
+    await act(async () => {
+      renderer.root.findByProps({ id: "sendButton" }).props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(sent).toEqual(["结果未知的输入"]);
+    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("");
+    // 接收结果待确认由恢复组件的实际冻结记录展示，不升级成已拒绝。
+    expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
+    act(() => renderer.unmount());
+  });
+
+  test("提交被明确拒绝时交给恢复入口编辑，不自动回填旧输入", async () => {
+    installComposerEnvironment();
+    const renderer = mountComposer(appState(), baseActions({
+      sendMessage: async () => { throw new MessageSubmissionRejectedError("op_rejected", new Error("消息格式无效")); },
+    }));
+    typeInput(renderer, "被拒绝的输入");
+
+    await act(async () => {
+      renderer.root.findByProps({ id: "sendButton" }).props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("");
+    // 此替身只模拟返回；实际拒绝原因由恢复组件读取持久提交记录。
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("消息格式无效");
+    act(() => renderer.unmount());
+  });
+});
+
+test("Composer 在发送前区分选择指令、执行指令和未知指令", async () => {
+  installComposerEnvironment();
+  const titles: Array<string | undefined> = [];
+  const sent: string[] = [];
+  const state = appState();
+  const renderer = mountComposer(state, baseActions({
+    createSession: async title => { titles.push(title); return state.currentSession!; },
+    sendMessage: async content => { sent.push(content); },
+  }));
+  const input = () => renderer.root.findByType("textarea");
+  const send = () => renderer.root.findAllByType("button").find(button => button.props.id === "sendButton")!;
+  const hint = () => renderer.root.findAllByType("span")
+    .find(element => element.props.role === "status" && element.props.className?.includes("composer-slash-status"))?.children;
+  const pressEnter = () => act(() => input().props.onKeyDown({
+    key: "Enter", nativeEvent: {}, preventDefault() {}, stopPropagation() {},
+  }));
+  try {
+    typeInput(renderer, "/new");
+    expect(hint()).toEqual(["Enter 选择 · /new"]);
+    pressEnter();
+    expect(input().props.value).toBe("/new ");
+    expect(titles).toEqual([]);
+    expect(hint()).toEqual(["Enter 执行 · /new"]);
+
+    typeInput(renderer, "/NEW 输入的标题");
+    expect(hint()).toEqual(["Enter 执行 · /new"]);
+    expect(send().props["aria-label"]).toBe("执行指令");
+    await act(async () => { send().props.onClick(); });
+    expect(titles).toEqual(["输入的标题"]);
+    expect(sent).toEqual([]);
+
+    typeInput(renderer, "/init");
+    expect(hint()).toEqual(["/init 暂未接入 Web 前端"]);
+    typeInput(renderer, "/unknown-command 参数");
+    expect(hint()).toEqual(["未找到指令"]);
+    pressEnter();
+    expect(input().props.value).toBe("/unknown-command 参数");
+    expect(sent).toEqual([]);
+
+    typeInput(renderer, "普通聊天");
+    expect(hint()).toBeUndefined();
+    expect(send().props["aria-label"]).toBe("发送消息");
+  } finally {
+    act(() => renderer.unmount());
+  }
 });
 

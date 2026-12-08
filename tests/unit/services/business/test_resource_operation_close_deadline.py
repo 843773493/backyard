@@ -5,39 +5,23 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import AsyncExitStack
-from pathlib import Path
 
 import pytest
 
 from app.services.business.terminal_resources.operations import TerminalOperations
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
-    build_browser_owner_fixture,
+)
+from tests.support.resource_owners.operation_fixtures import (
+    advance_clock as advance_clock,  # noqa: PLC0414
+)
+from tests.support.resource_owners.operation_fixtures import (
+    bundle as bundle,  # noqa: PLC0414
 )
 from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 from tests.support.resource_owners.terminal import (
     TerminalOwnerFixture,
-    build_terminal_owner_fixture,
 )
-
-
-@pytest.fixture(params=["terminal", "browser"])
-def bundle(request: pytest.FixtureRequest, tmp_path: Path) -> TerminalOwnerFixture | BrowserOwnerFixture:
-    return (build_terminal_owner_fixture if request.param == "terminal" else build_browser_owner_fixture)(tmp_path)
-
-
-@pytest.fixture
-async def advance_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
-    loop = asyncio.get_running_loop()
-    real_time = loop.time
-    offset = 0.0
-
-    def advance(seconds: float) -> None:
-        nonlocal offset
-        offset += seconds
-
-    monkeypatch.setattr(loop, "time", lambda: real_time() + offset)
-    return advance
 
 
 @pytest.mark.parametrize("release_failure", [False, True])

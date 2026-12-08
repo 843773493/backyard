@@ -16,13 +16,15 @@ import psutil
 import pytest
 import websockets
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
+    PluginServiceHttpClient,
+    developer_tools_gateway_for_workspace,
 )
+from tests.harness.python.run_context import TestRunContext
+from tests.support.browser_plugin_runtime import browser_process_health
 from tests.support.http_server import running_http_server
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 
 MAX_SHARED_RUNTIME_PROCESS_MEMORY_KIB = 400 * 1024
 MAX_FROZEN_CPU_PERCENT = 5.0
@@ -63,18 +65,18 @@ def _create_options(workspace_id: str, url: str) -> dict[str, object]:
     return {"workspace_id": workspace_id, "browser_id": f"browser_{uuid4().hex}", "owner_revision": 1, "url": url}
 
 
-def _browser_api_path(gateway: TerminalPluginGateway, suffix: str) -> str:
-    return f"{urlsplit(gateway.http_service_url).path}/api/browsers{suffix}"
+def _browser_api_path(gateway: DeveloperToolsGateway, suffix: str) -> str:
+    return urlsplit(gateway.http_service_url(f"/api/browsers{suffix}")).path
 
 
-def _browser_websocket_url(gateway: TerminalPluginGateway) -> str:
+def _browser_websocket_url(gateway: DeveloperToolsGateway) -> str:
     return (
         f"{gateway.websocket_url}&target_gateway_id={gateway.gateway_id}"
         f"&token={gateway.client.headers['X-Local-Token']}"
     )
 
 
-def _plugin_http_client(gateway: TerminalPluginGateway) -> httpx.Client:
+def _plugin_http_client(gateway: DeveloperToolsGateway) -> httpx.Client:
     return httpx.Client(
         base_url=gateway.gateway_url,
         headers=gateway.workspace_headers,
@@ -138,7 +140,8 @@ def _process_tree_cpu_seconds(root_pid: int) -> float:
     return seconds
 
 
-def _cpu_percent(root_pid: int, duration_seconds: float = 1.0) -> float:
+def _cpu_percent(root_pid: int, duration_seconds: float = 3.0) -> float:
+    # /proc 的 CPU 时间按 tick 计；在 1 秒窗口内一个 tick 就可能越过冻结比例门槛。
     start = _process_tree_cpu_seconds(root_pid)
     started_at = time.monotonic()
     time.sleep(duration_seconds)
@@ -179,7 +182,7 @@ async def _ack_browser_frame(
     return metadata
 
 
-async def _measure_attached_stream(gateway: TerminalPluginGateway, browser_id: str) -> dict[str, float]:
+async def _measure_attached_stream(gateway: DeveloperToolsGateway, browser_id: str) -> dict[str, float]:
     started_at = time.monotonic()
     workspace_id = gateway.workspace_id
     frames: list[tuple[float, int]] = []
@@ -251,7 +254,7 @@ async def _measure_attached_stream(gateway: TerminalPluginGateway, browser_id: s
     }
 
 
-async def _measure_static_stream(gateway: TerminalPluginGateway, browser_id: str) -> dict[str, float]:
+async def _measure_static_stream(gateway: DeveloperToolsGateway, browser_id: str) -> dict[str, float]:
     started_at = time.monotonic()
     workspace_id = gateway.workspace_id
     frames: list[tuple[float, int]] = []
@@ -287,7 +290,7 @@ async def _measure_static_stream(gateway: TerminalPluginGateway, browser_id: str
     }
 
 
-async def _measure_latest_frame_delivery(gateway: TerminalPluginGateway, browser_id: str) -> dict[str, float]:
+async def _measure_latest_frame_delivery(gateway: DeveloperToolsGateway, browser_id: str) -> dict[str, float]:
     workspace_id = gateway.workspace_id
     async with httpx.AsyncClient(base_url=gateway.gateway_url, headers=gateway.workspace_headers,
         params={"package_version": gateway.binding.package_version, "workspace_id": workspace_id}, trust_env=False) as client:
@@ -342,6 +345,7 @@ async def _measure_latest_frame_delivery(gateway: TerminalPluginGateway, browser
         await websocket.send(json.dumps({"type": "detach"}))
     return {
         "next_frame_after_ack_ms": received_after_ack_ms,
+        "frames_superseded": delivery["frames_superseded"],
         # 两帧捕获时间之差，证明待发帧已更新；不是捕获到接收之间的帧龄。
         "capture_interval_seconds": (
             float(next_metadata["timestamp"]) - float(first_metadata["timestamp"])
@@ -351,33 +355,35 @@ async def _measure_latest_frame_delivery(gateway: TerminalPluginGateway, browser
 
 @pytest.fixture(scope="module")
 def dynamic_page_server(request: pytest.FixtureRequest) -> Generator[str, None, None]:
-    port = integration_port_block_for_file(Path(request.node.fspath)).port(62)
+    port = integration_ports_for_file(Path(request.node.fspath)).port(62)
     with running_http_server(ThreadingHTTPServer(("127.0.0.1", port), _DynamicPageHandler)):
         yield f"http://127.0.0.1:{port}/"
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 async def browser_plugin_gateway(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[TerminalPluginGateway]:
+) -> AsyncIterator[DeveloperToolsGateway]:
     workspace_root = Path(integration_workspace_root_path).resolve()
     run = TestRunContext.from_test_file(Path(request.node.fspath)).prepare()
-    gateway_port = integration_port_block_for_file(Path(request.node.fspath)).port(60)
-    home = run.boxteam_home_for_node("browser-resource-performance")
-    async with browser_plugin_gateway_for_workspace(
+    artifacts = run.artifacts_dir
+    gateway_port = integration_ports_for_file(Path(request.node.fspath)).port(60)
+    home = run.boxteam_home_for_node(request.node.nodeid)
+    async with developer_tools_gateway_for_workspace(
         workspace_root,
-        run.artifacts_dir,
+        artifacts,
         gateway_port,
         home,
-        prepared_developer_tools_package,
+        plugin_id="browser",
+        prepared_package_root=prepared_developer_tools_package,
     ) as gateway:
         yield gateway
 
 
 def _run_browser_resource_governance(
-    gateway: TerminalPluginGateway,
+    gateway: DeveloperToolsGateway,
     dynamic_page_server: str,
     artifacts: Path,
     event_loop: asyncio.AbstractEventLoop,
@@ -440,7 +446,7 @@ def _run_browser_resource_governance(
         shared_runtime_memory_kib, shared_runtime_memory_metric = (
             _process_tree_memory_kib(int(gateway.instance["process_id"]))
         )
-        health = client.get(f"{urlsplit(gateway.http_service_url).path}/health").json()
+        health = asyncio.run_coroutine_threadsafe(browser_process_health(gateway), event_loop).result(timeout=6)
         assert health["browser_runtime"]["context_count"] == 5
         assert shared_runtime_memory_kib <= MAX_SHARED_RUNTIME_PROCESS_MEMORY_KIB
 
@@ -515,10 +521,6 @@ def _run_browser_resource_governance(
         assert stream["boosted_fps"] >= MIN_INTERACTIVE_STREAM_FPS
         assert stream["boosted_fps"] >= stream["relaxed_fps"] * 1.5
 
-        latest_frame = asyncio.run(_measure_latest_frame_delivery(gateway, first_id))
-        assert latest_frame["next_frame_after_ack_ms"] <= MAX_LATEST_FRAME_AFTER_ACK_MS
-        assert latest_frame["capture_interval_seconds"] >= MIN_LATEST_FRAME_CAPTURE_INTERVAL_SECONDS
-
         static_browser = _data(client.post(
             api_path(""),
             json=_create_options(workspace_id, "about:blank"),
@@ -551,9 +553,6 @@ def _run_browser_resource_governance(
             "static_stream": {
                 key: round(value, 2) for key, value in static_stream.items()
             },
-            "latest_frame_delivery": {
-                key: round(value, 2) for key, value in latest_frame.items()
-            },
             "budgets": {
                 "max_shared_runtime_process_memory_kib": MAX_SHARED_RUNTIME_PROCESS_MEMORY_KIB,
                 "max_frozen_cpu_percent": MAX_FROZEN_CPU_PERCENT,
@@ -564,8 +563,6 @@ def _run_browser_resource_governance(
                 "min_interactive_stream_fps": MIN_INTERACTIVE_STREAM_FPS,
                 "max_interactive_stream_bitrate_bps": MAX_INTERACTIVE_STREAM_BITRATE_BPS,
                 "max_attach_first_frame_ms": MAX_ATTACH_FIRST_FRAME_MS,
-                "max_latest_frame_after_ack_ms": MAX_LATEST_FRAME_AFTER_ACK_MS,
-                "min_latest_frame_capture_interval_seconds": MIN_LATEST_FRAME_CAPTURE_INTERVAL_SECONDS,
             },
         }
         result_path.write_text(
@@ -577,8 +574,24 @@ def _run_browser_resource_governance(
 
 
 @pytest.mark.asyncio
+async def test_browser_slow_consumer_receives_latest_frame_after_ack(
+    browser_plugin_gateway: DeveloperToolsGateway,
+    dynamic_page_server: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    gateway = browser_plugin_gateway
+    async with PluginServiceHttpClient(gateway) as client:
+        created = _data(await client.post("/api/browsers", json=_create_options(gateway.workspace_id, dynamic_page_server)))
+    measured = await _measure_latest_frame_delivery(gateway, str(created["browser_id"]))
+    artifacts = TestRunContext.from_test_file(Path(request.node.fspath)).artifacts_dir
+    (artifacts / "browser-latest-frame.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
+    assert measured["next_frame_after_ack_ms"] <= MAX_LATEST_FRAME_AFTER_ACK_MS
+    assert measured["capture_interval_seconds"] >= MIN_LATEST_FRAME_CAPTURE_INTERVAL_SECONDS
+
+
+@pytest.mark.asyncio
 async def test_browser_resource_governance_meets_first_ci_budget(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     dynamic_page_server: str,
     request: pytest.FixtureRequest,
 ) -> None:

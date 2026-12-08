@@ -128,6 +128,8 @@ class ContextSourceDelta:
     # 选择次序区分 A→B→A；控制 CAS 只用作同来源重复版本更新的不可变 item 身份。
     selection_sequence: int = 0
     control_revision: int = 0
+    # 没有控制行的冻结来源以调用身份区分重复的版本更新。
+    update_key: str | None = None
 
 
 SkillLoadStatus = Literal["loaded", "already_active", "not_tracked", "rebound"]
@@ -149,6 +151,8 @@ def next_skill_selection_sequence(
 def source_delta_id(delta: ContextSourceDelta) -> str:
     """一次冻结更新的身份；允许同正文版本在后续真实选择中再次生效。"""
     identity = f"source-update:{delta.source_id}:{delta.revision}:{delta.kind}"
+    if delta.update_key is not None:
+        return f"{identity}:{delta.update_key}"
     return f"{identity}:{delta.selection_sequence}:{delta.control_revision}" if delta.source_kind == "skill" else identity
 
 
@@ -302,6 +306,8 @@ class ContextSourceSnapshot:
     tracked: bool
     expected_control_revision: int | None = None
     selection_sequence: int = 0
+    # 资源 owner 已提供完整状态；新 epoch 无须携带此来源的旧版本链。
+    replaces_retained_history: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.descriptor, ContextSourceDescriptor):

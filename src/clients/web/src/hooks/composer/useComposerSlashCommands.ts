@@ -1,16 +1,20 @@
+import { t } from "../../../../shared/core/i18n/index.js";
 import { useCallback, useMemo, type Dispatch, type SetStateAction } from "react";
 import {
   COMPOSER_SLASH_COMMANDS,
-  getSlashCommandArgs,
   matchingSlashCommands,
+  resolveSlashInput,
   slashQueryFromInput,
   type SlashCommandOption,
 } from "../../state/slashCommands";
 import type { ConversationContentView } from "../../types/frontend";
 import type { Session, SessionCompactResult } from "../../types/backend";
-import type { SelectedAttachment } from "../../utils/media/mediaAttachments";
 import { errorMessage } from "../../utils/errorMessage";
 import { copyTextToClipboard } from "../../utils/clipboard";
+
+const NEW_SESSION_SLASH_COMMANDS = COMPOSER_SLASH_COMMANDS.filter(
+  ({ id }) => id !== "agent" && id !== "model",
+);
 
 export function useComposerSlashCommands({
   input,
@@ -18,7 +22,7 @@ export function useComposerSlashCommands({
   compactLoading,
   getLatestAssistantContent,
   setInput,
-  setAttachments,
+  clearAttachments,
   setAttachmentError,
   setComposerNotice,
   setAgentMenuOpen,
@@ -36,9 +40,9 @@ export function useComposerSlashCommands({
   compactLoading: boolean;
   getLatestAssistantContent: () => string | null;
   setInput: Dispatch<SetStateAction<string>>;
-  setAttachments: Dispatch<SetStateAction<SelectedAttachment[]>>;
+  clearAttachments: () => void;
   setAttachmentError: Dispatch<SetStateAction<string>>;
-  setComposerNotice: Dispatch<SetStateAction<string>>;
+  setComposerNotice: (message: string, kind?: "feedback" | "compaction") => void;
   setAgentMenuOpen: Dispatch<SetStateAction<boolean>>;
   setViewMenuOpen: Dispatch<SetStateAction<boolean>>;
   setStatus: (text: string) => void;
@@ -49,13 +53,13 @@ export function useComposerSlashCommands({
   runGoalCommand: (args: string) => void;
   runSkillUntrackCommand: (args: string) => void;
 }) {
-  const slashCommands = COMPOSER_SLASH_COMMANDS;
+  const slashCommands = currentSession ? COMPOSER_SLASH_COMMANDS : NEW_SESSION_SLASH_COMMANDS;
   const slashQuery = useMemo(() => slashQueryFromInput(input), [input]);
   const matchedSlashCommands = useMemo(
     () => matchingSlashCommands(slashCommands, slashQuery),
     [slashCommands, slashQuery],
   );
-  const slashCommandMode = slashQuery !== null;
+  const slashInput = useMemo(() => resolveSlashInput(input, slashCommands), [input, slashCommands]);
 
   const runSlashCommand = useCallback(
     (command: SlashCommandOption, args = "") => {
@@ -64,17 +68,14 @@ export function useComposerSlashCommands({
       setComposerNotice("");
       switch (command.id) {
         case "quit":
-          setStatus("Web 页面仍在运行，可关闭当前浏览器标签页");
-          setAttachmentError("Web 端不退出本地服务，请直接关闭当前页面");
+          setStatus(t("slash.running"));
+          setAttachmentError(t("slash.closePage"));
           break;
         case "new":
-          setAttachments([]);
+          clearAttachments();
           void createSession(args.trim() || undefined).catch((error: unknown) => {
-            // 与 /compact 分支同范式：失败写进 Composer 可见错误区，并接住
-            // rejection 避免未处理拒绝。AppProvider 也会把同一条失败写进
-            // AppState.status，状态栏同样会显示。
             setAttachmentError(
-              `创建会话失败：${errorMessage(error)}`,
+              t("slash.createFailed", errorMessage(error)),
             );
           });
           break;
@@ -82,29 +83,29 @@ export function useComposerSlashCommands({
           renameCurrentSession(args);
           break;
         case "init":
-          setAttachmentError("/init 暂未接入 Web 前端");
+          setAttachmentError(t("slash.unavailable", "/init"));
           break;
         case "clear":
-          setAttachments([]);
-          setStatus("已清空输入");
-          setComposerNotice("已清空输入和未发送附件");
+          clearAttachments();
+          setStatus(t("slash.inputCleared"));
+          setComposerNotice(t("slash.draftCleared"));
           break;
         case "copy": {
           const latestAssistantContent = getLatestAssistantContent();
           if (!latestAssistantContent) {
-            setAttachmentError("没有可复制的助手回复");
+            setAttachmentError(t("slash.noReply"));
             break;
           }
           // 剪贴板写入只走 utils/clipboard 的唯一实现：Clipboard API 与兼容复制的
           // 取舍、非安全上下文回退都在那里收口，这里不重复造第二套。
           void copyTextToClipboard(latestAssistantContent)
             .then(() => {
-              setStatus("已复制最近助手回复");
-              setComposerNotice("已复制最近助手回复");
+              setStatus(t("slash.replyCopied"));
+              setComposerNotice(t("slash.replyCopied"));
             })
             .catch((error: unknown) => {
               setAttachmentError(
-                `复制失败：${errorMessage(error)}`,
+                t("slash.copyFailed", errorMessage(error)),
               );
             });
           break;
@@ -114,14 +115,14 @@ export function useComposerSlashCommands({
           break;
         case "model":
           setAgentMenuOpen(true);
-          setStatus("已打开 Agent 配置选择");
-          setComposerNotice("当前没有独立模型选择，模型由 Agent 配置决定");
+          setStatus(t("slash.agentOpened"));
+          setComposerNotice(t("slash.agentModel"));
           break;
         case "agent":
           setAgentMenuOpen(true);
           break;
         case "theme":
-          setAttachmentError("/theme 暂未接入 Web 前端");
+          setAttachmentError(t("slash.unavailable", "/theme"));
           break;
         case "view":
           setViewMenuOpen(true);
@@ -148,16 +149,14 @@ export function useComposerSlashCommands({
           if (currentSession && !compactLoading) {
             void compactSession()
               .then((compactResult) => {
-                setComposerNotice(compactResult.status === "scheduled"
-                  ? "已安排上下文压缩，将在下一条消息发送前执行"
-                  : compactResult.status === "compacted"
-                    ? `已压缩上下文：${compactResult.summarized_message_count} 条消息`
-                    : `上下文未压缩：${compactResult.message}`);
+                if (compactResult.status !== "scheduled") {
+                  setComposerNotice(compactResult.status === "compacted"
+                    ? t("slash.compacted", compactResult.summarized_message_count)
+                    : t("slash.notCompacted", compactResult.message));
+                }
               })
               .catch((error: unknown) => {
-                setAttachmentError(
-                  `上下文压缩失败：${errorMessage(error)}`,
-                );
+                setComposerNotice(errorMessage(error), "compaction");
               });
           }
           break;
@@ -179,7 +178,7 @@ export function useComposerSlashCommands({
       runSkillUntrackCommand,
       setAgentMenuOpen,
       setAttachmentError,
-      setAttachments,
+      clearAttachments,
       setComposerNotice,
       setInput,
       setStatus,
@@ -192,45 +191,21 @@ export function useComposerSlashCommands({
   );
 
   const submitSlashInput = useCallback(
-    (activeIndex: number) => {
-      if (!slashCommandMode) {
-        return false;
-      }
-
-      const command =
-        matchedSlashCommands[activeIndex] ??
-        matchedSlashCommands[0];
-      const commandArgs = command
-        ? getSlashCommandArgs(input, command.command)
-        : "";
-      setInput("");
-      setComposerNotice("");
-      if (command && !command.disabled) {
-        runSlashCommand(command, commandArgs);
-      } else if (command?.disabled) {
-        setAttachmentError(`${command.command} 暂未接入 Web 前端`);
-      } else {
-        setAttachmentError(`未知指令：/${slashQuery}`);
-      }
+    () => {
+      if (!slashInput) return false;
+      const { token, command, args } = slashInput;
+      if (!command) setAttachmentError(t("slash.unknown", token.slice(1)));
+      else if (command.disabled) setAttachmentError(t("slash.unavailable", command.command));
+      else runSlashCommand(command, args);
       return true;
     },
-    [
-      input,
-      matchedSlashCommands,
-      runSlashCommand,
-      setAttachmentError,
-      setComposerNotice,
-      setInput,
-      slashCommandMode,
-      slashQuery,
-    ],
+    [runSlashCommand, setAttachmentError, slashInput],
   );
 
   return {
-    slashCommands,
     slashQuery,
     matchingSlashCommands: matchedSlashCommands,
-    slashCommandMode,
+    slashInput,
     runSlashCommand,
     submitSlashInput,
   };

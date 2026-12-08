@@ -12,7 +12,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Literal
 
-from app.gateway.federation.errors import (
+from app.protocol.federation import (
     FEDERATION_MALFORMED_FRAME,
     FEDERATION_UNKNOWN_METHOD,
     FederationError,

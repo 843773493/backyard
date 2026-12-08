@@ -10,6 +10,7 @@ from app.schemas.internal_v2.session import (
 def test_interrupt_result_default_timestamp_is_timezone_aware() -> None:
     """缺省也不得回退到 naive：事件时间戳必须含时区（对齐 event schema 不变式）。"""
     result = SessionInterruptResultDTO(
+        execution_id="execution_interrupt",
         session_id="s",
         thread_id="thr_019bef80066f7038ae8e88ccb2e5e2ea",
         job_id="j",
@@ -24,6 +25,7 @@ def test_interrupt_result_default_timestamp_is_timezone_aware() -> None:
 def test_compact_result_default_timestamp_is_timezone_aware() -> None:
     result = SessionCompactResultDTO(
         session_id="s",
+        thread_id="t",
         status="skipped",
         message="m",
         before_message_count=0,

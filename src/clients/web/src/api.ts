@@ -59,7 +59,8 @@ export {
   getWorkspace,
   listAgents,
   setWorkspaceDefaultAgent,
-  setWorkspaceDefaultProvider,
+  listModelPlans,
+  setWorkspaceDefaultModelPlan,
 } from "./api/workspace";
 export {
   compactSessionContext,
@@ -71,14 +72,13 @@ export {
   getSessionMainThread,
   listChildThreads,
   listSessions,
-  updateSession,
-  updateSessionAgent,
-  updateSessionProvider,
+  getThreadSelection,
+  updateThreadSelection,
 } from "./api/session/sessions";
 export { untrackSessionSkill } from "./api/session/sessionSkillTracking";
 export {
   clearSessionGoal,
-  getSessionGoal,
+  getSessionGoalOperation,
   updateSessionGoal,
 } from "./api/session/sessionGoals";
 export {
@@ -87,7 +87,6 @@ export {
   getLLMRequestLogs,
   getSessionAttachmentBlob,
   getSessionAttachmentTextPreview,
-  interruptSession,
   listMessages,
   replayMessageTurn,
   sendMessage,
@@ -102,16 +101,3 @@ export {
 } from "./api/session/sessionResources";
 export { streamWorkspaceFileEvents } from "./api/stream/workspaceFileEvents";
 export { getJob } from "./api/jobs";
-export {
-  activateNodeDebugConfiguration,
-  applyNodeDebugAction,
-  copyNodeDebugConfiguration,
-  createNodeDebugConfiguration,
-  deleteNodeDebugConfiguration,
-  getNodeDebugCapabilities,
-  getNodeDebugConfiguration,
-  getNodeDebugState,
-  importNodeDebugConfiguration,
-  startNodeDebug,
-  updateNodeDebugConfiguration,
-} from "./api/nodeDebug";

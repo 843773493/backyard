@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 
+from app.api.deps import get_node_debug_service, verify_local_token
+from app.api.node_debug import router
+from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugConfigurationDTO,
     NodeDebugConfigurationUpdateRequest,
 )
+from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
 from app.services.infrastructure.node_debug.session import session_store
+from tests.support.node_debug_dependencies import node_debug_binding_snapshot
 from tests.unit.services.infrastructure.node_debug.test_node_debug_launch_errors import (
     DebugLaunchContext,
     debug_launch_context,
@@ -44,7 +53,7 @@ def original(debug_launch_context: DebugLaunchContext) -> NodeDebugConfiguration
     return fixture.service._configuration_registry.create(NodeDebugConfigurationCreateRequest(
         session_id=fixture.session_id, thread_id=fixture.thread_id,
         name="原方案", script_path="entry.mjs", activate=False,
-    ))
+    ), session_id=fixture.session_id, thread_id=fixture.thread_id)
 
 
 def _mutate(
@@ -55,11 +64,11 @@ def _mutate(
     if operation == "create":
         return registry.create(NodeDebugConfigurationCreateRequest(
             **owner, name="新方案", script_path="entry.mjs", activate=False,
-        ))
+        ), **owner)
     if operation == "update":
         return registry.update(original.configuration_id, NodeDebugConfigurationUpdateRequest(
             **owner, name="修改方案", script_path="entry.mjs", args=["updated"],
-        ))
+        ), **owner)
     if operation == "import":
         return registry.import_configuration(
             fixture.session_id, original.model_copy(update={
@@ -147,3 +156,142 @@ def test_native_write_failure_does_not_publish_unsaved_configuration(
     assert {path: path.read_bytes() for path in directory.glob("*.json")} == raw
     saved = _mutate(fixture, original, operation)
     assert saved == fixture.store.read_configuration(fixture.session_id, saved.configuration_id, fixture.thread_id)
+
+
+async def test_workspace_configuration_api_keeps_thread_sources_and_checks_revisions(
+    debug_launch_context: DebugLaunchContext, original: NodeDebugConfigurationDTO,
+) -> None:
+    fixture = debug_launch_context
+    application = FastAPI()
+    application.add_middleware(TraceMiddleware)
+    application.include_router(router)
+    application.dependency_overrides[get_node_debug_service] = lambda: fixture.service
+    application.dependency_overrides[verify_local_token] = lambda: "test-local"
+    draft = {"name": original.name, "script_path": "entry.mjs", "breakpoints": [{"path": "entry.mjs", "line": 1}]}
+    route = "/debug/node/workspace/configurations"
+    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as client:
+        assert (await client.get(route)).json()["data"] == []
+        invalid = await client.post(route, json={**draft, "session_id": fixture.session_id})
+        assert invalid.status_code == 422
+        created = await client.post(route, json=draft)
+        assert created.status_code == 200, created.text
+        value = created.json()["data"]
+        configuration_id = value["configuration_id"]
+        assert configuration_id != original.configuration_id
+        assert value["breakpoints"][0]["path"] == "entry.mjs"
+        assert (await client.get(f"{route}/{original.configuration_id}")).status_code == 404
+        edit_route = f"{route}/{configuration_id}?expected_revision={value['revision']}"
+        updated = await client.put(edit_route, json={**draft, "args": ["updated"]})
+        assert updated.status_code == 200, updated.text
+        assert (await client.put(edit_route, json=draft)).status_code == 409
+        assert (await client.delete(edit_route)).status_code == 409
+        copied = await client.post(f"{route}/{configuration_id}/copy", params={"name": "复制工作区方案"})
+        assert copied.status_code == 200, copied.text
+        source = updated.json()["data"]
+        assert copied.json()["data"]["configuration_id"] != configuration_id
+        assert copied.json()["data"]["breakpoints"] == source["breakpoints"]
+        cold = fixture.cold_service()
+        assert [item.name for item in cold.list_workspace_configurations()] == [original.name, "复制工作区方案"]
+        assert cold.get_workspace_configuration(configuration_id).model_dump(mode="json") == source
+        deleted = await client.delete(f"{route}/{configuration_id}", params={"expected_revision": source["revision"]})
+        assert deleted.status_code == 200, deleted.text
+
+    assert fixture.store.read_configuration(None, configuration_id, None) is None
+    assert fixture.store.read_configuration(fixture.session_id, original.configuration_id, fixture.thread_id) == original
+
+
+async def test_breakpoint_patch_respects_source_and_revision_for_each_scope(
+    debug_launch_context: DebugLaunchContext, original: NodeDebugConfigurationDTO,
+) -> None:
+    fixture = debug_launch_context
+    owner = {"session_id": fixture.session_id, "thread_id": fixture.thread_id}
+    application = FastAPI()
+    application.add_middleware(TraceMiddleware)
+    application.include_router(router)
+    application.dependency_overrides[get_node_debug_service] = lambda: fixture.service
+    application.dependency_overrides[verify_local_token] = lambda: "test-local"
+    path = fixture.workspace.workspace_root / "entry.mjs"
+    draft = {"name": original.name, "script_path": "entry.mjs"}
+    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as client:
+        workspace = (await client.post("/debug/node/workspace/configurations", json=draft)).json()["data"]
+        workspace_url = f"/debug/node/configurations/{workspace['configuration_id']}/breakpoints"
+        thread_url = f"/debug/node/configurations/{original.configuration_id}/breakpoints"
+        patch = {
+            "expected_revision": workspace["revision"],
+            "source_digest": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "add": [{"path": "entry.mjs", "line": 1, "condition": "true"}],
+        }
+
+        stale_source = {**patch, "source_digest": "0" * 64}
+        conflict = await client.patch(workspace_url, json=stale_source)
+        assert conflict.status_code == 409, conflict.text
+        assert "断点源码版本已变化" in conflict.text
+        assert (await client.patch(workspace_url, params=owner, json=patch)).status_code == 404
+        assert (await client.patch(thread_url, json=patch)).status_code == 404
+        created = await client.patch(workspace_url, json=patch)
+        assert created.status_code == 200, created.text
+        saved = created.json()["data"]
+        assert created.headers["x-request-id"] == created.json()["request_id"]
+        assert saved["revision"] == workspace["revision"] + 1
+        point, = saved["breakpoints"]
+        assert point["source_digest"] == patch["source_digest"]
+        assert point["condition"] == "true"
+
+        thread_patch = {**patch, "expected_revision": original.revision}
+        assert (await client.patch(thread_url, params=owner, json=thread_patch)).status_code == 200
+        assert (await client.patch(workspace_url, json=patch)).status_code == 409
+
+        disabled = await client.patch(workspace_url, json={
+            "expected_revision": saved["revision"],
+            "update": [{"breakpoint_id": point["breakpoint_id"], "enabled": False}],
+        })
+        assert disabled.status_code == 200, disabled.text
+        edited, = disabled.json()["data"]["breakpoints"]
+        assert edited == {**point, "enabled": False}
+
+    cold = fixture.cold_service()
+    stored = cold.get_workspace_configuration(workspace["configuration_id"])
+    assert stored.breakpoints[0].enabled is False
+    thread = cold.get_configuration(fixture.session_id, original.configuration_id, fixture.thread_id)
+    assert thread.breakpoints[0].enabled is True
+    assert thread.breakpoints[0].breakpoint_id != point["breakpoint_id"]
+
+async def test_selected_workspace_run_must_not_follow_a_replacement_or_another_gateway(
+    debug_launch_context: DebugLaunchContext,
+) -> None:
+    fixture = debug_launch_context
+    service = fixture.service
+    caller = fixture.session_id, fixture.thread_id
+    draft = service.create_workspace_configuration(
+        NodeDebugConfigurationDraftRequest(name="工作区调试", script_path="entry.mjs")
+    )
+    binding = node_debug_binding_snapshot()
+
+    def new_run() -> NodeDebugRuntime:
+        return NodeDebugRuntime(session_id=None, thread_id=None, configuration_id=draft.configuration_id,
+            debugger_binding=binding, workspace_root=fixture.workspace.workspace_root,
+            script_path=fixture.workspace.workspace_root / "entry.mjs", relative_script_path="entry.mjs",
+            status="paused", configuration_done=True, pause_generation=2)
+
+    first = new_run()
+    service._runtimes[first.owner] = first
+    try:
+        assert await service.list_debug_runs(caller, "foreign-gateway") == []
+        with pytest.raises(ValueError, match="不在当前权限范围"):
+            await service.select_debug_run(caller, "foreign-gateway", first.run_id)
+        selected = await service.select_debug_run(caller, binding.gateway_id, first.run_id)
+        assert selected is not None and selected.run_id == first.run_id
+        with pytest.raises(RuntimeError, match="授权已撤销"):
+            await service.read_selected_debug_state(caller, "foreign-gateway")
+
+        second = new_run()
+        service._runtimes[first.owner] = second
+        with pytest.raises(RuntimeError, match="运行已失效"):
+            await service.read_selected_debug_state(caller, binding.gateway_id)
+        assert service.has_debug_run_selection(caller)
+        assert not second.actions
+        assert await service.select_debug_run(caller, binding.gateway_id, None) is None
+        assert not service.has_debug_run_selection(caller)
+    finally:
+        # 这两个投影没有创建进程，不能让 fixture 用它们冒充待停止的真实运行。
+        service._runtimes.pop(first.owner)

@@ -7,6 +7,7 @@ Saver/storage 后，canonical item 才进入持久化事实源；本模块不读
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import cast
 
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
@@ -14,8 +15,18 @@ from app.domain.itemized.enums import (
     SemanticKind,
     TurnScope,
 )
-from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.item_projection import (
+    ItemProjectionIdentity,
+    ProjectionGroup,
+)
+from app.domain.itemized.identity.model_source import ModelSource
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.mapping.agent_content_mapper import (
+    extract_agent_stream_content_parts,
+    materialize_model_content_part,
+    merge_model_content_part,
+)
+from app.services.mapping.itemized.content_blocks import semantic_content_payload
 
 
 def _required_text(value: object, field_name: str) -> str:
@@ -58,6 +69,7 @@ class CanonicalBlockAccumulator:
         )
         self._drafts: dict[str, dict[str, object]] = {}
         self._order: list[str] = []
+        self._model_source: ModelSource | None = None
 
     def bind_execution_id(self, execution_id: str) -> None:
         """在 provider delta 先到达时，将草稿绑定到已登记的 execution。"""
@@ -68,6 +80,11 @@ class CanonicalBlockAccumulator:
     def accept(self, block: Mapping[str, object]) -> None:
         if not isinstance(block, Mapping):
             raise TypeError("normalized provider block 必须是 object")
+        source = block.get("model_source")
+        if isinstance(source, ModelSource):
+            if self._model_source is not None and self._model_source != source:
+                raise ValueError("同一 model call 的 stream item 来源不一致")
+            self._model_source = source
         raw_block_id = block.get("block_id", block.get("id"))
         block_id = _required_text(raw_block_id, "normalized provider block.block_id")
         raw_carrier = block.get("carrier_type")
@@ -88,7 +105,7 @@ class CanonicalBlockAccumulator:
                 "payload_kind": payload_kind,
                 "carrier_type": carrier,
                 "block_index": block_index,
-                "text": "",
+                "text_chunks": [],
                 "args": "",
                 "name": block.get("name"),
                 "tool_call_id": block.get("tool_call_id", block_id),
@@ -104,14 +121,23 @@ class CanonicalBlockAccumulator:
                 "normalized provider block identity 与既有 draft 不一致: "
                 f"block_id={block_id}"
             )
+        source_content = block.get("source_content")
+        if isinstance(source_content, Mapping):
+            part, = extract_agent_stream_content_parts([dict(source_content)])
+            draft["source_content"] = merge_model_content_part(
+                part, cast(dict[str, object] | None, draft.get("source_content")),
+            )
+            return
         text = block.get("text", block.get("delta"))
         if isinstance(text, str):
-            draft["text"] = draft["text"] + text
+            cast(list[str], draft["text_chunks"]).append(text)
         args = block.get("args", block.get("arguments"))
         if isinstance(args, str):
             draft["args"] = draft["args"] + args
         elif isinstance(args, Mapping):
             draft["args"] = dict(args)
+        if "arguments_complete" in block:
+            draft["arguments_complete"] = block["arguments_complete"]
         if isinstance(block.get("name"), str):
             draft["name"] = block["name"]
         if isinstance(block.get("tool_call_id"), str):
@@ -139,12 +165,40 @@ class CanonicalBlockAccumulator:
             raise ValueError("first_item_sequence 必须是正整数")
         status = _required_text(status, "status")
         result: list[CanonicalItemRecord] = []
+        extensions = self._model_source.to_extensions() if self._model_source is not None else {}
+        # 同一次模型响应的声明在封存边界才确定完整成员；工具回执是独立消息。
+        message_size = sum(draft["semantic_kind"] != SemanticKind.TOOL_RESULT
+                           for draft in self._drafts.values())
+        message_ordinal = 0
+        # 仅替换工具槽位中的相对顺序；正文与工具的 index 不能混排。
+        # 排序在封存时执行一次，不为每个参数 delta 重排全部草稿。
+        calls = iter(sorted(
+            (block_id for block_id in self._order
+             if self._drafts[block_id]["semantic_kind"] == SemanticKind.TOOL_CALL),
+            key=lambda block_id: cast(int, self._drafts[block_id]["block_index"]),
+        ))
         for index, block_id in enumerate(self._order):
+            if self._drafts[block_id]["semantic_kind"] == SemanticKind.TOOL_CALL:
+                block_id = next(calls)
             draft = self._drafts[block_id]
+            text = "".join(cast(list[str], draft["text_chunks"]))
             semantic = _required_text(draft["semantic_kind"], "draft.semantic_kind")
             payload_kind = _required_text(draft["payload_kind"], "draft.payload_kind")
-            if semantic == SemanticKind.TOOL_CALL:
-                raw_args = draft["args"] if draft["args"] else {}
+            item_status = status
+            reasoning_carrier = None
+            if "source_content" in draft:
+                content = materialize_model_content_part(
+                    cast(dict[str, object], draft["source_content"]),
+                )
+                semantic, payload_kind, payload, reasoning_carrier = semantic_content_payload(content)
+            elif semantic == SemanticKind.TOOL_CALL:
+                if draft.get("arguments_complete") is False:
+                    item_status = CanonicalItemStatus.INCOMPLETE.value
+                    raw_args = draft["args"]
+                else:
+                    if draft.get("arguments_complete") is True:
+                        item_status = CanonicalItemStatus.COMPLETED.value
+                    raw_args = draft["args"] if draft["args"] else {}
                 name = _required_text(draft.get("name"), "draft.tool_call.name")
                 tool_call_id = _required_text(
                     draft.get("tool_call_id"),
@@ -186,7 +240,7 @@ class CanonicalBlockAccumulator:
                     "tool_attempt_id": tool_attempt_id,
                     "result_id": _required_text(draft["item_id"], "draft.item_id"),
                     "name": name,
-                    "content": draft["text"],
+                    "content": text,
                     "tool_outcome": "success" if status == "completed" else "unknown",
                     "execution_confirmed": status == "completed",
                 }
@@ -194,7 +248,7 @@ class CanonicalBlockAccumulator:
                 payload = {
                     "summary_id": _required_text(draft["item_id"], "draft.item_id"),
                     "view_revision": str(draft["block_index"]),
-                    "content": list(draft["reasoning_items"]) or draft["text"],
+                    "content": list(draft["reasoning_items"]) or text,
                 }
             elif payload_kind == PayloadKind.OPAQUE:
                 payload = {
@@ -207,25 +261,29 @@ class CanonicalBlockAccumulator:
                     "protection": {"redacted": True},
                 }
             else:
-                payload = draft["text"]
+                payload = text
             result.append(
                 CanonicalItemRecord.create(
                     item_sequence=first_item_sequence + index,
                     item_id=_required_text(draft["item_id"], "draft.item_id"),
                     semantic_kind=semantic,
                     payload_kind=payload_kind,
-                    status=status,
+                    status=item_status,
                     producer_ref={
                         "producer_kind": "provider",
                         "producer_id": self.producer_id,
                         "invocation_id": self.model_call_id,
                     },
                     payload=payload,
+                    extensions=extensions if semantic != SemanticKind.TOOL_RESULT else {},
                     projection_identity=ItemProjectionIdentity(
                         block_id=block_id,
                         block_index=draft["block_index"],
                         model_call_id=self.model_call_id,
+                        reasoning_carrier=reasoning_carrier,
                     ),
+                    projection_group=ProjectionGroup(message_ordinal, message_size, "list")
+                    if semantic != SemanticKind.TOOL_RESULT and message_size > 1 else None,
                     turn_id=self.turn_id,
                     turn_scope=(
                         TurnScope.TURN_MEMBER if self.turn_id is not None else None
@@ -233,12 +291,15 @@ class CanonicalBlockAccumulator:
                     # 一个 execution 可能包含多次模型调用；消息组必须绑定单次
                     # model call，否则不同调用的流式 carrier 会互相合并，无法
                     # 与对应的 checkpoint carrier 做 shadow 去重。
-                    message_group_id=f"message-{self.model_call_id}",
+                    message_group_id=(f"message-{self.model_call_id}" if semantic != SemanticKind.TOOL_RESULT
+                                      else f"message-{draft['item_id']}"),
                     wire_role="assistant"
                     if semantic != SemanticKind.TOOL_RESULT
                     else "tool",
                 )
             )
+            if semantic != SemanticKind.TOOL_RESULT:
+                message_ordinal += 1
         self._drafts.clear()
         self._order.clear()
         return tuple(result)
@@ -255,7 +316,10 @@ class CanonicalBlockAccumulator:
             return SemanticKind.REASONING, PayloadKind.OPAQUE
         if carrier in {"reasoning", "thinking", "reasoning_content"}:
             return SemanticKind.REASONING, PayloadKind.TEXT
-        return SemanticKind.ASSISTANT_OUTPUT, PayloadKind.TEXT
+        return SemanticKind.ASSISTANT_OUTPUT, (
+            PayloadKind.TEXT if carrier in {"text", "output_text", "refusal"}
+            else PayloadKind.STRUCTURED_CONTENT
+        )
 
 
 __all__ = ["CanonicalBlockAccumulator"]

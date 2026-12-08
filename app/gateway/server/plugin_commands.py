@@ -9,17 +9,18 @@ from dataclasses import replace
 from typing import Annotated, cast
 
 import httpx
+from boxteam_plugin_sdk.commands import (
+    PluginCommandCancelDTO,
+    PluginCommandEventDTO,
+    PluginCommandRegistrationsDTO,
+)
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    stream_sse_with_heartbeat,
-)
 from app.core.async_channel import run_channel
-from app.core.trace_middleware import get_request_id
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.federation.policy import (
     Capability,
@@ -29,29 +30,33 @@ from app.gateway.federation.policy import (
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
+    budgeted_realtime_response,
+    forward_realtime_body,
     send_upstream_request,
 )
 from app.gateway.runtime.service_plugins.runtime import PluginSlot
 from app.gateway.server.service_plugin_proxy import (
-    _PluginSnapshotResponse,
     _ServiceResponse,
     _ServiceRoute,
     _watch_access,
+    plugin_events_response,
     plugin_gateway_route,
+)
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.schemas.gateway.plugin_commands import (
     PluginCommandCallRequest,
-    PluginCommandCancelDTO,
     PluginCommandCancelRequest,
-    PluginCommandEventDTO,
     PluginCommandInstanceRequest,
-    PluginCommandRegistrationsDTO,
     PluginCommandSnapshotDTO,
     PluginContributionTarget,
 )
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.sse import sse_responses
+from app.schemas.internal_v2.sse import event_responses
 
 router = APIRouter()
 Auth = Annotated[GatewayAuthContext, Depends(verify_gateway_access)]
@@ -72,7 +77,7 @@ def command_route(request: Request, payload: PluginCommandInstanceRequest, auth:
         binding = PluginBinding(package_id=payload.package_id, package_version=payload.package_version,
             plugin_id=payload.plugin_id, workspace_id=payload.workspace_id, enabled=True)
         slot = owner.slots.get(owner.key(binding))
-        if slot is None or slot.binding != binding:
+        if slot is None or not slot.binding.same_execution(binding):
             raise LookupError("插件绑定不可用或版本已切换")
         if (slot.describe()["state"] != "ready" or slot.receipt is None or slot.stopped.is_set()
             or slot.receipt.instance_id != payload.instance_id):
@@ -141,7 +146,7 @@ async def publications(payload: PluginContributionTarget, request: Request,
     except httpx.HTTPStatusError as error:
         raise HTTPException(error.response.status_code, error.response.json().get("detail")) from error
 @router.post("/api/gateway/service-plugins/commands/events", response_class=StreamingResponse,
-    responses=sse_responses("原绑定的完整命令贡献快照", {"snapshot": PluginCommandSnapshotDTO}))
+    responses=event_responses("原绑定的完整命令贡献快照", {"snapshot": PluginCommandSnapshotDTO}))
 async def publication_events(payload: PluginContributionTarget, request: Request, auth: Auth) -> StreamingResponse:
     references = ExitStack()
     body: UpstreamResponseBody | None = None
@@ -161,10 +166,10 @@ async def publication_events(payload: PluginContributionTarget, request: Request
                     if stopped.is_set() or not federation_capability_allowed(request, auth, "read"):
                         return
                     snapshot = _authorized_snapshot(request, payload, auth)
-                    yield f"event: snapshot\ndata: {snapshot.model_dump_json()}\n\n"
+                    yield encode_event('snapshot', snapshot)
                     await run_channel(changed.wait(), policy_changed.wait())
 
-            source = stream_sse_with_heartbeat(frames(), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            source = stream_events_with_heartbeat(frames(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                                                close_source_on_exit=True)
             stopped = asyncio.Event()
             registry = request.app.state.registry
@@ -178,21 +183,21 @@ async def publication_events(payload: PluginContributionTarget, request: Request
             registry.add_commit_observer(check)
             references.callback(registry.remove_commit_observer, check)
         else:
-            client = request.app.state.service_plugins.client
-            upstream = client.build_request("POST", remote.url, headers=remote.headers,
+            client = request.app.state.streaming_http_client
+            upstream = client.build_request("POST", remote.url, headers={**remote.headers, "Accept-Encoding": "identity"},
                 json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}), timeout=None)
             response = await send_upstream_request(client, upstream,
                 response_headers_timeout_seconds=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS)
             body = UpstreamResponseBody(response)
-            if response.is_error:
-                await response.aread()
+            response = await budgeted_realtime_response(response)
+            if not response.is_success:
                 raise HTTPException(response.status_code, response.json().get("detail"))
             if (response.headers.get("X-Request-ID") != get_request_id(request)
-                or response.headers.get("content-type", "").split(";", 1)[0] != "text/event-stream"):
+                or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("贡献事件流回执的请求身份或协议不符")
-            source, stopped = body, remote.stopped
-        result = _PluginSnapshotResponse(source, request=request, auth=auth, stopped=stopped,
-                                            close=references.close, body=body)
+            source, stopped = forward_realtime_body(body), remote.stopped
+        result = plugin_events_response(source, request=request, auth=auth, stopped=stopped,
+            close=references.close, body=body, capabilities=("read",))
         handed_off = True
         return result
     except LookupError as error:

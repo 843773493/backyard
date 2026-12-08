@@ -31,7 +31,7 @@ function queuedConversation(
     status: "queued",
     jobId: `job_${conversationId}`,
     pending: true,
-    deliveryPolicy: "after_turn",
+    queueDispatchPolicy: "after_execution",
     enqueueSequence: sequence,
     waitingReason,
     source: "pending",
@@ -39,8 +39,72 @@ function queuedConversation(
 }
 
 describe("PendingQueueBar", () => {
+  test("纯附件队列消息可查看文件名，带正文消息仍保留正文", () => {
+    const first = queuedConversation("files", 1, "");
+    const second = queuedConversation("text", 2, "也请参考附件");
+    const file = { file_id: "one", name: "说明.pdf" };
+    const picture = { file_id: "two", name: "截图.png" };
+    const conversations = [
+      { ...first, userMessage: { ...first.userMessage!, attachments: [file, picture] } },
+      { ...second, userMessage: { ...second.userMessage!, attachments: [file] } },
+    ];
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(<PendingQueueBar conversations={conversations} />); });
+    const rows = renderer.root.findAllByProps({ role: "listitem" });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.findByProps({ tooltip: "说明.pdf\n截图.png" }).props["aria-label"]).toBe("2 个附件");
+    expect(rows[1]!.findByProps({ tooltip: "也请参考附件" })).toBeDefined();
+    act(() => renderer.unmount());
+  });
+
+  test("只允许待投递的 Composer 消息从更多菜单返回草稿", async () => {
+    let renderer!: ReactTestRenderer;
+    const queued = { ...queuedConversation("draftable", 1, "准备修改"), jobId: null, queueThreadRevision: 8 };
+    const edits: unknown[] = [];
+    act(() => {
+      renderer = create(<PendingQueueBar
+        conversations={[queued, queuedConversation("job", 2, "已绑定执行")]}
+        editAction={{ run: async message => { edits.push(message); } }}
+      />);
+    });
+    const more = renderer.root.findAllByType("button").filter(button => button.props["aria-label"] === "更多操作");
+    expect(more).toHaveLength(1);
+    act(() => more[0]!.props.onClick({}));
+    const edit = renderer.root.findAllByType("button").find(button => button.props.role === "menuitem");
+    expect(edit?.children).toContain("编辑消息");
+    await act(async () => { edit!.props.onClick({}); });
+    expect(edits).toEqual([queued.userMessage]);
+    act(() => renderer.unmount());
+  });
+
+  test("键盘乐观重排保留系统槽位，权威版本更新后以服务端为准", async () => {
+    let renderer!: ReactTestRenderer;
+    let finish!: () => void;
+    const calls: unknown[] = [];
+    const user = (id: string, position: number) => ({ ...queuedConversation(id, position + 1, id),
+      pendingPosition: position, queueReorderable: true, queueThreadRevision: 8 });
+    const conversations = [user("a", 0), { ...user("system", 1), queueReorderable: false }, user("b", 2)];
+    const props = { onRemove: async () => {}, onChangePolicy: async () => {},
+      onReorder: async (ids: string[], revision: number) => { calls.push([ids, revision]); await new Promise<void>(resolve => { finish = resolve; }); } };
+    act(() => { renderer = create(<PendingQueueBar {...props} conversations={conversations} />); });
+    const order = () => renderer.root.findAllByProps({ role: "listitem" }).map(node => node.props["data-message-id"]);
+    expect(order()).toEqual(["a", "system", "b"]);
+    act(() => {
+      renderer.root.findAllByType("button").filter(node => node.props.className === "chat-pending-drag-handle")[1]!.props.onKeyDown({
+        altKey: true, key: "ArrowUp", preventDefault() {}, stopPropagation() {},
+      });
+    });
+    expect(order()).toEqual(["b", "system", "a"]);
+    expect(calls).toEqual([[["b", "a"], 8]]);
+    // 另一个客户端已推进队列；旧请求不能盖回权威顺序，也不添加错误行。
+    act(() => { renderer.update(<PendingQueueBar {...props} conversations={conversations.map(item => ({ ...item, queueThreadRevision: 9 }))} />); });
+    expect(order()).toEqual(["a", "system", "b"]);
+    await act(async () => { finish(); });
+    expect(order()).toEqual(["a", "system", "b"]);
+    expect(renderer.root.findAllByProps({ role: "alert" })).toHaveLength(0);
+    act(() => renderer.unmount());
+  });
   test("只显示仍在队列中的消息，并位于 Composer 前的队列区域", async () => {
-    let cleared = 0;
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(
@@ -53,9 +117,6 @@ describe("PendingQueueBar", () => {
             queuedConversation("queued_a", 2, "等待第一条完成"),
             queuedConversation("queued_b", 3, "等待中断边界", "等待已提交的 interrupt 边界"),
           ]}
-          onClear={async () => {
-            cleared += 1;
-          }}
           onRemove={async () => undefined}
           onChangePolicy={async () => undefined}
         />,
@@ -76,24 +137,22 @@ describe("PendingQueueBar", () => {
     expect(hasText("等待第一条完成")).toHaveLength(1);
     expect(hasText("等待中断边界")).toHaveLength(1);
     expect(activeRenderer.root.findAllByType("textarea")).toHaveLength(0);
+    expect(hasText("已排队")).toHaveLength(2);
+    expect(activeRenderer.root.findAllByType("span").filter(node => node.props.className === "chat-pending-state")).toHaveLength(2);
+    const clearAction = () => activeRenderer.root.findAllByProps({ role: "menuitem" })
+      .find(button => button.children.includes("撤回全部排队消息"));
+    expect(clearAction()).toBeUndefined();
 
-    expect(activeRenderer.root.findAllByProps({
-      className: "chat-pending-direction-button",
-    })).toHaveLength(2);
+    expect(activeRenderer.root.findAllByType("button").filter(node => node.props.className === "chat-pending-direction-button")).toHaveLength(2);
     const directionButtons = activeRenderer.root.findAllByProps({
       className: "chat-pending-direction-button",
     });
     act(() => {
       directionButtons[0]?.props.onClick();
     });
-    expect(activeRenderer.root.findAllByProps({
-      className: "chat-pending-direction-menu",
-    })).toHaveLength(1);
+    expect(activeRenderer.root.findAllByProps({ role: "menu" })).toHaveLength(1);
 
-    await act(async () => {
-      activeRenderer.root.findByProps({ "aria-label": "全部撤回" }).props.onClick();
-    });
-    expect(cleared).toBe(1);
+    expect(clearAction()).toBeUndefined();
     activeRenderer.unmount();
   });
 });

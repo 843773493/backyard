@@ -132,6 +132,9 @@ async def test_discovery_rejects_cursor_after_its_metadata_changes(discovery: Di
     response = await discovery.client.get("/api/gateway/search/workspaces", params=params)
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["owner"] == "workspace_discovery"
+    assert response.json()["detail"]["code"] == ("stale_workspace_discovery_cursor" if change in {"registry", "navigation"} else "invalid_workspace_discovery_cursor")
+    assert response.json()["detail"]["reason"] == {"query": "query_mismatch", "gateway": "owner_mismatch", "registry": "registry_revision", "navigation": "navigation_revision"}[change]
+    assert response.json()["detail"]["retryable"] is False
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == HEADERS["X-Request-ID"]
 
 
@@ -171,6 +174,12 @@ async def test_discovery_reports_metadata_budget_without_partial_success(discove
 async def test_discovery_rejects_invalid_inputs(discovery: DiscoveryFixture, params: dict, expected: int) -> None:
     response = await discovery.client.get("/api/gateway/search/workspaces", params=params)
     assert response.status_code == expected, response.text
+    if "cursor" in params:
+        assert response.json()["detail"] == {
+            "owner": "workspace_discovery", "message": "工作区发现 cursor 格式无效",
+            "code": "invalid_workspace_discovery_cursor", "reason": "malformed", "retryable": False,
+        }
+        assert response.json()["request_id"] == response.headers["X-Request-ID"] == HEADERS["X-Request-ID"]
 
 
 @pytest.mark.asyncio

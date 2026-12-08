@@ -172,6 +172,19 @@ def test_workspace_active_promotion_commits_apply_journal_atomically(workspace_r
             base_active_revision=active.active_revision,
             source_generation=0,
         )
+        store.update_pending_config_candidate_state(
+            config_domain="workspace",
+            candidate_id=pending.candidate_id,
+            expected_state="candidate_validated",
+            state="applying",
+        )
+        pending = store.update_pending_config_candidate_state(
+            config_domain="workspace",
+            candidate_id=pending.candidate_id,
+            expected_state="applying",
+            state="recovery_required",
+            last_error="旧 apply lease 已过期",
+        )
         claim = store.begin_config_apply(
             config_domain="workspace",
             candidate_id=pending.candidate_id,
@@ -183,7 +196,14 @@ def test_workspace_active_promotion_commits_apply_journal_atomically(workspace_r
             pending_revision=pending.pending_revision,
             source_baseline={},
             active_baseline={},
+            expected_candidate_state="recovery_required",
         )
+        applying = store.get_pending_config_candidate(
+            config_domain="workspace", candidate_id=pending.candidate_id
+        )
+        assert applying is not None
+        assert applying.state == "applying"
+        assert applying.last_error is None
 
         promoted = store.promote_active_config_snapshot(
             config_domain="workspace",

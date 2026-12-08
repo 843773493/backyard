@@ -20,7 +20,7 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -62,10 +62,13 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from app.core.path_utils import build_session_catalog_components, catalog_provider_scope
+from app.core.path_utils import catalog_provider_scope
+from app.core.session_catalog_components import build_session_catalog_components
 from app.core.phase_observer import bind_phase_observer
 from app.core.session_control_store import SessionControlStore
 from app.core.workspace_identity import read_workspace_id
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
+from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.attachment_blob_catalog.store import AttachmentBlobStore
@@ -94,10 +97,10 @@ if boundary in {"staging", "rename"}:
         rename(source, target)
         os._exit(73)
     os.rename = stop
-if boundary.startswith("accepted"):
+if boundary.startswith(("accepted", "steer-")):
     original = SessionControlStore.mark_lease_settling
     def stop(control, **kwargs):
-        if boundary == "accepted-settling":
+        if boundary.endswith("-settling"):
             original(control, **kwargs)
         os._exit(73)
     SessionControlStore.mark_lease_settling = stop
@@ -114,8 +117,26 @@ with (
     attachment = AttachmentRef(file_id="inline:crash", name="crash.txt", content_type="text/plain",
                                data_url="data:text/plain;base64," + body)
     async def send():
+        if boundary.startswith("steer-"):
+            root_message = await messages.create(session, MessageCreateRequest(content="原始执行"))
+            identity = TurnExecutionIdentity(job_id="job_steer_crash", turn_id="turn_steer_crash",
+                admission_idempotency_key="adm_steer_crash")
+            target = messages.accept_user_message(root_message, execution_identity=identity,
+                queue_input=ExecutionQueueInput(execution_binding=identity,
+                    message_id=root_message.message_id, agent_id="default", model=None,
+                    queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                    created_at=root_message.created_at.isoformat()))
+            claim = saver.claim_execution_queue(session, root_message.thread_id,
+                job_id=identity.job_id, claim_owner="upload-crash-worker",
+                previous_generation=target.claim_generation)
+            saver.start_execution_queue(session, root_message.thread_id, job_id=identity.job_id,
+                claim_owner=claim.claim_owner, claim_generation=claim.claim_generation)
         message = await messages.create(session, MessageCreateRequest(content="使用附件", attachments=[attachment]))
-        accept_queued_message(messages, message)
+        if boundary.startswith("steer-"):
+            messages.accept_execution_steer(message.session_id, message.thread_id, message, execution_id=target.cursor.admission.execution_id,
+                operation_id="steer-attachment-crash", submission_hash="steer-attachment-crash-preimage")
+        else:
+            accept_queued_message(messages, message)
     asyncio.run(send())
     if boundary.startswith("concurrent-"):
         print("accepted", flush=True)
@@ -148,21 +169,21 @@ def ingest_case(request: pytest.FixtureRequest, session_bundle_factory):
     root = prepare_test_workspace(workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces", template_items=())
     session_bundle_factory(root / ".boxteam/sessions", SESSION)
-    with closing(AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.json"))) as store, RolloutCheckpointSaver(root / ".boxteam/sessions", attachment_store=store) as saver:
+    with closing(AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"))) as store, RolloutCheckpointSaver(root / ".boxteam/sessions", attachment_store=store) as saver:
         messages = MessageService(main_thread_resolver=store._path_resolver.main_thread_id,
                                   checkpointer=saver, attachment_store=store, workspace_root=root)
         yield IngestCase(root, store, saver, messages)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["pin", "preparing", "staging", "rename", "durable", "published-active", "accepted-active", "accepted-settling"])
+@pytest.mark.parametrize("boundary", ["pin", "preparing", "staging", "rename", "durable", "published-active", "accepted-active", "accepted-settling", "steer-active", "steer-settling"])
 async def test_restart_recovers_upload_pin_at_real_durable_boundary(ingest_case, boundary):
     case = ingest_case
     case.crash(boundary)
     with closing(case.control()) as control:
         (before,) = control.list_non_terminal_leases()
     records = tuple(dict(row) for row in case.store._catalog.connection.execute("SELECT * FROM attachment_directory_ingests"))
-    accepted = boundary.startswith("accepted")
+    accepted = boundary.startswith(("accepted", "steer-"))
     published = boundary.startswith("published") or accepted
     assert bool(tuple(case.store._catalog.connection.execute("SELECT 1 FROM attachment_directories"))) == published
     assert await case.store.recover_pending_ingests(messages=case.saver) == 1
@@ -175,6 +196,11 @@ async def test_restart_recovers_upload_pin_at_real_durable_boundary(ingest_case,
     )
     assert after.state == ("completed" if accepted else "failed")
     assert case.store._catalog.list_non_terminal_ingest_records(owner_session_id=SESSION) == ()
+    if boundary.startswith("steer-"):
+        thread_id = case.store._path_resolver.main_thread_id(SESSION)
+        receipt = case.saver.execution_steer(SESSION, thread_id, "steer-attachment-crash")
+        assert receipt.status == "pending"
+        assert before.recovery_ref.rsplit(":", 1)[1] == receipt.message_id
     for record in records:
         assert not resolve_staging_path(case.store._attachments_root, record["staging_relative_locator"]).exists()
         directory = case.store._catalog.get_directory(record["attachment_id"])
@@ -247,8 +273,22 @@ async def test_thread_delete_waits_for_real_attachment_publication(ingest_case, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["mark_lease_settling", "settle_lease"])
-async def test_settlement_error_preserves_durable_published_subject(ingest_case, monkeypatch, method):
+@pytest.mark.parametrize("consumer", ["recovery", "job", "steer"])
+async def test_settlement_error_preserves_durable_published_subject(ingest_case, monkeypatch, method, consumer):
     case = ingest_case
+    if consumer == "steer":
+        root = await case.messages.create(SESSION, MessageCreateRequest(content="原执行"))
+        identity = TurnExecutionIdentity(job_id="job_steer_target", turn_id="turn_steer_target",
+                                         admission_idempotency_key="adm_steer_target")
+        target = case.messages.accept_user_message(root, execution_identity=identity, queue_input=ExecutionQueueInput(
+            execution_binding=identity, message_id=root.message_id, agent_id="default", model_plan_id="default",
+            queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+            created_at=root.created_at.isoformat(),
+        ))
+        claim = case.saver.claim_execution_queue(SESSION, root.thread_id, job_id=identity.job_id,
+            claim_owner="steer-attachment", previous_generation=target.claim_generation)
+        case.saver.start_execution_queue(SESSION, root.thread_id, job_id=identity.job_id,
+            claim_owner=claim.claim_owner, claim_generation=claim.claim_generation)
     original = getattr(SessionControlStore, method)
     failed = False
 
@@ -266,23 +306,63 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
     )
     message = await case.messages.create(SESSION, MessageCreateRequest(content="使用附件", attachments=[attachment]))
     with pytest.raises(RuntimeError, match="injected attachment settlement failure"):
-        queued_identity = UserExecutionIdentity(
-            job_id="job_settlement", turn_id="turn_settlement", admission_idempotency_key="adm_settlement",
-        )
-        case.messages.accept_user_message(message, execution_identity=queued_identity, queue_input=ExecutionQueueInput(
-            execution_binding=queued_identity, message_id=message.message_id, agent_id="default",
-            provider_id=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
-            created_at=message.created_at.isoformat(),
-        ))
+        if consumer == "steer":
+            case.messages.accept_execution_steer(message.session_id, message.thread_id, message, execution_id=target.cursor.admission.execution_id,
+                operation_id="steer-attachment", submission_hash="steer-attachment-preimage")
+        else:
+            queued_identity = TurnExecutionIdentity(
+                job_id="job_settlement", turn_id="turn_settlement", admission_idempotency_key="adm_settlement",
+            )
+            case.messages.accept_user_message(message, execution_identity=queued_identity, queue_input=ExecutionQueueInput(
+                execution_binding=queued_identity, message_id=message.message_id, agent_id="default",
+                model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                created_at=message.created_at.isoformat(),
+            ))
     (ref,) = tuple(case.store._catalog.connection.execute("SELECT attachment_id FROM attachment_directories"))
     with closing(case.control()) as control:
         (pin,) = control.list_non_terminal_leases()
     assert pin.state == ("active" if method == "mark_lease_settling" else "settling")
     assert case.store._catalog.get_ingest_record(pin.operation_identity).state == "published"
-    assert await case.store.recover_pending_ingests(messages=case.saver) == 1
+    if consumer != "job":
+        assert await case.store.recover_pending_ingests(messages=case.saver) == 1
+    else:
+        snapshots = []
+        storage = case.saver._storage.storage
+        open_snapshot = storage.open_read_snapshot
+        complete = case.store.complete_message_ingests
+
+        def observe_snapshot(*args, **kwargs):
+            snapshot = open_snapshot(*args, **kwargs)
+            snapshots.append(snapshot)
+            return snapshot
+
+        def complete_after_snapshot_closed(*args, **kwargs):
+            # 真实附件结算会跨 owner 读写；不得把 Job 输入的读锁带入结算。
+            assert snapshots and all(snapshot.closed for snapshot in snapshots)
+            return complete(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "open_read_snapshot", observe_snapshot)
+            patch.setattr(case.store, "complete_message_ingests", complete_after_snapshot_closed)
+            job = SimpleNamespace(
+                session_id=SESSION, thread_id=message.thread_id, job_id=queued_identity.job_id,
+                message_id=message.message_id, message=message.content, attachments=message.attachments,
+                execution_binding=queued_identity,
+            )
+            record = case.messages.accept_job_input(job, queue_input=ExecutionQueueInput(
+                execution_binding=queued_identity, message_id=message.message_id, agent_id="default",
+                model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                created_at=message.created_at.isoformat(),
+            ))
+        assert record.cursor.admission.job_id == queued_identity.job_id
+        assert record.input.message_id == message.message_id and record.phase == "queued"
+        assert all(snapshot.closed for snapshot in snapshots)
     with closing(case.control()) as control:
         assert control.get_lease(pin.lease_id).state == "completed"
     assert case.store.read(SESSION, case.store.reference(ref[0])).data == BODY
+    if consumer == "steer":
+        receipt = case.saver.execution_steer(SESSION, message.thread_id, "steer-attachment")
+        assert receipt.message_id == message.message_id and receipt.status == "pending"
 
 
 @pytest.fixture
@@ -321,14 +401,14 @@ async def test_recovery_releases_only_unaccepted_message_reference(
             execution_binding=InternalExecutionIntent(message_id=message.message_id,
                 execution_id=create_prefixed_id("intr"), admission_idempotency_key=create_prefixed_id("adm")),
         )
-        case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", provider_id=None, delivery_policy="after_turn", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
+        case.messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(execution_binding=queued_input.execution_binding, message_id=queued_input.message_id, agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at))
     else:
-        queued_identity = UserExecutionIdentity(
+        queued_identity = TurnExecutionIdentity(
             job_id=create_prefixed_id("job"), turn_id=create_prefixed_id("turn"), admission_idempotency_key=create_prefixed_id("adm"),
         )
         case.messages.accept_user_message(message, execution_identity=queued_identity, queue_input=ExecutionQueueInput(
             execution_binding=queued_identity, message_id=message.message_id, agent_id="default",
-            provider_id=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
+            model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=message.created_at.isoformat(),
         ))
     with closing(case.control()) as control:

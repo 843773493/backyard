@@ -12,9 +12,61 @@
     "application_root",
     "config_resources",
     "skill_resources",
+    "bundled_plugins",
     "node"
   ],
   "properties": {
+    "bundled_plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "package_id",
+          "package_version"
+        ],
+        "properties": {
+          "package_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "package_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "archive": {
+            "type": "string",
+            "minLength": 1
+          },
+          "directory": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "directory"
+            ],
+            "not": {
+              "required": [
+                "archive"
+              ]
+            }
+          },
+          {
+            "required": [
+              "archive"
+            ],
+            "not": {
+              "required": [
+                "directory"
+              ]
+            }
+          }
+        ]
+      }
+    },
     "schema_version": {
       "const": 1
     },
@@ -48,10 +100,22 @@
         "workspace_schema"
       ],
       "properties": {
-        "gateway_inline": {"type": "string", "minLength": 1},
-        "gateway_schema": {"type": "string", "minLength": 1},
-        "workspace_inline": {"type": "string", "minLength": 1},
-        "workspace_schema": {"type": "string", "minLength": 1}
+        "gateway_inline": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gateway_schema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_inline": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_schema": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "skill_resources": {
@@ -91,23 +155,44 @@
           ]
         }
       }
+    },
+    "desktop_executable": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "description": "可选的 Electron 桌面入口，相对 runtime manifest 所在目录解析；由 Launcher 在 Gateway 就绪后启动。"
     }
   },
   "allOf": [
     {
       "if": {
         "properties": {
-          "distribution": { "enum": ["npm", "standalone"] }
+          "distribution": {
+            "enum": [
+              "npm",
+              "standalone"
+            ]
+          }
         },
-        "required": ["distribution"]
+        "required": [
+          "distribution"
+        ]
       },
       "then": {
         "properties": {
           "node": {
             "type": "object",
             "properties": {
-              "source": { "const": "bundled" },
-              "executable": { "type": "string", "minLength": 1, "pattern": "\\S" }
+              "source": {
+                "const": "bundled"
+              },
+              "executable": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
             }
           }
         }

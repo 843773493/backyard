@@ -1,6 +1,6 @@
 """Gateway 全局状态库的 legacy 秘密迁移垂直链路。
 
-承载 legacy ``gateway_config`` KV 行与 active snapshot 中秘密引用的迁移；
+承载 legacy ``gateway_config`` KV 行与来源层中秘密引用的迁移；
 连接生命周期与 KV 读写方法保留在 facade ``__init__.py``。
 
 错误分类沿用 gateway_state 约定：``ValueError`` 输入形态非法、
@@ -13,7 +13,6 @@ import json
 
 from app.core.sqlite_state import utc_now_text
 from app.services.infrastructure.config.state import (
-    build_secret_binding_summary,
     dump_json,
     migrate_legacy_secret_payload,
 )
@@ -90,46 +89,3 @@ class GatewayLifecycleMixin:
         finally:
             connection.close()
         return tuple(sorted(blocked))
-
-    def migrate_legacy_active_snapshot_secrets(
-        self,
-        *,
-        config_domain: str,
-    ) -> tuple[str, ...]:
-        """升级旧 Gateway active payload，并显式标记无法恢复的旧摘要秘密。"""
-
-        connection = self._database.connection()
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT payload_json FROM config_active_snapshot WHERE config_domain = ?",
-                (config_domain,),
-            ).fetchone()
-            if row is None:
-                connection.execute("COMMIT")
-                return ()
-            migrated, blocked = migrate_legacy_secret_payload(json.loads(str(row[0])))
-            connection.execute(
-                """
-                UPDATE config_active_snapshot
-                SET payload_json = ?, secret_bindings_json = ?,
-                    state = CASE WHEN ? = 1 THEN 'recovery_required' ELSE state END,
-                    last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END
-                WHERE config_domain = ?
-                """,
-                (
-                    dump_json(migrated),
-                    dump_json(build_secret_binding_summary(migrated)),
-                    int(bool(blocked)),
-                    int(bool(blocked)),
-                    "旧 Gateway active snapshot 含无法恢复的秘密摘要，需重新导入引用",
-                    config_domain,
-                ),
-            )
-            connection.execute("COMMIT")
-            return blocked
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()

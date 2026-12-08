@@ -5,8 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import closing
+from dataclasses import asdict
 from typing import cast
 
+from boxteam_plugin_sdk.request_context import (
+    get_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 from langchain_core.messages import HumanMessage
 
 from app.abstractions.internal_message import (
@@ -15,26 +21,29 @@ from app.abstractions.internal_message import (
     RuntimeContextReceipt,
 )
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.failures import failure_detail
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.trace_middleware import (
     get_current_gateway_id,
-    get_current_request_id,
     reset_current_gateway_id,
-    reset_current_request_id,
     set_current_gateway_id,
-    set_current_request_id,
 )
-from app.domain.itemized.execution_admission import InternalExecutionIntent
+from app.domain.itemized.execution_admission import (
+    InternalExecutionIntent,
+    TaskTrigger,
+)
+from app.domain.itemized.execution_queue import ExecutionQueuePause, InterruptDependency
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.prompting import PromptSection, internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO, JobDispatchStatus
 from app.schemas.internal_v2.message import MessageRunAccepted
-from app.schemas.internal_v2.pending_request import DeliveryPolicy
+from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -44,6 +53,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.runtime
 )
 
 _CONTEXT_RECOVERY_REF = "runtime-context:v1:"
+_WAKEUP_RECOVERY_REF = "runtime-wakeup:"
 
 
 class RuntimeSourceDispatcher:
@@ -55,6 +65,41 @@ class RuntimeSourceDispatcher:
         self._sessions = session_service
         self._jobs = job_service
         self._dispatch_locks = KeyLockPool()
+
+    async def resume_execution(self, pause: ExecutionQueuePause) -> str:
+        """原暂停身份提供幂等键；新执行沿现有 source 准入，不重放旧工具节点。"""
+        if pause.execution_id is None or pause.outcome != "execution_lost":
+            raise ValueError("只有进程退出后丢失的暂停执行需要创建后续执行")
+        admission = self._saver.execution_admission(
+            pause.session_id, thread_id=pause.thread_id, execution_id=pause.execution_id,
+        )
+        message = internal_message_factory.build(
+            kind="execution_resume",
+            control="用户要求继续进程退出前暂停的任务。基于已保存上下文继续推进；"
+                    "未确认结果的工具可能已产生副作用，先核实实际状态，不要盲目重复执行。",
+            sections=(PromptSection("control_context", {"previous_execution_id": pause.execution_id}),),
+        )
+        if admission.turn_id is not None:
+            digest = self._digest(pause.session_id, pause.thread_id, pause.pause_id)
+            job_id = f"rjob_{digest}"
+            notice = runtime_context_decision(
+                pause.session_id, pause.thread_id, message, source_id="execution_resume",
+                item_id=f"item-resume-{digest}", context_mode="event",
+            )
+            async with self._sessions.session_write_admission(pause.session_id, thread_id=pause.thread_id):
+                self._saver.resume_turn(
+                    pause.session_id, thread_id=pause.thread_id, turn_id=admission.turn_id, job_id=job_id,
+                    pause_id=pause.pause_id, expected_execution_id=pause.execution_id, resume_notice=notice,
+                )
+            return job_id
+        original = self._saver.execution_queue_record(pause.session_id, pause.thread_id, admission.job_id).input
+        accepted = await self.submit(
+            pause.session_id, pause.thread_id, message, source_id=f"execution_resume:{pause.execution_id}",
+            idempotency_key=f"execution-resume:{pause.pause_id}",
+            continuation_selection=ThreadSelection(original.agent_id, original.model_plan_id),
+            task_trigger="follow_up",
+        )
+        return accepted.job_id
 
     @staticmethod
     def _digest(session_id: str, thread_id: str, idempotency_key: str) -> str:
@@ -104,11 +149,25 @@ class RuntimeSourceDispatcher:
             session_id, thread_id, message, source_id=source_id, item_id=item_id, context_mode=context_mode,
         )
         async with self._sessions.session_write_admission(session_id):
+            replay = self.context_published(
+                session_id, thread_id, message, source_id=source_id,
+                idempotency_key=idempotency_key, context_mode=context_mode,
+            )
+            if replay is None:
+                self._sessions.assert_new_work(session_id, thread_id)
             resolver = self._sessions.path_resolver
             resolver.resolve_thread_node(session_id, thread_id)
             with closing(SessionControlStore(
                 resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
             )) as control:
+                if replay is not None:
+                    prior = control.find_lease_by_operation(f"radm_{digest}")
+                    if prior is not None and prior.state == "settling":
+                        control.settle_lease(
+                            lease_id=prior.lease_id, expected_fencing_token=prior.fencing_token,
+                            outcome="completed",
+                        )
+                    return replay
                 lease = control.create_or_get_lease(
                     operation_kind="context_control", operation_identity=f"radm_{digest}",
                     preimage_hash=sha256_jcs({
@@ -171,8 +230,13 @@ class RuntimeSourceDispatcher:
     async def submit(
         self, session_id: str, thread_id: str, message: PreparedInternalMessage,
         *, source_id: str, idempotency_key: str,
-        delivery_policy: DeliveryPolicy = "after_turn",
+        queue_dispatch_policy: QueueDispatchPolicy = "after_execution",
         context_mode: RuntimeContextMode = "event",
+        background: bool = False,
+        expected_agent_id: str | None = None,
+        continuation_selection: ThreadSelection | None = None,
+        task_trigger: TaskTrigger,
+        interrupt_dependency: InterruptDependency | None = None,
     ) -> MessageRunAccepted:
         validate_internal_message(message.content, message.metadata)
         state_message = message if context_mode == "state" else None
@@ -182,43 +246,62 @@ class RuntimeSourceDispatcher:
                 sections=(PromptSection("control_context", {
                     "source_id": source_id,
                     "content_revision": sha256_jcs({"content": state_message.content, "metadata": state_message.metadata}),
-                }),), metadata={"source": "runtime_state"},
+                }),), metadata={"source": "runtime_state", **{
+                    key: state_message.metadata[key] for key in ("task_id", "task_revision", "task_check_only")
+                    if key in state_message.metadata
+                }},
             )
-        kind = message.metadata["structured_prompt_kind"]
-        if not isinstance(kind, str):
-            raise TypeError("runtime source kind 必须是字符串")
         digest = self._digest(session_id, thread_id, idempotency_key)
         intent = InternalExecutionIntent(
             message_id=f"rmsg_{digest}", execution_id=f"rexec_{digest}",
             admission_idempotency_key=f"radm_{digest}",
         )
-        async with self._sessions.session_write_admission(session_id):
-            session = await self._sessions.get(session_id)
-            frozen_wakeup = self._saver.runtime_wakeup_for_admission(
-                session_id, thread_id, intent.admission_idempotency_key,
-            )
-            provider_id = session.current_provider_id
-            if frozen_wakeup is not None:
-                frozen_metadata = self._saver.runtime_wakeup_message(frozen_wakeup).response_metadata
-                provider_id = frozen_metadata["boxteam_session_provider_id"]
-            message_metadata = {
-                **dict(message.metadata),
-                "boxteam_session_provider_id": provider_id,
-            }
+        async with self._dispatch_locks.lock_for(intent.admission_idempotency_key), self._sessions.session_write_admission(session_id):
             resolver = self._sessions.path_resolver
             resolver.resolve_thread_node(session_id, thread_id)
             with closing(SessionControlStore(
                 resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
             )) as control:
+                existing = control.find_lease_by_operation(intent.admission_idempotency_key)
+                reference = None if existing is None else existing.recovery_ref
+                if reference is not None and reference.startswith(_CONTEXT_RECOVERY_REF):
+                    raise RuntimeError("runtime source preimage 冲突：同一幂等键已用于仅发布上下文")
+                original_wakeup = None if existing is None else self._saver.runtime_wakeup_for_admission(
+                    session_id, thread_id, intent.admission_idempotency_key,
+                )
+                if original_wakeup is None:
+                    if existing is not None and existing.state not in {"active", "settling"}:
+                        raise RuntimeError("runtime wakeup 的原准入已结算，缺少可重放的原回执")
+                    self._sessions.assert_new_work(session_id, thread_id)
+                if existing is None:
+                    selection = continuation_selection or await self._sessions.resolve_thread_input_selection(
+                        session_id, thread_id, expected_agent_id=expected_agent_id,
+                    )
+                    frozen = [intent.execution_id, selection.agent_id, selection.model_plan_id]
+                else:
+                    if reference is None or not reference.startswith(_WAKEUP_RECOVERY_REF):
+                        raise RuntimeError("runtime wakeup lease 缺少冻结选择")
+                    frozen = json.loads(reference.removeprefix(_WAKEUP_RECOVERY_REF))
+                execution_id, agent_id, model = frozen
+                if execution_id != intent.execution_id:
+                    raise RuntimeError("runtime wakeup lease 与冻结执行身份不一致")
+                message_metadata = {**message.metadata, "boxteam_model_plan_id": model}
+                if original_wakeup is None:
+                    # 模型选择可以等待；从这里到 source 与队列落盘均同步执行。
+                    self._jobs.assert_session_control_open(session_id, thread_id)
                 lease = control.create_or_get_lease(
                     operation_kind="context_control",
                     operation_identity=intent.admission_idempotency_key,
                     preimage_hash=sha256_jcs({
                         "session_id": session_id, "thread_id": thread_id,
-                        "source_id": source_id, "prompt": message.content,
-                        "metadata": message_metadata, "delivery_policy": delivery_policy,
+                        "source_id": source_id, "prompt": message.content, "agent_id": agent_id,
+                        "metadata": message_metadata, "queue_dispatch_policy": queue_dispatch_policy,
+                        "background": background, "context_mode": context_mode,
+                        "expected_agent_id": expected_agent_id,
+                        "task_trigger": task_trigger,
+                        **({"interrupt_dependency": asdict(interrupt_dependency)} if interrupt_dependency is not None else {}),
                     }).rsplit(":", 1)[1],
-                    recovery_ref=intent.execution_id,
+                    recovery_ref=_WAKEUP_RECOVERY_REF + canonical_json_bytes([execution_id, agent_id, model]).decode(),
                 )
                 if lease.state == "active":
                     lease = control.mark_lease_settling(
@@ -230,14 +313,14 @@ class RuntimeSourceDispatcher:
                     source_item_id=intent.notice_item_id, execution_id=intent.execution_id,
                     job_id=f"rjob_{digest}",
                     admission_idempotency_key=intent.admission_idempotency_key,
-                    agent_id=session.current_agent_id, message_created_at=created_at,
+                    agent_id=agent_id, message_created_at=created_at,
                     gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
-                    delivery_policy=delivery_policy,
+                    queue_dispatch_policy=queue_dispatch_policy,
                     lease_id=lease.lease_id, lifecycle_generation=lease.captured_lifecycle_generation,
                     lease_fencing_token=lease.fencing_token,
                 )
                 wakeup = self._saver.commit_runtime_source_wakeup(
-                    wakeup, source_kind=kind, intent=intent,
+                    wakeup, intent=intent,
                     message=HumanMessage(
                         id=intent.message_id, content=message.content,
                         response_metadata={
@@ -245,7 +328,8 @@ class RuntimeSourceDispatcher:
                             "created_at": created_at,
                         },
                     ),
-                    state_message=state_message,
+                    state_message=state_message, background=background, task_trigger=task_trigger,
+                    interrupt_dependency=interrupt_dependency,
                 )
                 if lease.state == "settling":
                     control.settle_lease(
@@ -255,21 +339,29 @@ class RuntimeSourceDispatcher:
         return await self.dispatch(wakeup)
 
     async def dispatch(self, wakeup: RuntimeExecutionWakeup) -> MessageRunAccepted:
-        async with self._dispatch_locks.lock_for(wakeup.admission_idempotency_key), self._sessions.session_write_admission(wakeup.session_id):
-            resolver = self._sessions.path_resolver
-            resolver.resolve_thread_node(wakeup.session_id, wakeup.thread_id)
-            with closing(SessionControlStore(resolver.resolve_session_node(wakeup.session_id) / CONTROL_DATABASE_NAME)) as control:
-                lease = control.get_lease(wakeup.lease_id)
-                if (
-                    control.get_fence() != ("active", wakeup.lifecycle_generation)
-                    or lease.fencing_token != wakeup.lease_fencing_token
-                    or lease.state not in {"settling", "completed"}
-                ):
-                    raise RuntimeError("runtime wakeup 的生命周期准入或 lease fencing 已失效")
-                # source 已提交、lease 尚未终结的窗口以同一 identity 收敛。
-                if lease.state == "settling":
-                    control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
-            generation = self._saver.claim_runtime_wakeup(wakeup)
+        # 继续和取消先取得 Thread 准入；派发沿同一顺序，避免等待对方持有的 Session 写锁。
+        async with (
+            self._jobs.thread_input_admission(wakeup.session_id, wakeup.thread_id, require_open_admission=False),
+            self._dispatch_locks.lock_for(wakeup.admission_idempotency_key),
+        ):
+            async with self._sessions.session_write_admission(wakeup.session_id):
+                resolver = self._sessions.path_resolver
+                resolver.resolve_thread_node(wakeup.session_id, wakeup.thread_id)
+                with closing(SessionControlStore(resolver.resolve_session_node(wakeup.session_id) / CONTROL_DATABASE_NAME)) as control:
+                    lease = control.get_lease(wakeup.lease_id)
+                    if (
+                        control.get_fence() != ("active", wakeup.lifecycle_generation)
+                        or lease.fencing_token != wakeup.lease_fencing_token
+                        or lease.state not in {"settling", "completed"}
+                    ):
+                        raise RuntimeError("runtime wakeup 的生命周期准入或 lease fencing 已失效")
+                    # source 已提交、lease 尚未终结的窗口以同一 identity 收敛。
+                    if lease.state == "settling":
+                        control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
+                record = self._saver.execution_queue_record(wakeup.session_id, wakeup.thread_id, wakeup.job_id)
+                if record.phase != "terminal":
+                    self._sessions.assert_new_work(wakeup.session_id, wakeup.thread_id)
+                generation = self._saver.claim_runtime_wakeup(wakeup)
             return await self._dispatch_claimed(wakeup, generation)
 
 
@@ -278,8 +370,9 @@ class RuntimeSourceDispatcher:
         message_id = message.id
         if not isinstance(message_id, str) or not message_id:
             raise RuntimeError("runtime wakeup canonical input 缺少 projection message identity")
-        intent = InternalExecutionIntent(message_id=message_id, execution_id=wakeup.execution_id,
-                                         admission_idempotency_key=wakeup.admission_idempotency_key)
+        record = self._saver.execution_queue_record(wakeup.session_id, wakeup.thread_id, wakeup.job_id)
+        binding = record.input.execution_binding
+        turn_id = record.cursor.admission.turn_id
         gateway_token = set_current_gateway_id(wakeup.gateway_id)
         request_token = set_current_request_id(wakeup.request_id)
         stage = "execution-outcome"
@@ -297,13 +390,13 @@ class RuntimeSourceDispatcher:
                 stage = "job-dispatch"
                 dispatch = await self._jobs.start_job(
                     wakeup.session_id, str(message.content), thread_id=wakeup.thread_id,
-                    execution_binding=intent, reserved_job_id=wakeup.job_id,
+                    execution_binding=binding,
                     agent_id=wakeup.agent_id, message_id=message_id,
                     message_created_at=wakeup.message_created_at,
                     message_metadata=dict(message.response_metadata),
-                    delivery_policy=cast(DeliveryPolicy, wakeup.delivery_policy),
+                    queue_dispatch_policy=cast(QueueDispatchPolicy, wakeup.queue_dispatch_policy),
                 )
-            accepted = MessageRunAccepted(message_id=message_id, job_id=wakeup.job_id, turn_id=None,
+            accepted = MessageRunAccepted(message_id=message_id, job_id=wakeup.job_id, turn_id=turn_id,
                                           status=dispatch.job_status, dispatch=dispatch, thread_id=wakeup.thread_id)
             stage = "dispatch-receipt"
             self._saver.finish_runtime_wakeup(wakeup, dispatch_generation=generation,
@@ -323,9 +416,9 @@ class RuntimeSourceDispatcher:
 
     async def start(self) -> None:
         """backend startup 只消费 catalog/thread 与 pending 状态索引。"""
-        _revision, nodes = self._sessions.path_resolver.catalog_store.read_nodes_snapshot()
+        _revision, nodes = self._sessions.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
         for node in nodes:
-            if node.kind != "session" or node.state != "active":
+            if node.state != "active":
                 continue
             session_id = node.node_id
             async with self._sessions.session_write_admission(session_id):
@@ -336,4 +429,8 @@ class RuntimeSourceDispatcher:
                 threads = (str(control.get_main_thread()["thread_id"]), *(row.thread_id for row in control.list_child_thread_rows()))
             for thread_id in threads:
                 for wakeup in self._saver.pending_runtime_wakeups(session_id, thread_id):
-                    await self.dispatch(wakeup)
+                    try:
+                        await self.dispatch(wakeup)
+                    except SessionArchiveConflictError:
+                        # 归档停止由原 Job owner 结算已经持久接收的执行。
+                        continue

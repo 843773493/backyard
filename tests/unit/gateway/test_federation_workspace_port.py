@@ -10,19 +10,21 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from pydantic import ValidationError
-
-from app.core.session_control_communication_ledger.observations import (
-    observation_error_code,
-)
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
+from boxteam_plugin_sdk.request_context import (
     reset_current_request_id,
-    set_current_gateway_id,
     set_current_request_id,
 )
+from pydantic import ValidationError
+
+from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.domain.communication_observation import observation_error_code
 from app.gateway.federation import workspace_port
-from app.gateway.federation.errors import (
+from app.gateway.federation.workspace_port import (
+    WorkspaceCatalogPort,
+    WorkspaceSessionMainPort,
+)
+from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_MALFORMED_FRAME,
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
@@ -30,16 +32,16 @@ from app.gateway.federation.errors import (
     FEDERATION_TARGET_OWNER_REJECTED,
     FederationError,
 )
-from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
-    WorkspaceSessionMainPort,
-)
-from app.services.business.session_context_resource import (
+from app.services.business.communication.addresses import GlobalThreadAddress
+from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
 )
-from app.services.infrastructure.resource_platform.sources import resource_navigation
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.gateway_communication_client import (
+    GatewayCommunicationClient,
+)
+from app.services.infrastructure.resource_platform import navigation_contract
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
 )
 from tests.support.communication.probe import (
@@ -98,6 +100,35 @@ async def http_context(monkeypatch: pytest.MonkeyPatch):
         reset_current_gateway_id(gateway_token)
         reset_current_request_id(token)
         await client.aclose()
+
+
+async def test_message_archive_refusal_survives_gateway_error_envelope(http_context, read_body, monkeypatch):
+    target = GlobalThreadAddress(**read_body["target"])
+    source = read_body["source"]
+    body = {"source": source, "target": read_body["target"], "communication_id": "comm_" + "1" * 32,
+            "payload": {"content": "新投递"}, "request_id": REQUEST_ID}
+    refusal = {"code": "archive_in_progress", "session_id": TARGET_SESSION, "thread_id": TARGET_THREAD,
+               "reason": "会话正在停止并归档"}
+    http_context.status = 409
+    http_context.data = {"request_id": REQUEST_ID, "detail": refusal}
+    with pytest.raises(FederationError) as forwarded:
+        await http_context.port.execute(operation="send", target=body["target"], body=body,
+                                        origin=source["gateway_id"], timeout=5)
+    assert forwarded.value.code == FEDERATION_TARGET_OWNER_REJECTED
+    assert forwarded.value.detail == refusal
+
+    async def relay(_client, _path, *, json):
+        assert json["body"] == body
+        return httpx.Response(409, headers={"X-Request-ID": REQUEST_ID},
+                              json={"request_id": REQUEST_ID, "detail": forwarded.value.to_wire()})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", relay)
+    client = GatewayCommunicationClient(gateway_url="http://gateway.test")
+    with pytest.raises(SessionArchiveConflictError) as rejected:
+        await client.operation(operation="send", body=body, target=target)
+    assert (rejected.value.code, rejected.value.session_id, rejected.value.thread_id, rejected.value.reason) == (
+        refusal["code"], TARGET_SESSION, TARGET_THREAD, refusal["reason"],
+    )
 
 
 @pytest.fixture
@@ -427,7 +458,7 @@ async def test_context_target_enforces_one_total_deadline(
 async def test_navigation_forwards_execution_budget_without_changing_query(http_context, monkeypatch):
     clock = SimpleNamespace(monotonic=lambda: 50.0, time=lambda: 1000.0)
     monkeypatch.setattr(workspace_port, "time", clock)
-    monkeypatch.setattr(resource_navigation, "time", clock)
+    monkeypatch.setattr(navigation_contract, "time", clock)
     gateway_id = "gateway_3097a8378d6e2c98a52a687e4a004769"
     uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
     qualified = uri.replace("boxteam://", f"boxteam://{gateway_id}/")
@@ -452,7 +483,7 @@ def mutation_body():
     return {
         "source_gateway_id": "gateway_source", "source_workspace_id": WORKSPACE_ID,
         "mutation_target": {"gateway_id": gateway, "uri": uri, "mutation_kind": "text"},
-        "mutation": {"create": {"target": uri, "content": "/ordinary/file-content", "expected_version": "absent"}},
+        "mutation": {"create": {"target": uri, "content": "/ordinary/file-content"}},
     }
 
 
@@ -461,7 +492,7 @@ def mutation_response(mutation_body):
     uri = mutation_body["mutation_target"]["uri"]
     return {
         "receipt": {"status": "success", "effect": "completed", "target": uri, "retryable": False, "explanation": "",
-                    "files": [{"path": uri, "state": "published", "expected_version": "absent"}]},
+                    "files": [{"path": uri, "state": "published"}]},
         "snapshots": [{"uri": uri, "before_exists": False, "before_content": "",
                        "after_exists": True, "after_content": "/ordinary/file-content"}],
     }

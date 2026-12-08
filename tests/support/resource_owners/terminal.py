@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from app.core.resource_uri import resource_display_uri
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -30,6 +37,14 @@ class TerminalTransportFake:
         self.revisions: dict[str, int] = {}
         self.grants: dict[str, tuple[str, int, str | None]] = {}
         self.fail_delete = False
+        self.changed = asyncio.Event()
+
+    async def changes(self) -> AsyncIterator[None]:
+        yield None
+        while True:
+            await self.changed.wait()
+            self.changed.clear()
+            yield None
 
     async def create_terminal(
         self, *, terminal_id: str, owner_revision: int, title: str, agent_id: str | None,
@@ -49,8 +64,9 @@ class TerminalTransportFake:
         }
         return dict(self.records[terminal_id])
 
-    async def list_resources(self) -> list[dict[str, object]]:
-        return [dict(record) for record in self.records.values()]
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        return [{key: value for key, value in record.items() if key not in {"buffer", "display_buffer"}}
+                for resource_id, record in self.records.items() if resource_ids is None or resource_id in resource_ids]
 
     async def cancel_creation(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
         record = self.records.get(resource_id)
@@ -66,7 +82,7 @@ class TerminalTransportFake:
     async def get_resource(self, terminal_id: str) -> dict[str, object]:
         return dict(self.records[terminal_id])
 
-    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool) -> None:
+    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool, retained_associations: list[str | None] | None = None) -> None:
         self.revisions[terminal_id] = owner_revision
         self.records[terminal_id]["transport_owner_revision"] = owner_revision
         self.grants = {
@@ -115,7 +131,7 @@ class TerminalOwnerFixture:
     owner: TerminalResourceOwner = field(init=False)
 
     def restart(self) -> TerminalResourceOwner:
-        self.leases = ExternalResourceLeaseLedger(state_path=self.root / ".boxteam" / "resources.json")
+        self.leases = ExternalResourceLeaseLedger(state_path=self.root / ".boxteam" / "resources.sqlite")
         self.owner = TerminalResourceOwner(
             working_directories=None,
             file_paths=WorkspaceFilePaths(workspace=self.root, workspace_id=WORKSPACE_ID, bindings=None),
@@ -149,3 +165,26 @@ def build_terminal_owner_fixture(tmp_path: Path) -> TerminalOwnerFixture:
     )
     result.restart()
     return result
+
+
+@pytest.fixture
+def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
+    return build_terminal_owner_fixture(tmp_path)
+
+
+@pytest.fixture
+def managed_directory(terminal_owner: TerminalOwnerFixture) -> str:
+    """仅替换目录准入端口；Terminal owner、记录及持久 lease 均用真实实现。"""
+    uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="attachments", tail_segments=("att_" + "a" * 32,))
+
+    @asynccontextmanager
+    async def admit(_target: Path) -> AsyncIterator[str | None]:
+        yield uri
+
+    async def settle(reference: str) -> None:
+        assert reference == uri
+
+    terminal_owner.owner._working_directories = SimpleNamespace(
+        admit_working_directory=admit, settle_working_directory=settle,
+    )
+    return uri

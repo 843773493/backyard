@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package boxteam.gateway.v2;
 
+import "boxteam/common/v1/tool_ui.proto";
 import "google/protobuf/struct.proto";
 
 // 插件声明、Gateway 绑定、实例回执及管理请求的跨语言公开合同。
@@ -12,6 +13,21 @@ message PluginExtensionRequirement {
 }
 
 message PluginServiceContribution {
+  string service_id = 1;
+  string service_type = 2;
+  string protocol = 3;
+  optional boxteam.common.v1.PluginServiceUi ui = 4;
+  repeated PluginServiceObservation observations = 5;
+}
+
+// 只读端点固定为 observations/{id}/events，首个业务事件交付现态。
+message PluginServiceObservation {
+  string id = 1;
+  repeated string query = 2;
+}
+
+// 运行握手只携带服务路由；展示声明由宿主从包中读取。
+message PluginServiceDescriptor {
   string service_id = 1;
   string service_type = 2;
   string protocol = 3;
@@ -39,6 +55,14 @@ message PluginCommandContribution {
   google.protobuf.Struct result_schema = 6;
   repeated string required_capabilities = 7;
   optional string enablement = 8;
+}
+
+// 命令执行只消费路由和输入输出合同，展示与权限声明由宿主负责。
+message PluginCommandDescriptor {
+  string id = 1;
+  string handler = 2;
+  google.protobuf.Struct arguments_schema = 3;
+  google.protobuf.Struct result_schema = 4;
 }
 
 message PluginMenuContribution {
@@ -69,6 +93,83 @@ message PluginDebuggerContribution {
   repeated string capabilities = 6;
 }
 
+message PluginChannelContribution {
+  string id = 1;
+  string name = 2;
+  string service_id = 3;
+  int32 contract_version = 4;
+  repeated string registration_methods = 5;
+  repeated string capabilities = 6;
+}
+
+// 通道启动合同不消费展示名称，仍保留服务路由与能力版本。
+message PluginChannelDescriptor {
+  string id = 1;
+  string service_id = 2;
+  int32 contract_version = 3;
+  repeated string registration_methods = 4;
+  repeated string capabilities = 5;
+}
+
+message PluginThemeScene {
+  string path = 1;
+}
+
+message PluginThemeBackground {
+  string image = 1;
+  optional string position = 2;
+  optional string size = 3;
+  optional string overlay = 4;
+  PluginThemeScene scene = 5;
+}
+
+message PluginThemeTint {
+  optional string top = 1;
+  optional string middle = 2;
+  optional string bottom = 3;
+}
+
+message PluginThemeSurface {
+  optional int32 radius = 1;
+  optional int32 blur = 2;
+  optional int32 border_width = 3;
+  optional string border_color = 4;
+  optional string shadow = 5;
+  optional PluginThemeTint tint = 6;
+  optional int32 saturation = 7;
+  optional string fade = 8;
+  // Composer 的五组包内图片；空对象撤销装饰，非空时整组替换。
+  map<string, string> ornament = 9;
+}
+
+message PluginThemeButtonTexture {
+  string mode = 1;
+  optional string path = 2;
+  optional int32 slice = 3;
+}
+
+message PluginThemeButtonStyle {
+  optional PluginThemeButtonTexture border_texture = 1;
+}
+
+message PluginThemeButton {
+  optional PluginThemeButtonStyle default = 1;
+  map<string, PluginThemeButtonStyle> slots = 2;
+}
+
+message PluginThemeControls {
+  optional PluginThemeButton button = 1;
+}
+
+message PluginThemeContribution {
+  string id = 1;
+  string name = 2;
+  map<string, string> colors = 3;
+  optional PluginThemeBackground background = 4;
+  map<string, PluginThemeSurface> surfaces = 5;
+  optional PluginThemeControls controls = 6;
+}
+
 message PluginContributions {
   repeated PluginCommandContribution commands = 1;
   repeated PluginMenuContribution menus = 2;
@@ -77,6 +178,8 @@ message PluginContributions {
   repeated PluginServiceContribution services = 5;
   repeated PluginDebuggerContribution debuggers = 6;
   repeated PluginSkillContribution skills = 7;
+  repeated PluginChannelContribution channels = 8;
+  repeated PluginThemeContribution themes = 9;
 }
 
 message ServicePluginManifest {
@@ -120,6 +223,21 @@ message PluginBinding {
   string package_version = 3;
   optional string workspace_id = 4;
   bool enabled = 5;
+  optional bool pinned = 6;
+}
+
+// 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。
+message PluginRuntimeIdentity {
+  string package_id = 1;
+  string package_version = 2;
+  string plugin_id = 3;
+  string instance_scope = 4;
+  optional string workspace_id = 5;
+  string instance_id = 6;
+  int32 management_protocol_version = 7;
+  int32 extension_contract_version = 8;
+  repeated PluginServiceDescriptor services = 9;
+  string gateway_id = 10;
 }
 
 message PluginInstanceStatus {
@@ -135,6 +253,7 @@ message PluginInstanceStatus {
   int32 process_id = 10;
   optional google.protobuf.Struct log_sink = 11;
   repeated string capabilities = 12;
+  // 保留既有 wire 类型；运行回执只发布路由字段，省略可选 ui。
   repeated PluginServiceContribution services = 13;
   string gateway_id = 14;
 }
@@ -158,12 +277,14 @@ message PluginInstanceView {
   string status = 10;
   int32 process_id = 11;
   repeated string capabilities = 12;
+  // 保留既有 wire 类型；运行视图只发布路由字段，省略可选 ui。
   repeated PluginServiceContribution services = 13;
 }
 
 message InstalledPluginPackageDTO {
   PluginPackageManifest manifest = 1;
   string digest = 2;
+  optional string bundled_state = 3;
 }
 
 message PluginSourceStatusDTO {
@@ -194,6 +315,13 @@ message PluginSourceCatalogRequest {
   string source_id = 3;
   string query = 4;
   optional string cursor = 5;
+  optional bool compatible_only = 6;
+}
+
+message PluginInventoryRequest {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+  optional bool compatible_only = 3;
 }
 
 message PluginSourceCatalogDTO {
@@ -261,6 +389,16 @@ message WorkspacePluginConfigurationDTO {
   string state = 2;
   optional string revision = 3;
   optional string error = 4;
+  repeated PluginBindingUi service_ui = 5;
+}
+
+message PluginBindingUi {
+  PluginBinding binding = 1;
+  map<string, boxteam.common.v1.PluginServiceUi> services = 2;
+}
+
+message WorkspacePluginRefreshRequest {
+  repeated PluginBinding bindings = 1;
 }
 
 message PluginUninstallResultDTO {

@@ -15,11 +15,10 @@
 - **THEN** `configs/runtime.py` 的 `validate_config` 经 `jsonschema.validate` 失败并抛出 `ValueError("配置验证失败: ... location=...")`，报告文件路径与字段位置，不静默忽略、不自动剔除
 - **验证手段**：`configs/runtime.py:40 validate_config` / `:53` 的错误包装；`configs/workspace_schema.jsonc` 的 `agentConfig`/根/`agentMemory` 均 `additionalProperties:false`；`configs/layout_migrations.py`/`configs/legacy_migrations.py` 不触碰该键（已实测：残留键抛 `Additional properties are not allowed ('memory' was unexpected)`）
 
-#### Scenario: 历史 workspace 引用已移除的 memory middleware slot
+#### Scenario: 非终态执行的检查点引用已移除的 memory middleware
 
-- **WHEN** 历史 workspace 的 persisted GraphBinding 的 `graph_schema_hash` 与 bump 后的 `DEEP_AGENT_GRAPH_REVISION` 不匹配
-- **THEN** `resolve_or_persist_graph_binding` 以 `GraphBindingUnavailableError`（`graph_binding_unavailable`）fail-closed 拒绝，不回退到最新图、不静默重绑
-- **验证手段**：`app/agents/graph_binding.py:239` 的 `graph_schema_hash` 比对与 `:666-693 resolve_or_persist_graph_binding` 的精确 revision 解析路径（`GRAPH_FACTORY_REGISTRY.resolve(persisted)` 抛 `GraphBindingUnavailableError`）
+- **WHEN** 自动续跑所需的原检查点引用包含 memory middleware 的旧 Graph
+- **THEN** 精确 factory selector 验证失败，原执行沿既有恢复失败路径结算
 
 #### Scenario: 请求期出现 memory 上下文来源
 

@@ -4,18 +4,26 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from boxteam_plugin_sdk.logging_contract import (
+    RuntimeLogContract,
+    load_runtime_log_contract,
+)
+
 from app.core.config_sources import parse_stable_config_file, read_stable_config_file
-from app.core.logging_contract import RuntimeLogContract, load_runtime_log_contract
 from app.gateway.config.connection_ids import _CONNECTION_ID_RECORD_VERSION
+from app.services.infrastructure.config.recovery import plan_stopped_config_recovery
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
+from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
 
 ConfigDomain = Literal["gateway", "workspace"]
-TARGET_CONFIG_VERSIONS = {"gateway": 4, "workspace": 2}
+TARGET_CONFIG_VERSIONS = {"gateway": GATEWAY_CONFIG_VERSION, "workspace": WORKSPACE_CONFIG_VERSION}
 _SOURCE_KEYS: dict[ConfigDomain, tuple[str, ...]] = {
     "gateway": ("gateway_mutable_override", "gateway_local_mutable_override"),
     "workspace": (
@@ -25,16 +33,28 @@ _SOURCE_KEYS: dict[ConfigDomain, tuple[str, ...]] = {
 }
 
 
+def require_preserved_values(before: object, after: object, path: str = "") -> None:
+    """转换校验只报告字段位置，不能将凭据或配置原值写进诊断。"""
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key, value in before.items():
+            if key not in after:
+                raise ValueError(f"配置转换丢失字段，保留原件: {path}/{key}")
+            require_preserved_values(value, after[key], f"{path}/{key}")
+    elif before != after:
+        raise ValueError(f"配置转换改变原值，保留原件: {path}")
+
+
 @dataclass(frozen=True, slots=True)
 class LoggingMigrationInput:
     domain: ConfigDomain
     path: Path
-    kind: Literal["file", "source_layer", "active", "connection_identity"]
+    kind: Literal["file", "source_layer", "active", "pending", "connection_identity"]
     key: str
     payload: dict[str, object] | None
     digest: str | None
     revision: int | None = None
     source_config_version: int | None = None
+    source_baseline: dict[str, object] | None = None
 
     @property
     def identity(self) -> str:
@@ -46,20 +66,60 @@ class LoggingMigrationInput:
             return self.source_config_version
         return self.payload.get("config_version", 1) if self.payload is not None else None
 
+    @property
+    def target_version(self) -> int:
+        return _CONNECTION_ID_RECORD_VERSION if self.kind == "connection_identity" else TARGET_CONFIG_VERSIONS[self.domain]
+
     def settings(self, contract: RuntimeLogContract) -> dict[str, str | bool]:
         payload = self.payload or {}
+        validate_retired_defaults(payload, self.domain, source=self.identity)
         if self.domain == "workspace":
             if "logging" in payload:
                 raise ValueError(f"Workspace 不能包含 Gateway logging 配置: {self.identity}")
             value = payload.get("logger", {})
         else:
-            logging = payload.get("logging", {})
+            if self.config_version == 6 and self.kind in {"file", "source_layer"}:
+                node = payload.get("settings", {})
+                if not isinstance(node, dict):
+                    raise TypeError(f"Gateway settings 必须是对象: {self.identity}")
+                gateway = node.get("gateway", {})
+                if not isinstance(gateway, dict):
+                    raise TypeError(f"Gateway settings.gateway 必须是对象: {self.identity}")
+                logging = gateway.get("logging", {})
+            else:
+                logging = payload.get("logging", {})
             if not isinstance(logging, dict):
                 raise TypeError(f"logging 必须是对象: {self.identity}")
             value = logging.get("runtime", {})
         if not isinstance(value, dict) or set(value) - {"level", "pretty"}:
             raise ValueError(f"日志设置必须是仅含 level/pretty 的对象: {self.identity}")
         return _validated_settings(value, contract=contract, source=self.identity)
+
+
+def validate_retired_defaults(payload: dict[str, object], domain: ConfigDomain, *, source: str) -> None:
+    if domain == "gateway" and "ui" in payload:
+        if payload.get("config_version", 1) >= 5:
+            raise ValueError(f"当前 Gateway 配置不支持 ui；保留原件: {source}")
+        if payload["ui"] != {"theme": {"default_theme_id": "warm", "custom_themes": []}}:
+            raise ValueError(f"旧 Gateway 外观包含自定义值，需要用户决定；保留原件: {source}")
+    runtime = payload.get("runtime")
+    if (domain == "workspace" and isinstance(runtime, dict) and "auxiliary_services" in runtime
+            and runtime["auxiliary_services"] != {
+            "terminal_backend": {"url": "http://127.0.0.1:8012"},
+            "browser_backend": {"url": "http://127.0.0.1:8015"},
+            }):
+        raise ValueError(f"已退役的辅助服务地址包含自定义值，需要用户决定；保留原件: {source}")
+
+
+def without_retired_defaults(payload: dict[str, object], domain: ConfigDomain, *, source: str) -> dict[str, object]:
+    """布局候选和最终发布共用退役规则，自定义值不能按默认值丢弃。"""
+    validate_retired_defaults(payload, domain, source=source)
+    result = deepcopy(payload)
+    if domain == "gateway":
+        result.pop("ui", None)
+    elif isinstance(runtime := result.get("runtime"), dict):
+        runtime.pop("auxiliary_services", None)
+    return result
 
 
 def _validated_settings(
@@ -87,18 +147,42 @@ class RuntimeLoggingMigrationPlan:
     choices: dict[str, str | bool]
     contract: RuntimeLogContract
     databases: tuple[tuple[ConfigDomain, Path], ...] = ()
+    recoveries: tuple[dict[str, str], ...] = ()
+
+    @property
+    def requires_upgrade(self) -> bool:
+        return self.settings is not None or any(
+            (item.payload is not None or item.kind == "source_layer") and (
+                item.config_version != item.target_version
+                or item.payload is not None and (
+                    item.domain == "workspace" and "logger" in item.payload
+                    or item.domain == "workspace" and isinstance(item.payload.get("runtime"), dict)
+                    and "auxiliary_services" in item.payload["runtime"]
+                    or item.domain == "gateway" and isinstance(item.payload.get("features"), dict)
+                    and "session_generators" in item.payload["features"]
+                )
+            ) for item in self.inputs
+        )
+
+    @property
+    def blockers(self) -> tuple[dict[str, str], ...]:
+        # 当前格式的离线事务结算不改变共享来源，投递回执留给各 Workspace 处理。
+        if self.requires_upgrade or not self.recoveries:
+            return self.unsettled
+        return tuple(item for item in self.unsettled if item["kind"] != "source_fanout")
 
     def report(self) -> dict[str, object]:
         # 只输出日志字段与来源身份，不能把模型密钥或完整业务配置带入预览。
         return {
             "validation_stage": "logging_preflight",
             "target_config_versions": dict(TARGET_CONFIG_VERSIONS),
-            "retired_gateway_fields": ["/features/session_generators"],
+            "retired_gateway_fields": ["/features/session_generators", "/ui/theme"],
             "settings": self.settings,
             "preserve_gateway_layers": self.settings is None,
             "explicit_choices": self.choices,
             "conflicts": list(self.conflicts),
             "unsettled": list(self.unsettled),
+            "recoveries": list(self.recoveries),
             "sources": [
                 {
                     "source": item.identity, "domain": item.domain,
@@ -153,9 +237,9 @@ def read_connection_identity(connection: sqlite3.Connection) -> tuple[int, dict[
 
 def _read_database(
     path: Path, domain: ConfigDomain,
-) -> tuple[list[LoggingMigrationInput], list[dict[str, str]]]:
+) -> tuple[list[LoggingMigrationInput], list[dict[str, str]], list[dict[str, str]]]:
     if not path.exists():
-        return [], []
+        return [], [], []
     inputs: list[LoggingMigrationInput] = []
     unsettled: list[dict[str, str]] = []
     connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
@@ -173,27 +257,33 @@ def _read_database(
                 _json_payload(content, source=f"{path}#{key}") if content is not None else None,
                 digest, revision, version,
             ))
-        for content, revision, state, digest in connection.execute(
-            "SELECT payload_json, active_revision, state, effective_digest FROM config_active_snapshot WHERE config_domain = ?",
+        for content, revision, state, digest, version, baseline in connection.execute(
+            "SELECT payload_json, active_revision, state, effective_digest, schema_version, source_baseline_json FROM config_active_snapshot WHERE config_domain = ?",
             (domain,),
         ):
             inputs.append(LoggingMigrationInput(
                 domain, path, "active", domain,
                 _json_payload(content, source=f"{path}#active"),
-                digest, revision,
+                digest, revision, version, source_baseline=json.loads(baseline),
             ))
             if state not in CONFIG_LIFECYCLE_STATES:
                 raise ValueError(f"SQLite 配置 active 状态非法: {path}#{domain}")
             if state != "active":
                 unsettled.append({"source": str(path), "kind": "active", "id": domain, "state": state})
-        for candidate_id, state in connection.execute(
-            "SELECT candidate_id, state FROM config_pending_candidate WHERE config_domain = ? ORDER BY candidate_id",
+        for candidate_id, state, content, revision, digest, baseline in connection.execute(
+            "SELECT candidate_id, state, payload_json, pending_revision, effective_digest, source_baseline_json "
+            "FROM config_pending_candidate WHERE config_domain = ? ORDER BY candidate_id",
             (domain,),
         ):
             if state not in CONFIG_LIFECYCLE_STATES:
                 raise ValueError(f"SQLite 配置候选状态非法: {path}#{candidate_id}")
             if state not in {"active", "rejected", "discarded"}:
                 unsettled.append({"source": str(path), "kind": "candidate", "id": candidate_id, "state": state})
+                inputs.append(LoggingMigrationInput(
+                    domain, path, "pending", candidate_id,
+                    _json_payload(content, source=f"{path}#pending:{candidate_id}"), digest, revision,
+                    source_baseline=json.loads(baseline),
+                ))
         for apply_id, state in connection.execute(
             "SELECT apply_id, state FROM config_apply_journal WHERE config_domain = ? ORDER BY apply_id",
             (domain,),
@@ -206,6 +296,17 @@ def _read_database(
             "SELECT apply_id FROM config_apply_claim WHERE config_domain = ?", (domain,),
         ):
             unsettled.append({"source": str(path), "kind": "claim", "id": apply_id[0], "state": "claimed"})
+        recovery = plan_stopped_config_recovery(connection, domain)
+        recoveries = [{"source": str(path), **action} for action in recovery.actions]
+        discarded = {action["id"] for action in recovery.actions
+                     if action["kind"] == "candidate" and action["state"] == "discarded"}
+        # 已被较新 active 替代的候选仅结算归档，原文不再作为待生效配置校验或转换。
+        inputs = [item for item in inputs if item.kind != "pending" or item.key not in discarded]
+        if not recovery.blockers:
+            unsettled = []
+        else:
+            unsettled.extend({"source": str(path), **blocker} for blocker in recovery.blockers
+                             if not any(item["kind"] == blocker["kind"] and item["id"] == blocker["id"] for item in unsettled))
         if domain == "gateway":
             identity = read_connection_identity(connection)
             if identity is not None:
@@ -219,7 +320,7 @@ def _read_database(
                     unsettled.append({"source": str(path), "kind": "connection_id_migration", "id": "gateway_connection_ids", "state": "planned"})
     finally:
         connection.close()
-    return inputs, unsettled
+    return inputs, unsettled, recoveries
 
 
 def _read_shared_source_owner(path: Path) -> list[dict[str, str]]:
@@ -239,9 +340,10 @@ def preview_runtime_logging_migration(
     *, boxteam_home: Path, workspaces: tuple[Path, ...] = (),
     level: str | None = None, pretty: bool | None = None,
     project_root: Path | None = None, gateway_sqlite_path: Path | None = None,
+    planned_files: Mapping[Path, bytes] | None = None,
 ) -> RuntimeLoggingMigrationPlan:
     """读取显式输入；不扫描工作区、不打开可写 store、不改变 active/pending。"""
-    contract = load_runtime_log_contract(project_root)
+    contract = load_runtime_log_contract()
     choices = _validated_settings(
         {**({"level": level} if level is not None else {}), **({"pretty": pretty} if pretty is not None else {})},
         contract=contract, source="迁移命令显式选择",
@@ -265,26 +367,45 @@ def preview_runtime_logging_migration(
         legacy_files.append(root / ".boxteam/boxteam.jsonc")
     inputs: list[LoggingMigrationInput] = []
     unsettled: list[dict[str, str]] = []
+    recoveries: list[dict[str, str]] = []
     for path in legacy_files:
-        if path.exists():
+        if path.exists() and (planned_files is None or path.with_name("workspace.jsonc") not in planned_files):
             unsettled.append({"source": str(path), "kind": "legacy_layout", "id": path.name, "state": "migration_required"})
     for domain, path in files:
         snapshot = read_stable_config_file(path)
-        inputs.append(LoggingMigrationInput(
-            domain, path, "file", path.name, parse_stable_config_file(snapshot), snapshot.digest,
-        ))
+        payload = (_json_payload(planned_files[path].decode("utf-8"), source=str(path))
+                   if planned_files is not None and path in planned_files else parse_stable_config_file(snapshot))
+        key = "workspace_root_mutable_override" if domain == "workspace" and path.parent.name == ".boxteam" else path.name
+        inputs.append(LoggingMigrationInput(domain, path, "file", key, payload, snapshot.digest))
+    if any(item.domain == "gateway" and item.config_version == 5 for item in inputs):
+        for index, item in enumerate(inputs):
+            if item.domain == "gateway" and item.kind == "file" and item.payload is None and item.key == "gateway_local.jsonc":
+                inputs[index] = LoggingMigrationInput(
+                    item.domain, item.path, item.kind, item.key,
+                    {"config_version": 6, "extends": "user:gateway", "settings": {}}, item.digest,
+                )
     for domain, path in databases:
-        stored, pending = _read_database(path, domain)
+        stored, pending, recovery = _read_database(path, domain)
         inputs.extend(stored)
         unsettled.extend(pending)
+        recoveries.extend(recovery)
     unsettled.extend(_read_shared_source_owner(home / "config/workspace-source.sqlite"))
     observed: dict[str, list[tuple[str, str | bool]]] = {"level": [], "pretty": []}
     for item in inputs:
-        versions = [item.config_version] if item.payload is not None else []
+        if item.domain == "workspace" and (item.payload is not None or item.kind == "source_layer") \
+                and (item.config_version != WORKSPACE_CONFIG_VERSION
+                     or item.payload is not None and item.payload.get("config_version") != item.config_version):
+            raise ValueError(
+                f"Workspace v{item.config_version} → v{WORKSPACE_CONFIG_VERSION} 缺少已验收升级基线，保留原件: {item.identity}"
+            )
+        if item.domain == "gateway" and item.kind in {"file", "source_layer"} and item.payload is not None \
+                and item.config_version == 6 and not isinstance(item.payload.get("settings"), dict):
+            raise ValueError(f"Gateway v6 来源缺少 settings 信封，保留原件: {item.identity}")
+        versions = [item.config_version] if item.payload is not None or item.kind == "source_layer" else []
         if item.payload is not None and "config_version" in item.payload:
             versions.append(item.payload["config_version"])
         for version in versions:
-            if type(version) is not int or not 1 <= version <= TARGET_CONFIG_VERSIONS[item.domain]:
+            if type(version) is not int or not 1 <= version <= item.target_version:
                 raise ValueError(f"配置版本不在日志迁移支持范围: {item.identity}")
         for field, value in item.settings(contract).items():
             observed[field].append((item.identity, value))
@@ -305,4 +426,5 @@ def preview_runtime_logging_migration(
     return RuntimeLoggingMigrationPlan(
         tuple(inputs), settings, tuple(conflicts), tuple(unsettled), choices, contract,
         tuple(databases),
+        tuple(recoveries),
     )

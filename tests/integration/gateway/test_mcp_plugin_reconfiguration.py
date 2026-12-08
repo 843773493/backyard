@@ -14,7 +14,7 @@ import portalocker
 import psutil
 import pytest
 
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.support.mcp.plugin_lifecycle import (
     McpPluginCase,
     _agent_call,
     _catalog,
@@ -22,12 +22,6 @@ from tests.integration.gateway.test_mcp_plugin_lifecycle import (
     _plugin,
     _publish,
     _publish_expect_failure,
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - 共用真实 Gateway 产品装具
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - mcp_plugin_case 的 fixture 依赖
 )
 from tests.support.plugin_package import install_plugin_async
 
@@ -55,7 +49,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     )
 
     await _publish(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
                                    "plugin_id": "stdio", "enabled": True}]},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
             "command": sys.executable,
@@ -69,20 +63,20 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     restarted = await case.client.post("/api/gateway/service-plugins/restart", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
         "package_id": "boxteam.mcp-stdio", "plugin_id": "stdio",
-        "package_version": "0.1.0", "revision": slot_revision,
+        "package_version": case.package_version, "revision": slot_revision,
     })
     restarted.raise_for_status()
     assert restarted.json()["data"]["state"] == "ready", restarted.text
     stale = await case.client.post("/api/gateway/service-plugins/restart", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
         "package_id": "boxteam.mcp-stdio", "plugin_id": "stdio",
-        "package_version": "0.1.0", "revision": enabled_plugin["revision"] + "-stale",
+        "package_version": case.package_version, "revision": enabled_plugin["revision"] + "-stale",
     })
     assert stale.status_code == 409, stale.text
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-plugin-reconfigure-connect-{uuid4().hex}")
@@ -97,7 +91,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     current.raise_for_status()
     source_document = current.json()["data"]
     source = commentjson.loads(source_document["jsonc"])
-    source["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "new"
+    source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "new"
     source_response = await case.client.put("/api/v1/config/sources/workspace_root_mutable_override", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
         "source_key": "workspace_root_mutable_override", "jsonc": json.dumps(source, ensure_ascii=False),
@@ -137,7 +131,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     definitions.write_text(json.dumps({"probe": {"type": "invalid-schema-type"}}), encoding="utf-8")
     failed_key = f"mcp-plugin-bad-directory-{uuid4().hex}"
     failed_publish = await _publish_expect_failure(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
                                    "plugin_id": "stdio", "enabled": True}]},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
             "command": sys.executable,
@@ -174,7 +168,7 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
                            encoding="utf-8")
     source_document = (await case.client.get("/api/v1/config/sources/workspace_root_mutable_override")).json()["data"]
     source = commentjson.loads(source_document["jsonc"])
-    source["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "fixed"
+    source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "fixed"
     response = await case.client.put("/api/v1/config/sources/workspace_root_mutable_override", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
         "source_key": "workspace_root_mutable_override", "jsonc": json.dumps(source, ensure_ascii=False),
@@ -208,7 +202,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
         path=str(archive), expected_digest=hashlib.sha256(archive.read_bytes()).hexdigest(),
     )
     await _publish(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "enabled": True}]},
         "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
             "command": sys.executable,
@@ -221,7 +215,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-close-connect-{uuid4().hex}")
@@ -233,7 +227,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
     blocked_key = f"mcp-plugin-blocked-catalog-{uuid4().hex}"
     source_document = (await case.client.get(source_path)).raise_for_status().json()["data"]
     source = commentjson.loads(source_document["jsonc"])
-    parameters = source["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]
+    parameters = source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]
     parameters["env"] = {"MCP_TEST_VERSION": "blocked", "MCP_TEST_CATALOG_GATE": str(gate)}
     blocked = asyncio.create_task(case.client.put(source_path, json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
@@ -255,9 +249,9 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
         assert before_close["active_digest"] == source_document["active_digest"]
         close_source = commentjson.loads(before_close["jsonc"])
         if unbind:
-            close_source["plugins"]["runtime"]["entries"] = []
+            close_source["settings"]["workspace"]["plugins"]["runtime"]["entries"] = []
         else:
-            close_source["plugins"]["runtime"]["entries"][0]["enabled"] = False
+            close_source["settings"]["workspace"]["plugins"]["runtime"]["entries"][0]["enabled"] = False
         close_request = {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
             "source_key": "workspace_root_mutable_override", "jsonc": json.dumps(close_source),
@@ -313,8 +307,8 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
         assert len([row for row in phases_after_close if row["phase"] == "start" and row["version"] == "blocked"]) == 1
         # 关闭态修改同一参数仍只保存，不能创建 client 或进程。
         lifecycle_after_close = lifecycle.read_text(encoding="utf-8")
-        close_source["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "offline"
-        await _publish(case, {"plugins": close_source["plugins"]}, f"mcp-plugin-offline-edit-{uuid4().hex}")
+        close_source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "offline"
+        await _publish(case, {"plugins": close_source["settings"]["workspace"]["plugins"]}, f"mcp-plugin-offline-edit-{uuid4().hex}")
         assert lifecycle.read_text(encoding="utf-8") == lifecycle_after_close
         if unbind:
             status = (await case.client.post("/api/gateway/service-plugins/status", json={

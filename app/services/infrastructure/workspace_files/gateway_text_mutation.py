@@ -1,21 +1,19 @@
-"""通过既有联邦 relay 传输条件文本请求；不选路重试、不代执行文件。"""
+"""通过既有联邦 relay 传输文本修改请求；不选路重试、不代执行文件。"""
 from __future__ import annotations
 
 from collections.abc import Callable
 
 import httpx
+from boxteam_plugin_sdk.request_context import require_current_request_id
 
 from app.core.resource_uri import parse_resource_uri
-from app.core.trace_middleware import (
-    require_current_gateway_id,
-    require_current_request_id,
-)
-from app.gateway.federation.errors import (
+from app.core.trace_middleware import require_current_gateway_id
+from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_MALFORMED_FRAME,
     FederationError,
 )
-from app.gateway.federation.grants import TextMutationGrantTarget
+from app.schemas.gateway.federation_targets import TextMutationGrantTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import (
     CommunicationGatewayRequest,

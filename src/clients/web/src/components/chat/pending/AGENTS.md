@@ -1,11 +1,10 @@
 # 目录用途
 
-`components/chat/pending/` 存放待处理消息的队列展示和投递策略控件，供 Composer 与单轮用户消息界面组合。
+`components/chat/pending/` 存放 Composer 的队列展示和投递策略控件。
 
 ```text
 pending/
-├── PendingQueueBar.tsx          # Composer 中的待处理消息队列
-└── PendingRequestActions.tsx    # 单轮待处理消息的投递策略操作
+└── PendingQueueBar.tsx          # Composer 中的待处理消息队列
 ```
 
 # 可修改内容
@@ -22,7 +21,7 @@ pending/
 # 规范
 
 - 数据和操作回调由上层状态/交互模块提供；成功与失败由调用方按既有业务契约处理。
-- 用户可见文案使用中文，专业术语除外。
+- 控件文案使用 `shared/core/i18n`；队列正文、业务枚举、排序和原始等待原因保持后端合同。
 - 控件提供可访问名称、禁用状态和操作反馈。
 - 保留“模板示例；在整理 `AGENTS.md` 时请保留此行。”这一行。
 

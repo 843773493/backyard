@@ -1,10 +1,13 @@
+import { t } from '../../../shared/core/i18n/index.js';
 import {
-  cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
+  watchMcpCatalog, cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
   type McpConnectionOperationDTO, type McpServerDTO,
 } from '../../../web/src/api/mcpConnections.js';
 import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { authorizeMcpInWindow } from './authorizationWindow.js';
+import type { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 
 export type McpWorkspaceRequestTarget = GatewayWorkspaceRequestTarget & { backend_id?: string };
 export const mcpCatalogKey = (target: McpWorkspaceRequestTarget) =>
@@ -13,8 +16,8 @@ export const mcpCatalogKey = (target: McpWorkspaceRequestTarget) =>
 export interface McpCatalogSnapshot {
   catalog?: McpServerListResponseDTO;
   operations: readonly McpConnectionOperationDTO[];
-  error?: string;
-  actionError?: string;
+  error?: unknown;
+  actionError?: unknown;
 }
 
 export const pendingMcpOperation = (operation: McpConnectionOperationDTO | undefined) =>
@@ -25,8 +28,11 @@ export class WorkspaceMcpCatalog {
   readonly target: McpWorkspaceRequestTarget;
   readonly key: string;
   snapshot: McpCatalogSnapshot = { operations: [] };
+  // 运行状态来自 Gateway 原 SSE；与工作区连接目录分开，断开连接不改变插件实例。
+  pluginRuntime?: { snapshot?: PluginRuntimeStatusDTO; error?: unknown };
   private generation = 0;
   private busy = false;
+  private observation?: AbortController;
   private reading?: { promise: Promise<void>; refresh: boolean };
   private readonly controller = new AbortController();
 
@@ -35,13 +41,48 @@ export class WorkspaceMcpCatalog {
     this.key = mcpCatalogKey(this.target);
   }
 
+  observe(enabled: boolean): void {
+    if (!enabled) { this.observation?.abort(); this.observation = undefined; return; }
+    if (this.observation || this.controller.signal.aborted) return;
+    const controller = this.observation = new AbortController();
+    void watchMcpCatalog(0, this.target, controller.signal, {
+      servers: catalog => {
+        if (controller.signal.aborted) return;
+        ++this.generation;
+        const visible = new Set(catalog.data.map(server => server.server_id));
+        this.snapshot = { ...this.snapshot, catalog, error: undefined,
+          operations: this.snapshot.operations.filter(operation => visible.has(operation.server_id)) };
+        this.changed();
+      },
+      operations: ({ data }) => {
+        if (controller.signal.aborted) return;
+        ++this.generation;
+        this.snapshot = { ...this.snapshot, operations: data.filter(operation => this.server(operation.server_id)), error: undefined };
+        this.changed();
+      },
+      operation: ({ data }) => {
+        if (!controller.signal.aborted && data) this.updateOperation(data);
+      },
+    }).catch(error => {
+      if (!controller.signal.aborted) { this.snapshot = { ...this.snapshot, error }; this.changed(); }
+    });
+  }
+
+  private updateOperation(operation: McpConnectionOperationDTO): void {
+    if (!this.server(operation.server_id)) return;
+    ++this.generation;
+    this.snapshot = { ...this.snapshot, error: undefined,
+      operations: [operation, ...this.snapshot.operations.filter(item => item.server_id !== operation.server_id)] };
+    this.changed();
+  }
+
   server(serverId: string): McpServerDTO | undefined { return this.snapshot.catalog?.data.find(server => server.server_id === serverId); }
   operation(serverId: string): McpConnectionOperationDTO | undefined { return this.snapshot.operations.find(operation => operation.server_id === serverId); }
   get pending(): boolean { return this.snapshot.operations.some(pendingMcpOperation); }
   get isBusy(): boolean { return this.busy; }
 
   refresh({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
-    if (this.controller.signal.aborted) return Promise.reject(new Error('MCP 工作区目标已移除'));
+    if (this.controller.signal.aborted) return Promise.reject(new Error(t('workbench.mcp.workspaceRemoved')));
     if (this.reading) {
       if (!refresh || this.reading.refresh) return this.reading.promise;
       // 被动读取无论成功与否，显式刷新都要在其后真正访问原 owner；并发刷新由下一次 reading 归并。
@@ -62,16 +103,16 @@ export class WorkspaceMcpCatalog {
       this.changed();
     } catch (error) {
       if (generation !== this.generation || this.controller.signal.aborted) return;
-      this.snapshot = { ...this.snapshot, error: error instanceof Error ? error.message : String(error) };
+      this.snapshot = { ...this.snapshot, error };
       this.changed();
       throw error;
     }
   }
 
   async act(serverId: string, action: 'connect' | 'disconnect' | 'authorize' | 'cancel'): Promise<void> {
-    if (this.controller.signal.aborted) throw new Error('MCP 工作区目标已移除');
-    if (this.busy) throw new Error('此工作区的 MCP 管理请求尚未完成，请读取实际状态后重试');
-    if (!this.server(serverId)) throw new Error('此 MCP 服务已不在目标工作区目录中');
+    if (this.controller.signal.aborted) throw new Error(t('workbench.mcp.workspaceRemoved'));
+    if (this.busy) throw new Error(t('workbench.mcp.requestBusy'));
+    if (!this.server(serverId)) throw new Error(t('workbench.mcp.catalogServerRemoved'));
     this.busy = true;
     ++this.generation;
     this.snapshot = { ...this.snapshot, actionError: undefined };
@@ -81,38 +122,47 @@ export class WorkspaceMcpCatalog {
     try {
       let result: McpConnectionOperationDTO;
       if (action === 'authorize' || action === 'cancel') {
-        if (!operation || !pendingMcpOperation(operation)) throw new Error('此服务没有可继续的 MCP 连接操作');
+        if (!operation || !pendingMcpOperation(operation)) throw new Error(t('workbench.mcp.noPendingOperation'));
         result = action === 'authorize'
           ? await authorizeMcpInWindow(0, this.target, operation, this.controller.signal)
           : await cancelMcpOperation(0, this.target, operation.operation_id, this.controller.signal);
       } else {
         result = await submitMcpOperation(0, this.target, serverId, action, this.controller.signal);
       }
-      if (!this.controller.signal.aborted) {
-        this.snapshot = { ...this.snapshot, operations: [result, ...this.snapshot.operations.filter(item => item.server_id !== serverId)], error: undefined };
-        this.changed();
-      }
+      if (!this.controller.signal.aborted && this.operation(serverId) === operation) this.updateOperation(result);
     } catch (error) {
       failure = error;
-      this.snapshot = { ...this.snapshot, actionError: error instanceof Error ? error.message : String(error) };
-      this.changed();
+      if (!this.controller.signal.aborted) {
+        this.snapshot = { ...this.snapshot, actionError: error };
+        this.changed();
+      }
     }
     try {
-      // 写入前的读取可继续收尾，但不能越过操作代次发布；失败同样重取唯一 owner。
-      try { await this.reading?.promise; }
-      catch (error) { failure = failure === undefined ? error : new AggregateError([failure, error], 'MCP 操作与并发读取均失败'); }
-      try { await this.refresh(); }
-      catch (error) { failure = failure === undefined ? error : new AggregateError([failure, error], 'MCP 操作与状态重读均失败'); }
+      if (this.controller.signal.aborted) throw new CancellationError();
+      // 成功回执和目录事件各自收敛；失败才向原 owner 对账。
+      if (failure !== undefined) {
+        try {
+          await this.reading?.promise;
+        } catch (error) {
+          failure = new AggregateError([failure, error], t('workbench.mcp.operationAndReadFailed'));
+        }
+        try {
+          await this.refresh();
+        } catch (error) {
+          failure = new AggregateError([failure, error], t('workbench.mcp.operationAndRefreshFailed'));
+        }
+      }
+      if (this.controller.signal.aborted) throw new CancellationError();
     } finally {
       this.busy = false;
-      this.changed();
+      if (!this.controller.signal.aborted) this.changed();
     }
     if (failure !== undefined) throw failure;
   }
 
   dispose(): void {
     if (this.controller.signal.aborted) return;
-    ++this.generation; this.controller.abort();
-    this.snapshot = { ...this.snapshot, error: 'MCP 工作区目标已移除' }; this.changed();
+    ++this.generation; this.controller.abort(); this.observation?.abort();
+    this.snapshot = { ...this.snapshot, error: t('workbench.mcp.workspaceRemoved') }; this.changed();
   }
 }

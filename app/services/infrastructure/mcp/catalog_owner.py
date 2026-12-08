@@ -18,24 +18,28 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from _thread import RLock
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias, cast
 
+from boxteam_plugin_sdk.failures import PublicError, bounded_failure_text, public_error
+from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from httpx import HTTPStatusError
 from langchain_core.tools import BaseTool
 
 from app.agents.model_tool_schema import export_model_tool_json_schema
 from app.agents.policy.tool_capability import metadata_for_tool
+from app.core.failures import report_failure
 from app.core.identifier import create_uuid_hex
-from app.core.lifecycle import LifetimeScope
-from app.core.shielded_cleanup import run_cleanup_shielded, run_sync_shielded
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.config import McpCleanupDTO
@@ -147,18 +151,6 @@ class McpManagementSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
-class McpCatalogSnapshot:
-    """不可变目录快照：一个 revision 与它对应的全部工具对象。
-
-    server 连接状态是运行时视图，由 :meth:`McpCatalogOwner.list_servers` 现读，
-    不进入不可变目录语义。
-    """
-
-    revision: str
-    tools: Mapping[str, BaseTool]
-
-
-@dataclass(frozen=True, slots=True)
 class McpCatalogPublication:
     "Owner 向 Registry 发布的完整不可变值；读线程不拼接可变目录字段。"
 
@@ -182,16 +174,12 @@ McpPublicationCallback: TypeAlias = Callable[[McpCatalogPublication], None]
 def _catalog_failure_text(
     error: BaseException, *, server_id: str | None, stage: str,
 ) -> str:
-    """普通出口只发布类型和数值事实，不能复制异常自由正文或路径。"""
-    failures: list[str] = []
-    pending = [error]
-    visited: set[int] = set()
+    """原目录摘要采用公共预算；协议数字事实只沿已选节点映射一次。"""
+    summary = public_error(error, code="mcp_catalog_failed", stage=stage)
+    facts: list[str] = []
+    pending = [(error, summary)]
     while pending:
-        current = pending.pop()
-        if id(current) in visited:
-            continue
-        visited.add(id(current))
-        facts = [type(current).__name__]
+        current, selected = pending.pop()
         if isinstance(current, OSError):
             for name in ("errno", "winerror"):
                 value = getattr(current, name, None)
@@ -201,12 +189,17 @@ def _catalog_failure_text(
             facts.append(f"rpc_code={current.error.code}")
         if isinstance(current, HTTPStatusError):
             facts.append(f"http_status={current.response.status_code}")
-        failures.append(" ".join(facts))
-        if isinstance(current, BaseExceptionGroup):
-            pending.extend(reversed(current.exceptions))
-        if current.__cause__ is not None:
-            pending.append(current.__cause__)
-    return f"MCP 目录失败: server_id={server_id} stage={stage} errors=[{'; '.join(failures)}]"
+        details = selected["details"]
+        cause = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+        if cause is not None and "cause" in details:
+            pending.append((cause, cast(PublicError, details["cause"])))
+        if isinstance(current, BaseExceptionGroup) and "errors" in details:
+            children = cast(list[PublicError], details["errors"])
+            pending.extend(zip(islice(current.exceptions, len(children)), children))
+    return bounded_failure_text(
+        f"MCP 目录失败: server_id={server_id} stage={stage} {' '.join(facts)} "
+        + json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    )
 
 
 def _compute_catalog_revision(
@@ -308,7 +301,8 @@ class McpCatalogOwner:
         )
         self._session_scope: LifetimeScope | None = None
         self._started = False
-        self._snapshot: McpCatalogSnapshot | None = None
+        # 成功发布后才推进；unavailable publication 也可能携带尚未提交的候选。
+        self._committed_catalog_revision: str | None = None
         self._tools_by_id: dict[str, BaseTool] = {}
         self._descriptors_by_server: dict[str, tuple[McpToolDescriptor, ...]] = {}
         # 目录 generation lease：revision 每实际推进一次单调 +1；unchanged 不推进。
@@ -366,17 +360,17 @@ class McpCatalogOwner:
                         raise
                     await runtime.scope.close()
                     continue
-            if self._snapshot is None:
+            if self._committed_catalog_revision is None:
                 # 目录为空（零 server / 全 disabled）也发布固定 envelope/revision。
                 async with self._catalog_lock:
-                    if self._snapshot is None:
-                        self._publish_snapshot_locked(
+                    if self._committed_catalog_revision is None:
+                        self._publish_catalog(
                             server_id=None,
                             candidate_tools={},
                             candidate_descriptors={},
                         )
         except (Exception, asyncio.CancelledError) as error:
-            logger.exception("MCP Server 启动或工具目录发现失败: server_id=%s", failed_server_id)
+            report_failure(error, detail=f"MCP Server 启动或工具目录发现失败: server_id={failed_server_id}", diagnostic_logger=logger)
             failure: BaseException = error
             try:
                 await session_scope.close()
@@ -391,7 +385,7 @@ class McpCatalogOwner:
                 self._tools_by_id.clear()
                 self._descriptors_by_server.clear()
                 self._publication = None
-                self._snapshot = None
+                self._committed_catalog_revision = None
                 self._dirty_servers.clear()
             if isinstance(error, asyncio.CancelledError):
                 if failure is error:
@@ -420,7 +414,7 @@ class McpCatalogOwner:
             self._tools_by_id.clear()
             self._descriptors_by_server.clear()
             self._publication = None
-            self._snapshot = None
+            self._committed_catalog_revision = None
             self._dirty_servers.clear()
         for task in tuple(self._pending_relist_tasks):
             task.cancel()
@@ -429,8 +423,8 @@ class McpCatalogOwner:
         if self._session_scope is not None:
             try:
                 await self._session_scope.close()
-            except Exception as error:
-                logger.exception("MCP 生命周期或 publication callback 失败")
+            except Exception as error:  # noqa: BLE001 — 原 owner 边界结算任意失败，并报告安全诊断。
+                report_failure(error, detail="MCP 生命周期或 publication callback 失败", diagnostic_logger=logger)
                 errors.append(error)
             else:
                 self._retirement.clear_closed()
@@ -648,7 +642,7 @@ class McpCatalogOwner:
                     key, remote_tools, connection_ref=self._connection_ref(runtime), foreign_tool_ids=unchanged_ids | tools.keys(),
                 )
             except Exception as error:
-                logger.exception("MCP 配置候选连接准备失败: server_id=%s", key)
+                report_failure(error, detail=f"MCP 配置候选连接准备失败: server_id={key}", diagnostic_logger=logger)
                 raise McpCatalogError(_catalog_failure_text(error, server_id=key, stage="configuration")) from error
             tools.update(server_tools)
 
@@ -690,7 +684,7 @@ class McpCatalogOwner:
                     if not runtime.scope.is_closed:
                         self._retirement.retire(self._connection_ref(runtime), runtime,
                             admits_sealed=runtime.server.server_id in prepared, owner_scope=owner_scope)
-                self._publish_snapshot_locked(server_id=None, candidate_tools=candidate_tools,
+                self._publish_catalog(server_id=None, candidate_tools=candidate_tools,
                                               candidate_descriptors=candidate_descriptors)
                 for key in invalidated:
                     runtime = prepared[key]
@@ -752,10 +746,9 @@ class McpCatalogOwner:
             if previous_parameters.get(package_id, {}).get(plugin_id)
             != candidate_parameters.get(package_id, {}).get(plugin_id)
         }
-        changed_binding_keys = {
-            key for key in previous_by_key.keys() | candidate_by_key.keys()
-            if previous_by_key.get(key) != candidate_by_key.get(key)
-        }
+        changed_binding_keys = previous_by_key.keys() ^ candidate_by_key.keys()
+        changed_binding_keys.update(key for key in previous_by_key.keys() & candidate_by_key.keys()
+            if not previous_by_key[key].same_execution(candidate_by_key[key]))
         workspace_id = read_workspace_id(self._workspace_root) if self._workspace_root is not None else None
         affected_keys = changed_binding_keys | {
             (package_id, plugin_id, workspace_id)
@@ -870,7 +863,7 @@ class McpCatalogOwner:
                     self._runtimes[server_id] = runtime
                     self._dirty_servers.discard(server_id)
                     published = True
-                    self._publish_snapshot_locked(server_id=server_id, candidate_tools=tools,
+                    self._publish_catalog(server_id=server_id, candidate_tools=tools,
                         candidate_descriptors={**self._descriptors_by_server, server_id: descriptors})
         except BaseException as original:
             if not published:
@@ -898,7 +891,7 @@ class McpCatalogOwner:
                 self._dirty_servers.discard(server_id)
                 publication_error: Exception | None = None
                 try:
-                    self._publish_snapshot_locked(
+                    self._publish_catalog(
                         server_id=server_id, candidate_tools=tools,
                         candidate_descriptors=dict(self._descriptors_by_server),
                         readiness_overrides={server_id: "disconnected"},
@@ -922,7 +915,7 @@ class McpCatalogOwner:
             runtime = self._runtimes.get(server_id)
             if runtime is not None and runtime.running:
                 raise McpCatalogError("正在运行的 MCP 连接不能改为未授权目录")
-            self._publish_snapshot_locked(
+            self._publish_catalog(
                 server_id=server_id, candidate_tools=dict(self._tools_by_id),
                 candidate_descriptors=dict(self._descriptors_by_server),
                 readiness_overrides={server_id: "authorization_required"},
@@ -958,6 +951,11 @@ class McpCatalogOwner:
 
     def list_servers(self) -> list[McpServerSnapshot]:
         return list(self.management_snapshot().servers)
+
+    def server_ids(self) -> tuple[str, ...]:
+        with self._publication_lock:
+            self._require_started()
+            return tuple(server.server_id for server in self._servers)
 
     def management_snapshot(self) -> McpManagementSnapshot:
         with self._publication_lock:
@@ -1010,7 +1008,7 @@ class McpCatalogOwner:
     # ------------------------------------------------------------------
 
     def _handle_session_failure(self, runtime: McpServerRuntime, error: BaseException) -> None:
-        logger.error("MCP session 生命周期异常: server_id=%s", runtime.server.server_id, exc_info=error)
+        report_failure(error, detail=f"MCP session 生命周期异常: server_id={runtime.server.server_id}", diagnostic_logger=logger)
         with self._publication_lock:
             if self._runtimes.get(runtime.server.server_id) is not runtime:
                 return
@@ -1114,7 +1112,7 @@ class McpCatalogOwner:
                         candidate_tools.update(server_tools)
                         candidate_descriptors[server_id] = descriptors
                     self._dirty_servers.difference_update(server_ids)
-                    self._publish_snapshot_locked(
+                    self._publish_catalog(
                         server_id=server_ids[0] if len(server_ids) == 1 else None,
                         candidate_tools=candidate_tools,
                         candidate_descriptors=candidate_descriptors,
@@ -1142,7 +1140,7 @@ class McpCatalogOwner:
                             raise ExceptionGroup(
                                 "MCP relist 与失效广播失败", [error, invalidation_error]
                             ) from error
-                logger.exception("MCP relist 失败，保留旧 valid 目录: servers=%s source=%s", server_ids, source)
+                report_failure(error, detail=f"MCP relist 失败，保留旧 valid 目录: servers={server_ids} source={source}", diagnostic_logger=logger)
                 if source == "notification":
                     return
                 raise McpCatalogRelistError(error_text) from error
@@ -1177,8 +1175,8 @@ class McpCatalogOwner:
         for callback in tuple(self._publication_subscribers.values()):
             try:
                 callback(publication)
-            except Exception as error:
-                logger.exception("MCP 生命周期或 publication callback 失败")
+            except Exception as error:  # noqa: BLE001 — 原 owner 边界结算任意失败，并报告安全诊断。
+                report_failure(error, detail="MCP 生命周期或 publication callback 失败", diagnostic_logger=logger)
                 errors.append(error)
         return errors
 
@@ -1186,7 +1184,7 @@ class McpCatalogOwner:
     # 内部状态
     # ------------------------------------------------------------------
 
-    def _publish_snapshot_locked(
+    def _publish_catalog(
         self,
         *,
         server_id: str | None,
@@ -1215,9 +1213,7 @@ class McpCatalogOwner:
             new_revision = _compute_catalog_revision(
                 definitions, candidate_descriptors,
             )
-            previous_revision = (
-                self._snapshot.revision if self._snapshot is not None else None
-            )
+            previous_revision = self._committed_catalog_revision
             unchanged = new_revision == previous_revision
             generation = self._catalog_generation + int(not unchanged)
             descriptors = tuple(sorted(
@@ -1267,9 +1263,7 @@ class McpCatalogOwner:
             self._catalog_generation = generation
             self._tools_by_id = candidate_tools
             self._descriptors_by_server = candidate_descriptors
-            self._snapshot = McpCatalogSnapshot(
-                revision=new_revision, tools=publication.tools,
-            )
+            self._committed_catalog_revision = new_revision
             self._publication = publication
             self._publisher.publish(
                 server_id=server_id,

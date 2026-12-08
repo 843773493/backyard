@@ -1,7 +1,7 @@
 import { beforeAll, afterAll, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
@@ -67,10 +67,42 @@ test('冲突不覆盖revision重试，保留原错误并回读', async () => {
   expect(result.requests.at(-1).method).toBe('GET');
   expect(result.errors.join('')).toContain('revision'); expect(result.result).toBe(false);
 });
-for (const mode of ['owner-cancel', 'action-cancel', 'terminate-cancel', 'identity']) test(`${mode}在未接受步骤零写入`, async () => {
+test('任务已写入但回执丢失时只向原owner对账，不重放或伪报确认', async () => {
+  const result = await exercise('unknown'), write = writes(result);
+  expect(write).toHaveLength(1); expect(write[0].body).toEqual({ expected_revision: 7, action: 'pause' });
+  expect(result.records[0]).toMatchObject({ revision: 8, lifecycle: 'paused' });
+  expect(result.requests.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/persistent-tasks', owner: `gateway_${'a'.repeat(32)}` });
+  expect(result.errors.join('')).toContain('任务写入后连接断开'); expect(result.result).toBe(false);
+  expect(result.notices.some(message => message.includes('已确认'))).toBe(false);
+  expect(result.notices.at(-1)).toBe('pending-closed');
+});
+for (const mode of ['owner-cancel', 'action-cancel', 'terminate-cancel', 'identity', 'gateway-returned', 'gateway-returned-cancel']) test(`${mode}在未接受步骤零写入`, async () => {
   const result = await exercise(mode); expect(writes(result)).toEqual([]);
   if (mode === 'owner-cancel') expect(result.requests).toEqual([]);
-  if (mode === 'identity') expect(result.errors.join('')).toContain('身份');
+  if (mode === 'identity') expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
+  if (mode.startsWith('gateway-returned')) {
+    expect(result.providerDisposedOnHide).toBe(true);
+    expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
+    expect(result.shows).toEqual([]);
+  }
+});
+for (const mode of ['scope-gateway-returned', 'scope-gateway-returned-cancel']) test(`${mode}在原Provider隐藏释放后不重开旧范围`, async () => {
+  const result = await exercise(mode);
+  expect(result.providerDisposedOnHide).toBe(true);
+  expect(result.requests).toEqual([]); expect(writes(result)).toEqual([]); expect(result.shows).toEqual([]);
+  expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
+});
+for (const mode of ['scope-select', 'scope-cancel']) test(`${mode}正常隐藏后仍可返回原列表且不写入`, async () => {
+  const result = await exercise(mode);
+  expect(result.providerDisposedOnHide).toBe(true); expect(result.errors).toEqual([]);
+  expect(writes(result)).toEqual([]); expect(result.shows).toHaveLength(1);
+  expect(result.shows[0].options.providerOptions.searchOwners).toHaveLength(mode === 'scope-select' ? 1 : 2);
+});
+test('action-select在原Provider隐藏释放后仍可执行一次明确动作', async () => {
+  const result = await exercise('action-select');
+  expect(result.providerDisposedOnHide).toBe(true); expect(result.errors).toEqual([]);
+  expect(writes(result)).toHaveLength(1); expect(result.shows).toEqual([]);
+  expect(writes(result)[0].owner).toBe(`gateway_${'b'.repeat(32)}`);
 });
 for (const mode of ['accepted-close', 'accepted-terminate-close']) test(`${mode}关闭浮层和切换A/B不撤销、改投或重放已受理动作`, async () => {
   const result = await exercise(mode); expect(result.result).toBe(true);
@@ -83,6 +115,25 @@ for (const mode of ['freeze', 'origin']) test(`${mode}固定显式参数或发�
   const result = await exercise(mode), write = writes(result);
   expect(result.errors).toEqual([]); expect(write).toHaveLength(1); expect(write[0].body.expected_revision).toBe(7);
   expect(write[0].owner).toBe(`gateway_${(mode === 'freeze' ? 'a' : 'b').repeat(32)}`);
+});
+test('Gateway离开后切回也会锁存，阻止待处理工作区读取进入任务写入', async () => {
+  const result = await exercise('command-gateway-returned');
+  expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择任务']);
+  expect(result.requests.map(item => item.path)).toEqual(['/api/gateway/workspaces']);
+  expect(writes(result)).toEqual([]);
+});
+for (const mode of ['command-owner-gateway-returned', 'command-owner-identity']) test(`${mode}在工作区选择期间身份失效，不读取控制面或写入任务`, async () => {
+  const result = await exercise(mode);
+  expect(result.choices).toHaveLength(1);
+  expect(result.requests).toEqual([]);
+  expect(writes(result)).toEqual([]);
+  expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择任务']);
+});
+test('任务列表返回前Gateway离开再回到原身份，不展示旧任务选择器', async () => {
+  const result = await exercise('command-list-gateway-returned');
+  expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择任务']);
+  expect(result.requests.map(item => item.path)).toEqual(['/api/gateway/workspaces', '/api/v1/persistent-tasks']);
+  expect(result.choices).toEqual([]); expect(writes(result)).toEqual([]);
 });
 for (const action of ['details', 'history', 'edit']) test(`${action}只打开精确任务的原产品宿主`, async () => {
   const result = await exercise(action);

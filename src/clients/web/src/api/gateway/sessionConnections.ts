@@ -12,9 +12,10 @@ export async function createSessionConnection(
   workspaceId: string,
   thread: ResourceThreadRef,
   kind: CreatableSessionConnectionKind,
+  initialBrowserViewport?: { width: number; height: number },
 ): Promise<CreatedSessionConnection> {
   const resource = kind === "terminal"
     ? await createWorkspaceTerminal(port, workspaceId, thread)
-    : await createWorkspaceBrowser(port, workspaceId, thread);
+    : await createWorkspaceBrowser(port, workspaceId, thread, "thread", initialBrowserViewport);
   return { kind, resourceId: resource.resource_id };
 }

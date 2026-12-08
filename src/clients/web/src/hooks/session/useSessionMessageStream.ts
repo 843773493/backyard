@@ -1,394 +1,251 @@
 import { useEffect, useRef } from "react";
+import { RealtimeDisconnectedError } from "../../../../../shared/realtime.js";
+import {
+  streamThreadTranscript,
+  type TranscriptHistoryVersion,
+} from "../../api/stream/sessionMessageStream";
+import {
+  applyMessageStreamEvent,
+  createMessageStreamState,
+  hasNewMessageStreamOutput,
+  writeMessageStreamCache,
+  type MessageStreamState,
+} from "../../state/messageStream/index";
+import { isTerminalStatus } from "../../state/messageStream/state";
+import { cloneMaps } from "../../state/appStateMaps";
+import { completePendingForJob } from "../../state/conversations";
+import { hasSessionOwner } from "../../state/session/sessions";
+import type { SetAppState } from "../contentViewLoaderTypes";
 import {
   registerWorkspaceObservation,
   useWorkspaceObservationState,
 } from "../workspace/workspaceObservationLifecycle";
-import {
-  getSessionMessageStreamSnapshot,
-  MessageStreamConnectionError,
-  MessageStreamCursorGoneError,
-  streamSessionMessageEvents,
-} from "../../api/stream/sessionMessageStream";
-import {
-  applyMessageStreamEvent,
-  applyMessageStreamSnapshot,
-  createMessageStreamState,
-  writeMessageStreamCache,
-  type MessageStreamEvent,
-  type MessageStreamState,
-} from "../../state/messageStream/index";
-import { failureFromValue } from "../../state/messageStream/state";
-import { cloneMaps } from "../../state/appStateMaps";
-import { completePendingForJob } from "../../state/conversations";
-import type { SetAppState } from "../contentViewLoaderTypes";
-import {
-  SESSION_STREAM_MAX_RECONNECT_ATTEMPTS,
-  sessionStreamReconnectDelay,
-} from "../sessionEventStream/sessionEventStreamPolicy";
-import { waitForReconnect } from "../sessionEventStream/waitForReconnect";
-import { isTransientNetworkError, HttpRequestError } from "../../api/http";
 import { errorMessage } from "../../utils/errorMessage";
-import { sessionScopeKey } from "../../state/session/sessionScope";
-import { hasSessionOwner } from "../../state/session/sessions";
+
+type TranscriptListener = {
+  update?: (state: MessageStreamState, jobId: string | undefined) => void;
+  position?: (position: TranscriptHistoryVersion) => void;
+  failure?: (message: string) => void;
+  newOutput?: () => void;
+  settled?: () => void;
+};
+
+type TranscriptOwner = {
+  workspaceId: string | null;
+  sessionId: string;
+  threadId: string;
+  sessionCacheKey: string;
+};
+
+// 一个页面对同一目标 Thread 只保留一份实时投影和续点；阅读状态仍属于各个视图。
+const observations = new Map<string, {
+  add: (listener: TranscriptListener) => () => void;
+  restart: () => void;
+}>();
+
+export function observeTranscript(
+  port: number, owner: TranscriptOwner, listener: TranscriptListener, reload = false,
+): () => void {
+  const key = JSON.stringify([port, owner.workspaceId, owner.sessionId, owner.threadId]);
+  const existing = observations.get(key);
+  if (existing) {
+    if (reload) existing.restart();
+    return existing.add(listener);
+  }
+
+  let connection: AbortController | undefined;
+  const listeners = new Set<TranscriptListener>();
+  let current: MessageStreamState | null = null;
+  let jobId: string | undefined;
+  let position: TranscriptHistoryVersion | null = null;
+  let failure: string | null = null;
+  let settledJobId: string | undefined;
+
+  const publish = (state: MessageStreamState) => {
+    current = state;
+    for (const subscriber of listeners) subscriber.update?.(state, jobId);
+  };
+  const add = (subscriber: TranscriptListener) => {
+    listeners.add(subscriber);
+    if (current) subscriber.update?.(current, jobId);
+    if (position) subscriber.position?.(position);
+    if (failure) subscriber.failure?.(failure);
+    return () => {
+      listeners.delete(subscriber);
+      if (listeners.size === 0) {
+        connection?.abort();
+        observations.delete(key);
+      }
+    };
+  };
+
+  const restart = () => {
+    connection?.abort();
+    const controller = connection = new AbortController();
+    current = null;
+    jobId = undefined;
+    position = failure = null;
+    queueMicrotask(() => start(controller));
+  };
+
+  function start(controller: AbortController) {
+    if (controller.signal.aborted) return;
+    void streamThreadTranscript(port, owner, {
+      signal: controller.signal,
+      cursor: () => current && { turnStreamId: current.turnStreamId, afterSeq: current.lastEventSeq },
+      onDisconnected: error => {
+        if (current && !isTerminalStatus(current.streamStatus)) {
+          publish({ ...current, connectionStatus: "disconnected", protocolError: errorMessage(error) });
+        }
+      },
+      onHistoryVersion: next => {
+        position = next;
+        if (current && !isTerminalStatus(current.streamStatus)) {
+          if (next.active_turn_stream_id === current.turnStreamId) {
+            publish({ ...current, connectionStatus: "connected", protocolError: null });
+          } else {
+            publish({ ...current, connectionStatus: "disconnected", protocolError: "原消息流未继续交付，正在核对已提交历史" });
+          }
+        }
+        for (const subscriber of listeners) subscriber.position?.(next);
+      },
+      onSettled: nextJobId => {
+        if (settledJobId === nextJobId) return;
+        settledJobId = nextJobId;
+        for (const subscriber of listeners) subscriber.settled?.();
+      },
+      onEvent: event => {
+        let source = current;
+        if (source?.turnStreamId !== event.turn_stream_id) {
+          // 旧流的迟到终态不能结算后继流；只有发布入口或原流快照可以建立新投影。
+          if (event.type !== "stream.opened" && event.type !== "stream.snapshot") return;
+          if (position && position.active_turn_stream_id !== event.turn_stream_id) return;
+          source = createMessageStreamState(owner.sessionId, event.turn_id, event.turn_stream_id,
+            owner.sessionCacheKey, owner.threadId);
+          jobId = undefined;
+        }
+        const next = applyMessageStreamEvent(source, event);
+        if (next.connectionStatus === "gap") {
+          throw new RealtimeDisconnectedError(next.protocolError ?? "Thread 正文存在增量缺口");
+        }
+        if (next === source) return;
+        // 新订阅第一次收到的快照只是基线；恢复原订阅时则同已有投影比较。
+        if (source.blocks !== next.blocks && (event.type !== "stream.snapshot" || current)
+          && Array.from(listeners).some(subscriber => subscriber.newOutput)
+          && hasNewMessageStreamOutput(current, next)) {
+          for (const subscriber of listeners) subscriber.newOutput?.();
+        }
+        jobId = event.job_id ?? jobId;
+        publish({
+          ...next,
+          lastEventReceivedAt: (event.type === "tool.started" || event.type === "block.started")
+            ? performance.now() : undefined,
+        });
+      },
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      failure = errorMessage(error);
+      if (current && !isTerminalStatus(current.streamStatus)) {
+        publish({ ...current, connectionStatus: "retry_exhausted", protocolError: failure });
+      }
+      for (const subscriber of listeners) subscriber.failure?.(failure);
+    });
+  }
+  observations.set(key, { add, restart });
+  restart();
+  return add(listener);
+}
 
 export function useSessionMessageStream({
-  apiPort,
-  sessionId,
-  threadId,
-  turnId,
-  workspaceId,
-  sessionCacheKey,
-  setState,
+  apiPort, sessionId, threadId, workspaceId, sessionCacheKey, setState, reconcileHistory, reloadNonce = 0,
 }: {
   apiPort: number | null;
   sessionId: string | null;
   threadId: string | null;
-  turnId: string | null;
   workspaceId: string | null;
   sessionCacheKey: string | null;
   setState: SetAppState;
+  reconcileHistory: (position: TranscriptHistoryVersion) => Promise<void>;
+  reloadNonce?: number;
 }) {
   const observationState = useWorkspaceObservationState(workspaceId);
-  const streamAbortRef = useRef<AbortController | null>(null);
-
+  const reconcileHistoryRef = useRef(reconcileHistory);
+  const lastReload = useRef(reloadNonce);
+  reconcileHistoryRef.current = reconcileHistory;
   useEffect(() => {
-    streamAbortRef.current?.abort();
-    streamAbortRef.current = null;
-    if (apiPort === null || !sessionId || !threadId || !turnId || !sessionCacheKey || observationState.paused) return;
-
+    if (apiPort === null || !sessionId || !threadId || !sessionCacheKey || observationState.paused) return;
     const controller = new AbortController();
-    const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
-    streamAbortRef.current = controller;
-    const targetSessionId = sessionId;
-    const targetThreadId = threadId;
-    const targetTurnId = turnId;
-    const targetWorkspaceId = workspaceId;
-    const streamCacheKey = (streamId: string) => `${sessionCacheKey}::${targetThreadId}::${streamId}`;
-    const pendingStreamKey = streamCacheKey(`pending:${targetTurnId}`);
-    let lastEventSeq = 0;
-    let turnStreamId: string | null = null;
-    let terminalSeen = false;
-    let terminalStateApplied = false;
-    let terminalStatus: MessageStreamState["streamStatus"] = "open";
-    let terminalFailure: MessageStreamState["failure"] = null;
-    let reconnectAttempt = 0;
-    let lastFailureMessage: string | null = null;
+    const unregister = registerWorkspaceObservation(workspaceId, controller);
+    const owner = { sessionId, threadId, workspaceId, sessionCacheKey };
+    const reload = lastReload.current !== reloadNonce;
+    lastReload.current = reloadNonce;
+    let pendingPosition: TranscriptHistoryVersion | null = null;
+    let reconciling = false;
 
-    const updateState = (update: (current: MessageStreamState) => MessageStreamState) => {
-      setState((previous) => {
-        if (controller.signal.aborted || !hasSessionOwner(previous, targetSessionId, targetWorkspaceId)) return previous;
-        // 此更新只改消息流镜像；其余状态映射保持共享，避免每个 SSE 帧都复制整份 AppState。
-        const next = { ...previous };
-        const messageStreams = previous.messageStreamsByTurnStream ?? new Map();
-        const currentKey = turnStreamId ? streamCacheKey(turnStreamId) : pendingStreamKey;
-        let existing: MessageStreamState | undefined;
-        for (const [key, value] of messageStreams) {
-          if (
-            value.sessionCacheKey === sessionCacheKey
-            && value.threadId === targetThreadId
-            && (key === currentKey || value.turnId === targetTurnId)
-          ) {
-            existing = value;
-            break;
-          }
-        }
-        const current = existing && existing.turnId === targetTurnId
-          ? existing
-          : createMessageStreamState(targetSessionId, targetTurnId, "", sessionCacheKey, targetThreadId);
-        const updated = update(current);
-        const resolvedKey = updated.turnStreamId ? streamCacheKey(updated.turnStreamId) : currentKey;
-        next.messageStreamsByTurnStream = writeMessageStreamCache(
-          messageStreams,
-          resolvedKey,
-          updated,
-        );
-        return next;
-      });
-    };
-
-    const markConnection = (status: MessageStreamState["connectionStatus"]) => {
-      updateState((current) => ({ ...current, connectionStatus: status }));
-    };
-
-    const notifyTerminal = () => {
-      if (!terminalSeen || terminalStateApplied) return;
-      terminalStateApplied = true;
-      setState((previous) => {
-        if (controller.signal.aborted || !hasSessionOwner(previous, targetSessionId, targetWorkspaceId)) return previous;
-        const next = cloneMaps(previous);
-        const currentSessionId = previous.currentSession?.session_id;
-        const currentWorkspaceId = previous.currentSessionWorkspaceId
-          ?? previous.activeGatewayWorkspaceId;
-        const ownsGlobalStatus = currentSessionId === targetSessionId
-          && (previous.turnTimelinesBySession.get(sessionCacheKey)?.threadId ?? previous.currentSession?.thread_id) === targetThreadId
-          && sessionScopeKey(currentWorkspaceId, currentSessionId)
-            === sessionScopeKey(targetWorkspaceId, targetSessionId);
-        const conversation = previous.pendingConversations.get(sessionCacheKey)?.find((item) =>
-          item.turnId === targetTurnId && item.threadId === targetThreadId);
-        const terminalJobId = conversation?.jobId;
-        if (terminalJobId && previous.activeJobIdsBySession.get(sessionCacheKey) === terminalJobId) {
-          next.activeJobIdsBySession.delete(sessionCacheKey);
-        }
-        if (terminalJobId) completePendingForJob(
-          next.pendingConversations,
-          targetSessionId,
-          terminalJobId,
-          terminalStatus === "completed"
-            ? "completed"
-            : terminalStatus === "interrupted"
-              ? "cancelled"
-              : "failed",
-          sessionCacheKey,
-          targetThreadId,
-        );
-        if (ownsGlobalStatus && terminalStatus === "failed" && terminalFailure?.message) {
-          next.status = `任务失败: ${terminalFailure.message}`;
-        } else if (ownsGlobalStatus && terminalStatus === "interrupted") {
-          next.status = "任务已取消";
-        }
-        return next;
-      });
-    };
-
-    // 先建立消息流展示镜像；聊天主时间线在消息流尚未连接时只显示连接状态。
-    updateState((current) => ({
-      ...current,
-      connectionStatus: "connecting",
-    }));
-
-    const applySnapshot = async () => {
-      const snapshot = await getSessionMessageStreamSnapshot(
-        apiPort,
-        targetSessionId,
-        targetTurnId,
-        {
-          workspaceId: targetWorkspaceId,
-          threadId: targetThreadId,
-          turnStreamId,
-          signal: controller.signal,
-        },
-      );
-      const snapshotTurnStreamId = snapshot.turn_stream_id;
-      if (typeof snapshotTurnStreamId === "string" && snapshotTurnStreamId) {
-        turnStreamId = snapshotTurnStreamId;
-      }
-      if (snapshot.thread_id !== targetThreadId) throw new Error("消息流快照 thread owner 与请求不一致");
-      updateState((current) => applyMessageStreamSnapshot(current, snapshot));
-      lastEventSeq = Math.max(lastEventSeq, snapshot.snapshot_seq);
-      terminalSeen = snapshot.stream_status === "completed"
-        || snapshot.stream_status === "interrupted"
-        || snapshot.stream_status === "failed";
-      if (terminalSeen) {
-        terminalStatus = snapshot.stream_status;
-        terminalFailure = failureFromValue(snapshot.failure);
-        notifyTerminal();
-      }
-    };
-
-    // gap 态有界兜底：SSE 连接保持打开、但本连接内事件序号不连续时，reducer 会把
-    // 连接镜像置为 "gap" 并缓冲乱序事件，服务端通常会在下一次投递时补发
-    // stream.snapshot 收敛。但这条路径没有任何错误分支可命中（连接未断），若服务端
-    // 因保留窗口或丢帧不再补发，页面会永久停在缺口态。turn-message-stream 规范的
-    // 「Concurrent live events do not get lost around a snapshot」要求客户端在存在
-    // 中间缺口时继续 replay 或重新请求 snapshot，因此这里在进入 gap 时主动读一次
-    // 权威快照。兜底有界：同一个缺口最多补一次（读到能收敛缺口的连续帧或快照帧后
-    // 复位），绝不重试、绝不轮询；兜底失败只把真实原因写进诊断，让界面区分
-    // 「服务端补发前缺口的短暂态」与「确实恢复失败」。
-    let gapSnapshotRescueUsed = false;
-    let gapSnapshotRescueRunning = false;
-
-    const rescueGapWithSnapshot = async () => {
-      if (
-        gapSnapshotRescueUsed
-        || gapSnapshotRescueRunning
-        || terminalSeen
-        || controller.signal.aborted
-      ) {
-        return;
-      }
-      gapSnapshotRescueUsed = true;
-      gapSnapshotRescueRunning = true;
+    function displayFailure(message: string) {
+      setState(previous => controller.signal.aborted || !hasSessionOwner(previous, owner.sessionId, workspaceId)
+        ? previous : { ...previous, status: "Thread 正文未确认：" + message });
+    }
+    async function reconcile() {
+      if (reconciling) return;
+      reconciling = true;
       try {
-        await applySnapshot();
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        updateState((current) => ({
-          ...current,
-          protocolError: errorMessage(error),
-        }));
-      } finally {
-        gapSnapshotRescueRunning = false;
-      }
-    };
-
-    const applyEvent = (event: MessageStreamEvent) => {
-      if (event.thread_id !== targetThreadId) throw new Error("消息流 thread owner 与请求不一致");
-      turnStreamId = event.turn_stream_id;
-      // React 的函数式 setState updater 可能在当前回调返回后才执行，不能
-      // 在 updater 内给这里的游标和终态变量赋值。否则真实浏览器会一直用旧
-      // 的 after_seq 重连，并在 SSE 结束时才一次性从历史看到完整响应。
-      const previousSeq = lastEventSeq;
-      lastEventSeq = Math.max(lastEventSeq, event.event_seq);
-      updateState((current) => applyMessageStreamEvent(current, event));
-
-      if (event.type === "stream.snapshot" || event.event_seq === previousSeq + 1) {
-        // 能收敛缺口的帧（连续业务事件或权威快照）到达后复位，允许下一次真实缺口
-        // 再次兜底；否则同一个缺口最多补一次快照。
-        gapSnapshotRescueUsed = false;
-      } else if (event.event_seq > previousSeq) {
-        void rescueGapWithSnapshot();
-      }
-
-      const eventTerminalStatus = terminalStatusFromEvent(event);
-      if (eventTerminalStatus) {
-        terminalSeen = true;
-        terminalStatus = eventTerminalStatus;
-        terminalFailure = failureFromEvent(event);
-        // 终态由事件本身确定，不应等待 SSE 连接自然关闭；服务端可能在
-        // 发送终态后继续保持连接，前端仍必须立即允许下一条消息。
-        notifyTerminal();
-      }
-    };
-
-    const connect = async () => {
-      while (!controller.signal.aborted) {
-        try {
-          markConnection("connecting");
-          await streamSessionMessageEvents(
-            apiPort,
-            targetSessionId,
-            targetTurnId,
-            {
-              workspaceId: targetWorkspaceId,
-              threadId: targetThreadId,
-              turnStreamId,
-              afterSeq: lastEventSeq,
-              signal: controller.signal,
-              onActivity: () => {
-                reconnectAttempt = 0;
-              },
-              onConnected: (resolvedStreamId) => {
-                turnStreamId = resolvedStreamId ?? turnStreamId;
-                updateState((current) => ({
-                  ...current,
-                  turnStreamId: turnStreamId ?? current.turnStreamId,
-                  connectionStatus: "connected",
-                }));
-              },
-              onEvent: applyEvent,
-            },
-          );
-          // 先让 fetch/SSE 完整消费终态帧，再清理活动 Job，避免最后一个
-          // 正常响应被流清理误判为 ERR_ABORTED。
-          notifyTerminal();
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          if (error instanceof MessageStreamCursorGoneError) {
-            // 游标失效说明服务端保留窗口已裁掉 after_seq：先用权威快照补齐本地镜像，
-            // 再落回下方与普通重连同一口径的有界退避。这里绝不能直接 continue，
-            // 那条路径既不退避也不累加 reconnectAttempt，会让「上游持续 410 且快照
-            // 仍可用」退化成无上限紧循环：状态永远停在 connecting，用户既看不到
-            // 终结也拿不到诊断。
-            lastFailureMessage = errorMessage(error);
-            try {
-              await applySnapshot();
-              if (terminalSeen) {
-                notifyTerminal();
-                return;
-              }
-            } catch (snapshotError) {
-              if (controller.signal.aborted) return;
-              lastFailureMessage = errorMessage(snapshotError);
-              updateState((current) => ({
-                ...current,
-                connectionStatus: "disconnected",
-                protocolError: lastFailureMessage,
-              }));
-            }
-          } else if (
-            isTransientNetworkError(error)
-            || error instanceof HttpRequestError
-            || error instanceof MessageStreamConnectionError
-          ) {
-            // 连接失败统一走持续重连：runGatewayRequest 对非 2xx（含 404
-            // “流尚未就绪”）先抛 HttpRequestError，本地服务重连窗口抛 TypeError；
-            // 这类故障会自愈，只标记断开并退回重试。
-            markConnection("disconnected");
-            lastFailureMessage = errorMessage(error);
-          } else {
-            // 事件解码/协议校验失败不会因为重连自愈（同一字节永远解析失败）。
-            // 必须把真实原因写进诊断字段，否则界面只显示“正在重连”，用户和
-            // 开发者都看不到根因。
-            lastFailureMessage = errorMessage(error);
-            updateState((current) => ({
-              ...current,
-              connectionStatus: "disconnected",
-              protocolError: lastFailureMessage,
-            }));
+        while (pendingPosition && !controller.signal.aborted) {
+          const position = pendingPosition;
+          pendingPosition = null;
+          try {
+            await reconcileHistoryRef.current(position);
+          } catch (error) {
+            displayFailure(errorMessage(error));
           }
         }
-        if (terminalSeen || controller.signal.aborted) return;
-        // 有界重连：连续到达上限后停止重连并给出可见终态，不再无限重连。
-        // onActivity 会在连接真正建立（收到任意字节，含心跳）时把计数归零，
-        // 因此这里限制的是「连续若干次都没能建立连接」。
-        if (reconnectAttempt >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS) {
-          updateState((current) => ({
-            ...current,
-            connectionStatus: "retry_exhausted",
-            protocolError: lastFailureMessage,
-          }));
-          return;
-        }
-        await waitForReconnect(
-          controller.signal,
-          sessionStreamReconnectDelay(reconnectAttempt),
-        );
-        reconnectAttempt += 1;
+      } finally {
+        reconciling = false;
       }
-    };
-    // StrictMode 会在开发/热更新探测时先执行一次 effect cleanup。延迟首个
-    // 网络订阅可以让这次探测在发出 fetch 前结束，避免真实 SSE 被主动 abort。
-    const connectTimerId = window.setTimeout(() => {
-      void connect();
-    }, 120);
+    }
 
+    const release = observeTranscript(apiPort, owner, {
+      failure: displayFailure,
+      position: position => {
+        pendingPosition = position;
+        void reconcile();
+      },
+      update: (stream, jobId) => {
+        if (controller.signal.aborted) return;
+        const terminal = isTerminalStatus(stream.streamStatus);
+        setState(previous => {
+          if (controller.signal.aborted || !hasSessionOwner(previous, sessionId, workspaceId)) return previous;
+          const key = `${sessionCacheKey}::${threadId}::${stream.turnStreamId}`;
+          const streams = previous.messageStreamsByTurnStream ?? new Map<string, MessageStreamState>();
+          if (streams.get(key) === stream) return previous;
+          const messageStreamsByTurnStream = writeMessageStreamCache(streams, key, stream);
+          const alreadySettled = isTerminalStatus(streams.get(key)?.streamStatus ?? "open");
+          if (!jobId || !terminal || alreadySettled) return { ...previous, messageStreamsByTurnStream };
+          const next = cloneMaps(previous);
+          next.messageStreamsByTurnStream = messageStreamsByTurnStream;
+          completePendingForJob(next.pendingConversations, sessionId, jobId,
+            stream.streamStatus === "completed" ? "completed" : stream.streamStatus === "interrupted" ? "cancelled" : "failed",
+            sessionCacheKey, threadId);
+          if (next.activeJobIdsBySession.get(sessionCacheKey) === jobId) {
+            next.activeJobIdsBySession.delete(sessionCacheKey);
+          }
+          const displayedThread = previous.turnTimelinesBySession.get(sessionCacheKey)?.threadId
+            ?? previous.currentSession?.thread_id;
+          const displayedWorkspace = previous.currentSessionWorkspaceId ?? previous.activeGatewayWorkspaceId;
+          const activeJob = previous.activeJobIdsBySession.get(sessionCacheKey);
+          if (previous.currentSession?.session_id === sessionId && displayedThread === threadId
+            && displayedWorkspace === workspaceId && (!activeJob || activeJob === jobId)) {
+            if (stream.streamStatus === "failed" && stream.failure) next.status = "任务失败: " + stream.failure.message;
+            if (stream.streamStatus === "interrupted") next.status = "任务已取消";
+          }
+          return next;
+        });
+      },
+    }, reload);
+    controller.signal.addEventListener("abort", release, { once: true });
     return () => {
-      unregisterObservation();
-      window.clearTimeout(connectTimerId);
+      unregister();
       controller.abort();
-      if (streamAbortRef.current === controller) streamAbortRef.current = null;
     };
-  }, [apiPort, sessionId, threadId, turnId, workspaceId, sessionCacheKey, observationState, setState]);
-}
-
-type TerminalStreamStatus = Extract<
-  MessageStreamState["streamStatus"],
-  "completed" | "interrupted" | "failed"
->;
-
-function terminalStatusFromEvent(event: MessageStreamEvent): TerminalStreamStatus | null {
-  if (
-    event.type === "stream.completed"
-    || event.type === "stream.interrupted"
-    || event.type === "stream.failed"
-  ) {
-    return event.type.slice("stream.".length) as TerminalStreamStatus;
-  }
-  if (event.type !== "stream.snapshot") return null;
-  const streamStatus = event.payload.stream_status;
-  return streamStatus === "completed"
-    || streamStatus === "interrupted"
-    || streamStatus === "failed"
-    ? streamStatus
-    : null;
-}
-
-/**
- * 终态事件到 failure 的唯一适配：快照事件读 payload.failure，其余事件读 payload
- * 顶层，两者共用 state/messageStream 的唯一归一实现；不得在此另写一套构造。
- */
-function failureFromEvent(event: MessageStreamEvent): MessageStreamState["failure"] {
-  return failureFromValue(
-    event.type === "stream.snapshot" ? event.payload.failure : event.payload,
-  );
+  }, [apiPort, sessionId, threadId, sessionCacheKey, workspaceId, observationState, setState, reloadNonce]);
 }

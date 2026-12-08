@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import Mock
 
 import httpx
 import pytest
 
+from app.protocol.event_stream import encode_event
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
-from app.services.infrastructure.config import build_config_snapshot
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
 from tests.support.resource_owners.sessions import WORKSPACE_ID
@@ -91,9 +92,30 @@ async def test_list_is_workspace_transport_only_and_hides_direct_attach_url(
 
 
 @pytest.mark.asyncio
+async def test_selected_summaries_preserve_gateway_scope_and_send_resource_filter(
+    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"data": [_terminal_record()]})
+
+    monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
+    terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    assert await terminal_manager_client.list_resources(resource_ids=frozenset({TERMINAL_ID})) == [_terminal_record()]
+    assert await terminal_manager_client.list_resources(resource_ids=frozenset()) == []
+    assert len(requests) == 1
+    assert requests[0].url.params.get_list("resource_id") == [TERMINAL_ID]
+    assert requests[0].url.params["workspace_id"] == WORKSPACE_ID
+    assert requests[0].url.params["package_version"] == "0.1.0"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("for_stop", [False, True])
+@pytest.mark.parametrize("retained", [None, [], ["session/thread", None]])
 async def test_revision_and_one_use_grant_consume_internal_owner_transport(
-    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch, for_stop: bool,
+    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch, for_stop: bool, retained,
 ) -> None:
     calls: list[tuple[str, str, object]] = []
 
@@ -106,11 +128,13 @@ async def test_revision_and_one_use_grant_consume_internal_owner_transport(
         return {"data": {"grant_token": "single-use", "owner_revision": 4}}
 
     monkeypatch.setattr(terminal_manager_client, "_json_request", request)
-    await terminal_manager_client.sync_owner_revision(TERMINAL_ID, 4, for_stop=for_stop)
+    await terminal_manager_client.sync_owner_revision(TERMINAL_ID, 4, for_stop=for_stop, retained_associations=retained)
     result = await terminal_manager_client.issue_transport_grant(TERMINAL_ID, owner_revision=4, association="session/thread")
     assert result["grant_token"] == "single-use"
     assert calls == [
-        ("POST", f"/api/terminals/{TERMINAL_ID}/owner-revision", {"owner_revision": 4, "for_stop": for_stop}),
+        ("POST", f"/api/terminals/{TERMINAL_ID}/owner-revision", {
+            "owner_revision": 4, "for_stop": for_stop, "retained_associations": retained,
+        }),
         ("POST", f"/api/terminals/{TERMINAL_ID}/transport-grant", {"owner_revision": 4, "association": "session/thread"}),
     ]
 
@@ -123,6 +147,7 @@ async def test_revision_and_one_use_grant_consume_internal_owner_transport(
     ("read", "/private/terminal", "envelope.data"),
     ("read", {"terminal": "/private/terminal"}, "envelope.terminal"),
     ("grant", "/private/terminal", "grant.data"),
+    ("grant", {"grant_token": "temporary-grant-secret"}, "grant.service"),
     ("get", _terminal_record("/private/terminal"), "terminal"),
 ])
 async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_client(
@@ -130,8 +155,10 @@ async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_c
     caplog: pytest.LogCaptureFixture, operation: str, data: object, stage: str, resource_http,
 ) -> None:
     response = {"data": data}
-    resource_http(lambda request: httpx.Response(200, json=response, headers={
-        "X-BoxTeam-Plugin-Instance-Id": "original", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test"}))
+    headers = {} if stage == "grant.service" else {
+        "X-BoxTeam-Plugin-Instance-Id": "original", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
+    }
+    resource_http(lambda request: httpx.Response(200, json=response, headers=headers))
     with caplog.at_level(logging.ERROR), pytest.raises(TypeError) as caught:
         if operation == "list":
             await terminal_manager_client.list_resources()
@@ -142,22 +169,30 @@ async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_c
         else:
             await terminal_manager_client.get_resource(TERMINAL_ID)
     assert str(caught.value) == f"终端管理器响应协议错误: stage={stage}；请查看工作区终端服务日志"
-    diagnostic = data if stage == "terminal" else response
-    assert any(isinstance(record.args, tuple) and record.args[-1] == diagnostic for record in caplog.records)
+    diagnostic, = [record for record in caplog.records if "终端传输响应协议错误" in record.getMessage()]
+    if operation == "grant":
+        assert diagnostic.args[-1] is None
+        assert "temporary-grant-secret" not in caplog.text
+    else:
+        assert isinstance(diagnostic.args, tuple) and diagnostic.args[-1] == (data if stage == "terminal" else response)
     if stage == "terminal":
         assert isinstance(caught.value.__cause__, TypeError)
         assert str(caught.value.__cause__) == "Terminal 状态不在协议范围内: /private/terminal"
 
 
 @pytest.mark.asyncio
-async def test_current_config_binding_routes_through_gateway_without_rediscovery(resource_http) -> None:
+async def test_current_config_binding_routes_through_gateway_without_rediscovery(
+    resource_http, workspace_config_snapshots,
+) -> None:
     config_service = Mock(spec=ConfigService)
     config_service.get_gateway_connection_url.return_value = "http://gateway.test"
     config_service.get_gateway_connection_timeout_seconds.return_value = 10
     def snapshot(version, enabled=True):
-        return build_config_snapshot({"plugins": {"runtime": {"entries": [{
+        payload = workspace_config_snapshots.base.to_dict()
+        payload["plugins"] = {"runtime": {"entries": [{
             "package_id": "boxteam.developer-tools", "plugin_id": "terminal",
-            "package_version": version, "enabled": enabled}]}}}, source_paths=())
+            "package_version": version, "enabled": enabled}]}}
+        return workspace_config_snapshots.build(payload)
     config_service.get_snapshot.side_effect = [snapshot("0.1.0"), snapshot("0.2.0"), snapshot("0.2.0", False)]
     client = TerminalManagerClient(config_service=config_service, workspace_id=WORKSPACE_ID)
     requests: list[httpx.Request] = []
@@ -181,3 +216,59 @@ async def test_current_config_binding_routes_through_gateway_without_rediscovery
         assert request.headers["x-boxteam-resource-owner"] == "workspace-terminal"
         assert request.headers["x-local-token"]
         assert request.extensions["timeout"]["read"] == 10
+
+
+@pytest.mark.asyncio
+async def test_changes_use_gateway_workspace_scope_and_ignore_heartbeat(
+    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+            content=(b'{"type":"heartbeat"}\n'
+                + encode_event("terminals_changed", {"resource_ids": None}).encode()
+                + encode_event("terminals_changed", {"resource_ids": [TERMINAL_ID]}).encode()
+                + b'{"type":"heartbeat"}\n'))
+
+    monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
+    terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    changes = terminal_manager_client.changes()
+    assert await anext(changes) is None
+    assert await anext(changes) == frozenset({TERMINAL_ID})
+    with pytest.raises(ConnectionError, match="已结束"):
+        await anext(changes)
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.url.path == "/api/gateway/service-plugins/boxteam.developer-tools/terminal/services/http/api/terminals/events"
+    assert request.url.params["workspace_id"] == WORKSPACE_ID
+    assert request.url.params["package_version"] == "0.1.0"
+    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert request.headers["X-Local-Token"] == "test-token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", ['{}', '{"resource_ids":false}', '{"resource_ids":[1]}'])
+async def test_changes_reject_invalid_resource_identity(
+    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch, data: str,
+) -> None:
+    monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
+    terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+            content=encode_event("terminals_changed", json.loads(data)).encode())))
+    with pytest.raises(TypeError, match="resource_ids"):
+        await anext(terminal_manager_client.changes())
+
+
+@pytest.mark.asyncio
+async def test_changes_preserve_http_error_status(
+    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.abstractions.terminal.resources import TerminalRequestError
+    monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
+    terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(503, json={"detail": "plugin stopped"})))
+    with pytest.raises(TerminalRequestError) as caught:
+        await anext(terminal_manager_client.changes())
+    assert caught.value.status == 503

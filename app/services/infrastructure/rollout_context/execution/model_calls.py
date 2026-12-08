@@ -17,6 +17,9 @@ from app.domain.itemized.enums import (
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ModelCallRecord
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    set_context_selection,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_text,
@@ -38,6 +41,44 @@ _V2_TO_HISTORY_STATUS = {
 class RolloutModelCallsMixin:
     """Provider model-call identity/outcome owner。"""
 
+    @staticmethod
+    def has_dispatched_assembly(
+        connection: sqlite3.Connection, *, assembly_id: str, session_id: str, thread_id: str,
+        execution_id: str, view_id: str | None, branch_id: str,
+    ) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM model_calls WHERE assembly_id=? AND session_id=? "
+            "AND thread_id=? AND execution_id=? AND dispatch_state IN ('dispatched','completed') "
+            "AND EXISTS (SELECT 1 FROM context_views WHERE view_id=? AND branch_id=?) LIMIT 1",
+            (assembly_id, session_id, thread_id, execution_id, view_id, branch_id),
+        ).fetchone() is not None
+
+    @staticmethod
+    def reported_input_tokens(
+        connection: sqlite3.Connection, *, assembly_id: str,
+    ) -> int | None:
+        """从同一 Thread 快照读取已成功派发的 canonical 输入计数。"""
+        # 去掉外层 TEXT 列亲和性，让内层 JSON 表达式使用用量索引。
+        row = connection.execute(
+            """SELECT (
+                   SELECT json_extract(i.projection_manifest_json,
+                          '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')
+                   FROM item_catalog i JOIN storage_commits c USING(commit_id)
+                   WHERE json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id')=+m.model_call_id
+                     AND i.status='completed' AND c.status='committed'
+                     AND json_type(i.projection_manifest_json,
+                           '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')='integer'
+                     AND json_extract(i.projection_manifest_json,
+                           '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')>0
+                   ORDER BY i.item_sequence DESC LIMIT 1
+               )
+               FROM model_calls m WHERE m.assembly_id=?
+                 AND m.outcome IN ('completed','completed_empty') AND m.dispatch_state='completed'
+               ORDER BY m.attempt DESC LIMIT 1""",
+            (assembly_id,),
+        ).fetchone()
+        return None if row is None else row[0]
+
     def read_resumable_model_call(
         self, admission: ExecutionAdmission, model_call_id: str, *, carrier_items: tuple[CanonicalItemRecord, ...],
     ) -> tuple[ModelCallRecord, str] | None:
@@ -45,7 +86,7 @@ class RolloutModelCallsMixin:
         if not carrier_items:
             return None
         with self._storage.read_connection(admission.session_id, admission.thread_id, "") as connection:
-            self._storage._require_v2_runtime(connection)
+            self._storage._require_current_rollout_format(connection)
             row = connection.execute(
                 "SELECT e.outcome,e.last_model_call_id,m.attempt,m.provider,m.outcome,"
                 "m.assembly_id,a.status,a.execution_id,a.model_call_id,m.dispatch_state,"
@@ -221,7 +262,7 @@ class RolloutModelCallsMixin:
             execution_origin = strict_text(
                 execution[1], field=f"executions.execution_origin: {execution_id}"
             )
-            if execution_origin == "user_turn":
+            if execution_origin == "turn":
                 if execution_turn_id is None:
                     raise RuntimeError(
                         f"user_turn execution 缺少 Turn: {execution_id}"
@@ -379,7 +420,7 @@ class RolloutModelCallsMixin:
             )
             if assembly_update.rowcount != 1:
                 raise RuntimeError("assembly 的 model-call 指针更新失败")
-            if execution_origin == "user_turn":
+            if execution_origin == "turn":
                 connection.execute(
                     "UPDATE turn_records SET status='active', updated_at=? "
                     "WHERE session_id=? AND thread_id=? AND turn_id=? AND status='open'",
@@ -400,6 +441,7 @@ class RolloutModelCallsMixin:
         outcome: str,
         dispatch_state: str | None = None,
         checkpoint_ns: str = "",
+        exclude_output: bool = False,
     ) -> None:
         """原子更新已登记 model call 的控制 outcome。"""
         session_id = strict_text(session_id, field="session_id")
@@ -411,7 +453,10 @@ class RolloutModelCallsMixin:
         )
         if outcome not in {value.value for value in ControlOutcome}:
             raise ValueError(f"未知 model call outcome: {outcome}")
+        if exclude_output and outcome != "interrupted":
+            raise ValueError("只有 steer 截断的模型调用可以沿此入口排除输出")
         with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT outcome, dispatch_state FROM model_calls WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
                 (session_id, owner_thread_id, model_call_id),
@@ -457,4 +502,14 @@ class RolloutModelCallsMixin:
             )
             if updated.rowcount != 1:
                 raise RuntimeError("model_call outcome 更新失败")
+            if exclude_output:
+                view_id = self._storage._writable_active_context_view_id(connection, checkpoint_ns)
+                items = connection.execute(
+                    "SELECT i.item_id FROM item_catalog i JOIN context_view_items v ON v.item_id=i.item_id "
+                    "WHERE v.view_id=? AND v.context_selected=1 "
+                    "AND json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id')=?",
+                    (view_id, model_call_id),
+                ).fetchall()
+                for (item_id,) in items:
+                    set_context_selection(connection, view_id, item_id, selected=False)
             connection.commit()

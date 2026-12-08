@@ -5,8 +5,7 @@ body {
 }
 
 [data-bt-surface="chrome"],
-.agent-sessions-panel,
-.gateway-control-sidebar {
+.agent-sessions-panel {
   background: var(--bt-chrome-surface);
   backdrop-filter: var(--bt-chrome-backdrop-filter);
 }
@@ -24,19 +23,14 @@ body {
   backdrop-filter: none;
 }
 
-[data-bt-surface="layout"],
-.gateway-control-shell,
-.gateway-control-main {
+[data-bt-surface="layout"] {
   background: transparent;
 }
 
 [data-bt-surface="panel"],
 .resource-panel,
-.gateway-control-content,
 .gateway-local-connection-card,
-.gateway-remote-connection-list article,
-.gateway-theme-section,
-.gateway-theme-config-help {
+.gateway-remote-connection-list article {
   background: var(--bt-panel-surface);
 }
 
@@ -48,16 +42,11 @@ body {
 .auxiliary-resources-body .empty-state {
   background: transparent;
 }
-
-.sessions-filter-menu,
 .composer-view-menu,
-.composer-agent-menu,
-.composer-model-menu,
 .composer-slash-menu,
 .agent-sessions-session-menu,
 .workspace-action-menu,
 .workspace-dialog,
-.workspace-add-panel,
 .session-name-dialog,
 .warm-confirm-dialog,
 .gateway-connection-dialog,
@@ -66,9 +55,24 @@ body {
   backdrop-filter: var(--bt-surface-backdrop-filter);
 }
 
+/* 表面角色由宿主固定映射；主题只填写参数，未填写的继续使用原样式。 */
+.workspace-dialog,
+.warm-confirm-dialog,
+.session-name-dialog,
+.gateway-connection-dialog {
+  background: var(--boxteam-theme-dialog-tint, var(--bt-floating-surface));
+  backdrop-filter: var(--boxteam-theme-dialog-filter, var(--bt-surface-backdrop-filter));
+}
+
+.new-chat-input-area {
+  border-radius: var(--boxteam-theme-composer-radius, var(--bt-radius-large));
+  backdrop-filter: var(--boxteam-theme-composer-filter, none);
+  border-width: var(--boxteam-theme-composer-border-width, 1px);
+  border-color: var(--boxteam-theme-composer-border-color, var(--bt-chat-input-border));
+  box-shadow: var(--boxteam-theme-composer-shadow, none);
+}
+
 .workspace-preview-code-scroll,
-.workspace-preview-text-editor-shell,
-.workspace-preview-text-editor,
 .workspace-markdown-preview,
 .workspace-preview-code-table,
 .workspace-preview-terminal-frame,

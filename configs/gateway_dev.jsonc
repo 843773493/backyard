@@ -1,54 +1,26 @@
+// Gateway 开发节点只声明与内置根的差异；加载顺序由 extends 决定。
 {
   "$schema": "./gateway_schema.jsonc",
-  "config_version": 5,
-  "plugins": {
-    "sources": {"entries": []}, // TODO：接自有在线目录；空源不发网络请求。
-    "runtime": {"entries": []}, // 当前 Gateway 的包内插件绑定，安装不自动启用。
-    "workspace_defaults": {"entries": []} // TODO：接原工作区创建 intent 后开放。
-  },
-  "logging": {
-    "runtime": {
-      "level": "info",
-      "pretty": true
-    }
-  },
-  "telemetry": {
-    "runtime": {"enabled": false, "sample_ratio": 1, "sample_buffer_limit": 256}
-  },
-  "statistics": {
-    "runtime": {"enabled": false, "collection_interval_ms": 5000}
-  },
-  "resources": {
-    "skill_sources": {
-      "sources": [], // 显式共享来源：稳定 id、name、fetch.protocol=http/url、updates 与层内 priority。数组整体覆盖。
-      "local_updates": {
-        "mode": "event", // Gateway 本机 Skill 的获取触发；与 Workspace 消费发布通知分别配置。
-        "poll_interval": null // poll/event_poll 必须使用正整数分钟 m 或小时 h；对象按配置层递归合并。
-      }
-    }
-  },
-  "workspaces": [
-    {
-      "enabled": true,
-      "kind": "remote_gateway",
-      "connection_id": "connection_dev_container",
-      "name": "Gateway E2E Docker Gateway",
-      "host": "127.0.0.1",
-      "port": 22222,
-      "username": "boxteam",
-      "private_key_path": "~/.ssh/boxteam-container",
-      "ssh_config_host": "boxteam-container",
-      "remote_pair_command": "BOXTEAM_HOME=/home/boxteam/.boxteams-dev BOXTEAM_GATEWAY_ROOT=/home/boxteam/.boxteams-dev/state/gateway boxteam gateway issue-federation-token",
-      "remote_gateway_port": 8014,
-      "activate": false
-    }
-  ],
-  "runtime": {
-    "workspace": {
-      "default_skill_groups": [
-        "gateway-context",
-        "web-search-fetch"
+  "config_version": 6,
+  "settings": {
+    "gateway": {
+      "workspaces": [
+        {
+          "enabled": true,
+          "kind": "remote_gateway",
+          "connection_id": "connection_dev_container",
+          "name": "Gateway E2E Docker Gateway",
+          "host": "127.0.0.1",
+          "port": 22222,
+          "username": "boxteam",
+          "private_key_path": "~/.ssh/boxteam-container",
+          "ssh_config_host": "boxteam-container",
+          "remote_pair_command": "BOXTEAM_HOME=/home/boxteam/.boxteams-dev BOXTEAM_GATEWAY_ROOT=/home/boxteam/.boxteams-dev/state/gateway boxteam gateway issue-federation-token",
+          "remote_gateway_port": 8014,
+          "activate": false
+        }
       ]
     }
-  }
+  },
+  "extends": "builtin:gateway"
 }

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 
 from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.session_catalog_store._schema import (
@@ -23,12 +23,17 @@ from app.core.session_catalog_store._schema import (
 from app.core.session_catalog_store.contracts import (
     _UNSET,
     SessionCatalogNode,
-    SessionGenerationOriginDTO,
 )
 from app.core.session_catalog_store.validators import (
     validate_path_budget,
     validate_session_storage_identity,
 )
+from app.core.session_catalog_store.workspace_copy import (
+    read_copy_entry,
+    record_copy_publication,
+    require_copy_publication,
+)
+from app.domain.session_catalog import SessionGenerationOriginDTO
 
 
 class CatalogNodesMixin:
@@ -87,11 +92,10 @@ class CatalogNodesMixin:
                 else None
             ),
             session_kind=row["session_kind"],
-            current_agent_id=row["current_agent_id"],
-            current_provider_id=row["current_provider_id"],
             context_source_session_id=row["context_source_session_id"],
             generation_origin_json=row["generation_origin_json"],
             updated_at=row["updated_at"],
+            archived_at=row["archived_at"],
         )
 
     @staticmethod
@@ -189,6 +193,85 @@ class CatalogNodesMixin:
         ).fetchall()
         return {str(row[0]) for row in rows}
 
+    @staticmethod
+    def _require_unarchived_ancestors(
+        connection: sqlite3.Connection, parent_node_id: str | None,
+    ) -> None:
+        archived = connection.execute(
+            """
+            WITH RECURSIVE ancestors(node_id, parent_node_id, archived_at) AS (
+                SELECT node_id, parent_node_id, archived_at FROM nodes WHERE node_id = ?
+                UNION
+                SELECT parent.node_id, parent.parent_node_id, parent.archived_at
+                FROM nodes AS parent JOIN ancestors AS child ON parent.node_id = child.parent_node_id
+            )
+            SELECT node_id FROM ancestors
+            WHERE archived_at IS NOT NULL OR EXISTS (
+                SELECT 1 FROM navigation_mutation_records AS operation
+                WHERE operation.target_node_id = ancestors.node_id
+                  AND operation.kind = 'archive_session' AND operation.state = 'running'
+            ) LIMIT 1
+            """,
+            (parent_node_id,),
+        ).fetchone()
+        if archived is not None:
+            raise RuntimeError(f"须先恢复归档的祖先会话: session_id={archived['node_id']}")
+
+    @staticmethod
+    def _unarchived_session_in_subtree(
+        connection: sqlite3.Connection, node_id: str, *, include_root: bool,
+    ) -> str | None:
+        row = connection.execute(
+            """
+            WITH RECURSIVE subtree(node_id) AS (
+                SELECT node_id FROM nodes WHERE node_id = ?
+                UNION
+                SELECT child.node_id FROM nodes AS child
+                JOIN subtree AS parent ON child.parent_node_id = parent.node_id
+            )
+            SELECT nodes.node_id FROM nodes JOIN subtree USING (node_id)
+            WHERE kind = 'session' AND archived_at IS NULL AND (? OR nodes.node_id != ?)
+            LIMIT 1
+            """,
+            (node_id, include_root, node_id),
+        ).fetchone()
+        return str(row["node_id"]) if row is not None else None
+
+    def check_session_archival(
+        self, connection: sqlite3.Connection, node_id: str, *,
+        expected_revision: int, archived: bool,
+    ) -> SessionCatalogNode:
+        row = self._require_node(connection, node_id)
+        if row["kind"] != "session" or row["state"] != "active":
+            raise ValueError(f"只能归档或恢复已发布的会话: session_id={node_id}")
+        if row["revision"] != expected_revision:
+            raise RuntimeError(
+                f"会话目录版本已更新: session_id={node_id}, "
+                f"expected_revision={expected_revision}, actual_revision={row['revision']}"
+            )
+        if archived == (row["archived_at"] is not None):
+            return self._node_from_row(row)
+        if archived:
+            child = self._unarchived_session_in_subtree(connection, node_id, include_root=False)
+            if child is not None:
+                raise RuntimeError(f"须先归档后代会话: session_id={node_id}, descendant_session_id={child}")
+        else:
+            self._require_unarchived_ancestors(connection, row["parent_node_id"])
+        return self._node_from_row(row)
+
+    def set_session_archived(
+        self, connection: sqlite3.Connection, node_id: str, *,
+        expected_revision: int, archived: bool,
+    ) -> SessionCatalogNode:
+        node = self.check_session_archival(connection, node_id, expected_revision=expected_revision, archived=archived)
+        if archived == (node.archived_at is not None):
+            return node
+        connection.execute(
+            "UPDATE nodes SET archived_at = ?, revision = revision + 1 WHERE node_id = ?",
+            (datetime.now(UTC).isoformat() if archived else None, node_id),
+        )
+        return self._node_from_row(self._require_node(connection, node_id))
+
     # ------------------------------------------------------------------
     # 写操作（每个一事务，事务内先验证后写入）
     # ------------------------------------------------------------------
@@ -221,6 +304,9 @@ class CatalogNodesMixin:
         with transaction as active:
             self._require_node_id_available(active, node_id)
             self._require_mutable_parent(active, parent_node_id, workspace_id)
+            self._require_folder_name_available(
+                active, workspace_id, parent_node_id, display_name, node_id
+            )
             active.execute(
                 "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, "
                 "state, revision, workspace_id) "
@@ -240,13 +326,12 @@ class CatalogNodesMixin:
         main_thread_id: str,
         title_source: str = "user",
         *,
-        current_agent_id: str,
-        current_provider_id: str | None = None,
         session_kind: str = "normal",
         context_source_session_id: str | None = None,
         generation_origin_json: str | None = None,
         updated_at: datetime | None = None,
         connection: sqlite3.Connection | None = None,
+        workspace_copy: bool = False,
     ) -> SessionCatalogNode:
         """创建 session 节点；locator 日期必须等于 created_at 的 UTC 日期。"""
         validate_thread_id(main_thread_id)
@@ -256,7 +341,7 @@ class CatalogNodesMixin:
         self._validate_locator_budget(storage_relative_locator)
         updated_at = updated_at or created_at
         self._validate_session_fields(
-            session_kind, current_agent_id, current_provider_id,
+            session_kind,
             context_source_session_id, generation_origin_json, updated_at,
         )
         transaction = self.write_transaction() if connection is None else nullcontext(connection)
@@ -268,13 +353,22 @@ class CatalogNodesMixin:
                 storage_relative_locator,
                 main_thread_id,
             )
-            self._require_mutable_parent(active, parent_node_id, workspace_id)
+            entry = None
+            if workspace_copy:
+                entry = read_copy_entry(active, node_id)
+                if (entry.catalog_revision is not None or entry.target_parent_id != parent_node_id
+                        or entry.target_main_thread_id != main_thread_id):
+                    raise RuntimeError(f"会话发布与导入映射不一致: {node_id}")
+                require_copy_publication(active, entry, workspace_id=workspace_id)
+            else:
+                self._require_mutable_parent(active, parent_node_id, workspace_id)
+                self._require_unarchived_ancestors(active, parent_node_id)
             active.execute(
                 "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, "
                 "title_source, state, revision, workspace_id, created_at, "
-                "storage_relative_locator, main_thread_id, session_kind, current_agent_id, "
-                "current_provider_id, context_source_session_id, generation_origin_json, updated_at) "
-                "VALUES (?, 'session', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "storage_relative_locator, main_thread_id, session_kind, "
+                "context_source_session_id, generation_origin_json, updated_at, archived_at) "
+                "VALUES (?, 'session', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     node_id,
                     parent_node_id,
@@ -285,30 +379,23 @@ class CatalogNodesMixin:
                     storage_relative_locator,
                     main_thread_id,
                     session_kind,
-                    current_agent_id,
-                    current_provider_id,
                     context_source_session_id,
                     generation_origin_json,
                     updated_at.isoformat(),
+                    entry.archived_at if entry is not None else None,
                 ),
             )
+            if entry is not None:
+                record_copy_publication(active, entry)
             return self._node_from_row(self._require_node(active, node_id))
 
     @staticmethod
     def _validate_session_fields(
         session_kind: str,
-        current_agent_id: str,
-        current_provider_id: str | None,
         context_source_session_id: str | None,
         generation_origin_json: str | None,
         updated_at: datetime,
     ) -> None:
-        if not isinstance(current_agent_id, str) or not current_agent_id:
-            raise ValueError(f"current_agent_id 不能为空: {current_agent_id!r}")
-        if current_provider_id is not None and (
-            not isinstance(current_provider_id, str) or not current_provider_id
-        ):
-            raise ValueError(f"current_provider_id 非法: {current_provider_id!r}")
         if session_kind not in ("normal", "context_fork") or (
             session_kind == "normal" and context_source_session_id is not None
         ) or (
@@ -328,30 +415,6 @@ class CatalogNodesMixin:
         if not isinstance(updated_at, datetime) or updated_at.tzinfo is None:
             raise ValueError(f"updated_at 必须是带时区 datetime: {updated_at!r}")
 
-    def update_session_configuration(
-        self,
-        node_id: str,
-        *,
-        current_agent_id: str,
-        current_provider_id: str | None,
-        updated_at: datetime,
-    ) -> SessionCatalogNode:
-        """持有 Session 写准入时更新业务配置，允许删除 drain 等待中的已准入写完成。"""
-        with self.write_transaction() as connection:
-            node = self._require_node(connection, node_id)
-            if node["kind"] != "session":
-                raise RuntimeError(f"会话配置更新要求 session 节点: {node_id}")
-            self._validate_session_fields(
-                node["session_kind"], current_agent_id, current_provider_id,
-                node["context_source_session_id"], node["generation_origin_json"], updated_at,
-            )
-            connection.execute(
-                "UPDATE nodes SET current_agent_id = ?, current_provider_id = ?, "
-                "updated_at = ? WHERE node_id = ?",
-                (current_agent_id, current_provider_id, updated_at.isoformat(), node_id),
-            )
-            return self._node_from_row(self._require_node(connection, node_id))
-
     def rename_node(self, node_id: str, display_name: str) -> SessionCatalogNode:
         """重命名节点；显示名只存 catalog，不参与物理路径。"""
         if not isinstance(display_name, str):
@@ -367,6 +430,10 @@ class CatalogNodesMixin:
                     (display_name, node_id),
                 )
             else:
+                if display_name != node["display_name"]:
+                    self._require_folder_name_available(
+                        connection, node["workspace_id"], node["parent_node_id"], display_name, node_id
+                    )
                 connection.execute(
                     "UPDATE nodes SET display_name = ?, revision = revision + 1 "
                     "WHERE node_id = ?",
@@ -406,7 +473,6 @@ class CatalogNodesMixin:
             or int(node["revision"]) != expected_revision
         ):
             return None
-        self._require_display_name_available(connection, node_id, new_title)
         updated = connection.execute(
             "UPDATE nodes SET display_name = ?, title_source = 'auto', "
             "revision = revision + 1 WHERE node_id = ? AND kind = 'session' "
@@ -425,7 +491,11 @@ class CatalogNodesMixin:
     ) -> SessionCatalogNode:
         """调整父节点；只改导航关系，不搬移物理目录。"""
         with self.write_transaction() as connection:
-            self._validate_move_target(connection, node_id, new_parent_node_id)
+            node = self._validate_move_target(connection, node_id, new_parent_node_id)
+            if node["kind"] == "folder" and new_parent_node_id != node["parent_node_id"]:
+                self._require_folder_name_available(
+                    connection, node["workspace_id"], new_parent_node_id, node["display_name"], node_id
+                )
             connection.execute(
                 "UPDATE nodes SET parent_node_id = ?, revision = revision + 1 "
                 "WHERE node_id = ?",
@@ -468,6 +538,8 @@ class CatalogNodesMixin:
                     "移动会形成循环: "
                     f"node={node_id}, new_parent={new_parent_node_id}"
                 )
+            if self._unarchived_session_in_subtree(connection, node_id, include_root=True) is not None:
+                self._require_unarchived_ancestors(connection, new_parent_node_id)
         return node
 
     def apply_navigation_mutation(
@@ -481,9 +553,8 @@ class CatalogNodesMixin:
     ) -> SessionCatalogNode:
         """带 expected-revision CAS 的组合导航写（8.1-G 复用面，单事务）。
 
-        单事务内复用现有校验（父存在/active/同 workspace/无祖先环、同名兄弟
-        唯一）后校验 ``revision == expected_revision``（漂移 → ``RuntimeError``）
-        再 ``UPDATE nodes ... revision = revision + 1``。``new_parent_node_id``
+        单事务内校验父节点、祖先关系、节点 revision 和最终位置的文件夹名称，
+        再 ``UPDATE nodes ... revision = revision + 1``。会话标题可重复。``new_parent_node_id``
         用哨兵 ``_UNSET`` 区分「不改父」与「显式移到根(None)」；
         ``new_display_name=None`` 表示不改名。本方法是 create_folder/move_node/
         rename_node 已有校验的**外部组合入口**，不是第二套实现。
@@ -507,10 +578,9 @@ class CatalogNodesMixin:
         )
         with transaction as active:
             if new_parent_node_id is not _UNSET:
-                self._validate_move_target(active, node_id, new_parent_node_id)  # type: ignore[arg-type]
+                row = self._validate_move_target(active, node_id, new_parent_node_id)  # type: ignore[arg-type]
             else:
-                self._require_node(active, node_id)
-            row = self._require_node(active, node_id)
+                row = self._require_node(active, node_id)
             actual_revision = int(row["revision"])
             if actual_revision != expected_revision:
                 raise RuntimeError(
@@ -518,15 +588,17 @@ class CatalogNodesMixin:
                     f"node_id={node_id}, expected_revision={expected_revision}, "
                     f"actual_revision={actual_revision}"
                 )
+            if row["kind"] == "folder":
+                parent_id = row["parent_node_id"] if new_parent_node_id is _UNSET else new_parent_node_id
+                name = row["display_name"] if new_display_name is None else new_display_name
+                if (parent_id, name) != (row["parent_node_id"], row["display_name"]):
+                    self._require_folder_name_available(active, row["workspace_id"], parent_id, name, node_id)
             updates: list[str] = ["revision = revision + 1"]
             params: list[object] = []
             if new_parent_node_id is not _UNSET:
                 updates.append("parent_node_id = ?")
                 params.append(new_parent_node_id)
             if new_display_name is not None:
-                self._require_display_name_available(
-                    active, node_id, new_display_name
-                )
                 updates.append("display_name = ?")
                 params.append(new_display_name)
                 if str(row["kind"]) == "session":
@@ -538,27 +610,23 @@ class CatalogNodesMixin:
             )
             return self._node_from_row(self._require_node(active, node_id))
 
-    def _require_display_name_available(
-        self,
+    @staticmethod
+    def _require_folder_name_available(
         connection: sqlite3.Connection,
-        node_id: str,
+        workspace_id: str,
+        parent_node_id: str | None,
         display_name: str,
+        node_id: str,
     ) -> None:
-        """拒绝同一父下与其它节点同名的兄弟（8.1-E 同名兄弟冲突）。"""
-        row = self._require_node(connection, node_id)
+        """只比较同一父节点下的文件夹，不占用会话标题。"""
         duplicate = connection.execute(
-            "SELECT node_id FROM nodes WHERE parent_node_id IS ? AND "
-            "workspace_id = ? AND display_name = ? AND node_id != ? LIMIT 1",
-            (
-                row["parent_node_id"],
-                row["workspace_id"],
-                display_name,
-                node_id,
-            ),
+            "SELECT node_id FROM nodes WHERE kind = 'folder' AND parent_node_id IS ? "
+            "AND workspace_id = ? AND display_name = ? AND node_id != ? LIMIT 1",
+            (parent_node_id, workspace_id, display_name, node_id),
         ).fetchone()
         if duplicate is not None:
             raise RuntimeError(
-                "同名兄弟冲突，拒绝改名: "
+                "同一目录下已有同名会话文件夹: "
                 f"node_id={node_id}, display_name={display_name!r}, "
                 f"existing_node={duplicate[0]}"
             )

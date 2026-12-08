@@ -35,6 +35,14 @@ from app.domain.itemized.hashing import (
 )
 from app.domain.itemized.resource_activation import ResourceMemberBinding
 
+MCP_TOOL_CATALOG_RESOURCE_ID = "mcp-tool-catalog:v1"
+MCP_GUIDANCE_SOURCE_ID = "mcp-tool-guidance:v1"
+MCP_OWNER_CATALOG_SOURCE_ID = "mcp-owner-catalog:v1"
+EXTENSION_CATALOG_SOURCE_ID = "extension-catalog:v3"
+
+
+
+
 # 固定 Provider 信封的 binding identity。信封名称/参数形状变化必须产生新的
 # provider_binding_identity，才允许进入 ToolSet hard rebase 合同（E3/E4 边界）。
 EXTENSION_TOOL_ENVELOPE_IDENTITY = (
@@ -259,8 +267,12 @@ class ExtensionCatalogBindingRef:
                 f"tool_name={tool_name!r} binding_id={self.binding_id}"
             )
         member = self.members[index]
-        if member_readiness(member) != "ready":
-            raise ExtensionTargetResolutionError(f"sealed target 的连接未就绪，须重新连接并取得新目录: {tool_name}")
+        readiness = member_readiness(member)
+        if readiness != "ready":
+            action = "完成授权" if readiness == "authorization_required" else "重新连接"
+            raise ExtensionTargetResolutionError(
+                f"MCP 连接未就绪：请在工作区连接管理中为 {member.server_id!r} {action}，再重新发现并调用 {tool_name!r}"
+            )
         return _target_from_member(member)
 
 

@@ -19,6 +19,10 @@ class ThreadInputAdmission:
     def __init__(self) -> None:
         self._entries: dict[tuple[str, str], _Admission] = {}
 
+    def held_by_current_task(self, session_id: str, thread_id: str) -> bool:
+        entry = self._entries.get((session_id, thread_id))
+        return entry is not None and entry.owner is not None and entry.owner is asyncio.current_task()
+
     @asynccontextmanager
     async def hold(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
         if not session_id or not thread_id:

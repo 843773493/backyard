@@ -1,0 +1,4 @@
+# 应用协议校验逐字节比较生成产物，所有平台统一检出为 LF。
+/src/clients/web/src/types/protocol_generated/sse_runtime_schemas.json text eol=lf
+/src/shared/sseRuntimeValidators.js text eol=lf
+/src/shared/sseRuntimeValidators.d.ts text eol=lf

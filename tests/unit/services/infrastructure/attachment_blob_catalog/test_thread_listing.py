@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.abstractions.turn_history import TurnSessionLookupProtocol
+from app.abstractions.session_read import SessionThreadReaderProtocol
 from app.api import messages
 from app.api.deps import (
     get_attachment_blob_store,
@@ -45,7 +45,7 @@ async def listing_case(empty_workspace_scope, session_bundle_factory) -> AsyncIt
     _, root = empty_workspace_scope
     for identity in (SESSION, PEER):
         session_bundle_factory(root / ".boxteam/sessions", identity)
-    leases = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.json")
+    leases = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite")
     with closing(AttachmentBlobStore(root, leases=leases)) as store:
         thread = store._path_resolver.main_thread_id(SESSION)
         refs = []
@@ -99,7 +99,7 @@ async def test_pages_preserve_upload_identity_owner_and_released_sources(listing
 @pytest.fixture
 async def listing_http(listing_case: ListingCase) -> AsyncIterator[tuple[httpx.AsyncClient, Mock]]:
     case = listing_case
-    service = Mock(spec=TurnSessionLookupProtocol)
+    service = Mock(spec=SessionThreadReaderProtocol)
     service.resolve_thread = AsyncMock(return_value=case.thread)
 
     @asynccontextmanager

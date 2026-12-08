@@ -1,4 +1,4 @@
-import { getJob, getSession } from "../../api";
+import { getSession } from "../../api";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import {
   preservePendingTerminalConversation,
@@ -17,16 +17,9 @@ import type {
 } from "../../types/backend";
 import type { AppState } from "../../types/frontend";
 import type { SetAppState } from "../contentViewLoaderTypes";
-import { isSessionActivelyViewed } from "../../state/session/viewedSession";
 import { TERMINAL_JOB_STATUSES } from "./sessionEventStreamPolicy";
 
 const terminalRefreshesByInstance = new WeakMap<SetAppState, Map<string, Promise<void>>>();
-
-export interface ActiveJobReconciliationResult {
-  jobStatus: JobStatus;
-  lastEventCursor: string | null;
-  recoveredEventCount: number;
-}
 
 function terminalStatusTextForJob(job: Job | undefined): string {
   if (!job) {
@@ -198,7 +191,7 @@ async function refreshTerminalSessionInternal(
     if (workspaceId && latest.currentSessionWorkspaceId !== workspaceId) {
       return latest;
     }
-    let latestNext = replaceSessionMetadata(latest, updatedSession, workspaceId);
+    let latestNext = cloneMaps(replaceSessionMetadata(latest, updatedSession, workspaceId));
     latestNext.currentSessionWorkspaceId =
       workspaceId ?? latestNext.currentSessionWorkspaceId;
     if (effectiveTerminalEvent && terminalTurnStatus) {
@@ -215,18 +208,8 @@ async function refreshTerminalSessionInternal(
       latestNext.activeJobIdsBySession,
       pendingSnapshot,
       sessionCacheKey,
+      latestNext.pendingQueueVersions,
     );
-    // 保留已完成的 live 回合，直到下一次 bootstrap 以 canonical Turn 替换它。
-    if (
-      !pendingSnapshot.active_job_id
-      && (pendingSnapshot.requests?.length ?? 0) === 0
-    ) {
-      if (isSessionActivelyViewed(latest, sessionCacheKey)) {
-        latestNext.unreadSessionKeys.delete(sessionCacheKey);
-      } else {
-        latestNext.unreadSessionKeys.add(sessionCacheKey);
-      }
-    }
     if (latest.currentSession?.session_id !== sessionId) {
       return latestNext;
     }
@@ -271,53 +254,4 @@ export function refreshTerminalSession(
   });
   pending.set(key, request);
   return request;
-}
-
-export async function reconcileActiveJob(
-  apiPort: number,
-  sessionId: string,
-  workspaceId: string | null,
-  sessionCacheKey: string,
-  activeJobId: string,
-  setState: SetAppState,
-  options?: {
-    afterCursor?: string | null;
-    threadId?: string;
-  },
-): Promise<ActiveJobReconciliationResult> {
-  const job = await getJob(apiPort, activeJobId, workspaceId);
-  if (job.session_id !== sessionId || (options?.threadId !== undefined && job.thread_id !== options.threadId)) {
-    throw new Error("运行任务与请求的 Session / Thread 归属不一致");
-  }
-  if (!TERMINAL_JOB_STATUSES.has(job.status)) {
-    return {
-      jobStatus: job.status,
-      lastEventCursor: options?.afterCursor ?? null,
-      recoveredEventCount: 0,
-    };
-  }
-
-  const pendingSnapshot = await listThreadPendingRequests(apiPort, sessionId, workspaceId, undefined, options?.threadId);
-  // Job API 是终态的权威来源。Gateway/旧 SSE 可能在 Job 已失败后仍暂时
-  // 保留 active_job_id；此时必须修复 pending 镜像，而不是把已知终态重新
-  // 当成对账失败，否则 Composer 会永久保持“正在生成”。
-  const normalizedPendingSnapshot = pendingSnapshot.active_job_id === activeJobId
-    ? { ...pendingSnapshot, active_job_id: null }
-    : pendingSnapshot;
-  await refreshTerminalSession(
-    apiPort,
-    sessionId,
-    workspaceId,
-    sessionCacheKey,
-    null,
-    setState,
-    normalizedPendingSnapshot,
-    job,
-    options?.threadId,
-  );
-  return {
-    jobStatus: job.status,
-    lastEventCursor: options?.afterCursor ?? null,
-    recoveredEventCount: 0,
-  };
 }

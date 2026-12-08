@@ -3,16 +3,21 @@
   "displayName": "BoxTeam",
   "license": "MIT",
   "description": "A local workspace-aware AI coding assistant with a FastAPI backend and Web client.",
-  "version": "0.0.2",
+  "bugs": {
+    "url": "https://github.com/843773493/vscode-graph-agent-opencode/issues/new"
+  },
+  "version": "0.0.58",
   "type": "module",
   "scripts": {
     "worktree": "bun scripts/launch/worktree.mjs",
     "workspace": "bun scripts/launch/workspace.mjs",
     "release:policy": "bun scripts/release/policy.mjs",
+    "release:components": "bun scripts/release/publish-components.mjs",
     "dev:backend": "bun run scripts/launch/dev.mjs --service=backend",
     "dev:gateway": "bun run scripts/launch/dev.mjs --service=gateway",
     "test:matrix": "bun tests/runner/run-tests.mjs",
     "plugin:pack:mcp-stdio": "bun scripts/plugins/pack-mcp-stdio.mjs",
+    "plugin:pack:gateway-channels": "bun scripts/plugins/pack-gateway-channels.mjs",
     "test:integration:web:anchored-overlay": "bun tests/integration/clients/web/components/anchored_overlay_positioning.mjs",
     "dev": "bun run scripts/launch/workspace.mjs dev start",
     "dev:root": "bun run scripts/launch/workspace.mjs root start",
@@ -25,13 +30,17 @@
     "check:protocol": "bun run ./scripts/generate_protocol.mjs --check",
     "check:protocol:breaking": "bun run ./scripts/generate_protocol.mjs --check --breaking-against",
     "gen:protocol": "bun run ./scripts/generate_protocol.mjs",
-    "package:linux-x64": "bun run scripts/release/package-linux-x64.mjs",
-    "package:windows-x64": "bun run scripts/release/package-windows-x64.mjs",
-    "package:windows-x64-cross": "bun run scripts/release/package-windows-x64-cross.mjs",
     "gen:openapi": "uv run python -m scripts.export_openapi_snapshot",
     "dev:electron": "bun run --cwd src/clients/electron start",
     "build:electron": "bun run --cwd src/clients/electron build",
-    "package:electron": "bun scripts/release/package-electron.mjs"
+    "package:desktop": "bun scripts/release/package-desktop.mjs",
+    "package:runtime": "bun scripts/release/package-runtime.mjs",
+    "verify:runtime:windows": "bun packaging/runtime/verification/verify-windows-x64.mjs",
+    "check:protocol:application": "bun scripts/check_protocol_application.mjs",
+    "sdk:node:build": "node sdk/node/build.mjs",
+    "sdk:node:watch": "node sdk/node/build.mjs --watch",
+    "sdk:node:check": "node sdk/node/build.mjs --check",
+    "postinstall": "node sdk/node/build.mjs && node scripts/build-ripgrep.mjs && node scripts/build-browser-window-client.mjs"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.72.0",
@@ -41,16 +50,18 @@
     "@electron/get": "^5.1.0",
     "@electron/packager": "^20.3.0",
     "@lickle/lock": "0.0.1",
+    "@novnc/novnc": "1.7.0",
+    "@vscode/ripgrep-universal": "1.18.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
+    "@xterm/addon-unicode11": "0.8.0",
     "@xterm/xterm": "^5.5.0",
     "ajv": "^8.20.0",
     "cross-spawn": "7.0.6",
     "esbuild": "^0.28.2",
-    "http-proxy": "^1.18.1",
+    "http-proxy-3": "1.23.3",
     "json-schema-to-typescript": "^15.0.4",
     "jsonc-parser": "^3.3.1",
-    "mocha": "^11.7.1",
     "node-gyp": "10.3.1",
     "node-pty": "^1.1.0",
     "open": "11.0.4",
@@ -58,7 +69,16 @@
     "playwright": "^1.61.1",
     "shlex": "1.0.3",
     "tar": "7.5.22",
+    "typescript": "5.9.3",
     "ws": "^8.18.0",
     "yazl": "3.3.1"
-  }
+  },
+  "dependencies": {
+    "@boxteam/plugin-sdk": "workspace:*",
+    "@boxteam/ui": "workspace:*"
+  },
+  "workspaces": [
+    "sdk/node",
+    "packages/ui"
+  ]
 }

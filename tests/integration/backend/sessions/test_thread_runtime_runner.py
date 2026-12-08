@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from copy import deepcopy
@@ -17,6 +18,12 @@ from uuid import UUID
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.http import get_request_id
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 from fastapi import FastAPI
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
@@ -40,30 +47,32 @@ from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
     resolve_bundled_skill_groups,
 )
-from app.agents.summarization.projection import apply_summarization_event
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
+from app.agents.tool_node_adapter import AgentToolNode
 from app.api import message_stream as message_stream_api
 from app.api import messages as messages_api
 from app.api import session_turns as session_turns_api
 from app.api import sessions as sessions_api
 from app.api.deps import (
+    get_job_service,
     get_message_stream_store,
-    get_request_id,
     get_session_orchestrator,
     get_session_service,
-    get_session_skill_tracking_service,
+    get_session_skill_untrack_service,
     get_session_turn_history_service,
+    get_session_turn_replay_service,
     verify_local_token,
 )
-from app.core.background_task_contracts import BackgroundTaskDescriptor
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import (
     current_execution_admission,
     execution_admission_scope,
     require_current_execution_admission,
 )
-from app.core.lifecycle import LifetimeScope
-from app.core.model_delta_context import AgentRunLifecycleCallbackHandler
+from app.core.model_delta_context import (
+    AgentRunLifecycleCallbackHandler,
+    AgentToolExecutionCallbackHandler,
+)
 from app.core.path_utils import get_boxteam_home, workspace_context
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_control_store import SessionControlStore
@@ -73,12 +82,14 @@ from app.core.session_thread_context import (
 )
 from app.core.thread_creation import ThreadCreationService
 from app.core.trace_middleware import (
+    GATEWAY_ID_HEADER,
+    TraceMiddleware,
     reset_current_gateway_id,
-    reset_current_request_id,
     set_current_gateway_id,
-    set_current_request_id,
 )
+from app.domain.background_work import BackgroundTaskDescriptor
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
@@ -95,6 +106,8 @@ from app.services.business.session_navigation.operations_service import (
     local_navigation_scope,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
+    MCP_OWNER_CATALOG_SOURCE_ID,
+    MCP_TOOL_CATALOG_RESOURCE_ID,
     ExtensionCatalogUnavailableError,
 )
 from app.services.infrastructure.message_stream_store import (
@@ -112,6 +125,9 @@ from app.services.infrastructure.resource_platform.registry.semantic_registry im
 )
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     acheckpoint_messages,
+)
+from app.services.infrastructure.rollout_context.checkpoint.durable import (
+    persistence as checkpoint_persistence,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -131,21 +147,25 @@ from app.services.orchestration.event_stream import processor as event_processor
 from app.services.orchestration.execution_step import retry as stream_retry
 from app.services.orchestration.execution_step import stream_bindings
 from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from app.services.orchestration.session_title_service import SessionTitleService
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.rollout_test_workspace import (
-    prepare_rollout_workspace,
-)
 from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
     _build_owned_container,
 )
-from tests.integration.backend.sessions.test_runner_cancellation import (
+from tests.support.api_helpers import (
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
+from tests.support.rollout.execution import (
     RunnerCase,
     _admit,
     _facts,
     _session,
     _start_job,
+)
+from tests.support.rollout.workspace import (
+    prepare_rollout_workspace,
 )
 from tests.support.session_navigation.catalog_intents import create_catalog_intent
 from tests.support.workspaces import render_test_workspace_config
@@ -164,9 +184,11 @@ def runner_case(
     config = json.loads(render_test_workspace_config(
         (Path.cwd() / "configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
     ))
-    for provider in config["llm"]["providers"]:
-        provider["api_key"] = "runtime-contract-unused-key"
-        provider.pop("auth", None)
+    for provider in config["settings"]["workspace"]["llm"]["providers"].values():
+        profile_name = provider["config_ref"].removeprefix("#/profiles/")
+        options = config["profiles"][profile_name]["settings"]["model_options"]
+        if "auth" not in options:
+            options["api_key"] = ""
     config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
@@ -203,6 +225,16 @@ class RuntimeCase:
     @property
     def tracker(self):
         return self.runner.container.agent_execution_service._residency_tracker
+
+
+@pytest.fixture
+async def recording_runtime_case(runtime_case: RuntimeCase):
+    recorder = runtime_case.runner.container.trace_event_recorder
+    await recorder.start()
+    try:
+        yield runtime_case
+    finally:
+        await recorder.stop()
 
 
 @pytest.fixture
@@ -277,7 +309,6 @@ async def runtime_case(
         request_observer: Callable[[dict[str, object]], None]
 
         async def acompletion_with_retry(self, run_manager=None, **kwargs):
-            self._validate_completion_dispatch(kwargs)
             dispatch = read_sealed_assembly_dispatch(invocation_purpose="agent")
             assert dispatch is not None
             case.model_dispatches.append(dispatch)
@@ -290,10 +321,11 @@ async def runtime_case(
         return RuntimeProtocolModel(
             name="BoxteamLiteLLMChatModel",
             model=provider["model"],
-            provider_id=provider["id"],
+            provider_id=provider["provider_id"],
             api_key="runtime-fixture-key",
             api_base="http://127.0.0.1:1/v1",
             custom_llm_provider="openai",
+            proxy_routes=provider["proxy_routes"],
             streaming=True,
             max_retries=0,
             admission_observer=case.model_admissions.append,
@@ -302,7 +334,7 @@ async def runtime_case(
 
     monkeypatch.setattr(GRAPH_FACTORY_REGISTRY, "resolve", recording_resolve)
     monkeypatch.setattr(agent_factory, "ContextSourceReactor", recording_reactor)
-    monkeypatch.setattr(agent_factory, "build_model_from_provider", model_from_provider)
+    monkeypatch.setattr("app.runtime.provider_model.build_model_from_provider", model_from_provider)
     if not case.shutdown_owned_by_lifespan:
         await runner_case.container.mcp_catalog_owner.start()
         platform = runner_case.container.resource_platform
@@ -327,6 +359,8 @@ async def runtime_case(
                 )
                 await runner_case.container.team_fanout_service.stop()
                 await runner_case.container.agent_execution_service.shutdown()
+                await runner_case.container.trace_event_recorder.stop()
+                await runner_case.container.trace_event_store.close()
                 await runner_case.container.resource_platform.close()
                 await runner_case.container.mcp_catalog_owner.shutdown()
                 runner_case.container.workspace_source_owner.close()
@@ -567,11 +601,9 @@ async def test_real_tool_callback_rejection_preserves_original_error_without_att
     producer_tasks: set[asyncio.Task[object]] = set()
     callback_tasks: list[asyncio.Task[object]] = []
     runtimes: list[MessageStreamRuntime] = []
-    middleware_failed = asyncio.Event()
     create_agent = agent_factory.create_model_call_agent
-    on_tool_start = AgentRunLifecycleCallbackHandler.on_tool_start
+    on_tool_start = AgentToolExecutionCallbackHandler.on_tool_start
     wrap_tool_call = ToolInvocationContextMiddleware.awrap_tool_call
-    tool_call_for_callback = MessageStreamRuntime.tool_call_for_callback
     process = stream_retry.process_agent_event_stream
 
     def record_agent(*args, **kwargs):
@@ -587,9 +619,9 @@ async def test_real_tool_callback_rejection_preserves_original_error_without_att
         selected.coroutine = record_body
         return create_agent(*args, **kwargs)
 
-    async def reject_claimed_callback(handler, *args, **kwargs):
+    def reject_claimed_callback(handler, *args, **kwargs):
         if kwargs.get("tool_call_id") != provider_id:
-            return await on_tool_start(handler, *args, **kwargs)
+            return on_tool_start(handler, *args, **kwargs)
         task = asyncio.current_task()
         assert task is not None
         callback_tasks.append(task)
@@ -605,7 +637,7 @@ async def test_real_tool_callback_rejection_preserves_original_error_without_att
         assert call_id == f"{model_call_id}:tool-call:{provider_id}"
         assert runtime._active_tool_executions == runtime._pending_tool_starts == {}
         try:
-            return await on_tool_start(handler, *args, **kwargs)
+            return on_tool_start(handler, *args, **kwargs)
         except BaseException as error:
             callback_errors.append(error)
             raise
@@ -615,15 +647,7 @@ async def test_real_tool_callback_rejection_preserves_original_error_without_att
             return await wrap_tool_call(middleware, request, handler)
         except BaseException as error:
             middleware_errors.append(error)
-            middleware_failed.set()
             raise
-
-    async def read_rejected_binding(runtime, callback_run_id):
-        # 固定两条并发链的消费顺序，证明失败收口能在外层 close 之前结束。
-        # 若它仍等待不存在的 start，这里会超时，不能被 producer 取消掩盖。
-        await asyncio.wait_for(middleware_failed.wait(), 2)
-        assert runtime._pending_tool_starts == {}
-        return await tool_call_for_callback(runtime, callback_run_id)
 
     async def record_processor(**kwargs):
         runtimes.append(kwargs["message_stream_runtime"])
@@ -650,9 +674,8 @@ async def test_real_tool_callback_rejection_preserves_original_error_without_att
         ]
 
     monkeypatch.setattr(agent_factory, "create_model_call_agent", record_agent)
-    monkeypatch.setattr(AgentRunLifecycleCallbackHandler, "on_tool_start", reject_claimed_callback)
+    monkeypatch.setattr(AgentToolExecutionCallbackHandler, "on_tool_start", reject_claimed_callback)
     monkeypatch.setattr(ToolInvocationContextMiddleware, "awrap_tool_call", record_middleware)
-    monkeypatch.setattr(MessageStreamRuntime, "tool_call_for_callback", read_rejected_binding)
     monkeypatch.setattr(stream_retry, "process_agent_event_stream", record_processor)
     case.response_chunks = model_reply
     job = await _start_job(case.runner, "user", session_id, thread_id)
@@ -684,7 +707,10 @@ async def test_real_tool_callback_rejection_preserves_original_error_without_att
     ]
 
 
-async def _child(case: RuntimeCase, session_id: str, *, creation_key: str = "runtime-child") -> str:
+async def _child(
+    case: RuntimeCase, session_id: str, *, creation_key: str = "runtime-child",
+    graph_binding: GraphBinding = DEEP_AGENT_GRAPH_BINDING,
+) -> str:
     container = case.runner.container
     sessions_root = case.runner.workspace / ".boxteam" / "sessions"
     control = SessionControlStore(
@@ -709,7 +735,7 @@ async def _child(case: RuntimeCase, session_id: str, *, creation_key: str = "run
             delegation_id=None,
             initial_state="idle",
             session_metadata={
-                "graph_binding": asdict(DEEP_AGENT_GRAPH_BINDING),
+                "graph_binding": asdict(graph_binding),
                 "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
                 "task_seed": None,
                 "task_reference": None,
@@ -728,7 +754,9 @@ async def _lease(case: RuntimeCase, admission: ExecutionAdmission, **overrides):
         agent_id="default",
         execution_overrides=overrides,
         model_visibility_overrides={},
-        preferred_provider_id=None,
+        model_plan=case.runner.container.config_service.freeze_model_plan(
+            "default", case.runner.container.config_service.get_workspace_default_model_plan_id("default"),
+        ),
         include_team_tools=False,
     )
 
@@ -859,7 +887,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
                 }}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
             ]
-        if admission.thread_id != main_thread_id and admission.execution_origin == "user_turn" and call == 1:
+        if admission.thread_id != main_thread_id and admission.execution_origin == "turn" and call == 1:
             return [
                 {"choices": [{"index": 0, "delta": {
                     "role": "assistant", "reasoning_content": "先核对工作区文件。", "tool_calls": [{
@@ -898,7 +926,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     assert (f"{call_id}:tool-call:runtime-file-read", "canonical.tool_result.before_commit") in phases, events
 
 
-async def test_real_child_runtime_default_and_explicit_same_provider_share_generation(
+async def test_real_child_runtime_internal_and_user_same_plan_share_generation(
     runtime_case: RuntimeCase,
 ) -> None:
     """initial 默认模型和直接 Turn 的同一显式模型不能重新编译 child。"""
@@ -906,13 +934,14 @@ async def test_real_child_runtime_default_and_explicit_same_provider_share_gener
     session_id, _main = await _session(case.runner)
     child_id = await _child(case, session_id)
     service = case.runner.container.agent_execution_service
-    provider_id = case.runner.container.config_service.resolve_agent_provider_id("default")
+    config = case.runner.container.config_service
+    plan_id = config.get_workspace_default_model_plan_id("default")
     generations = []
-    for origin, preference in (("internal", None), ("user", provider_id)):
+    for origin in ("internal", "user"):
         lease = await service._acquire_step_agent(
             admission=_admit(case.runner, session_id, child_id, origin),
             agent_id="default", execution_overrides={}, model_visibility_overrides={},
-            preferred_provider_id=preference, include_team_tools=False,
+            model_plan=config.freeze_model_plan("default", plan_id), include_team_tools=False,
         )
         generations.append(lease.generation)
         lease.release()
@@ -921,38 +950,46 @@ async def test_real_child_runtime_default_and_explicit_same_provider_share_gener
 
 
 @pytest.fixture
-async def thread_message_history_client(runtime_case: RuntimeCase):
-    """真实消息与历史 HTTP 边界；只替换鉴权和请求身份。"""
+async def thread_message_history_client(runtime_case: RuntimeCase, gateway_skill_publication):
+    """真实消息与历史 HTTP 边界，沿追踪中间件绑定测试 Gateway 身份。"""
     container = runtime_case.runner.container
+    assert gateway_skill_publication is container.resource_platform.gateway_skill_sources
     application = FastAPI()
+    application.add_middleware(TraceMiddleware, component="backend")
     application.include_router(messages_api.router, prefix="/api/v1")
     application.include_router(session_turns_api.router, prefix="/api/v1")
     application.dependency_overrides[get_session_orchestrator] = lambda: container.session_orchestrator
     application.dependency_overrides[get_session_turn_history_service] = lambda: container.session_turn_history_service
+    application.dependency_overrides[get_session_turn_replay_service] = lambda: container.session_turn_replay_service
     application.dependency_overrides[verify_local_token] = lambda: "local-test"
     application.dependency_overrides[get_request_id] = lambda: "request-queued-owner"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test",
+                                 headers={GATEWAY_ID_HEADER: COMPACTION_GATEWAY_ID}) as client:
         yield client
 
 
+@pytest.mark.parametrize(("replay_main", "tail_turns"), [
+    pytest.param(False, 0, id="False"), pytest.param(True, 0, id="True"),
+    pytest.param(True, 6, id="True-tail"),
+])
 async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_execution(
     runtime_case: RuntimeCase, thread_message_history_client: httpx.AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, replay_main: bool, tail_turns: int,
 ) -> None:
-    """HTTP 接受 queued root 后立即可读，旧执行继续工具循环仍排除它。"""
+    """待发正文仅能按原操作对账；旧工具循环和历史不出现尚未领取的根输入。"""
     case = runtime_case
     container = case.runner.container
-    session_id, _main_thread_id = await _session(case.runner)
-    child = await _child(case, session_id, creation_key="queued-http-child")
+    session_id, main_thread_id = await _session(case.runner)
+    thread_id = main_thread_id if replay_main else await _child(case, session_id, creation_key="queued-http-child")
     (case.runner.workspace / "runtime-queued-probe.txt").write_text("queued 工具边界。\n")
     entered, release = asyncio.Event(), asyncio.Event()
-    observe = stream_bindings.observe_phase
+    run_tool = AgentToolNode._arun_one
 
-    async def pause_result(operation_id, phase, **kwargs):
-        if phase == "canonical.tool_result.before_commit" and operation_id.endswith(":tool-call:runtime-queued-read"):
+    async def pause_tool(node, call, input_type, tool_runtime):
+        if call["id"] == "runtime-queued-read":
             entered.set()
             await release.wait()
-        await observe(operation_id, phase, **kwargs)
+        return await run_tool(node, call, input_type, tool_runtime)
 
     calls: dict[str, int] = {}
 
@@ -970,64 +1007,290 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                 }}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
             ]
+        answer = f"FIFO 输入 {len(calls)} 已完成。"
         return [
-            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "当前 FIFO 输入已完成。"}}]},
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": answer}}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         ]
 
-    monkeypatch.setattr(stream_bindings, "observe_phase", pause_result)
+    monkeypatch.setattr(AgentToolNode, "_arun_one", pause_tool)
     case.response_chunks = model_reply
     client = thread_message_history_client
-    endpoint = f"/api/v1/sessions/{session_id}/threads/{child}"
+    endpoint = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
     first_prompt, queued_prompt = "第一条继续真实工具循环。", "第二条仍在 FIFO 等待，不得泄露。"
-    jobs = []
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
         try:
-            first_response = await client.post(endpoint + "/messages", json={"message": {"content": first_prompt}, "run": {}})
+            first_response = await client.post(endpoint + "/messages", json=with_message_run_operation_id({"message": {"content": first_prompt}, "run": {}}))
             assert first_response.status_code == 200, first_response.text
             first = first_response.json()["data"]
-            jobs.append(container.job_service._jobs[first["job_id"]])
+            first_job = container.job_service._jobs[first["job_id"]]
             await asyncio.wait_for(entered.wait(), 8)
             compiled_count = len(case.compiled)
-            second_response = await client.post(endpoint + "/messages", json={"message": {"content": queued_prompt}, "run": {}})
+            second_response = await client.post(endpoint + "/messages", json=with_message_run_operation_id({"message": {"content": queued_prompt}, "run": {}}))
             assert second_response.status_code == 200, second_response.text
-            second = second_response.json()["data"]
-            queued_job = container.job_service._jobs[second["job_id"]]
-            jobs.append(queued_job)
-            assert second["status"] == "queued" and queued_job.task is None
-            assert container.job_service._thread_current_job[(session_id, child)] == first["job_id"]
-            history = await client.post(endpoint + "/history", json={"turn_ids": [second["turn_id"]]})
-            assert history.status_code == 200, history.text
-            accepted = history.json()["data"]["items"]
-            assert len(accepted) == 1
-            assert accepted[0]["status"] == "accepted"
-            assert accepted[0]["job_id"] == second["job_id"]
-            assert accepted[0]["source_message_ids"] == [second["message_id"]]
-            assert accepted[0]["user_messages"][0]["content"] == queued_prompt
+            queued = second_response.json()["data"]
+            assert (queued["disposition"], queued["job_id"], queued["turn_id"]) == ("queued", None, None)
+            assert container.job_service._thread_current_job[(session_id, thread_id)] == first["job_id"]
             assert len(case.compiled) == compiled_count
-            assert all(value.job_id != second["job_id"] for value in case.model_admissions)
+            assert {value.job_id for value in case.model_admissions} == {first["job_id"]}
             storage = case.runner.saver._storage.storage
-            with storage._connect(child, session_id=session_id, read_only=True) as connection:
-                root = connection.execute("SELECT root_input_item_sequence,initial_execution_id FROM turn_records WHERE turn_id=?", (second["turn_id"],)).fetchone()
-                assert root is not None
-                assert connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (root[1],)).fetchone()[0] == 0
-                assert connection.execute("SELECT COUNT(*) FROM model_calls WHERE execution_id=?", (root[1],)).fetchone()[0] == 0
+            with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
+                assert connection.execute(
+                    "SELECT 1 FROM turn_acceptances WHERE accepted_ingress_id=?", (queued["message_id"],),
+                ).fetchone() is None
             release.set()
-            for job in jobs:
+            second = await wait_for_opened_message(client, queued)
+            for job in (first_job, container.job_service._jobs[second["job_id"]]):
                 await asyncio.wait_for(asyncio.shield(job.task), 20)
                 assert job.status == JobStatus.completed, job.error_message
             first_requests = [payload for payload, admission in zip(case.model_requests, case.model_admissions, strict=True) if admission.job_id == first["job_id"]]
             assert len(first_requests) == 2
             assert first_prompt in json.dumps(first_requests[-1]["messages"], ensure_ascii=False)
             assert queued_prompt not in json.dumps(first_requests[-1]["messages"], ensure_ascii=False)
+            result, = [message for message in first_requests[-1]["messages"]
+                       if message.get("tool_call_id") == "runtime-queued-read"]
+            assert "queued 工具边界。" in result["content"]
             queued_requests = [payload for payload, admission in zip(case.model_requests, case.model_admissions, strict=True) if admission.job_id == second["job_id"]]
             assert len(queued_requests) == 1
             assert queued_prompt in json.dumps(queued_requests[0]["messages"], ensure_ascii=False)
-            with storage._connect(child, session_id=session_id, read_only=True) as connection:
+            with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
+                root = connection.execute("SELECT root_input_item_sequence,initial_execution_id FROM turn_records WHERE turn_id=?", (second["turn_id"],)).fetchone()
+                assert root is not None and root[1] == second["execution_id"]
                 first_sequences = [row[0] for row in connection.execute("SELECT item_sequence FROM item_catalog WHERE turn_id=? AND turn_scope='turn_member'", (first["turn_id"],))]
-                assert any(sequence < root[0] for sequence in first_sequences)
-                assert any(sequence > root[0] for sequence in first_sequences)
+                assert first_sequences and max(first_sequences) < root[0]
                 assert connection.execute("SELECT COUNT(*) FROM turn_acceptances WHERE accepted_ingress_id=?", (second["message_id"],)).fetchone()[0] == 1
+                old_result, queued_root = connection.execute(
+                    "SELECT tool.result_message_sequence, root.user_message_sequence FROM tool_calls tool "
+                    "JOIN turns root ON root.turn_id=? WHERE tool.tool_call_id=?",
+                    (second["turn_id"], "runtime-queued-read"),
+                ).fetchone()
+                assert old_result < queued_root
+                previous_assembly = connection.execute(
+                    "SELECT assembly_id,snapshot_json FROM context_assemblies WHERE execution_id=?", (root[1],),
+                ).fetchone()
+            dispatched_history = await client.post(endpoint + "/history", json={"turn_ids": [second["turn_id"]]})
+            assert dispatched_history.status_code == 200, dispatched_history.text
+            dispatched, = dispatched_history.json()["data"]["items"]
+            assert dispatched["root_logical_item_ordinal"] >= 0
+            assert dispatched["root_input_item_id"] == f"item-{queued['message_id']}"
+            if replay_main:
+                replacement = "替换在工具期间排队的输入。"
+                unrelated_turns = [second["turn_id"]]
+                for number in range(tail_turns):
+                    submitted = await client.post(endpoint + "/messages", json=with_message_run_operation_id({
+                        "message": {"content": f"切点外的后续输入 {number}。" + "这段正文不得为回放分支读取。" * 32}, "run": {},
+                    }))
+                    assert submitted.status_code == 200, submitted.text
+                    later = submitted.json()["data"]
+                    unrelated_turns.append(later["turn_id"])
+                    later_job = container.job_service._jobs[later["job_id"]]
+                    await asyncio.wait_for(asyncio.shield(later_job.task), 20)
+                    assert later_job.status == JobStatus.completed, later_job.error_message
+                saver = case.runner.saver
+                with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
+                    excluded_ranges = connection.execute(
+                        "SELECT jsonl_offset,jsonl_offset+jsonl_length FROM item_catalog "
+                        "WHERE turn_id IN (SELECT value FROM json_each(?)) AND item_id<>?",
+                        (json.dumps(unrelated_turns), dispatched["root_input_item_id"]),
+                    ).fetchall()
+                assert excluded_ranges
+                source_jsonl = storage.jsonl_path(session_id, "", thread_id=thread_id)
+                reads: dict[str, list[tuple[int, int]]] = {}
+                operation_reads: dict[str, list[tuple[int, int]]] = {}
+                sqlite_steps: dict[str, int] = {}
+                sqlite_statements: dict[str, dict[str, int]] = {}
+                observed_steps: dict[str, int] = {}
+                warm = []
+                stage = ""
+                active_operation = ""
+                open_path = Path.open
+                connect = storage._connect
+                checkpoints = saver._storage.checkpoints
+
+                def observe_operation(name, operation):
+                    @wraps(operation)
+                    def observed(*args, **kwargs):
+                        nonlocal active_operation
+                        before = sqlite_steps.get(stage, 0)
+                        previous_operation = active_operation
+                        active_operation = name
+                        try:
+                            result = operation(*args, **kwargs)
+                        finally:
+                            active_operation = previous_operation
+                        key = f"{stage}/{name}"
+                        observed_steps[key] = observed_steps.get(key, 0) + sqlite_steps.get(stage, 0) - before
+                        return result
+
+                    return observed
+
+                def observe_connect(target_thread_id, checkpoint_ns="", *, session_id, **kwargs):
+                    connection = connect(target_thread_id, checkpoint_ns, session_id=session_id, **kwargs)
+                    if target_thread_id == thread_id:
+                        statement = ""
+
+                        def trace(sql):
+                            nonlocal statement
+                            statement = sql
+                            if stage in {"warm-0", "public-replay"}:
+                                label = f"{stage}/{active_operation}" if active_operation else stage
+                                sqlite_statements.setdefault(label, {}).setdefault(statement, 0)
+
+                        def count():
+                            sqlite_steps[stage] = sqlite_steps.get(stage, 0) + 10
+                            if stage in {"warm-0", "public-replay"}:
+                                label = f"{stage}/{active_operation}" if active_operation else stage
+                                statements = sqlite_statements.setdefault(label, {})
+                                statements[statement] = statements.get(statement, 0) + 10
+                            return 0
+
+                        connection.set_progress_handler(count, 10)
+                        if stage in {"warm-0", "public-replay"}:
+                            connection.set_trace_callback(trace)
+                    return connection
+
+                def observe_open(path, mode="r", *args, **kwargs):
+                    stream = open_path(path, mode, *args, **kwargs)
+                    if mode == "rb" and path == source_jsonl:
+                        read = stream.read
+
+                        def observe_read(size=-1):
+                            offset = stream.tell()
+                            data = read(size)
+                            span = (offset, offset + len(data))
+                            reads.setdefault(stage, []).append(span)
+                            if active_operation:
+                                operation_reads.setdefault(f"{stage}/{active_operation}", []).append(span)
+                            return data
+
+                        stream.read = observe_read
+                    return stream
+
+                clock = asyncio.get_running_loop().time
+                allow_generation = asyncio.Event()
+                run_background = container.job_service._run_job_background
+
+                async def start_after_receipt(*args, **kwargs):
+                    # 调度可以先于 HTTP 回执返回，单独计量新 Job 的读取和重建。
+                    await allow_generation.wait()
+                    return await run_background(*args, **kwargs)
+
+                with monkeypatch.context() as observe:
+                    observe.setattr(Path, "open", observe_open)
+                    observe.setattr(storage, "_connect", observe_connect)
+                    observe.setattr(checkpoints, "_checkpoint_for_turn_prefix", observe_operation(
+                        "checkpoint-header", checkpoints._checkpoint_for_turn_prefix,
+                    ))
+                    observe.setattr(checkpoints, "create_context_boundary", observe_operation(
+                        "branch-creation", checkpoints.create_context_boundary,
+                    ))
+                    observe.setattr(saver, "read_replay_prefix", observe_operation(
+                        "prefix-materialization", saver.read_replay_prefix,
+                    ))
+                    observe.setattr(checkpoint_persistence, "write_checkpoint_rewind_index", observe_operation(
+                        "checkpoint-index-write", checkpoint_persistence.write_checkpoint_rewind_index,
+                    ))
+                    for sample in range(20):
+                        stage = f"warm-{sample}"
+                        started = clock()
+                        selected = saver.read_replay_target(
+                            session_id, thread_id, second["turn_id"], target_kind="turn",
+                        )
+                        assert selected is not None and selected[0].anchor.prefix.item_id == dispatched["root_input_item_id"]
+                        warm.append({"seconds": clock() - started, "vm_steps": sqlite_steps[stage]})
+                    observe.setattr(container.job_service, "_run_job_background", start_after_receipt)
+                    stage = "public-replay"
+                    started = clock()
+                    try:
+                        replay = await client.post(f"/api/v1/sessions/{session_id}/turns/{second['turn_id']}/replay",
+                            json={"action": "edit_and_continue", "content": replacement, "acknowledge_context_only": True})
+                    finally:
+                        stage = "generation"
+                        allow_generation.set()
+                    elapsed = clock() - started
+                    replayed = replay.json()["data"] if replay.status_code == 200 else None
+                    job = container.job_service._jobs[replayed["job_id"]] if replayed is not None else None
+                    generation_seconds = None
+                    if job is not None:
+                        generation_started = clock()
+                        await asyncio.wait_for(asyncio.shield(job.task), 20)
+                        generation_seconds = clock() - generation_started
+                context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+                times = sorted(sample["seconds"] for sample in warm)
+                context.artifacts_dir.joinpath("replay-source-jsonl.json").write_text(json.dumps({
+                    "tail_turns": tail_turns, "status": replay.status_code, "request_id": replay.headers["X-Request-ID"],
+                    "public_replay_seconds": elapsed, "public_replay_vm_steps": sqlite_steps["public-replay"],
+                    "warm_reader_samples": warm, "p50_seconds": times[math.ceil(len(times) * .5) - 1],
+                    "p95_seconds": times[math.ceil(len(times) * .95) - 1], "max_seconds": times[-1],
+                    "read_ranges": reads, "excluded_ranges": excluded_ranges,
+                    "excluded_record_count": len(excluded_ranges), "operation_read_ranges": operation_reads,
+                    "public_replay_read_bytes": sum(end - start for start, end in reads["public-replay"]),
+                    "generation_after_receipt_seconds": generation_seconds,
+                    "generation_after_receipt_vm_steps": sqlite_steps.get("generation", 0),
+                    "generation_after_receipt_read_bytes": sum(end - start for start, end in reads.get("generation", ())),
+                    "sealed_provider_request_bytes": len(canonical_json_bytes(
+                        case.model_dispatches[-1].snapshot.request_hash_preimage,
+                    )),
+                    "operation_vm_steps": observed_steps,
+                }, indent=2) + "\n", encoding="utf-8")
+                warm_statements = {**sqlite_statements["warm-0"], **sqlite_statements["warm-0/checkpoint-header"]}
+                with connect(thread_id, session_id=session_id, read_only=True) as connection:
+                    plans = [
+                        {"sql": sql, "vm_steps": steps, "plan": connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()}
+                        for sql, steps in warm_statements.items() if sql.startswith(("SELECT ", "WITH "))
+                    ]
+                    branch_plans = [
+                        {"sql": sql, "vm_steps": steps, "plan": connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()}
+                        for sql, steps in sqlite_statements["public-replay/branch-creation"].items()
+                        if sql.startswith(("SELECT 1 FROM messages message", "UPDATE context_epoch_transitions"))
+                    ]
+                context.artifacts_dir.joinpath("replay-warm-query-plan.json").write_text(
+                    json.dumps(plans, indent=2) + "\n", encoding="utf-8",
+                )
+                context.artifacts_dir.joinpath("replay-branch-query-plan.json").write_text(
+                    json.dumps(branch_plans, indent=2) + "\n", encoding="utf-8",
+                )
+                work = {
+                    label: [{"sql": sql[:500], "vm_steps": steps} for sql, steps in
+                            sorted(statements.items(), key=lambda value: -value[1])[:30]]
+                    for label, statements in sqlite_statements.items() if label.startswith("public-replay")
+                }
+                context.artifacts_dir.joinpath("replay-public-sqlite-work.json").write_text(
+                    json.dumps(work, indent=2) + "\n", encoding="utf-8",
+                )
+                assert replay.status_code == 200, replay.text
+                assert replayed is not None and job is not None
+                assert len(warm) == 20 and all(not (start < excluded_end and end > excluded_start)
+                    for label, ranges in reads.items() if label != "generation" for start, end in ranges
+                    for excluded_start, excluded_end in excluded_ranges), reads
+                assert not operation_reads.get("public-replay/branch-creation")
+                assert not any(sql.startswith("SELECT body_json FROM assembly_content_nodes")
+                               for sql in sqlite_statements["public-replay/branch-creation"])
+                assert any("messages_turn_index (turn_id=?)" in step[-1] for plan in branch_plans for step in plan["plan"])
+                assert any("context_epoch_pending_namespace (checkpoint_ns=?)" in step[-1] for plan in branch_plans for step in plan["plan"])
+                assert replayed["replaced_message_id"] == second["message_id"]
+                assert "removed_message_count" not in replayed
+                assert job.status == JobStatus.completed, job.error_message
+                messages = case.model_requests[-1]["messages"]
+                call, = [i for i, message in enumerate(messages)
+                         if any(tool["id"] == "runtime-queued-read" for tool in message.get("tool_calls", []))]
+                result, = [i for i, message in enumerate(messages) if message.get("tool_call_id") == "runtime-queued-read"]
+                final, = [i for i, message in enumerate(messages) if '"FIFO 输入 1 已完成。"'
+                          in json.dumps(message.get("content"), ensure_ascii=False)]
+                new_root, = [i for i, message in enumerate(messages) if message.get("content") == replacement]
+                assert call < result < final < new_root
+                assert queued_prompt not in json.dumps(messages, ensure_ascii=False)
+                assert '"FIFO 输入 2 已完成。"' not in json.dumps(messages, ensure_ascii=False)
+                with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
+                    turn_ids = [row[0] for row in connection.execute(
+                        "SELECT turn.turn_id FROM checkpoint_namespace_state namespace "
+                        "JOIN branches branch ON branch.branch_id=namespace.active_branch_id "
+                        "JOIN context_view_turns turn ON turn.view_id=branch.head_view_id ORDER BY turn.logical_turn_ordinal",
+                    )]
+                    assert turn_ids == [first["turn_id"], replayed["turn_id"]]
+                    assert connection.execute(
+                        "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (previous_assembly[0],),
+                    ).fetchone() == (previous_assembly[1],)
         finally:
             release.set()
 
@@ -1035,11 +1298,13 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
 @pytest.fixture
 async def cold_message_stream_client(runtime_case: RuntimeCase):
     """局部 HTTP Integration：仅鉴权/请求 ID 是替身，读取真实 Runner 的冷持久流。"""
-    store = MessageStreamStore(path_resolver=runtime_case.runner.container.session_service.path_resolver)
+    container = runtime_case.runner.container
+    store = MessageStreamStore(path_resolver=container.session_service.path_resolver)
     application = FastAPI()
     application.include_router(message_stream_api.router, prefix="/api/v1")
+    application.dependency_overrides[get_job_service] = lambda: container.job_service
     application.dependency_overrides[get_message_stream_store] = lambda: store
-    application.dependency_overrides[get_session_service] = lambda: runtime_case.runner.container.session_service
+    application.dependency_overrides[get_session_service] = lambda: container.session_service
     application.dependency_overrides[verify_local_token] = lambda: "local-test"
     application.dependency_overrides[get_request_id] = lambda: "request-message-owner"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
@@ -1078,11 +1343,12 @@ async def test_real_runner_message_v1_child_owner_matches_model_admission_and_re
                 "JOIN executions e ON e.session_id=m.session_id AND e.thread_id=m.thread_id "
                 "AND e.execution_id=m.execution_id WHERE m.model_call_id=?", (model_id,),
             ).fetchone() == (session_id, child, admission.execution_id, turn_id)
-    sse = await client.get(root, params=selector)
-    assert sse.status_code == 200, sse.text
-    replay = [json.loads(line.removeprefix("data: ")) for line in sse.text.splitlines() if line.startswith("data: ")]
+    stream = await client.get(root, params=selector)
+    assert stream.status_code == 200, stream.text
+    assert stream.headers["Content-Type"].startswith("application/x-ndjson")
+    replay = [frame["data"] for frame in map(json.loads, stream.text.splitlines()) if frame["type"] == "event"]
     assert replay and all(event["thread_id"] == child for event in replay)
-    assert sse.headers["X-Message-Stream-ID"] == frozen["turn_stream_id"]
+    assert stream.headers["X-Message-Stream-ID"] == frozen["turn_stream_id"]
     cursor = records[1]["event_seq"]
     resumed = await client.get(root + "/events", params={**selector, "after_seq": cursor})
     assert resumed.status_code == 200, resumed.text
@@ -1097,12 +1363,6 @@ async def test_real_runner_message_v1_child_owner_matches_model_admission_and_re
     for suffix in ("/snapshot", "/events"):
         omitted = await client.get(root + suffix)
         assert omitted.status_code == 404, omitted.text
-    availability = f"/api/v1/sessions/{session_id}/message-streams/availability"
-    implicit_main = await client.get(availability, params={"turn_ids": turn_id})
-    assert implicit_main.status_code == 200 and implicit_main.json()["data"] == {}
-    child_available = await client.get(availability, params={"turn_ids": turn_id, "thread_id": child})
-    assert child_available.status_code == 200
-    assert child_available.json()["data"] == {turn_id: frozen["turn_stream_id"]}
     assert len(case.compiled) == before
 
     main_admission = await _complete_job(case, session_id, main, timeout_seconds=20)
@@ -1132,7 +1392,7 @@ async def test_real_runner_message_v1_child_owner_matches_model_admission_and_re
     context.artifacts_dir.joinpath("message-v1-real-child-owner.json").write_text(json.dumps({
         "session_id": session_id, "thread_id": child, "execution_id": admission.execution_id,
         "turn_id": turn_id, "model_call_ids": sorted(model_ids), "snapshot": frozen,
-        "events": records, "sse_events": replay, "compiled_before_after": [before, len(case.compiled)],
+        "events": records, "stream_replay": replay, "compiled_before_after": [before, len(case.compiled)],
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -1201,7 +1461,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     def model_reply(_payload):
         nonlocal history_count, candidate_count, compaction_calls
         dispatch = case.model_dispatches[-1]
-        if dispatch.snapshot.selection_policy == "summary_candidate":
+        if dispatch.snapshot.selection_policy == "derived_request":
             candidate_count += 1
             if candidate_count % 2 == 1:
                 return text_chunks("候选私有思考，不应进入用户正文。", reasoning=True)
@@ -1236,7 +1496,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     phase = "compact"
     admission = await _complete_job(case, session_id, thread_id, timeout_seconds=30)
     assert all(observed == admission for observed in case.model_admissions[5:])
-    candidates = [dispatch for dispatch in case.model_dispatches if dispatch.snapshot.selection_policy == "summary_candidate"]
+    candidates = [dispatch for dispatch in case.model_dispatches if dispatch.snapshot.selection_policy == "derived_request"]
     assert len(candidates) == 2 and candidate_count == 2 and compaction_calls == 2
     assert len({dispatch.snapshot.assembly_id for dispatch in candidates}) == 2
     assert len({dispatch.callback_model_call_id for dispatch in candidates}) == 2
@@ -1245,7 +1505,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     assert final.seal_binding.prefix.consumed_transition is not None
     assert all(dispatch.snapshot.seal_binding.prefix.consumed_transition is None for dispatch in candidates)
     candidate_requests = [payload for payload, dispatch in zip(case.model_requests, case.model_dispatches, strict=True)
-                          if dispatch.snapshot.selection_policy == "summary_candidate"]
+                          if dispatch.snapshot.selection_policy == "derived_request"]
     assert candidate_requests[0]["tools"] and not candidate_requests[1].get("tools")
     assert all("历史段1：" in json.dumps(payload["messages"], ensure_ascii=False) for payload in candidate_requests)
     assert all("历史段5：" not in json.dumps(payload["messages"], ensure_ascii=False) for payload in candidate_requests)
@@ -1294,20 +1554,41 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         checkpoint = await cold.aget_tuple(build_checkpoint_config(thread_id))
         restored_messages = await acheckpoint_messages(cold, checkpoint)
     values = {**checkpoint.checkpoint["channel_values"], "messages": restored_messages}
-    event = values["_summarization_event"]
-    prefix_ids = {message.id for message in event["cache_prefix_messages"]}
-    compacted_messages = [message for message in values["messages"][:event["cutoff_index"]] if message.id not in prefix_ids]
-    compacted_ids = {message.id for message in compacted_messages}
-    compacted_markers = {
-        f"历史段{index}：" for index in range(1, 6)
-        if any(f"历史段{index}：" in str(message.content) for message in compacted_messages)
-    }
-    assert compacted_ids and compacted_markers
-    effective = apply_summarization_event(values["messages"], event)
-    assert sum(message.id == summaries[0].projection_identity.projection_message_id for message in effective) == 1
-    assert prefix_ids <= {message.id for message in effective}
-    assert compacted_ids.isdisjoint(message.id for message in effective)
-    assert all(marker not in str(message.content) for message in effective for marker in compacted_markers)
+    with cold._storage.storage.read_connection(session_id, thread_id) as connection:
+        applied_candidate_id, = connection.execute(
+            "SELECT candidate_id FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL",
+        ).fetchone()
+    applied_frozen = cold._storage.compactions.read(session_id, thread_id, applied_candidate_id)
+    applied_result = cold._storage.compactions.read_result(session_id, thread_id, applied_candidate_id)
+    assert applied_result is not None and applied_result.text in summaries[0].payload["summary"]
+    assert tuple(ref.ref_id for ref in applied_result.coverage) == tuple(ref.ref_id for ref in applied_frozen.refs)
+    applied_source_items = cold.read_canonical_items(
+        session_id, thread_id, item_ids=tuple(ref.ref_id for ref in applied_frozen.refs),
+    )
+    applied_source_text = json.dumps([item.payload for item in applied_source_items], ensure_ascii=False)
+    compacted_markers = {f"历史段{index}：" for index in range(1, 6)
+                         if f"历史段{index}：" in applied_source_text}
+    assert compacted_markers
+    with cold._storage.storage.read_connection(session_id, thread_id) as connection:
+        active_view = connection.execute(
+            "SELECT branch.head_view_id FROM checkpoint_namespace_state namespace "
+            "JOIN branches branch ON branch.branch_id=namespace.active_branch_id "
+            "WHERE namespace.checkpoint_ns='' AND branch.status='active'",
+        ).fetchone()[0]
+        active_anchors = tuple(row[0] for row in connection.execute(
+            "SELECT item_id FROM context_view_items WHERE view_id=? AND visible=1 AND context_selected=1 "
+            "AND source_kind='canonical' ORDER BY context_ordinal", (active_view,),
+        ))
+    assert set(active_anchors).isdisjoint(ref.ref_id for ref in applied_frozen.refs)
+    assert summaries[0].item_id in active_anchors
+    compacted_context = await case.runner.container.message_service.get_agent_context_state(session_id, thread_id)
+    assert compacted_context["compacted"] is True
+    assert compacted_context["raw_message_count"] == cold.raw_message_count(
+        session_id, thread_id, item_ids=active_anchors,
+    )
+    assert compacted_context["raw_message_count"] > len(active_anchors)
+    assert all(marker not in json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
+               for marker in compacted_markers)
     root_url = f"/api/v1/sessions/{session_id}/turns/{admission.turn_id}/message-stream"
     response = await cold_message_stream_client.get(root_url + "/snapshot", params={"thread_id": thread_id})
     assert response.status_code == 200, response.text
@@ -1339,7 +1620,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     assert json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False).count(first_summary_wire) == 1
     assert all(marker not in json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False) for marker in compacted_markers)
 
-    # 旧 event 仍在的同一 thread 再积累真实历史，再由新 Turn 发起第二次压缩。
+    # 在同一 canonical history 上继续追加，再由新 Turn 发起第二次压缩。
     phase = "history"
     history_start = len(case.model_admissions)
     dispatch_start = len(case.model_dispatches)
@@ -1357,8 +1638,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
         before_second = await cold.aget_tuple(build_checkpoint_config(thread_id))
         before_second_messages = await acheckpoint_messages(cold, before_second)
-    assert before_second.checkpoint["channel_values"]["_summarization_event"] == event
-    assert before_second_messages[:event["cutoff_index"]] == values["messages"][:event["cutoff_index"]]
+    assert before_second_messages[:len(values["messages"])] == values["messages"]
     phase = "compact"
     summary_round = 2
     compaction_calls = 0
@@ -1367,7 +1647,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     assert second_admission.turn_id != admission.turn_id and second_admission.execution_id != admission.execution_id
     assert second_admission.job_id != admission.job_id
     assert all(observed == second_admission for observed in case.model_admissions[second_start:])
-    all_candidates = [dispatch for dispatch in case.model_dispatches if dispatch.snapshot.selection_policy == "summary_candidate"]
+    all_candidates = [dispatch for dispatch in case.model_dispatches if dispatch.snapshot.selection_policy == "derived_request"]
     assert len(all_candidates) == 4 and candidate_count == 4 and compaction_calls == 2
     assert len({dispatch.snapshot.assembly_id for dispatch in all_candidates}) == 4
     assert len({dispatch.callback_model_call_id for dispatch in all_candidates}) == 4
@@ -1394,7 +1674,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
     assert json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False).count(latest_summary_wire) == 1
     assert latest_summary.projection_identity.projection_message_id != summaries[0].projection_identity.projection_message_id
     trigger_snapshots = [next(dispatch.snapshot for dispatch in case.model_dispatches
-                              if dispatch.snapshot.turn_id == owner.turn_id and dispatch.snapshot.selection_policy != "summary_candidate")
+                              if dispatch.snapshot.turn_id == owner.turn_id and dispatch.snapshot.selection_policy != "derived_request")
                          for owner in (admission, second_admission)]
     with saver._storage.storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
         transitions = connection.execute(
@@ -1446,28 +1726,52 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         assert (await recovered.aget_tuple(checkpoint.config)).checkpoint == checkpoint.checkpoint
         repeated_messages = await acheckpoint_messages(recovered, repeated_checkpoint)
     repeated_values = {**repeated_checkpoint.checkpoint["channel_values"], "messages": repeated_messages}
-    repeated_event = repeated_values["_summarization_event"]
-    assert repeated_event["summary_message"].content == latest_summary.payload["summary"]
-    assert repeated_event["cutoff_index"] > event["cutoff_index"]
-    assert repeated_values["messages"][repeated_event["cutoff_index"] - 1].id == repeated_event["cutoff_message_id"]
-    assert repeated_event["cache_prefix_messages"] == event["cache_prefix_messages"]
-    repeated_middle = [message for message in repeated_values["messages"][:repeated_event["cutoff_index"]]
-                       if message.id not in prefix_ids]
-    repeated_ids = {message.id for message in repeated_middle}
-    assert compacted_ids < repeated_ids
+    with recovered._storage.storage.read_connection(session_id, thread_id) as connection:
+        second_candidate_id, = connection.execute(
+            "SELECT candidate_id FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL "
+            "ORDER BY rowid DESC LIMIT 1",
+        ).fetchone()
+    second_frozen = recovered._storage.compactions.read(session_id, thread_id, second_candidate_id)
+    second_result = recovered._storage.compactions.read_result(session_id, thread_id, second_candidate_id)
+    assert second_result is not None and second_result.text in latest_summary.payload["summary"]
+    assert second_result.coverage == second_frozen.refs
+    second_source_items = recovered.read_canonical_items(
+        session_id, thread_id, item_ids=tuple(ref.ref_id for ref in second_frozen.refs),
+    )
+    second_source_text = json.dumps([item.payload for item in second_source_items], ensure_ascii=False)
     repeated_markers = {f"历史段{index}：" for index in range(1, 11)
-                        if any(f"历史段{index}：" in str(message.content) for message in repeated_middle)}
-    assert compacted_markers < repeated_markers
+                        if f"历史段{index}：" in second_source_text}
+    assert repeated_markers
+    with recovered._storage.storage.read_connection(session_id, thread_id) as connection:
+        active_view = connection.execute(
+            "SELECT branch.head_view_id FROM checkpoint_namespace_state namespace "
+            "JOIN branches branch ON branch.branch_id=namespace.active_branch_id "
+            "WHERE namespace.checkpoint_ns='' AND branch.status='active'",
+        ).fetchone()[0]
+        active_anchors = tuple(row[0] for row in connection.execute(
+            "SELECT item_id FROM context_view_items WHERE view_id=? AND visible=1 AND context_selected=1 "
+            "AND source_kind='canonical' ORDER BY context_ordinal", (active_view,),
+        ))
+    assert set(active_anchors).isdisjoint(ref.ref_id for ref in second_frozen.refs)
+    assert latest_summary.item_id in active_anchors
+    assert summaries[0].item_id not in active_anchors
+    latest_context = await case.runner.container.message_service.get_agent_context_state(session_id, thread_id)
+    assert latest_context["compacted"] is True
+    assert latest_context["raw_message_count"] == recovered.raw_message_count(
+        session_id, thread_id, item_ids=active_anchors,
+    )
+    assert latest_context["raw_message_count"] > len(active_anchors)
     for index in range(6, 11):
         marker = f"历史段{index}："
         assert all((marker in json.dumps(payload["messages"], ensure_ascii=False)) == (marker in repeated_markers)
                    for payload in second_requests)
-    repeated_effective = apply_summarization_event(repeated_values["messages"], repeated_event)
-    assert sum(message.id == latest_summary.projection_identity.projection_message_id for message in repeated_effective) == 1
-    assert summaries[0].projection_identity.projection_message_id not in {message.id for message in repeated_effective}
-    assert prefix_ids <= {message.id for message in repeated_effective}
-    assert repeated_ids.isdisjoint(message.id for message in repeated_effective)
-    assert all(marker not in str(message.content) for message in repeated_effective for marker in repeated_markers)
+    assert sum(message.id == latest_summary.projection_identity.projection_message_id
+               for message in repeated_values["messages"]) == 1
+    assert summaries[0].projection_identity.projection_message_id not in {
+        message.id for message in repeated_values["messages"]
+    }
+    assert all(marker not in json.dumps(case.model_requests[-1]["messages"], ensure_ascii=False)
+               for marker in repeated_markers)
     root_url = f"/api/v1/sessions/{session_id}/turns/{second_admission.turn_id}/message-stream"
     response = await cold_message_stream_client.get(root_url + "/snapshot", params={"thread_id": thread_id})
     assert response.status_code == 200, response.text
@@ -1520,10 +1824,11 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         fork_head = await recovered.aget_tuple(build_checkpoint_config(forked.thread_id))
         fork_messages = await acheckpoint_messages(recovered, fork_head)
     fork_values = {**fork_head.checkpoint["channel_values"], "messages": fork_messages}
-    assert "_summarization_event" not in fork_values and "_force_cache_compaction" not in fork_values
+    assert fork_values["messages"]
     assert [message.content for message in fork_values["messages"]].count(latest_summary.payload["summary"]) == 1
     assert summary_text not in str([message.content for message in fork_values["messages"]])
-    assert repeated_ids.isdisjoint(message.id for message in fork_values["messages"])
+    assert all(message.id != summaries[0].projection_identity.projection_message_id
+               for message in fork_values["messages"])
     assert all(marker not in str(message.content) for message in fork_values["messages"] for marker in repeated_markers)
     context = await case.runner.container.message_service.get_agent_context_state(session_id, forked.thread_id)
     assert json.dumps(context["records"], ensure_ascii=False).count(latest_summary_wire) == 1
@@ -1601,6 +1906,77 @@ async def test_real_compiler_cold_reads_idle_boundary_background_blocker_and_exa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["user", "internal"])
+async def test_real_job_reuses_runtime_after_background_work_blocks_idle_unload(
+    runtime_case: RuntimeCase, runtime_clock, monkeypatch: pytest.MonkeyPatch,
+    origin: str,
+):
+    case = runtime_case
+    container = case.runner.container
+    session_id, thread_id = await _session(case.runner)
+    first = await _complete_job(case, session_id, thread_id)
+    _pair, graph, scope = case.compiled[0]
+    entered, proceed, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    close_runtime = case.tracker._close_runtime
+    wait_runtime = case.tracker._wait_runtime_task
+
+    async def held_close(*args, **kwargs):
+        entered.set()
+        await proceed.wait()
+        await close_runtime(*args, **kwargs)
+
+    async def observed_wait(task, state, deadline, operation):
+        if operation == "admission" and task is state.runtime_unload:
+            waiting.set()
+        return await wait_runtime(task, state, deadline, operation)
+
+    monkeypatch.setattr(case.tracker, "_close_runtime", held_close)
+    monkeypatch.setattr(case.tracker, "_wait_runtime_task", observed_wait)
+    runtime_clock[0] = 1800
+    sweep = asyncio.create_task(case.tracker.sweep())
+    handle = job = None
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        handle = await container.background_task_registry.spawn(
+            session_id=session_id, thread_id=thread_id, agent_id="default",
+            task_id="bgt_unload-race", descriptor=BackgroundTaskDescriptor(
+                kind="emit_system_time_messages", version=1, payload={
+                    "interval_seconds": 7200, "message_count": 1, "source_id": "unload-race",
+                    "started_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+                },
+            ),
+        )
+        job = await _start_job(case.runner, origin, session_id, thread_id)
+        assert job.task is not None
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert not job.task.done() and scope.state == "open"
+        proceed.set()
+        assert await asyncio.wait_for(sweep, 3) == ()
+        await asyncio.wait_for(asyncio.shield(job.task), 20)
+        assert job.status == JobStatus.completed, job.error_message
+        second = case.runner.saver.execution_admission_for_job(
+            session_id, thread_id=thread_id, job_id=job.job_id,
+        )
+        assert case.model_admissions == [first, second]
+        assert first.execution_id != second.execution_id
+        assert case.compiled == [((session_id, thread_id), graph, scope)]
+        assert scope.state == "open" and not case.reactors[0].released
+        executions, _turns, _commits = _facts(case.runner, session_id, thread_id)
+        assert len(executions) == 2 and all(row[3] == "completed" for row in executions)
+        snapshot = case.tracker.snapshot(session_id, thread_id)
+        assert snapshot.residency == "resident"
+        assert [blocker.kind for blocker in snapshot.blockers] == ["background_task"]
+    finally:
+        proceed.set()
+        await asyncio.gather(
+            sweep, *([job.task] if job is not None and job.task is not None else []),
+            return_exceptions=True,
+        )
+        if handle is not None:
+            await container.background_task_registry.cancel(session_id, handle.task_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["user", "internal"])
 async def test_real_job_cancel_waits_for_pending_compile_and_releases_returned_lease(
     runtime_case: RuntimeCase,
     monkeypatch: pytest.MonkeyPatch,
@@ -1610,7 +1986,7 @@ async def test_real_job_cancel_waits_for_pending_compile_and_releases_returned_l
     service = case.runner.container.agent_execution_service
     session_id, thread_id = await _session(case.runner)
     entered, release = threading.Event(), threading.Event()
-    build = service._build_agent
+    build = service._assemble_agent
 
     def held_build(**kwargs):
         assert current_execution_admission() is None
@@ -1619,7 +1995,7 @@ async def test_real_job_cancel_waits_for_pending_compile_and_releases_returned_l
             raise TimeoutError("真实 compiler 屏障未释放")
         return build(**kwargs)
 
-    monkeypatch.setattr(service, "_build_agent", held_build)
+    monkeypatch.setattr(service, "_assemble_agent", held_build)
     job = await _start_job(case.runner, origin, session_id, thread_id)
     try:
         assert await asyncio.to_thread(entered.wait, 3), job.error_message
@@ -1885,8 +2261,7 @@ async def test_worker_failure_still_closes_other_runtime_scopes_and_retains_fail
             allow_close = asyncio.Event()
             wake_worker = asyncio.Event()
             original_sleep = asyncio.sleep
-            original_sweep = case.tracker.sweep
-            sweep_calls = 0
+            worker_failure = RuntimeError("真实 residency worker 失败")
 
             def held_failure():
                 if not allow_close.is_set():
@@ -1895,30 +2270,29 @@ async def test_worker_failure_still_closes_other_runtime_scopes_and_retains_fail
             async def worker_sleep(seconds):
                 if seconds == 60:
                     await wake_worker.wait()
+                    # 周期回调失败应继续重试；此处验证调度任务本身意外停止。
+                    raise worker_failure
                 else:
                     await original_sleep(seconds)
 
-            async def fail_worker_sweep():
-                nonlocal sweep_calls
-                sweep_calls += 1
-                if sweep_calls == 2:
-                    raise RuntimeError("真实 residency worker 失败")
-                return await original_sweep()
-
             failed_scope.register(held_failure, label="待重试资源")
             monkeypatch.setattr(asyncio, "sleep", worker_sleep)
-            monkeypatch.setattr(case.tracker, "sweep", fail_worker_sweep)
             await service.start()
             worker = service._sweep_task
             assert worker is not None
             wake_worker.set()
             with pytest.raises(RuntimeError, match="真实 residency worker"):
                 await asyncio.wait_for(asyncio.shield(worker), 3)
-            with pytest.raises(RuntimeError, match="真实 residency worker"):
-                service._check_sweeper()
+            service._check_owner_open()
+            await service.start()
+            assert service._sweep_task is worker
             with pytest.raises(ExceptionGroup, match="ThreadRuntime owner") as failure:
                 await asyncio.wait_for(service.shutdown(), 3)
-            assert str(failure.value.exceptions[0]) == "真实 residency worker 失败"
+            maintenance_error = failure.value.exceptions[0]
+            assert isinstance(maintenance_error, ExceptionGroup)
+            task_error, = maintenance_error.exceptions
+            assert isinstance(task_error, RuntimeError) and task_error.__cause__ is worker_failure
+            assert worker.exception() is worker_failure
             assert failed_scope.state == "close_failed" and healthy_scope.state == "closed"
             assert case.tracker._states[(session_id, main_thread_id)].runtime.lifetime_scope is failed_scope
             healthy = case.tracker.snapshot(session_id, child_id)
@@ -1927,6 +2301,67 @@ async def test_worker_failure_still_closes_other_runtime_scopes_and_retains_fail
             allow_close.set()
             await asyncio.wait_for(service.shutdown(), 3)
             assert failed_scope.state == "closed" and service._sweep_task is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["user", "internal"])
+@pytest.mark.parametrize("worker_stop", ["cancelled", "failed"])
+async def test_stopped_residency_worker_keeps_new_jobs_available(
+    runtime_case: RuntimeCase, origin: str, worker_stop: str,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+):
+    case = runtime_case
+    service = case.runner.container.agent_execution_service
+    session_id, thread_id = await _session(case.runner)
+    original_sleep = asyncio.sleep
+    worker_failure = RuntimeError("真实 residency worker 意外退出")
+
+    async def sleep(seconds):
+        if seconds == 60 and asyncio.current_task() is service._sweep_task:
+            raise worker_failure
+        await original_sleep(seconds)
+
+    if worker_stop == "failed":
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+    await service.start()
+    worker = service._sweep_task
+    assert worker is not None
+    if worker_stop == "cancelled":
+        worker.cancel("模拟驻留维护任务意外取消")
+    await asyncio.gather(worker, return_exceptions=True)
+    if worker_stop == "cancelled":
+        assert "闲置维护任务意外停止" in caplog.text and "cancelled=True" in caplog.text
+    else:
+        assert worker.exception() is worker_failure
+        assert "真实 residency worker 意外退出" in caplog.text
+
+    for _ in range(2):
+        job = await _start_job(case.runner, origin, session_id, thread_id)
+        assert job.task is not None
+        await asyncio.wait_for(asyncio.shield(job.task), 8)
+        assert job.status == JobStatus.completed, job.error_message
+        assert job.cancellation_reason is None
+    executions, turns, _commits = _facts(case.runner, session_id, thread_id)
+    assert len(executions) == 2 and {execution[3] for execution in executions} == {"completed"}
+    assert len(turns) == (2 if origin == "user" else 0)
+    assert len(case.compiled) == 1 and len(case.model_admissions) == 2
+    await service.start()
+    assert service._sweep_task is worker and worker.done()
+    admission = case.runner.saver.execution_admission_for_job(
+        session_id, thread_id=thread_id, job_id=job.job_id,
+    )
+    if worker_stop == "failed":
+        with pytest.raises(ExceptionGroup) as caught:
+            await service.shutdown()
+        maintenance_error, = caught.value.exceptions
+        assert isinstance(maintenance_error, ExceptionGroup)
+        task_error, = maintenance_error.exceptions
+        assert isinstance(task_error, RuntimeError) and task_error.__cause__ is worker_failure
+        await service.shutdown()
+    else:
+        await service.shutdown()
+    with pytest.raises(RuntimeError, match="owner 正在关闭"):
+        await _lease(case, admission)
 
 
 @pytest.mark.asyncio
@@ -1991,7 +2426,7 @@ async def test_real_turn_close_failure_releases_lease_after_error_and_shutdown_e
 
 
 @pytest.mark.asyncio
-async def test_real_compiler_uses_the_same_mcp_tool_snapshot_as_generation_key(
+async def test_real_compiler_uses_mcp_publication_for_tools_and_resource_context(
     runtime_case: RuntimeCase,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1999,32 +2434,22 @@ async def test_real_compiler_uses_the_same_mcp_tool_snapshot_as_generation_key(
     service = case.runner.container.agent_execution_service
     owner = service._dependency_provider.get_mcp_catalog_owner()
     publication = owner.publication_snapshot()
-    publications = []
-    read_publication = owner.publication_snapshot
-    build_agent = service._build_agent
-
-    def record_publication():
-        current = read_publication()
-        publications.append(current)
-        return current
+    assemble_agent = service._assemble_agent
 
     def compile_same_publication(**kwargs):
         assert kwargs["mcp_catalog_owner"] is owner
         assert tuple(kwargs["mcp_tools"]) == tuple(publication.tools.values())
-        return build_agent(**kwargs)
+        return assemble_agent(**kwargs)
 
-    monkeypatch.setattr(owner, "publication_snapshot", record_publication)
-    monkeypatch.setattr(service, "_build_agent", compile_same_publication)
+    monkeypatch.setattr(service, "_assemble_agent", compile_same_publication)
     session_id, thread_id = await _session(case.runner)
     lease = await _lease(case, _admit(case.runner, session_id, thread_id, "user"))
     try:
-        # 准入和 generation 订阅各读取一次同一原子 publication；不再走旧 get_mcp_tools。
-        assert len(publications) == 2 and all(value is publication for value in publications)
         assert len(case.compiled) == 1
-        runtime = case.tracker._states[(session_id, thread_id)].runtime
-        assert runtime.generation_key[-2:] == (
-            publication.binding_ref.catalog_revision, publication.binding_ref.generation,
-        )
+        # MCP 版本属于资源上下文；固定执行图的 generation 不随目录发布变化。
+        catalog = case.resource_registries[0].snapshot(MCP_TOOL_CATALOG_RESOURCE_ID)
+        assert dict(catalog.source_lineage)[MCP_OWNER_CATALOG_SOURCE_ID] == publication.binding_ref.catalog_revision
+        assert catalog.generation == publication.binding_ref.generation
     finally:
         lease.release()
 
@@ -2272,12 +2697,12 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
 
 
 @pytest.fixture
-async def skill_tracking_client(runtime_case: RuntimeCase):
-    """通过真实 HTTP handler 和服务操作当前 runner 的持久 Skill tracking。"""
+async def skill_untrack_client(runtime_case: RuntimeCase):
+    """通过真实 HTTP handler 和服务停止当前 runner 的 Skill 追踪。"""
     container = runtime_case.runner.container
     application = FastAPI()
     application.include_router(sessions_api.router, prefix="/api/v1")
-    application.dependency_overrides[get_session_skill_tracking_service] = lambda: container.session_skill_tracking_service
+    application.dependency_overrides[get_session_skill_untrack_service] = lambda: container.session_skill_untrack_service
     application.dependency_overrides[verify_local_token] = lambda: "local-test"
     application.dependency_overrides[get_request_id] = lambda: "request-skill-tracking"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as client:
@@ -2332,7 +2757,7 @@ async def gateway_skill_publication(runtime_case: RuntimeCase):
 @pytest.mark.asyncio
 async def test_real_runner_discovers_skill_overrides_and_downgrades_without_rebinding_tracked_source(
     runtime_case: RuntimeCase,
-    skill_tracking_client: httpx.AsyncClient,
+    skill_untrack_client: httpx.AsyncClient,
     gateway_skill_publication,
 ):
     case = runtime_case
@@ -2492,7 +2917,7 @@ async def test_real_runner_discovers_skill_overrides_and_downgrades_without_rebi
         file_registry.snapshot(gateway_uri)
 
     # 用户通过已有受信入口停止原 tracking，无需恢复已删除来源即可继续真实请求。
-    response = await skill_tracking_client.post(
+    response = await skill_untrack_client.post(
         f"/api/v1/sessions/{session_id}/threads/{thread_id}/skills/untrack", json={"name": name},
     )
     assert response.status_code == 200

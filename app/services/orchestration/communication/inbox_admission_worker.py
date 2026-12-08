@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.phase_observer import observe_phase
 from app.core.session_control_primitives import validate_claim_fields
 from app.core.session_control_store import (
@@ -48,6 +49,7 @@ __all__ = [
     "InboxAdmissionAttempt",
     "InboxAdmissionBinder",
     "InboxAdmissionError",
+    "InboxAdmissionRejected",
     "InboxAdmissionTarget",
     "InboxAdmissionWorker",
     "InboxExecutionBinding",
@@ -97,6 +99,10 @@ class InboxAdmissionAttempt:
     outcome: str
     bound_inbox: CommunicationInboxRecord | None = None
     error: str | None = None
+
+
+class InboxAdmissionRejected(ValueError):
+    """目标准入确定拒绝；不可将原操作重试到新的执行。"""
 
 
 class InboxAdmissionError(RuntimeError):
@@ -153,7 +159,7 @@ class InboxAdmissionWorker:
         """显式关闭；重复关闭是幂等 no-op。"""
         self._started = False
 
-    async def admit_pending_once(self) -> tuple[InboxAdmissionAttempt, ...]:
+    async def admit_pending_once(self, *, communication_id: str | None = None) -> tuple[InboxAdmissionAttempt, ...]:
         """单轮消费全部 target_accepted inbox；失败在轮末显式抛出。
 
         逐条流程：claim（冲突按并发契约分类跳过）→ binder →
@@ -166,7 +172,11 @@ class InboxAdmissionWorker:
         binder = self._binder
         attempts: list[InboxAdmissionAttempt] = []
         failures: list[str] = []
-        for inbox in self._store.list_target_accepted_communication_inboxes():
+        records = (self._store.list_target_accepted_communication_inboxes() if communication_id is None
+                   else (self._store.get_communication_inbox(communication_id),))
+        for inbox in records:
+            if inbox.state != "target_accepted":
+                continue
             attempt = await self._consume_one(inbox, binder)
             attempts.append(attempt)
             if attempt.error is not None:
@@ -196,6 +206,8 @@ class InboxAdmissionWorker:
                 )
         except RuntimeError:
             current = self._store.get_communication_inbox(communication_id)
+            if current.state in {"terminal", "cancelled", "failed"}:
+                return InboxAdmissionAttempt(communication_id, "cancelled", bound_inbox=current)
             if current.state == "execution_bound":
                 return InboxAdmissionAttempt(
                     communication_id=communication_id,
@@ -218,6 +230,9 @@ class InboxAdmissionWorker:
                 raise TypeError(f"binder 返回类型非法: {type(binding).__name__}")
             await observe_phase(communication_id, "communication.inbox.job_created")
             async with self._lease_settlement(self._session_id, self._store, lease):
+                current = self._store.get_communication_inbox(communication_id)
+                if current.terminal_outcome == "withdrawn":
+                    return InboxAdmissionAttempt(communication_id, "cancelled", bound_inbox=current)
                 bound = self._store.mark_communication_inbox_execution_bound(
                     communication_id,
                     job_id=binding.job_id,
@@ -229,17 +244,29 @@ class InboxAdmissionWorker:
                 current_lease = self._store.assert_lease_current(lease)
                 if current_lease.state == "settling":
                     self._store.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
-        except SessionDeletionPendingError:
+        except InboxAdmissionRejected as error:
+            try:
+                async with self._lease_settlement(self._session_id, self._store, lease):
+                    return self._cancel_inbox(inbox, lease, reason=str(error))
+            except RuntimeError:
+                if (withdrawn := self._withdrawn_attempt(communication_id)) is not None:
+                    return withdrawn
+                raise
+        except (SessionDeletionPendingError, SessionArchiveConflictError) as error:
             # fresh binder 的 active 门拒绝迟到 Job；原 inbox 必须在原 gate
             # 明确落下取消事实，再把 holder 交给删除 owner。
             async with self._lease_settlement(self._session_id, self._store, lease) as active:
-                if active:
+                if active and not isinstance(error, SessionArchiveConflictError):
                     raise
-                return self._cancel_inbox(inbox, lease)
+                reason = "target-archived" if isinstance(error, SessionArchiveConflictError) else "target-deleted"
+                return self._cancel_inbox(inbox, lease, reason=reason)
         except asyncio.CancelledError:
             await self._record_failure(communication_id, lease, "inbox worker 已停止，原 admission 保留待恢复")
             raise
         except Exception as error:
+            if isinstance(error, RuntimeError) and (withdrawn := self._withdrawn_attempt(communication_id)) is not None:
+                # Job 已准入、inbox 回执未写期间，原发送者可以先赢得撤回；原 lease 被结清不是 worker 故障。
+                return withdrawn
             message = (
                 f"inbox admission 失败: session_id={self._session_id}, communication_id={communication_id}, "
                 f"stage=execution_binding, error_type={type(error).__name__}"
@@ -255,11 +282,17 @@ class InboxAdmissionWorker:
             bound_inbox=bound,
         )
 
+    def _withdrawn_attempt(self, communication_id: str) -> InboxAdmissionAttempt | None:
+        current = self._store.get_communication_inbox(communication_id)
+        if current.terminal_outcome == "withdrawn":
+            return InboxAdmissionAttempt(communication_id, "cancelled", bound_inbox=current)
+        return None
+
     def _cancel_inbox(
-        self, inbox: CommunicationInboxRecord, lease: SessionOperationLease,
+        self, inbox: CommunicationInboxRecord, lease: SessionOperationLease, *, reason: str = "target-deleted",
     ) -> InboxAdmissionAttempt:
         """调用方持原 lease 结算 gate；只取消这一条原通信，不建立新 binding。"""
-        self._store.drain_communication_inboxes(communication_id=inbox.communication_id)
+        self._store.drain_communication_inboxes(communication_id=inbox.communication_id, reason=reason)
         current = self._store.assert_lease_current(lease)
         if current.state == "settling":
             self._store.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="cancelled")

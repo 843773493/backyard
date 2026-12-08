@@ -1,22 +1,11 @@
-.agent-sessions-no-chats {
-  min-height: 22px;
-  padding: 4px 10px 4px 30px;
-  color: var(--bt-text-subtle);
-  font-size: 11px;
-  line-height: 14px;
-  text-align: left;
-}
-
 .agent-sessions-stale-notice {
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 4px 8px;
   padding: 4px 8px;
-  border: 1px solid var(--bt-status-warning);
   border-radius: 4px;
-  background: color-mix(in srgb, var(--bt-status-warning) 14%, transparent);
-  font-size: 11px;
+  font-size: var(--bt-font-size-small);
   line-height: 15px;
 }
 
@@ -45,7 +34,7 @@
   border-radius: var(--bt-radius-small);
   background: transparent;
   color: var(--bt-text-subtle);
-  font-size: 12px;
+  font-size: var(--bt-font-size-small);
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -64,7 +53,7 @@
   flex: 0 0 14px;
   height: 14px;
   color: var(--bt-text-subtle);
-  font-size: 12px;
+  font-size: var(--bt-font-size-small);
   line-height: 1;
   text-align: center;
 }
@@ -80,7 +69,7 @@
 .agent-sessions-section-count {
   flex: 0 0 auto;
   color: var(--bt-text-subtle);
-  font-size: 11px;
+  font-size: var(--bt-font-size-small);
 }
 
 .session-list {
@@ -96,7 +85,7 @@
   background: transparent;
   color: var(--bt-text-subtle);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--bt-font-size);
   cursor: pointer;
 }
 
@@ -163,7 +152,7 @@
   flex: 1 1 auto;
   min-width: 0;
   color: var(--bt-text-primary);
-  font-size: 13px;
+  font-size: var(--bt-font-size);
   line-height: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -173,7 +162,7 @@
 .session-time {
   flex: 0 0 auto;
   color: var(--bt-text-subtle);
-  font-size: 11px;
+  font-size: var(--bt-font-size-small);
   white-space: nowrap;
 }
 

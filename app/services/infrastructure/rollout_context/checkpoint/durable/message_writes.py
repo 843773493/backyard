@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Mapping
 from hashlib import sha256
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from langchain_core.messages import BaseMessage
 
+from app.domain.itemized.identity.item_projection import ProjectionGroup
 from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
     canonical_message_anchor,
 )
@@ -42,9 +44,10 @@ class PendingMessageReferences:
         self.checkpoint_ns = checkpoint_ns
         self.jsonl_path = jsonl_path or storage.jsonl_path(session_id, checkpoint_ns, thread_id=thread_id)
 
-    def _canonical(self, item_id: str) -> tuple[dict[str, object], Mapping[str, object]]:
+    def _locator(self, item_id: str) -> tuple:
         row = self.connection.execute(
-            "SELECT item.jsonl_offset,item.jsonl_length,execution.session_id,execution.thread_id,message.message_id "
+            "SELECT item.jsonl_offset,item.jsonl_length,execution.session_id,execution.thread_id,message.message_id,"
+            "item.message_group_id,item.content_hash,json_extract(item.projection_manifest_json,'$.projection_group') "
             "FROM item_catalog item JOIN executions execution ON execution.execution_id=item.execution_id "
             "JOIN messages message ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
             "WHERE item.item_id=?", (item_id,),
@@ -52,9 +55,13 @@ class PendingMessageReferences:
         if row is None:
             raise RuntimeError(f"pending message canonical 引用缺失: {item_id}")
         require_historical_scope(self.connection, row[2], row[3], current_owner=self.owner)
+        return row
+
+    def _canonical(self, item_id: str) -> tuple[dict[str, object], Mapping[str, object]]:
+        row = self._locator(item_id)
         with self.jsonl_path.open("rb") as stream:
             group = read_message_group(
-                self.connection, stream, offset=row[0], length=row[1], read_item=self.storage._read_v2_item_at,
+                self.connection, stream, offset=row[0], length=row[1], read_item=self.storage._read_item_at,
             )
         reference = {
             "session_id": row[2], "thread_id": row[3], "checkpoint_ns": self.checkpoint_ns,
@@ -62,6 +69,27 @@ class PendingMessageReferences:
             "group": [[item.item_id, item.content_hash] for item in group],
         }
         return reference, self.storage._codec().project_message(group)
+
+    def frozen_group(self, reference: Mapping[str, object]) -> tuple[tuple[str, str], ...]:
+        """按原消息坐标核对每个引用；正文由捕获选集按 locator 统一读校验。"""
+        item_id = reference.get("item_id")
+        if not isinstance(item_id, str):
+            raise TypeError("pending message canonical 引用缺少 item_id")
+        _, _, session, thread, message_id, group_id, digest, manifest = self._locator(item_id)
+        group = ((item_id, digest),)
+        if manifest is not None:
+            size = ProjectionGroup.from_dict(json.loads(manifest)).size
+            group = tuple(self.connection.execute(
+                "SELECT item_id,content_hash FROM item_catalog WHERE message_group_id=? ORDER BY item_sequence",
+                (group_id,),
+            ))
+            if len(group) != size or group[-1][0] != item_id:
+                raise ValueError(f"pending message canonical group 边界不一致: {item_id}")
+        actual = {"session_id": session, "thread_id": thread, "checkpoint_ns": self.checkpoint_ns,
+                  "item_id": item_id, "message_id": message_id, "group": [list(item) for item in group]}
+        if reference != actual:
+            raise ValueError(f"pending message canonical owner/namespace/version/hash 不一致: {item_id}")
+        return group
 
     def locate(self, message: BaseMessage, *, item_ids: Mapping[str, str] | None = None) -> tuple[dict[str, object], Mapping[str, object]] | None:
         if item_ids is not None and message.id in item_ids:

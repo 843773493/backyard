@@ -171,7 +171,7 @@ async def owner(
             "delegation": None,
             "generation_origin": None,
             "current_agent_id": "default",
-            "current_provider_id": "default_provider",
+            "current_model_plan_id": "default_provider",
             "context_source_session_id": None,
         },
     )
@@ -1426,8 +1426,8 @@ async def test_crash_during_abort_cleanup_converges(
     # 与本次 operation 无关的外部 child row（2.3-A 下 sibling 增长合法）：
     # 定点清理与 abort 都不得触碰它。
     owner.control.connection.execute(
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), OWNER_CREATED_AT.isoformat()),
     )
     # 手工清掉 final2（模拟清理中途崩溃：staging 残留、final 已清）
@@ -1679,8 +1679,8 @@ async def test_publish_tolerates_sibling_growth(
     materialize_node(staging_dir, record, owner, make_artifacts())
     # 直接插入另一条 child row（并发其它创建已发布的最小模拟）
     owner.control.connection.execute(
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'child', ?)",
+        "INSERT INTO thread_catalog (thread_id, kind, created_at, agent_id, model_plan_id) "
+        "VALUES (?, 'child', ?, 'default', 'default')",
         (make_thread_id(), OWNER_CREATED_AT.isoformat()),
     )
     result = await do_create(service, owner)
@@ -1838,7 +1838,8 @@ async def test_create_fails_with_control_store_misbinding(
     other_control = SessionControlStore(other_dir / "session-control.sqlite")
     try:
         other_control.initialize_main_thread(
-            make_thread_id(), OWNER_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            make_thread_id(), OWNER_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         other_control.initialize_fence("active", 1)
         misbound = ThreadCreationService(
@@ -2073,6 +2074,8 @@ def test_thread_node_files_deterministic() -> None:
         membership_preimage_hash=None,
         initial_state="running",
         admission_intent="{}",
+        initial_agent_id="default",
+        initial_model_plan_id="default",
         abort_reason=None,
         child_created_at=OWNER_CREATED_AT.isoformat(),
         record_created_at=OWNER_CREATED_AT.isoformat(),

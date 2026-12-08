@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
 from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
@@ -16,88 +15,23 @@ from app.abstractions.browser_resources import BrowserRequestError
 from app.container import WorkspaceContainerRegistry
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import catalog_provider_scope
-from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.business.workspace_resources import recovery
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.config_service import ConfigService
+from tests.harness.python.developer_tools_gateway import DeveloperToolsGateway
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import browser_plugin_gateway_for_workspace
-from tests.support.workspace_tool_runtime import workspace_tool_runtime
-from tests.support.workspaces import (
-    install_test_workspace_config,
-    prepare_default_test_workspace,
+from tests.support.browser_plugin_runtime import (
+    blocked_action as blocked_action,  # noqa: PLC0414 - pytest fixture
 )
-
-
-@pytest.fixture
-async def browser_client(
-    request: pytest.FixtureRequest, integration_workspace_root_path: str,
-    integration_config_path: str,
-    monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int,
-    prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[BrowserManagerClient, Path, TestRunContext]]:
-    with TestRunContext.from_test_file(request.path) as run:
-        runtime = run.runtime_root_for_node(request.node.nodeid)
-        runtime.mkdir(parents=True, exist_ok=True)
-        for name in ("TMPDIR", "TMP", "TEMP"):
-            monkeypatch.setenv(name, str(runtime))
-        root = prepare_default_test_workspace(
-            workspace_root=Path(integration_workspace_root_path) / uuid4().hex,
-            template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        )
-        install_test_workspace_config(
-            workspace_root=root, config_path=Path(integration_config_path),
-            schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
-        )
-        home = run.boxteam_home_for_node(request.node.nodeid)
-        monkeypatch.setenv("BOXTEAM_HOME", str(home))
-        async with browser_plugin_gateway_for_workspace(
-            root, run.artifacts_dir, unused_tcp_port, home,
-            prepared_package_root=prepared_developer_tools_package,
-        ) as gateway:
-            yield BrowserManagerClient(workspace_id=load_or_create_workspace_id(root),
-                config_service=ConfigService(workspace_root=root), gateway_url=gateway.gateway_url,
-                binding=gateway.binding), root, run
-
-
-@pytest.fixture
-async def owner_mount(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[MountedWorkspace]:
-    _client, root, run = browser_client
-    home = run.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    yield MountedWorkspace(load_or_create_workspace_id(root), root)
-
-
-@pytest.fixture
-async def blocked_action() -> AsyncIterator[tuple[str, asyncio.Event, asyncio.Event]]:
-    arrived = asyncio.Event()
-    release = asyncio.Event()
-    handlers: list[asyncio.Task[None]] = []
-
-    async def respond(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            await reader.readuntil(b"\r\n\r\n")
-            arrived.set()
-            await release.wait()
-            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-            await writer.drain()
-        finally:
-            writer.close()
-            await writer.wait_closed()
-
-    def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        handlers.append(asyncio.create_task(respond(reader, writer)))
-
-    async with await asyncio.start_server(accept, "127.0.0.1", 0) as server:
-        try:
-            yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/", arrived, release
-        finally:
-            release.set()
-            if handlers:
-                await asyncio.wait_for(asyncio.gather(*handlers), 5)
+from tests.support.browser_plugin_runtime import (
+    browser_client as browser_client,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.browser_plugin_runtime import (
+    browser_process_health,
+)
+from tests.support.browser_plugin_runtime import (
+    owner_mount as owner_mount,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
 async def test_owner_revision_timeout_keeps_the_original_execution_and_rejects_its_late_result(
@@ -248,9 +182,11 @@ async def test_cold_python_owner_keeps_healthy_browser_usable_after_peer_revisio
 @pytest.mark.parametrize("action", ["stop", "delete"])
 async def test_close_keeps_timed_out_script_unknown_until_its_original_execution_ends(
     browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_plugin: tuple[DeveloperToolsGateway, Path, TestRunContext],
     blocked_action: tuple[str, asyncio.Event, asyncio.Event], action: str,
 ) -> None:
     client, root, run = browser_client
+    gateway, _, _ = browser_plugin
     url, arrived, release = blocked_action
     first, second = (f"browser_{uuid4().hex}" for _ in range(2))
     for browser_id in (first, second):
@@ -286,19 +222,17 @@ async def test_close_keeps_timed_out_script_unknown_until_its_original_execution
         record, = [item for item in stored["browsers"] if item["browser_id"] == first]
         assert record["status"] == "running" and record["reconciliation_status"] == "unknown"
         assert record["transport_owner_revision"] == 1
-        health = await client._json_request("GET", "/health")
+        health = await browser_process_health(gateway)
         assert health["browser_runtime"]["context_count"] == 1
         independent = await asyncio.wait_for(client.perform(second, "read", {}, actor="agent"), 2)
         assert independent["operation"]["status"] == "completed"
-        diagnostics = "\n".join(p.read_text() for p in run.artifacts_dir.glob("browser-backend-*.stderr.log"))
-        assert diagnostics.count(marker) == 1
+        assert gateway.process_log_path.read_text(encoding="utf-8").count(marker) == 1
         release.set()
         verified = (await asyncio.wait_for(close(first), 5))["browser"]
         expected = "closed" if action == "stop" else "deleted"
         assert verified["status"] == expected and verified["reconciliation_status"] == "verified"
         assert verified["browser_id"] == first and verified["transport_owner_revision"] == 1
-        diagnostics = "\n".join(p.read_text() for p in run.artifacts_dir.glob("browser-backend-*.stderr.log"))
-        assert diagnostics.count(marker) == 1
+        assert gateway.process_log_path.read_text(encoding="utf-8").count(marker) == 1
         run.write_result("passed", {
             "action": action, "browser_id": first, "close_wait_seconds": elapsed,
             "scope": "Python传输客户端→真实Node/Chromium/HTTP脚本与原停止/删除入口；不代表Python业务owner挂起接管、强制终止或Gateway/主Web",
@@ -313,9 +247,11 @@ async def test_close_keeps_timed_out_script_unknown_until_its_original_execution
 @pytest.mark.parametrize("action", ["stop", "delete"])
 async def test_python_management_closes_context_before_waiting_for_its_script(
     browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_plugin: tuple[DeveloperToolsGateway, Path, TestRunContext],
     owner_mount: MountedWorkspace, action: str,
 ) -> None:
     client, root, run = browser_client
+    gateway, _, _ = browser_plugin
     async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, session_id, _context):
         owner = container.browser_resource_owner
         browser = await owner.create_browser(
@@ -361,7 +297,7 @@ async def test_python_management_closes_context_before_waiting_for_its_script(
                 holder_id="request:context-wait-read", operation_id="context-wait-read",
             )
             assert healthy["operation"]["status"] == "completed"
-            health = await client._json_request("GET", "/health")
+            health = await browser_process_health(gateway)
             assert health["browser_runtime"]["context_count"] == 1
             run.write_result("passed", {
                 "action": action, "browser_id": rid, "close_seconds": time.monotonic() - started,

@@ -75,12 +75,14 @@ async def test_public_prefix_rejects_open_real_tool_group(
             "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
             "target_container_uri": point["child_container_uri"], "anchor_item_id": anchor, "anchor_mode": mode,
         }), "拒绝未闭合的真实工具组")
+        deadline.complete()
         assert response.status_code == 500, response.text
-        assert response.json()["message"] == "请求处理失败: stage=http_request, error=ToolProtocolBoundaryConflict"
+        assert response.json()["message"].startswith(
+            "请求处理失败: stage=http_request, error=ToolProtocolBoundaryConflict, reason=tool-protocol-boundary-conflict:"
+        )
         assert any(record.exc_info and record.exc_info[1] and type(record.exc_info[1]).__name__ == "ToolProtocolBoundaryConflict"
                    and "tool-protocol-boundary-conflict" in str(record.exc_info[1]) for record in caplog.records)
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
-        deadline.complete()
     children = await case.client.get(f"/api/v1/sessions/{session}/child-threads")
     assert children.status_code == 200 and children.json()["data"]["items"] == [], children.text
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
@@ -92,7 +94,7 @@ async def test_public_prefix_rejects_open_real_tool_group(
 @pytest.mark.parametrize("fault", ["revision", "manifest", "body_hash"])
 async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
-    monkeypatch: pytest.MonkeyPatch, fault: str, caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch, fault: str,
 ) -> None:
     case = source_case
     session, thread = await _completed_parent(case)
@@ -153,17 +155,17 @@ async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
     monkeypatch.setattr(case.container.checkpointer.forks.source, "_capture_fork_source_snapshot", forbid_recapture)
     try:
         response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=body), "拒绝损坏的原冻结事实")
+        deadline.complete()
         case.write_actual("prefix-corruption-response-" + fault, {"status": response.status_code, "body": response.text})
         assert response.status_code == 500, response.text
         assert response.json()["code"] == 500 and response.json()["data"] is None
-        assert response.json()["message"] == "请求处理失败: stage=http_request, error=RuntimeError"
-        assert any(record.exc_info and isinstance(record.exc_info[1], RuntimeError) and expected in str(record.exc_info[1]) for record in caplog.records)
+        message = response.json()["message"]
+        assert message.startswith("请求处理失败: stage=http_request, error=RuntimeError") and expected in message
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
     except BaseException:
         # 原watchdog继续监督未确认结束的操作，先保留不会被teardown遮蔽的测试错误。
         case.write_actual("prefix-corruption-failure-" + fault, {"traceback": traceback.format_exc()})
         raise
-    deadline.complete()
     children = await case.client.get(f"/api/v1/sessions/{session}/child-threads")
     assert children.status_code == 200 and children.json()["data"]["items"] == [], children.text
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:

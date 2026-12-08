@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import time
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
+from PIL import Image
 
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 from app.agents.workspace_backend import build_workspace_backend
 from app.core.resource_uri import resource_display_uri
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.schemas.internal_v2.message import AttachmentRef
+from app.services.infrastructure.attachment_content_service import (
+    AttachmentContentService,
+)
 
 
 @pytest.fixture
@@ -63,9 +68,8 @@ async def test_three_read_inputs_share_fixed_owner_and_preserve_bytes(read_case,
     assert results[0] == results[1] == results[2]
     assert "\ufeffline one\r" in results[0].content and "line two" in results[0].content
     assert results[0].additional_kwargs["resource_navigation"]["node"]["uri"] == uri
-    version = "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest()
-    assert results[0].additional_kwargs["resource_navigation"]["content_hash"] == version
-    assert version in results[0].content
+    assert "content_hash" not in results[0].additional_kwargs["resource_navigation"]
+    assert "sha256:" not in results[0].content
     assert str(workspace) not in results[0].model_dump_json() and "RELAY DECOY" not in results[0].content
 
 
@@ -85,9 +89,9 @@ async def test_skill_ls_file_uris_read_without_source_or_activation_writes(read_
     result = await _read(tools, uri + "/SKILL.md", synchronous)
     assert result.status == "success" and "Skill content only" in result.content
     for directory in ("references", "scripts"):
-        listing = await tools["ls"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
+        listing = await tools["glob"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
         uri = next(node["uri"] for node in json.loads(listing.content)["entries"] if node["uri"].endswith("/" + directory))
-    listing = await tools["ls"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
+    listing = await tools["glob"].coroutine(path=uri, runtime=SimpleNamespace(tool_call_id="call_list"))
     contents = []
     for entry in json.loads(listing.content)["entries"]:
         result = await _read(tools, entry["uri"], synchronous)
@@ -110,29 +114,42 @@ async def test_existing_media_set_is_complete_not_utf8_decoded(read_case, synchr
     workspace, owner, tools = read_case
     name = f"中文 %.{extension.upper()}"
     raw = b"\x89\xff\x00\x80media original"
+    if media_type == "image":
+        with BytesIO() as buffer:
+            Image.new("RGB", (80, 60), "red").save(buffer, format="PNG")
+            raw = buffer.getvalue()
     (workspace / name).write_bytes(raw)
     result = await _read(tools, owner.input_uri(name), synchronous)
     assert result.status == "success", result.content
     block, = result.content_blocks
-    assert block["type"] == media_type and base64.b64decode(block["base64"]) == raw
+    assert block["type"] == media_type
+    if media_type == "image":
+        assert block["mime_type"] == "image/webp"
+        with Image.open(BytesIO(base64.b64decode(block["base64"]))) as preview:
+            assert preview.size == (80, 60)
+    else:
+        assert base64.b64decode(block["base64"]) == raw
     assert block["mime_type"]
     assert result.additional_kwargs["read_file_path"] == owner.input_uri(name)
     assert result.additional_kwargs["resource_navigation"]["truncated"] is False
-    assert result.additional_kwargs["resource_navigation"]["content_hash"] == "sha256:" + hashlib.sha256(raw).hexdigest()
+    assert "content_hash" not in result.additional_kwargs["resource_navigation"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
 @pytest.mark.parametrize("vision", [False, True])
-async def test_real_read_image_result_keeps_provider_projection(read_case, synchronous, vision):
+async def test_real_read_image_result_keeps_provider_projection(read_case, synchronous, vision, provider_with_direct_network):
     workspace, owner, tools = read_case
-    raw = b"\x89PNG\r\n\x1a\n"
+    with BytesIO() as buffer:
+        Image.new("RGB", (80, 60), "red").save(buffer, format="PNG")
+        raw = buffer.getvalue()
     (workspace / "image %.png").write_bytes(raw)
     uri = owner.input_uri("image %.png")
     result = await _read(tools, uri, synchronous)
     original = result.model_copy(deep=True)
     model = BoxteamLiteLLMChatModel(model="openai/test-model", api_key="test-key",
-        api_base="https://example.com/v1", provider_id="read-projection", image_input_replay=vision)
+        api_base="https://example.com/v1", provider_id="read-projection", image_input_replay=vision,
+        **provider_with_direct_network)
     messages = model._convert_messages_to_dicts([result])
     wire = messages[0]
     assert wire["role"] == "tool" and wire["tool_call_id"] == result.tool_call_id
@@ -144,7 +161,7 @@ async def test_real_read_image_result_keeps_provider_projection(read_case, synch
         assert source["type"] == "text" and result.tool_call_id in source["text"]
         assert image == {
             "type": "image_url",
-            "image_url": {"url": "data:image/png;base64," + base64.b64encode(raw).decode()},
+            "image_url": {"url": "data:image/webp;base64," + result.content_blocks[0]["base64"]},
         }
     else:
         assert len(messages) == 1
@@ -155,17 +172,45 @@ async def test_real_read_image_result_keeps_provider_projection(read_case, synch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
+async def test_image_attachment_and_read_file_share_model_preview(read_case, synchronous):
+    workspace, _, tools = read_case
+    path = workspace / "large.png"
+    with Image.new("RGB", (3000, 2000), "red") as image:
+        image.save(path)
+    original = path.read_bytes()
+    result = await _read(tools, path.name, synchronous)
+    assert result.status == "success", result.content
+    block, = result.content_blocks
+    service = AttachmentContentService(workspace_root=workspace)
+    attachment_preview = service.image_preview_data_url(AttachmentRef(file_id=path.name, content_type="image/png"))
+    assert attachment_preview == "data:image/webp;base64," + block["base64"]
+    with Image.open(BytesIO(base64.b64decode(block["base64"]))) as image:
+        assert max(image.size) <= 2048 and image.width * image.height <= 2_500_000
+    assert path.read_bytes() == original
+    assert "content_hash" not in result.additional_kwargs["resource_navigation"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("synchronous", [False, True])
+async def test_invalid_image_is_a_failed_tool_result(read_case, synchronous):
+    workspace, _, tools = read_case
+    (workspace / "invalid.png").write_bytes(b"not an image")
+    result = await _read(tools, "invalid.png", synchronous)
+    assert result.status == "error" and not isinstance(result.content, list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("synchronous", [False, True])
 async def test_read_ranges_encoding_and_media_budgets_fail_honestly(read_case, synchronous):
     workspace, _, tools = read_case
     (workspace / "text.txt").write_text("first\nsecond\nthird\n")
     result = await _read(tools, "text.txt", synchronous, line_offset=2, max_lines=1)
     assert "2\tsecond" in result.content and "first" not in result.content and "third" not in result.content
     assert result.additional_kwargs["resource_navigation"]["truncation_reason"] == "line_limit"
-    version = "sha256:" + hashlib.sha256((workspace / "text.txt").read_bytes()).hexdigest()
-    assert version in result.content
+    assert "sha256:" not in result.content
     result = await _read(tools, "text.txt", synchronous, max_bytes=3)
-    assert result.status == "success" and result.additional_kwargs["resource_navigation"]["content_hash"] is None
-    assert version not in result.content and "sha256:" not in result.content
+    assert "content_hash" not in result.additional_kwargs["resource_navigation"]
+    assert "sha256:" not in result.content
     result = await _read(tools, "text.txt", synchronous, line_offset=2, max_bytes=3)
     assert result.status == "error" and json.loads(result.content)["reason"] == "file_byte_limit"
     result = await _read(tools, "text.txt", synchronous, line_offset=5)
@@ -189,7 +234,7 @@ async def test_formatted_read_result_has_total_byte_and_time_budget(read_case, m
     assert result.status == "success" and len(result.model_dump_json().encode()) <= 2048
     assert result.additional_kwargs["resource_navigation"]["truncation_reason"] == "response_byte_limit"
     assert "已截断" in result.content
-    assert "sha256:" + hashlib.sha256((workspace / "text.txt").read_bytes()).hexdigest() in result.content
+    assert "sha256:" not in result.content
     original = owner.input_uri
 
     def slow(value):
@@ -199,6 +244,19 @@ async def test_formatted_read_result_has_total_byte_and_time_budget(read_case, m
     monkeypatch.setattr(owner, "input_uri", slow)
     result = await _read(tools, "text.txt", synchronous, timeout_ms=1)
     assert result.status == "error" and json.loads(result.content)["reason"] == "deadline"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("synchronous", [False, True])
+async def test_read_directory_guides_to_file_without_changing_error_code(read_case, synchronous):
+    workspace, owner, tools = read_case
+    (workspace / "examples").mkdir()
+    for path in (".", owner.input_uri("examples")):
+        result = await _read(tools, path, synchronous)
+        assert result.status == "error"
+        detail = json.loads(result.content)
+        assert detail["owner"] == "resource_uri_resolver" and detail["code"] == "capability_denied"
+        assert "目标是目录" in detail["message"] and "选择具体文件" in detail["message"]
 
 
 @pytest.mark.asyncio
@@ -238,7 +296,7 @@ async def test_existing_workspace_read_permission_applies_to_all_three_inputs(
 
 
 @pytest.mark.parametrize("synchronous", [False, True])
-@pytest.mark.parametrize("name", ["ls", "read_file", "glob", "grep"])
+@pytest.mark.parametrize("name", ["glob", "read_file", "grep"])
 @pytest.mark.parametrize("uri,code", [
     ("file:///private/native-uri-marker/secret", "unknown_scheme"),
     ("boxteam://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),

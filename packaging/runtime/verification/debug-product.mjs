@@ -1,23 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { installPlugin } from "../../../tests/support/plugin_package.mjs";
-import { parse } from "jsonc-parser";
-
-function assertTargetNode(pid, executable) {
-  const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-  const script = `$p=Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if(!$p -or $p.ExecutablePath -ne '${executable.replaceAll("'", "''")}'){exit 7}; Write-Output $p.ExecutablePath`;
-  const result = spawnSync(powershell, ["-NoProfile", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-    encoding: "utf8", stdio: "pipe", timeout: 10_000,
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0 || result.stdout.trim().toLowerCase() !== executable.toLowerCase()) {
-    throw new Error(`Debug 目标不是发行 Node: ${result.stdout.trim()} ${result.stderr.trim()}`);
-  }
-}
+import { setDeveloperPluginBinding } from "./plugin-config.mjs";
 
 function processAlive(pid) {
   try {
@@ -35,39 +19,11 @@ async function waitForProcessExit(pid) {
   if (processAlive(pid)) throw new Error(`Debug 目标进程未退出: pid=${pid}`);
 }
 
-export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, nodeExecutable }) {
+export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, packageVersion, nodeExecutable }) {
   if (!nodeExecutable) throw new Error("发行 Debug 验收缺少目标 Node executable");
-  const packagePath = fileURLToPath(new URL("../../../resources/plugins/developer-tools.zip", import.meta.url));
-  const archive = await readFile(packagePath);
-  const digest = createHash("sha256").update(archive).digest("hex");
-  await installPlugin(async (pathname, options) => (await requestJson(pathname, {
-    ...options,
-    body: JSON.stringify(options.body),
-  })).data, { gateway_id: gatewayId, path: packagePath, expected_digest: digest });
-
   const headers = { "X-BoxTeam-Workspace-Id": workspaceId };
-  const sourcePath = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/config/sources/workspace_root_mutable_override`;
-  const document = (await requestJson(sourcePath, { headers })).data;
-  const parseErrors = [];
-  const config = parse(document.jsonc, parseErrors, { allowTrailingComma: true });
-  if (parseErrors.length || !config || typeof config !== "object") {
-    throw new Error(`Debug 插件配置 JSONC 无效: ${JSON.stringify(parseErrors)}`);
-  }
-  config.plugins ??= {};
-  config.plugins.runtime ??= {};
-  config.plugins.runtime.entries = (config.plugins.runtime.entries ?? []).filter(
-    (entry) => entry.package_id !== "boxteam.developer-tools" || entry.plugin_id !== "debugging",
-  );
-  config.plugins.runtime.entries.push({ package_id: "boxteam.developer-tools", package_version: "0.1.0",
-    plugin_id: "debugging", enabled: true });
-  const updated = await requestJson(sourcePath, { method: "PUT", headers, body: JSON.stringify({
-    gateway_id: gatewayId, workspace_id: workspaceId, source_key: "workspace_root_mutable_override",
-    jsonc: `${JSON.stringify(config, null, 2)}\n`, base_file_digest: document.file_digest,
-    base_layer_revision: document.layer_revision, base_layer_digest: document.layer_digest,
-    expected_active_revision: document.active_revision, expected_active_digest: document.active_digest,
-    idempotency_key: randomUUID(),
-  }) });
-  if (updated.data?.edit?.state !== "active") throw new Error(`Debug 插件绑定未生效: ${JSON.stringify(updated.data?.edit)}`);
+  const binding = { gatewayId, workspaceId, pluginId: "debugging", packageVersion };
+  await setDeveloperPluginBinding(requestJson, { ...binding, enabled: true });
 
   const status = async () => (await requestJson("/api/gateway/service-plugins/status", {
     method: "POST", body: JSON.stringify({ gateway_id: gatewayId }),
@@ -83,10 +39,21 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   }
   if (plugin?.state !== "ready") throw new Error("发行 Debug 插件未在期限内就绪");
 
-  const headersForWorkspace = { ...headers };
-  const session = (await requestJson("/api/v1/sessions", { method: "POST", headers: headersForWorkspace,
+  const session = (await requestJson("/api/v1/sessions", { method: "POST", headers,
     body: JSON.stringify({ title: "Windows 发行 Debug" }) })).data;
-  const owner = { session_id: session.session_id, thread_id: session.thread_id };
+  const owner = { session_id: session.session_id, thread_id: session.initial_thread_selection.thread_id };
+  const evaluate = async (expression) => {
+    const { data } = await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
+      body: JSON.stringify({ ...owner, action: "evaluate", params: { expression } }) });
+    return data.last_evaluation;
+  };
+  async function assertTargetNode(pid) {
+    const result = await evaluate("({ pid: process.pid, executable: process.execPath })");
+    const target = result?.value ? JSON.parse(result.value) : null;
+    if (target?.pid !== pid || target.executable?.toLowerCase() !== nodeExecutable.toLowerCase()) {
+      throw new Error(`Debug 目标不是发行 Node: ${JSON.stringify(result)}`);
+    }
+  }
   const workspaceFiles = (await requestJson("/api/v1/workspace/files?scope=workspace", { headers })).data;
   const directory = workspaceFiles.directory_key;
   const filePath = "distribution-debug.mjs";
@@ -125,11 +92,10 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   if (startPayload.debugger_binding?.instance_id !== plugin.instance?.instance_id) {
     throw new Error(`发行 Debug 启动未复用绑定实例: ${JSON.stringify(startPayload.debugger_binding)}`);
   }
-  assertTargetNode(startPayload.pid, nodeExecutable);
+  await assertTargetNode(startPayload.pid);
   if (!processAlive(startPayload.pid)) throw new Error("发行 Node 在断点暂停前已退出");
-  const evaluation = (await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
-    body: JSON.stringify({ ...owner, action: "evaluate", params: { expression: "state.counter += 10" } }) })).data;
-  if (evaluation.last_evaluation?.value !== "11") throw new Error(`发行 Debug 求值错误: ${JSON.stringify(evaluation.last_evaluation)}`);
+  const evaluation = await evaluate("state.counter += 10");
+  if (evaluation?.value !== "11") throw new Error(`发行 Debug 求值错误: ${JSON.stringify(evaluation)}`);
   await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
     body: JSON.stringify({ ...owner, action: "continue" }) });
   const outputDeadline = Date.now() + 10_000;
@@ -149,11 +115,15 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
     throw new Error(`发行 Debug stop 未回报目标进程退出: ${JSON.stringify(stopped)}`);
   }
   await waitForProcessExit(startPayload.pid);
+  const beforeRestart = await status();
+  if (beforeRestart?.state !== "ready" || beforeRestart.instance?.instance_id !== plugin.instance?.instance_id) {
+    throw new Error(`发行 Debug 插件重启前实例已变化: ${JSON.stringify(beforeRestart)}`);
+  }
   const restart = (await requestJson("/api/gateway/service-plugins/restart", { method: "POST",
     body: JSON.stringify({ gateway_id: gatewayId, package_id: "boxteam.developer-tools",
-      package_version: "0.1.0", plugin_id: "debugging", workspace_id: workspaceId,
-      revision: plugin.revision }) })).data;
-  if (restart.state !== "ready" || restart.instance?.instance_id === plugin.instance?.instance_id) {
+      package_version: packageVersion, plugin_id: "debugging", workspace_id: workspaceId,
+      revision: beforeRestart.revision }) })).data;
+  if (restart.state !== "ready" || restart.instance?.instance_id === beforeRestart.instance.instance_id) {
     throw new Error(`发行 Debug 插件显式重启失败: ${JSON.stringify(restart)}`);
   }
   const secondRun = (await requestJson("/api/v1/debug/node/start", { method: "POST", headers,
@@ -161,7 +131,7 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   if (secondRun.status !== "paused" || secondRun.debugger_binding?.instance_id !== restart.instance.instance_id) {
     throw new Error(`发行 Debug 重启后运行归属错误: ${JSON.stringify(secondRun)}`);
   }
-  assertTargetNode(secondRun.pid, nodeExecutable);
+  await assertTargetNode(secondRun.pid);
   if (!processAlive(secondRun.pid)) throw new Error("发行 Node 第二次启动后已退出");
   const secondStop = (await requestJson("/api/v1/debug/node/action", { method: "POST", headers,
     body: JSON.stringify({ ...owner, action: "stop" }) })).data;
@@ -169,28 +139,16 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
     throw new Error(`发行 Debug 第二次 stop 未退出: ${JSON.stringify(secondStop)}`);
   }
   await waitForProcessExit(secondRun.pid);
-  const disabled = await requestJson(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/config/sources/workspace_root_mutable_override`, {
-    method: "GET", headers,
-  });
-  if (!disabled.data) throw new Error("无法读取 Debug 插件解除绑定配置");
-  const finalConfig = JSON.parse(disabled.data.jsonc);
-  finalConfig.plugins.runtime.entries = finalConfig.plugins.runtime.entries.filter(
-    (entry) => entry.package_id !== "boxteam.developer-tools" || entry.plugin_id !== "debugging",
-  );
-  const unbound = await requestJson(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/config/sources/workspace_root_mutable_override`, {
-    method: "PUT", headers, body: JSON.stringify({ gateway_id: gatewayId, workspace_id: workspaceId,
-      source_key: "workspace_root_mutable_override", jsonc: `${JSON.stringify(finalConfig, null, 2)}\n`,
-      base_file_digest: disabled.data.file_digest, base_layer_revision: disabled.data.layer_revision,
-      base_layer_digest: disabled.data.layer_digest, expected_active_revision: disabled.data.active_revision,
-      expected_active_digest: disabled.data.active_digest, idempotency_key: randomUUID() }),
-  });
-  if (unbound.data?.edit?.state !== "active") throw new Error("Debug 插件解绑未生效");
-  const packageStatus = await requestJson("/api/gateway/service-plugins/status", {
-    method: "POST", body: JSON.stringify({ gateway_id: gatewayId }),
-  });
-  if (packageStatus.data.plugins?.some((item) => item.binding?.package_id === "boxteam.developer-tools"
-      && item.binding?.plugin_id === "debugging" && item.state !== "stopped")) {
-    throw new Error("Debug 插件解绑后实例没有停止");
+  await setDeveloperPluginBinding(requestJson, { ...binding, enabled: false });
+  await waitForProcessExit(restart.instance.process_id);
+  const unbindDeadline = performance.now() + 5_000;
+  let remaining = await status();
+  while (remaining && remaining.state !== "stopped" && performance.now() < unbindDeadline) {
+    await delay(100);
+    remaining = await status();
+  }
+  if (remaining && remaining.state !== "stopped") {
+    throw new Error(`Debug 插件解绑后实例没有停止: ${JSON.stringify(remaining)}`);
   }
   process.stdout.write(`Windows发行Debug验收通过: runs=${startPayload.run_id},${secondRun.run_id}; pids=${startPayload.pid},${secondRun.pid}\n`);
 }

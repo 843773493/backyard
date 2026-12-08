@@ -19,14 +19,14 @@ from app.services.business.session_navigation.read_service import (
     SessionCatalogReadService,
 )
 from app.services.business.session_service import SessionService
-from app.services.infrastructure.llm_request_log_service import (
+from app.services.infrastructure.llm_request_log_reader import (
     LLMRequestLogError,
-    LLMRequestLogService,
-    LogSearchBudget,
-    LogSearchPosition,
+    LLMRequestLogReader,
+    LLMRequestLogSearchBudget,
+    LLMRequestLogSearchPosition,
 )
 
-MAX_SCANNED_NODES = 64
+MAX_SCANNED_SESSIONS = 64
 
 
 class _Cursor(BaseModel):
@@ -38,11 +38,11 @@ class _Cursor(BaseModel):
     query: str
     catalog_revision: int
     node_offset: int = Field(default=0, ge=0)
-    position: LogSearchPosition | None = None
+    position: LLMRequestLogSearchPosition | None = None
 
 
 async def search_workspace_llm_requests(
-    catalog: SessionCatalogReadService, sessions: SessionService, logs: LLMRequestLogService,
+    catalog: SessionCatalogReadService, sessions: SessionService, logs: LLMRequestLogReader,
     request: WorkspaceSearchRequest, *, gateway_id: str,
 ) -> WorkspaceLLMRequestLogSearchResultsDTO:
     admission = NameSearchBudget.create(request.deadline_at)
@@ -64,21 +64,26 @@ async def search_workspace_llm_requests(
         state = previous
     if state.node_offset > len(snapshot.items):
         raise LLMRequestLogError("invalid_request_log_cursor", "position_out_of_bounds", "请求日志搜索 cursor 目录位置越界")
-    budget = LogSearchBudget(check=admission.check)
+    budget = LLMRequestLogSearchBudget(check=admission.check)
     items: list[WorkspaceLLMRequestLogMatchDTO] = []
-    scanned_nodes = 0
+    scanned_nodes = scanned_sessions = 0
     reason = None
     continuable = True
     while state.node_offset < len(snapshot.items):
         reason = budget.limited_reason()
         if reason:
             break
-        if scanned_nodes >= MAX_SCANNED_NODES or len(items) >= request.limit:
-            reason = "scan_limit" if scanned_nodes >= MAX_SCANNED_NODES else "result_limit"
+        if len(items) >= request.limit:
+            reason = "result_limit"
             break
         node = snapshot.items[state.node_offset]
+        if node.session is not None and scanned_sessions >= MAX_SCANNED_SESSIONS:
+            reason = "scan_limit"
+            break
         scanned_nodes += 1
         if node.session is not None:
+            # Folder 仍计入节点统计，但不消耗实际日志来源的读取名额。
+            scanned_sessions += 1
             async with asyncio.timeout(admission.remaining()):
                 async with sessions.session_read_admission(node.node_id):
                     page = await run_sync_shielded(logs.search_session_logs, node.node_id, request.query,

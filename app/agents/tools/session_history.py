@@ -4,26 +4,22 @@ import json
 from collections.abc import Awaitable
 from typing import Literal, TypeVar
 
+from boxteam_plugin_sdk.request_context import get_current_request_id
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.abstractions.session_context import (
     SessionContextCursorError,
     SessionContextRevisionChangedError,
+    SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
     WorkspaceSessionContextAccessError,
 )
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.core.failures import report_failure
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservationError,
-)
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    get_current_request_id,
-    require_current_gateway_id,
-)
-from app.gateway.federation.grants import ContextGrantTarget
+from app.core.trace_middleware import get_current_gateway_id, require_current_gateway_id
+from app.domain.communication_observation import RemoteObservationError
+from app.schemas.gateway.federation_targets import ContextGrantTarget
 from app.schemas.gateway.search import GatewaySearchScopeRequest
 from app.schemas.internal_v2.search import WorkspaceContextSearchOptionsDTO
 from app.schemas.internal_v2.session_context import (
@@ -39,7 +35,7 @@ from app.schemas.search_federation import (
     FederatedSearchRequest,
     GatewayContextSearchRequest,
 )
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     ParsedSessionContextResource,
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
@@ -88,7 +84,8 @@ class SearchContextInput(BaseModel):
     )
     query: str = Field(min_length=1, description="要搜索的文本或正则表达式。")
     sources: list[SessionContextSearchSource] = Field(
-        default_factory=lambda: ["effective_context"]
+        default_factory=lambda: ["effective_context"],
+        description="session_catalog 只检索目录，命中 revision 不可用于读取消息；展开时先 read_context 获取消息修订。effective_context 命中可带 record_index 和 revision 展开。",
     )
     match_mode: SessionContextMatchMode = "literal"
     case_sensitive: bool = False
@@ -144,7 +141,7 @@ def _validate_target_identity(
 async def _result_json(operation: Awaitable[ResultModel]) -> str:
     try:
         result = await operation
-    except (SessionContextSearchPatternError, SessionContextCursorError) as error:
+    except (SessionContextSearchPatternError, SessionContextSearchBudgetError, SessionContextCursorError) as error:
         detail = error.detail()
         if request_id := get_current_request_id():
             detail["request_id"] = request_id
@@ -232,7 +229,7 @@ def create_read_context_tool(context: CustomToolFactoryContext) -> BaseTool:
         )
         service = context.session_communication_service
         binding = context.invocation_context.thread_binding
-        if service is None or binding is None or binding.session_id != context.session_id:
+        if service is None or binding is None:
             raise RuntimeError("Session read 缺少持久通信 owner 与精确 source thread")
         return await _result_json(service.read(
             session_id=binding.session_id, thread_id=binding.thread_id,

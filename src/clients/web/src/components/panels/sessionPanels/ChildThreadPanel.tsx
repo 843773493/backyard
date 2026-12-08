@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from "react";
+import { t } from "../../../../../shared/core/i18n/index.js";
+import { useCallback, useRef, useState, type ComponentProps } from "react";
 import type { ChildThreadList, ChildThreadSummary } from "../../../types/backend";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import { formatDateTime } from "../../../utils/format";
@@ -10,52 +11,68 @@ import { errorMessage } from "../../../utils/errorMessage";
 import type { useChildThreadConversation } from "../../../hooks/sessionTurnHistory/useChildThreadConversation";
 import ChildThreadConversation from "./ChildThreadConversation";
 import type { ChildThreadForkPoint } from "./ChildThreadConversation";
+import { useChatItemMenu, type ChatItemMenuAction } from "../../chat/itemContextMenu";
+import ChildThreadTeamCard, { isUnsettledTeamTask, type ChildThreadTeamActions } from "./ChildThreadTeamCard";
 
 /** child thread 在列表中的图标；用分支语义表达“从 owner 会话派生”。 */
 const CHILD_THREAD_ICON = "codicon-git-branch";
 
 /**
- * 主窗口右侧侧边栏「运行与连接」标签中的子会话线程面板。
- * 这是会话层级资源：展示当前会话委派的 child thread，
+ * 会话标签页内独立的 Thread 索引。
+ * Thread 属于当前 Session，不是导航子 Session 或运行连接；
  * 数据由 App 层加载后通过 props 传入，组件本身不持有业务状态权威。
  */
 export default function ChildThreadPanel({
   threads,
   teams,
-  total,
   loading,
   error,
   loadedAt,
   sessionId,
-  ownerLabel,
   mainThreadId,
   activeThreadId,
   onRefresh,
-  onSelectThread,
+  onOpenMainThread,
   onOpenThread,
-  onForkFromThread,
+  onForkFromThread, onArchiveThread, archiveButton,
+  teamFilter = "all",
+  onTeamFilterChange,
+  onCreateTeam,
+  onMembershipChange,
+  loadMembershipChanges,
+  onTaskControl,
+  onTaskSteer,
+  submissionScope,
   conversation,
 }: {
   threads: ChildThreadSummary[];
   teams: ChildThreadList["teams"];
-  total: number;
   loading: boolean;
   error: string | null;
   loadedAt: string | null;
   sessionId: string;
-  ownerLabel: string;
   /** 当前会话在权威 catalog 中解析出的 canonical main thread ID。 */
   mainThreadId: string | null;
-  /** 当前调试 owner 的 thread id。 */
+  /** 当前编辑器所属的 thread id。 */
   activeThreadId: string | null;
   onRefresh: () => void;
-  onSelectThread?: (threadId: string) => void;
-  onOpenThread?: (thread: ChildThreadSummary) => void;
+  onOpenMainThread: () => void;
+  onOpenThread: (thread: ChildThreadSummary) => void;
+  onArchiveThread?: (threadId: string) => Promise<void>;
+  archiveButton?: React.ReactNode;
   onForkFromThread?: (threadId: string, point: ChildThreadForkPoint) => void;
+  teamFilter?: string;
+  onTeamFilterChange?: (filter: string) => void;
+  onCreateTeam?: (name: string) => Promise<void>;
+  onMembershipChange?: (threadId: string, teamId: string, action: "join" | "leave") => Promise<void>;
   conversation: ReturnType<typeof useChildThreadConversation>;
-}) {
+} & ChildThreadTeamActions) {
   const [notice, setNotice] = useState("");
   const [noticeError, setNoticeError] = useState(false);
+  const [teamName, setTeamName] = useState<string | null>(null);
+  const [creatingTeam, setCreatingTeam] = useState(false);
+  const [menuOrder, setMenuOrder] = useState<string[] | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const selectedThreadIdRef = useRef<string | null>(null);
   selectedThreadIdRef.current = conversation.selectedThread?.thread_id ?? null;
   const onForkFromThreadRef = useRef(onForkFromThread);
@@ -64,56 +81,83 @@ export default function ChildThreadPanel({
     const selectedThreadId = selectedThreadIdRef.current;
     if (selectedThreadId) onForkFromThreadRef.current?.(selectedThreadId, point);
   }, []);
+  const membership = new Map(teams.flatMap(team => team.members.map(member => [member.thread_id, team] as const)));
+  const unassignedThreads = threads.filter(thread => !membership.has(thread.thread_id));
+  const filter = teamFilter === "unassigned" || teams.some(team => team.team_id === teamFilter) ? teamFilter : "all";
+  const showTeamFilter = onTeamFilterChange && (teams.length > 0 || filter === "unassigned");
+  const visibleThreads = filter === "all" ? threads : threads.filter(thread => {
+    const team = membership.get(thread.thread_id);
+    return filter === "unassigned" ? !team : team?.team_id === filter;
+  });
+  let displayedThreads = visibleThreads;
+  if (menuOrder) {
+    const threadsById = new Map(threads.map(thread => [thread.thread_id, thread]));
+    displayedThreads = menuOrder.flatMap(id => {
+      const thread = threadsById.get(id);
+      return thread ? [thread] : [];
+    });
+  }
+
+  function membershipActions(threadId: string): ChatItemMenuAction[] {
+    const change = onMembershipChange;
+    if (!change) return [];
+    const team = membership.get(threadId);
+    if (!team) {
+      return teams.length ? teams.map(candidate => {
+        const label = t("child.joinTeam", candidate.name);
+        return { id: candidate.team_id, label, tooltip: label, run: () => change(threadId, candidate.team_id, "join") };
+      }) : [{ id: "noTeam", label: t("child.createTeamFirst"), tooltip: t("child.createTeamFirst"), enabled: false, run: () => {} }];
+    }
+    const blockers = team.tasks.filter(task => task.assignee_thread_id === threadId && isUnsettledTeamTask(task));
+    const label = t("child.leaveTeam", team.name);
+    const actions: ChatItemMenuAction[] = [{ id: "leaveTeam", label, enabled: blockers.length === 0,
+      tooltip: blockers.length ? t("child.teamTaskBlocksLeave", blockers.map(task => task.title).join(" · ")) : label,
+      run: () => change(threadId, team.team_id, "leave") }];
+    for (const task of blockers) {
+      const taskLabel = t("child.showBlockingTeamTask", task.title);
+      actions.push({ id: task.task_id, label: taskLabel, tooltip: taskLabel, run: () => {
+        const row = panelRef.current?.querySelector<HTMLElement>(`[data-team-task-id="${CSS.escape(task.task_id)}"]`);
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: "nearest" });
+      } });
+    }
+    return actions;
+  }
 
   const handleCopyThreadId = (threadId: string) => {
     void copyTextToClipboard(threadId)
       .then(() => {
         setNoticeError(false);
-        setNotice(`已复制 child thread ID: ${threadId}`);
+        setNotice(t("child.copied", threadId));
       })
       .catch((copyError: unknown) => {
         setNoticeError(true);
         setNotice(
-          `复制失败: ${
-            errorMessage(copyError)
-          }`,
+          t("child.copyFailed", errorMessage(copyError)),
         );
       });
   };
 
+  async function submitTeam(name: string) {
+    if (!onCreateTeam || creatingTeam) return;
+    setCreatingTeam(true);
+    setNotice("");
+    try {
+      await onCreateTeam(name);
+      setTeamName(null);
+    } catch (error: unknown) {
+      setNoticeError(true);
+      setNotice(t("child.createTeamFailed", errorMessage(error)));
+    } finally {
+      setCreatingTeam(false);
+    }
+  }
+
   return (
-    <section className="panel-view child-thread-panel" aria-label="子会话线程">
-      <div className="panel-header">
-        <div
-          className="panel-title"
-          title={`${sessionId || "无会话"}${loadedAt ? ` · 最近读取 ${loadedAt}` : ""}`}
-        >
-          子会话线程 <span className="resource-total-count">{threads.length}</span>
-        </div>
-        <div className="panel-header-meta">
-          {total > threads.length ? <span>后端共 {total} 条</span> : null}
-        </div>
-        <button
-          type="button"
-          className="resource-icon-button"
-          onClick={onRefresh}
-          disabled={loading || !sessionId}
-          title="刷新子会话线程"
-          aria-label="刷新子会话线程"
-        >
-          <span
-            className={`codicon codicon-refresh${loading ? " codicon-modifier-spin" : ""}`}
-            aria-hidden="true"
-          />
-        </button>
-      </div>
-
-      <div className="panel-header-meta" data-child-owner-session={sessionId}>
-        {ownerLabel}
-      </div>
-
-      <div className="child-thread-notice-slot">
-        {notice ? (
+    <section ref={panelRef} className="panel-view child-thread-panel" aria-busy={loading} aria-label={t("child.panel")} data-child-owner-session={sessionId}>
+      {archiveButton}
+      {notice ? (
+        <div className="child-thread-notice-slot">
           <div
             className={`child-thread-notice${noticeError ? " is-error" : ""}`}
             role="status"
@@ -123,49 +167,63 @@ export default function ChildThreadPanel({
             <button
               type="button"
               className="child-thread-notice-close"
-              aria-label="关闭提示"
+              aria-label={t("child.dismiss")}
               onClick={() => setNotice("")}
             >
               <span className="codicon codicon-close" aria-hidden="true" />
             </button>
           </div>
-        ) : null}
-      </div>
-
-      {loading ? <div className="empty-state">正在读取子会话线程...</div> : null}
-      {!loading && error ? (
-        <div className="empty-state">子会话线程加载失败：{error}</div>
+        </div>
       ) : null}
-      {!loading && !error && threads.length === 0 && teams.length === 0 && sessionId ? (
+      {error ? (
+        <div className="panel-feedback" role="alert">
+          {t("child.loadFailed", error)}
+          <button type="button" className="resource-icon-button" onClick={onRefresh}
+            disabled={loading || !sessionId} title={t("child.refresh")} aria-label={t("child.refresh")}>
+            <span className="codicon codicon-refresh" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+      {!loading && !error && !mainThreadId && threads.length === 0 && teams.length === 0 && sessionId ? (
         <div className="empty-state">
-          当前会话还没有委托子会话；Agent 委派 subagent 后，这里会显示对应的子会话线程。
+
+          {t("child.empty")}
         </div>
       ) : null}
       {!loading && !error && threads.length === 0 && !sessionId ? (
-        <div className="empty-state">选择会话后查看其子会话线程。</div>
+        <div className="empty-state">{t("child.selectSession")}</div>
       ) : null}
 
-      {!loading && !error && (threads.length > 0 || Boolean(sessionId)) ? (
+      {showTeamFilter || (onCreateTeam && teamName === null) ? (
+        <div className="child-thread-team-actions">
+          {showTeamFilter ? <select className="child-thread-team-control" aria-label={t("child.teamFilter")} value={filter}
+            onChange={event => onTeamFilterChange(event.target.value)}>
+            <option value="all">{t("child.allThreads")}</option>
+            <option value="unassigned">{t("child.unassigned")}</option>
+            {teams.map(team => <option key={team.team_id} value={team.team_id}>{team.name}</option>)}
+          </select> : null}
+          {onCreateTeam && teamName === null ? <button type="button" className="child-thread-report-link button-with-icon"
+            onClick={() => setTeamName("")}>
+            <span className="codicon codicon-add" aria-hidden="true" />
+            <span className="button-label">{t("child.createTeam")}</span>
+          </button> : null}
+        </div>
+      ) : null}
+      {teamName !== null ? <form className="child-thread-team-actions" onSubmit={event => {
+        event.preventDefault();
+        if (teamName.trim()) void submitTeam(teamName);
+      }}>
+        <input className="child-thread-team-control" autoFocus aria-label={t("child.teamName")}
+          placeholder={t("child.teamName")} value={teamName} disabled={creatingTeam}
+          onChange={event => setTeamName(event.target.value)} />
+        <button type="submit" className="child-thread-report-link" disabled={creatingTeam || !teamName.trim()}>
+          {t("child.createTeam")}
+        </button>
+        <button type="button" className="child-thread-report-link" disabled={creatingTeam}
+          onClick={() => { setTeamName(null); setNotice(""); }}>{t("dialogs.cancel")}</button>
+      </form> : null}
+      {(threads.length > 0 || teams.length > 0 || Boolean(sessionId)) ? (
         <div className="child-thread-list" role="list">
-          {teams.map((team) => (
-            <article key={team.team_id} className="child-thread-item" role="listitem" data-team-id={team.team_id} data-team-version={team.version}>
-              <div className="child-thread-copy"><strong>{team.name}</strong><small>团队版本 {team.version}</small></div>
-              <div className="child-thread-job-status">协调线程：{team.coordinator_thread_id}</div>
-              {team.members.map((member) => (
-                <div key={member.thread_id} className="child-thread-runtime" data-team-member-thread-id={member.thread_id}>
-                  {member.role} · {member.work_mode === "read_only" ? "只读" : "可写"} · {member.thread_id}
-                </div>
-              ))}
-              {team.tasks.map((task) => (
-                <div key={task.task_id} className="child-thread-runtime" data-team-task-id={task.task_id} data-team-task-status={task.status}>
-                  <strong>{task.title}</strong> · {{ queued: "等待执行", in_progress: "进行中", blocked: "受阻", completed: "已完成", failed: "失败", cancelled: "已取消" }[task.status as "queued" | "in_progress" | "blocked" | "completed" | "failed" | "cancelled"]}
-                  <div>执行线程：{task.assignee_thread_id} · {task.phase} · 第 {task.cycle} 轮</div>
-                  {task.summary ? <div>{task.summary}</div> : null}
-                  {task.error ? <div role="alert">{task.error}</div> : null}
-                </div>
-              ))}
-            </article>
-          ))}
           {sessionId ? (
             <article
               className="child-thread-item child-thread-owner-item"
@@ -175,33 +233,44 @@ export default function ChildThreadPanel({
               <div className="child-thread-row">
                 <button
                   type="button"
-                  className="child-thread-main"
+                  className="child-thread-main button-with-icon"
                   onClick={() => {
-                    if (mainThreadId) onSelectThread?.(mainThreadId);
+                    if (mainThreadId) onOpenMainThread();
                   }}
-                  disabled={!mainThreadId || !onSelectThread}
-                  title="切换调试 owner：主线程"
-                  aria-label="切换到主线程调试"
+                  disabled={!mainThreadId}
+                  title={t("child.openMain")}
+                  aria-label={t("child.openMain")}
+                  aria-current={mainThreadId === activeThreadId ? "page" : undefined}
                 >
                   <span
                     className="child-thread-icon codicon codicon-home"
                     aria-hidden="true"
                   />
                   <span className="child-thread-copy">
-                    <strong>主线程</strong>
-                    <small>main · 当前会话默认调试 owner</small>
+                    <strong title={t("child.mainDescription")}>{t("child.main")}</strong>
                   </span>
                   <span className="child-thread-status child-thread-status-running">
                     {mainThreadId !== null && mainThreadId === activeThreadId
-                      ? "当前调试"
-                      : "主线程"}
+                      ? t("child.currentThread")
+                      : t("child.main")}
                   </span>
                 </button>
               </div>
             </article>
           ) : null}
-          {threads.map((thread) => {
+          {teams.filter(team => filter === "all" || team.team_id === filter).map((team) => (
+            <ChildThreadTeamCard key={team.team_id} team={team} threads={threads}
+              availableMembers={unassignedThreads}
+              onAddMember={onMembershipChange && (threadId => onMembershipChange(threadId, team.team_id, "join"))}
+              loadMembershipChanges={loadMembershipChanges} onTaskControl={onTaskControl} onTaskSteer={onTaskSteer}
+              submissionScope={submissionScope} />
+          ))}
+          {displayedThreads.map((thread) => {
             const isCurrent = thread.thread_id === activeThreadId;
+            const team = membership.get(thread.thread_id);
+            const archive = thread.archive_operation;
+            const archiveStatus = archive?.state === "running" ? archive.error_detail ?? t("thread.archive.stopping")
+              : archive?.state === "rejected" ? archive.error_detail ?? t("thread.archive.failed") : null;
             return (
               <article
                 key={thread.thread_id}
@@ -211,11 +280,18 @@ export default function ChildThreadPanel({
                 data-thread-id={thread.thread_id}
               >
                 <div className="child-thread-row">
-                  <button
+                  <ChildThreadRowButton
                     type="button"
-                    className="child-thread-main"
-                    onClick={() => onOpenThread ? onOpenThread(thread) : conversation.selectThread(thread.thread_id)}
-                    title={`打开子线程对话：${thread.title ?? thread.thread_id}`}
+                    className="child-thread-main button-with-icon"
+                    actions={archive?.state !== "running" && (onMembershipChange || onArchiveThread) ? () => [
+                      ...membershipActions(thread.thread_id),
+                      ...(onArchiveThread ? [{ id: "archiveThread", label: t("thread.archive.archiveThread"), tooltip: t("thread.archive.archiveThread"),
+                        run: () => onArchiveThread(thread.thread_id) }] : []),
+                    ] : undefined}
+                    onMenuVisibility={visible => setMenuOrder(visible ? visibleThreads.map(item => item.thread_id) : null)}
+                    aria-current={isCurrent ? "page" : undefined}
+                    onClick={() => onOpenThread(thread)}
+                    title={archiveStatus ?? t("child.openConversation", thread.title ?? thread.thread_id)}
                   >
                     <span
                       className={`child-thread-icon codicon ${CHILD_THREAD_ICON}`}
@@ -223,60 +299,68 @@ export default function ChildThreadPanel({
                     />
                     <span className="child-thread-copy">
                       <strong>{thread.title ?? thread.thread_id}</strong>
-                      <small>
-                        {thread.subagent_type ?? thread.role ?? "child thread"} · {formatDateTime(thread.created_at)}
+                      <small title={team?.name}>
+                        {team && `${team.name} · `}{thread.subagent_type ?? thread.role ?? "child thread"} · {formatDateTime(thread.created_at)}
                       </small>
                     </span>
                     <span
                       className={`child-thread-status ${childThreadStatusClass(thread.status)}`}
                     >
-                      {childThreadStatusLabel(thread.status)}
+                      {archive?.state === "running" ? t("thread.archive.stopping")
+                        : archive?.state === "rejected" ? t("thread.archive.failed") : childThreadStatusLabel(thread.status)}
                     </span>
-                  </button>
-                  {onSelectThread ? <button type="button" className="child-thread-copy-id" onClick={() => onSelectThread(thread.thread_id)} aria-label={`调试子线程：${thread.thread_id}`} title={isCurrent ? "当前调试 owner" : "调试此子线程"}>
-                    <span className="codicon codicon-debug" aria-hidden="true" />
-                  </button> : null}
-                  {onForkFromThread ? <button type="button" className="child-thread-copy-id" onClick={() => onForkFromThread(thread.thread_id, {})} aria-label="从此线程创建分支" title="从此线程创建分支">
+                  </ChildThreadRowButton>
+                  {onForkFromThread ? <button type="button" className="child-thread-copy-id" onClick={() => onForkFromThread(thread.thread_id, {})} aria-label={t("child.fork")} title={t("child.fork")}>
                     <span className="codicon codicon-git-branch" aria-hidden="true" />
                   </button> : null}
                   <button
                     type="button"
                     className="child-thread-copy-id"
                     onClick={() => handleCopyThreadId(thread.thread_id)}
-                    title={`复制 child thread ID: ${thread.thread_id}`}
-                    aria-label={`复制 child thread ID: ${thread.thread_id}`}
+                    title={t("child.copyId", thread.thread_id)}
+                    aria-label={t("child.copyId", thread.thread_id)}
                   >
                     <span className="codicon codicon-copy" aria-hidden="true" />
                   </button>
                 </div>
                 {thread.runtime ? (
                   <div className="child-thread-runtime">
-                    {{ cold: "运行时已释放", loading: "正在装载运行时", resident: "运行时驻留", unloading: "正在释放运行时" }[thread.runtime.residency]}
-                    {thread.runtime.cold_eligible ? " · 可释放" : ""}
-                    {thread.runtime.last_activity_at ? ` · 最近活动 ${formatDateTime(thread.runtime.last_activity_at)}` : ""}
-                    {thread.runtime.idle_deadline ? ` · 空闲释放时间 ${formatDateTime(thread.runtime.idle_deadline)}` : ""}
+                    {{ cold: t("child.runtime.cold"), loading: t("child.runtime.loading"), resident: t("child.runtime.resident"), unloading: t("child.runtime.unloading") }[thread.runtime.residency]}
+                    {thread.runtime.cold_eligible ? t("child.runtime.eligible") : ""}
+                    {thread.runtime.last_activity_at ? t("child.lastActivity", formatDateTime(thread.runtime.last_activity_at)) : ""}
+                    {thread.runtime.idle_deadline ? t("child.idleDeadline", formatDateTime(thread.runtime.idle_deadline)) : ""}
                     {thread.runtime.blockers.map((blocker) => <div key={blocker.kind}>{blocker.reason}</div>)}
                   </div>
                 ) : null}
-                {thread.report_execution_id && thread.report_status && thread.report_status !== "unknown" ? (
+                {thread.report_turn_id && thread.report_status && thread.report_status !== "unknown" ? (
                   <button type="button" className="child-thread-report-link" onClick={() => conversation.selectThread(thread.thread_id, "report")}>
-                    {conversation.isUnread(thread) ? "新报告 · " : ""}查看子线程报告
+                    {t(conversation.isUnread(thread) ? "child.newReport" : "child.report")}
                   </button>
                 ) : null}
                 {thread.admission_state || thread.collaboration_state ? (
                   <div className="child-thread-job-status">
-                    admission: {thread.admission_state ?? "未知"} · collaboration: {thread.collaboration_state ?? "未知"}
+                    {t("child.admission", thread.admission_state ?? t("child.unknown"), thread.collaboration_state ?? t("child.unknown"))}
                   </div>
                 ) : null}
               </article>
             );
           })}
+          {!loading && !error && filter !== "all" && displayedThreads.length === 0
+            ? <div className="empty-state" role="listitem">{t("child.noMatchingThreads")}</div> : null}
         </div>
       ) : null}
       {!loading && !error && loadedAt && conversation.selectionIntent && !conversation.selectedThread
-        ? <p role="alert">所选子线程已不可用，无法读取其历史或报告。</p> : null}
+        ? <p className="bt-error-notice" role="alert">{t("child.unavailable")}</p> : null}
       {conversation.selectedThread ? <ChildThreadConversation thread={conversation.selectedThread} conversation={conversation}
         onFork={onForkFromThread ? forkSelectedThread : undefined} /> : null}
     </section>
   );
+}
+
+export function ChildThreadRowButton({ actions, onMenuVisibility, ...props }: ComponentProps<"button"> & {
+  actions?: () => ChatItemMenuAction[];
+  onMenuVisibility?: (visible: boolean) => void;
+}) {
+  const menu = useChatItemMenu(() => actions?.() ?? [], Boolean(actions), undefined, onMenuVisibility);
+  return <button {...props} {...menu} />;
 }

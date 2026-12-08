@@ -14,7 +14,7 @@
 
 `builtinManagement.ts` 只枚举原 scanner 的 system／custom 内置贡献；安装、卸载等用户操作明确拒绝，自有插件不伪造 ILocalExtension。产品内置 Worker、原 Registry 与原 FileService 仍保留；测试和临时产物遵守根 AGENTS。
 
-自有包管理由 `servicePluginManagement.ts` 直接消费目标 Gateway 库存及原配置来源；Gateway、明确工作区与新建默认值各改原 owner 的 CAS 来源，不伪造 VSIX 或把 enabled 当 ready。工作区期望从原配置 owner 读取，异步交接状态另显；后台刷新以当前目标及代际结算。用户 VSIX、Gallery 与目标 Node／Web Extension Host 已退役，不恢复旧安装命令或配置桥。
+自有包管理由 `packages/servicePluginManagement.ts` 直接消费目标 Gateway 库存及原配置来源；Gateway、明确工作区与新建默认值各改原 owner 的 CAS 来源，不伪造 VSIX 或把 enabled 当 ready。工作区期望从原配置 owner 读取，异步交接状态另显；后台刷新以当前目标及代际结算。用户 VSIX、Gallery 与目标 Node／Web Extension Host 已退役，不恢复旧安装命令或配置桥。
 
 `quickAccess.ts` 接原 `ext ` 与 `ext install `；每次打开冻结管理目标，过滤复用同次库存，接受后打开原详情或安装命令。发现不启动插件或读取包正文，关闭释放读取，凭据或入口 Gateway 改变时旧候选失效；不另建安装模型或资源 URI。
 

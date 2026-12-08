@@ -19,22 +19,23 @@ from app.core.resource_uri import file_uri_child, parse_resource_uri
 from tests.integration.backend.sessions.attachments.process_lifecycle import (
     directory_snapshot,
 )
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
-from tests.support.api_helpers import create_session
 from tests.support.e2e_control.harness import control_request
+from tests.support.resource_owners.lease_storage import read_lease_snapshot
 
 
 def resource_leases(case: CommunicationCase, resource_id: str) -> list[dict[str, object]]:
     """只读唯一持久账本，不通过构造 owner 帮产品结算。"""
-    ledger = json.loads((case.workspace / ".boxteam/resources.json").read_bytes())
+    ledger = read_lease_snapshot(case.workspace / ".boxteam/resources.sqlite")
     return [item for item in ledger["leases"] if item["resource_id"] == resource_id]
 
 
@@ -51,10 +52,10 @@ async def test_process_retention_across_hard_restarts(
     case = communication_case
     session = await create_session(case.client, "处理进程跨崩溃保活")
     await case.plan(session, [{"content": "附件已接受"}])
-    response = await case.client.post(f"/api/v1/sessions/{session}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "保存待处理原件", "attachments": [upload(b"process-retention-original").model_dump(mode="json")]},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
     history = await case.client.post(f"/api/v1/sessions/{session}/history", json={"direction": "head", "turns": 10})
@@ -98,10 +99,10 @@ async def test_process_retention_across_hard_restarts(
         }, "hold-original-directory"),
         {"content": "处理程序继续运行"},
     ])
-    response = await case.client.post(f"/api/v1/sessions/{session}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "在附件目录中启动后台处理程序"},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
     tool = case.tool_result(session, calls[0] + ":tool-call:hold-original-directory")

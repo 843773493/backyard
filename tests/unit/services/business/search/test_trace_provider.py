@@ -80,6 +80,9 @@ def trace_http(catalog, provider):
 
 async def test_provider_continues_across_sessions_and_locates_exact_event(catalog, provider, records):
     service, traces = provider
+    for index in range(65):
+        catalog._path_resolver.catalog_store.create_folder(
+            f"ses_00000000000070008000{index:012x}", catalog.workspace_id, None, f"Folder {index}")
     request = WorkspaceSearchRequest(workspace_id=catalog.workspace_id, category="trace", operation="content",
         match_mode="literal", query="trace😀", limit=1)
     cursor = None
@@ -87,6 +90,7 @@ async def test_provider_continues_across_sessions_and_locates_exact_event(catalo
     for _ in range(8):
         result = await service.search(request.model_copy(update={"cursor": cursor}), gateway_id=GATEWAY)
         assert result.traces is result.domain_page and result.result_count == len(result.traces.items)
+        assert result.traces.items or result.state == "complete"
         hits.extend(result.traces.items)
         cursor = result.cursor
         if result.state == "complete":
@@ -154,10 +158,13 @@ async def test_http_cursor_keeps_machine_reason(catalog, trace_http, records, ch
         elif change == "catalog":
             await catalog._session_service.create(SessionCreateRequest(title="目录变动"))
         else:
+            from app.services.infrastructure.session_trace.trace_database import (
+                TraceDatabase,
+            )
             for owner in records:
-                path = catalog._path_resolver.resolve_session_node_for_runtime(owner.session_id) / "logs/traces/events.jsonl"
-                with path.open("ab") as stream:
-                    stream.write(b"\n")
+                path = catalog._path_resolver.resolve_session_node_for_runtime(owner.session_id) / "logs/traces/trace.sqlite"
+                with TraceDatabase(path).connection(write=True) as connection:
+                    connection.execute("UPDATE trace_events SET raw=raw || ' '")
         rejected = await client.post("/api/v1/search", json=request | {"cursor": cursor})
         assert rejected.status_code == (400 if code == "invalid_trace_search_cursor" else 409), rejected.text
         assert rejected.json()["detail"] == {"owner": "trace_event_store", "code": code,

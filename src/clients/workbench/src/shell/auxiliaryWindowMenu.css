@@ -1,0 +1,15 @@
+.monaco-workbench .action-label.boxteam-auxiliary-window-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.monaco-workbench .action-label.boxteam-auxiliary-window-trigger::after {
+  content: var(--vscode-icon-chevron-down-content);
+  font-family: var(--vscode-icon-chevron-down-font-family);
+  font-size: 10px;
+}
+.boxteam-auxiliary-window-menu .monaco-menu .action-item .action-label {
+  max-inline-size: min(290px, 54vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

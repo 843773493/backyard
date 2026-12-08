@@ -1,6 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from app.domain.tool_ids import DEBUGGING_TOOL_NAMES
+
+if TYPE_CHECKING:
+    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,35 +38,14 @@ DEBUGGING_TOOL_GROUP = ToolGroupDefinition(
     group_name="扩展工具 · Source Debugging",
     kind="debugging",
 )
-
-DEBUGGING_TOOL_NAMES = frozenset(
-    {
-        "list_debug_configurations",
-        "create_debug_configuration",
-        "activate_debug_configuration",
-        "delete_debug_configuration",
-        "start_debugging",
-        "stop_debugging",
-        "step_over",
-        "step_into",
-        "step_out",
-        "continue_execution",
-        "pause_execution",
-        "restart_debugging",
-        "add_breakpoint",
-        "add_logpoint",
-        "remove_breakpoint",
-        "clear_all_breakpoints",
-        "list_breakpoints",
-        "list_variable_names",
-        "get_variables_values",
-        "evaluate_expression",
-    }
-)
+TERMINAL_EXTENSION_TOOL_IDS = ("list_terminal_sessions", "kill_terminal")
+TERMINAL_TOOL_NAMES = frozenset(("exec_command", "write_stdin", *TERMINAL_EXTENSION_TOOL_IDS))
 
 DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
     {
         "send_message_to_session",
+        "inspect_thread_activity",
+        "withdraw_thread_message",
         "wait_for_session",
         "task",
         "create_team",
@@ -69,6 +54,9 @@ DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
         "create_team_member",
         "assign_team_task",
         "update_team_task",
+        "control_team_task",
+        "steer_team_task",
+        "send_message_to_team",
     }
 )
 AGENT_COLLABORATION_EXTENSION_TOOL_NAMES = frozenset(
@@ -89,3 +77,16 @@ def catalog_group_for_tool(tool_name: str) -> ToolGroupDefinition:
     if tool_name in AGENT_COLLABORATION_TOOL_NAMES:
         return AGENT_COLLABORATION_TOOL_GROUP
     return DEFAULT_TOOL_GROUP
+
+
+def catalog_group_for_custom_tool(spec: ParsedCustomToolSpec) -> ToolGroupDefinition:
+    """声明的扩展工具沿用具名业务分组，其余按工厂模块归组。"""
+    group = catalog_group_for_tool(spec.name)
+    if group != DEFAULT_TOOL_GROUP:
+        return group
+    module_name = spec.factory_path.split(":", 1)[0].rsplit(".", 1)[-1]
+    return ToolGroupDefinition(
+        group_id=f"extension:{module_name}",
+        group_name=f"扩展工具 · {module_name}",
+        kind="extension",
+    )

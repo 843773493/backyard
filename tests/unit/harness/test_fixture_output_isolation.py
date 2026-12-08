@@ -11,7 +11,6 @@ from app.core.distribution_identity import load_distribution_id
 from tests import conftest as root_fixtures
 from tests.e2e.system.gateway import conftest as docker_fixtures
 from tests.harness.python.run_context import TestRunContext
-from tests.unit.conftest import _workspace_scope
 
 
 @pytest.mark.parametrize("difference", ["node", "run", "worker"])
@@ -26,15 +25,16 @@ def test_unit_workspace_setup_does_not_delete_another_active_workspace(
             path=Path(__file__), nodeid=f"{__file__}::{node}",
         )))
 
-    scope = contextmanager(_workspace_scope)
-    with scope(request("first"), template_items=()) as (_, first):
+    scope = contextmanager(root_fixtures.empty_workspace_scope._get_wrapped_function())
+    prepare_tmp_path = root_fixtures.tmp_path._get_wrapped_function()
+    with scope(prepare_tmp_path(request("first"))) as (_, first):
         marker = first / "active.txt"
         marker.write_bytes(b"still in use")
         if difference == "run":
             monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "second")
         elif difference == "worker":
             monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1")
-        with scope(request("second" if difference == "node" else "first"), template_items=()) as (_, second):
+        with scope(prepare_tmp_path(request("second" if difference == "node" else "first"))) as (_, second):
             assert second != first
             assert not (second / marker.name).exists()
             assert marker.read_bytes() == b"still in use"
@@ -77,6 +77,7 @@ def test_docker_setup_resets_workspace_but_preserves_previous_evidence(
     monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "second-docker-run")
     second = prepare(request)
 
+    assert first.artifacts == context.run_root / "artifacts"
     assert first.artifacts != second.artifacts
     assert historical.read_bytes() == b"previous evidence"
     assert evidence.read_bytes() == b"first run"

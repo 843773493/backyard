@@ -2,7 +2,7 @@ import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import { renameGatewayWorkspace } from "../../../gatewayApi";
 import type { GatewayWorkspace } from "../../../types/backend";
 import { workspaceHoverTitle } from "../../agentSessions/agentSessionsUtils";
-import { groupGatewayWorkspaces } from "./GatewayControlCenter";
+import { groupGatewayWorkspaces } from "./gatewayWorkspacePresentation";
 
 const WORKSPACE_ID = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway_dev", workspace_id: WORKSPACE_ID });
@@ -90,7 +90,7 @@ const remoteGatewayWorkspace: GatewayWorkspace = {
 };
 
 const hoverTitle = workspaceHoverTitle(remoteGatewayWorkspace);
-if (hoverTitle !== "远程开发\nhostname: 192.0.2.10") {
+if (hoverTitle !== "远程开发\n主机名: 192.0.2.10") {
   throw new Error(`远程工作区悬停提示与展示合同不符: ${hoverTitle}`);
 }
 

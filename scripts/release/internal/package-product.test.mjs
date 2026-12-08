@@ -1,0 +1,131 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const projectRoot = process.cwd();
+const outputRoot = path.resolve("out/tests/scripts/release/internal/package-product");
+const runId = randomUUID();
+
+function fixture(name, git = true) {
+  const workspace = path.join(outputRoot, "workspace", runId, name);
+  const artifacts = path.join(outputRoot, "artifacts", runId, name);
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(artifacts, { recursive: true });
+  // 仅创建隔离 Git 来源；实际打包阶段由进程创建边界替身记录，不下载或启动服务。
+  if (git) for (const args of [["init", "-q"], ["-c", "user.name=Packaging Test", "-c", "user.email=packaging@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]]) {
+    const result = spawnSync("git", args, { cwd: workspace, encoding: "utf8", timeout: 5_000 });
+    expect(result.status).toBe(0);
+  }
+  return { workspace, artifacts };
+}
+
+function runEntry(probe, { product, platform = process.platform, arch = "x64", args = [], failure = null }) {
+  const entry = path.join(projectRoot, `scripts/release/package-${product}.mjs`);
+  const output = path.join(probe.workspace, "产物 with spaces");
+  const callsPath = path.join(probe.artifacts, "calls.json");
+  const driver = path.join(probe.artifacts, "driver.mjs");
+  writeFileSync(driver, `import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const original = childProcess.spawnSync;
+const calls = [];
+const workspace = ${JSON.stringify(probe.workspace)};
+childProcess.spawnSync = (command, args, options) => {
+  if (args[0]?.startsWith(path.join(workspace, 'packaging'))) {
+    const script = path.relative(workspace, args[0]).replaceAll('\\\\', '/');
+    calls.push({ script, command, args, cwd: options.cwd, root: options.env.BOXTEAM_PROJECT_ROOT,
+      commit: options.env.BOXTEAM_RELEASE_COMMIT, date: options.env.BOXTEAM_RELEASE_DATE,
+      staleRelease: existsSync(path.join(${JSON.stringify(output)}, 'release.json')),
+      stagePresent: existsSync(path.join(args[2], script.startsWith('packaging/electron/') ? 'runtime/stage' : 'stage')) });
+    writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
+    if (script === ${JSON.stringify(failure)}) return { status: 23, signal: null };
+    if (script.includes('build-windows')) mkdirSync(path.join(args[2], 'stage'), { recursive: true });
+    return { status: 0, signal: null };
+  }
+  return original(command, args, options);
+};
+syncBuiltinESMExports();
+await import('@lickle/lock');
+Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
+Object.defineProperty(process, 'arch', { value: ${JSON.stringify(arch)} });
+process.argv = [process.execPath, ${JSON.stringify(entry)}, ...${JSON.stringify(args)}, '--project-root', workspace, '--output-root', ${JSON.stringify(output)}];
+await import(${JSON.stringify(new URL(`../package-${product}.mjs`, import.meta.url).href)});
+`);
+  const command = ["node", driver];
+  const result = spawnSync(command[0], command.slice(1), {
+    cwd: probe.workspace, env: { ...process.env, BOXTEAM_PROJECT_ROOT: path.join(probe.workspace, "错误环境根") },
+    timeout: 10_000, encoding: "utf8",
+  });
+  writeFileSync(path.join(probe.artifacts, "stdout.raw"), result.stdout ?? "");
+  writeFileSync(path.join(probe.artifacts, "stderr.raw"), result.stderr ?? "");
+  writeFileSync(path.join(probe.artifacts, "result.json"), JSON.stringify({ command, cwd: probe.workspace, status: result.status, signal: result.signal, error: result.error?.message }));
+  expect(result.error).toBeUndefined();
+  expect(result.signal).toBeNull();
+  return { result, output, calls: existsSync(callsPath) ? JSON.parse(readFileSync(callsPath, "utf8")) : [] };
+}
+
+for (const [product, platform, stages] of [
+  ["runtime", "linux", ["runtime/build-posix.mjs", "runtime/verification/verify-posix.mjs"]],
+  ["runtime", "win32", ["runtime/build-windows-x64.mjs", "runtime/verification/verify-windows-x64.mjs"]],
+  ["desktop", "win32", ["runtime/build-windows-x64.mjs", "electron/build.mjs", "electron/package.mjs"]],
+  ["desktop", "linux", ["electron/build.mjs", "electron/package.mjs"]],
+]) test(`真实${product}入口/${platform}共用源码与输出根并按顺序执行`, () => {
+  const probe = fixture(`${product}-${platform}`);
+  const { result, output, calls } = runEntry(probe, { product, platform, args: ["--development", "--platform", platform === "win32" ? "windows-x64" : "linux-x64"] });
+  expect(result.status).toBe(0);
+  const identity = spawnSync("git", ["show", "-s", "--format=%H%n%cI", "HEAD"], {
+    cwd: probe.workspace, encoding: "utf8", timeout: 5_000,
+  });
+  expect(identity.status).toBe(0);
+  const [commit, date] = identity.stdout.trim().split(/\r?\n/);
+  expect(calls.map(call => call.script)).toEqual(stages.map(stage => `packaging/${stage}`));
+  for (const call of calls) {
+    expect(call.command).toBe(realpathSync(Bun.which("node")));
+    expect(call.cwd).toBe(probe.workspace);
+    expect(call.root).toBe(probe.workspace);
+    expect([call.commit, call.date]).toEqual([commit, date]);
+    expect(call.args.slice(1)).toEqual(["--output-root", product === "desktop" && call.script.startsWith("packaging/runtime/") ? path.join(output, "runtime") : output]);
+    expect(call.staleRelease).toBe(false);
+    if (platform === "win32" && !call.script.includes("build-windows")) expect(call.stagePresent).toBe(false);
+  }
+});
+
+test("Windows 后台构建失败后不组装桌面也不保留旧成功清单", () => {
+  const failure = "packaging/runtime/build-windows-x64.mjs";
+  const probe = fixture("desktop-runtime-build-failure");
+  const output = path.join(probe.workspace, "产物 with spaces");
+  mkdirSync(output);
+  writeFileSync(path.join(output, "release.json"), '{"version":"stale"}');
+  const { result, calls } = runEntry(probe, { product: "desktop", platform: "win32", args: ["--development"], failure });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("exit=23");
+  expect(calls.at(-1).script).toBe(failure);
+  expect(calls.some(call => call.script.startsWith("packaging/electron/"))).toBe(false);
+  expect(existsSync(path.join(output, "release.json"))).toBe(false);
+});
+
+for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git来源、不创建产物`, () => {
+  const probe = fixture(`help-${product}`, false);
+  const { result, output, calls } = runEntry(probe, { product, args: ["--help"] });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain(`bun run package:${product}`);
+  expect(result.stdout).toContain("--platform");
+  expect(result.stdout).toContain("不支持交叉构建");
+  expect(result.stdout).not.toContain("[release-source]");
+  expect(calls).toEqual([]);
+  expect(existsSync(output)).toBe(false);
+});
+
+test("目标与未知参数在来源检查和写产物前拒绝", () => {
+  for (const args of [["--platform", "windows-x64"], ["--platform", "unknown"], ["--cross"], ["--output-root"]]) {
+    const probe = fixture(`invalid-${randomUUID()}`);
+    const { result, output, calls } = runEntry(probe, { product: "runtime", platform: "linux", args });
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).not.toContain("[release-source]");
+    expect(calls).toEqual([]);
+    expect(existsSync(output)).toBe(false);
+  }
+});

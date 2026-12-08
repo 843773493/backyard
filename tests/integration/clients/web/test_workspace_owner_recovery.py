@@ -13,13 +13,10 @@ import pytest
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_target_gateway_routing import (
+from tests.support.paths import chromium_temporary_environment
+from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
 )
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414
-)
-from tests.support.paths import chromium_temporary_environment
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +38,13 @@ def test_real_workbench_restores_distinct_gateway_owners(
         pytest.fail("工作区归属恢复验收需要 Chromium")
     # 仅准备文件查询输入；Session、Thread、关联、选择与草稿全部由产品入口产生。
     for index, root in enumerate(network.workspace_roots):
-        (root / "identity-owner.txt").write_text(f"identityowner {'A' if index == 0 else 'B'} 正文\n", encoding="utf-8")
+        label = "A" if index == 0 else "B"
+        (root / "identity-owner.txt").write_text(f"identityowner {label} 正文\n", encoding="utf-8")
+        (root / f"only-owner-{label}.txt").touch()
+        renamed = network.clients[index].patch(f"/api/gateway/workspaces/{network.workspace_id}", json={
+            "name": "同名工作区 / 用于检查窄编辑器中名称的截断及目录层级",
+        })
+        assert renamed.status_code == 200, renamed.text
     topology = json.loads((context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
     registered = network.clients[0].post("/api/gateway/remote-gateways", json={
         "name": "身份恢复远端 B", "host": "127.0.0.1", "port": 22, "username": "integration",

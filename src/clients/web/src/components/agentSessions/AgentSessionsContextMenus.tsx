@@ -1,3 +1,4 @@
+import { t } from '../../../../shared/core/i18n/index.js';
 import { extractSessionIdFromClipboardText } from "../../state/session/sessionInformation";
 import {
   copyTextToClipboard,
@@ -18,10 +19,11 @@ export interface SessionContextMenu {
 export interface WorkspaceContextMenu {
   workspaceId: string;
   name: string;
-  parentWorkspaceId: string | null;
   removable: boolean;
-  managed: boolean;
-  systemDefault: boolean;
+  canManageBackend: boolean;
+  isDefault?: boolean;
+  canSetDefault?: boolean;
+  canMigrate?: boolean;
   status: "ready" | "offline";
   x: number;
   y: number;
@@ -30,6 +32,8 @@ export interface WorkspaceContextMenu {
 interface AgentSessionsContextMenusProps {
   sessionMenu: SessionContextMenu | null;
   workspaceMenu: WorkspaceContextMenu | null;
+  onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
+  onOpenArchivedSessions?: (workspaceId: string) => void;
   onCloseSessionMenu: () => void;
   onCloseWorkspaceMenu: () => void;
   onRenameSession: (sessionId: string, title: string, workspaceId: string) => void;
@@ -44,7 +48,9 @@ interface AgentSessionsContextMenusProps {
     workspaceId: string,
     sourceSessionId: string,
   ) => Promise<void>;
-  onCreateWorkspaceSession: (workspaceId: string, workspaceName: string) => Promise<void>;
+  onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
+  onCreateCatalogSession: (workspaceId: string, locationName: string, parentNodeId?: string) => void;
+  canCreateChildSession: boolean;
   onRequestCreateSessionFolder: (
     workspaceId: string,
     parentNodeId: string | null,
@@ -55,11 +61,12 @@ interface AgentSessionsContextMenusProps {
     sessionId: string,
   ) => Promise<void>;
   onRenameWorkspace: (workspaceId: string) => void;
+  onOpenWorkspaceDetails: (workspaceId: string) => Promise<void>;
   onCopyWorkspaceInformation: (workspaceId: string) => Promise<void>;
   onRemoveWorkspace: (workspaceId: string, name: string) => void;
-  onStartWorkspace: (workspaceId: string) => Promise<void>;
-  onStopWorkspace: (workspaceId: string) => Promise<void>;
-  startingWorkspaceIds: ReadonlySet<string>;
+  onSetDefaultWorkspace?: (workspaceId: string) => Promise<void>;
+  onMigrateWorkspace?: (workspaceId: string) => void;
+  onManageBackend: (workspaceId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
 }
@@ -68,21 +75,25 @@ export default function AgentSessionsContextMenus({
   sessionMenu,
   workspaceMenu,
   onCloseSessionMenu,
+  onArchiveSession, onOpenArchivedSessions,
   onCloseWorkspaceMenu,
   onRenameSession,
   onDeleteSession,
   onUnbindSession,
   onBindClipboardSession,
   onForkSessionContext,
-  onCreateWorkspaceSession,
+  onBindChannel,
+  onCreateCatalogSession,
+  canCreateChildSession,
   onRequestCreateSessionFolder,
   onCopySessionInformation,
   onRenameWorkspace,
+  onOpenWorkspaceDetails,
   onCopyWorkspaceInformation,
   onRemoveWorkspace,
-  onStartWorkspace,
-  onStopWorkspace,
-  startingWorkspaceIds,
+  onSetDefaultWorkspace,
+  onMigrateWorkspace,
+  onManageBackend,
   onStatusChange,
   onError,
 }: AgentSessionsContextMenusProps) {
@@ -95,12 +106,12 @@ export default function AgentSessionsContextMenus({
     onCloseSessionMenu();
     void copyTextToClipboard(target.sessionId)
       .then(() => {
-        onStatusChange(`已复制会话 ID: ${target.sessionId}`);
+        onStatusChange(t('navigation.clipboard.sessionIdCopied', target.sessionId));
       })
       .catch((error: unknown) => {
         if (isErrorReported(error)) return;
         const message = errorMessage(error);
-        onError(`复制会话 ID 失败 (${target.workspaceId}/${target.sessionId}): ${message}`);
+        onError(t('navigation.clipboard.sessionIdFailed', target.workspaceId, target.sessionId, message));
       });
   };
 
@@ -120,12 +131,12 @@ export default function AgentSessionsContextMenus({
         ).then(() => childSessionId);
       })
       .then((childSessionId) => {
-        onStatusChange(`已将 ${childSessionId} 绑定到 ${target.sessionId}`);
+        onStatusChange(t('navigation.sessions.bound', childSessionId, target.sessionId));
       })
       .catch((error: unknown) => {
         if (isErrorReported(error)) return;
         const message = errorMessage(error);
-        onError(`绑定剪贴板会话失败 (${target.workspaceId}/${target.sessionId}): ${message}`);
+        onError(t('navigation.clipboard.bindSessionFailed', target.workspaceId, target.sessionId, message));
       });
   };
 
@@ -135,15 +146,15 @@ export default function AgentSessionsContextMenus({
     }
     const target = sessionMenu;
     onCloseSessionMenu();
-    onStatusChange(`正在读取会话信息: ${target.sessionId}`);
+    onStatusChange(t('navigation.clipboard.readingSession', target.sessionId));
     void onCopySessionInformation(target.workspaceId, target.sessionId)
       .then(() => {
-        onStatusChange(`已复制会话信息: ${target.sessionId}`);
+        onStatusChange(t('navigation.clipboard.sessionCopied', target.sessionId));
       })
       .catch((error: unknown) => {
         if (isErrorReported(error)) return;
         const message = errorMessage(error);
-        onError(`复制会话信息失败 (${target.workspaceId}/${target.sessionId}): ${message}`);
+        onError(t('navigation.clipboard.sessionFailed', target.workspaceId, target.sessionId, message));
       });
   };
 
@@ -157,7 +168,7 @@ export default function AgentSessionsContextMenus({
       (error: unknown) => {
         if (isErrorReported(error)) return;
         const message = errorMessage(error);
-        onError(`从上下文创建分支失败 (${target.workspaceId}/${target.sessionId}): ${message}`);
+        onError(t('navigation.fork.createOwnerFailed', target.workspaceId, target.sessionId, message));
       },
     );
   };
@@ -168,42 +179,17 @@ export default function AgentSessionsContextMenus({
     }
     const target = workspaceMenu;
     onCloseWorkspaceMenu();
-    onStatusChange(`正在读取工作区信息: ${target.workspaceId}`);
+    onStatusChange(t('navigation.clipboard.readingWorkspace', target.workspaceId));
     void onCopyWorkspaceInformation(target.workspaceId)
       .then(() => {
-        onStatusChange(`已复制工作区信息: ${target.workspaceId}`);
+        onStatusChange(t('navigation.clipboard.workspaceCopied', target.workspaceId));
       })
       .catch((error: unknown) => {
         if (isErrorReported(error)) return;
         const message = errorMessage(error);
-        onError(`复制工作区信息失败 (${target.workspaceId}): ${message}`);
+        onError(t('navigation.clipboard.workspaceFailed', target.workspaceId, message));
       });
   };
-
-  const handleStopWorkspace = () => {
-    if (!workspaceMenu) {
-      return;
-    }
-    const target = workspaceMenu;
-    onCloseWorkspaceMenu();
-    void onStopWorkspace(target.workspaceId).catch((error: unknown) => {
-      if (isErrorReported(error)) return;
-      onError(
-        `关闭工作区失败 (${target.workspaceId}): ${errorMessage(error)}`,
-      );
-    });
-  };
-
-  const canStartWorkspace = Boolean(
-    workspaceMenu?.managed
-    && !workspaceMenu.systemDefault
-    && workspaceMenu.status === "offline",
-  );
-  const canStopWorkspace = Boolean(
-    workspaceMenu?.managed
-    && !workspaceMenu.systemDefault
-    && workspaceMenu.status === "ready",
-  );
 
   return (
     <>
@@ -220,6 +206,13 @@ export default function AgentSessionsContextMenus({
           role="menu"
           onPointerDown={(event) => event.stopPropagation()}
         >
+          <button type="button" role="menuitem" disabled={!canCreateChildSession} onClick={() => {
+            onCloseSessionMenu();
+            onCreateCatalogSession(sessionMenu.workspaceId, sessionMenu.title || sessionMenu.sessionId, sessionMenu.sessionId);
+          }}>
+            <span className="codicon codicon-new-session agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('navigation.sessions.newChild')}</span>
+          </button>
           <button
             type="button"
             role="menuitem"
@@ -234,33 +227,43 @@ export default function AgentSessionsContextMenus({
             }}
           >
             <span className="codicon codicon-new-folder agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">新建子文件夹</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.folder.newSessionFolder')}</span>
           </button>
-          <button type="button" role="menuitem" title="复制当前会话 ID" onClick={handleCopySessionId}>
+          <button type="button" role="menuitem" title={t('navigation.clipboard.copySessionIdHint')} onClick={handleCopySessionId}>
             <span className="codicon codicon-copy agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">复制 ID</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyId')}</span>
           </button>
           <button
             type="button"
             role="menuitem"
-            title="复制可供 Agent 和软件解析的通用会话信息"
+            title={t('navigation.clipboard.copySessionHint')}
             onClick={handleCopySessionInformation}
           >
             <span className="codicon codicon-info agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">复制会话信息</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copySession')}</span>
           </button>
-          <button type="button" role="menuitem" title="将剪贴板中的会话移动并绑定为当前会话的子会话" onClick={handleBindClipboardSession}>
+          <button type="button" role="menuitem" title={t('navigation.clipboard.bindSessionHint')} onClick={handleBindClipboardSession}>
             <span className="codicon codicon-clippy agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">绑定为子会话</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.sessions.bindChild')}</span>
           </button>
+          {onBindChannel ? <button type="button" role="menuitem" onClick={() => {
+            const target = sessionMenu;
+            onCloseSessionMenu();
+            void onBindChannel(target.workspaceId, target.sessionId).catch((cause: unknown) => {
+              if (!isErrorReported(cause)) onError(errorMessage(cause));
+            });
+          }}>
+            <span className="codicon codicon-link agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('channels.bind')}</span>
+          </button> : null}
           <button
             type="button"
             role="menuitem"
-            title="选择上下文范围和目标，默认在当前会话中创建空闲子线程"
+            title={t('navigation.fork.createHint')}
             onClick={handleForkSessionContext}
           >
             <span className="codicon codicon-git-branch agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">从上下文创建分支</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.fork.fromContext')}</span>
           </button>
           <button
             type="button"
@@ -272,7 +275,7 @@ export default function AgentSessionsContextMenus({
             }}
           >
             <span className="codicon codicon-edit agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">重命名</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.rename')}</span>
           </button>
           {sessionMenu.parentSessionId ? (
             <button
@@ -285,9 +288,17 @@ export default function AgentSessionsContextMenus({
               }}
             >
               <span className="codicon codicon-debug-disconnect agent-sessions-menu-item-icon" aria-hidden="true" />
-                <span className="agent-sessions-menu-item-label">解除父会话绑定</span>
+                <span className="agent-sessions-menu-item-label">{t('navigation.sessions.unbindParent')}</span>
             </button>
           ) : null}
+          {onArchiveSession ? <button type="button" role="menuitem" onClick={() => {
+            const { workspaceId, sessionId } = sessionMenu;
+            onCloseSessionMenu();
+            void onArchiveSession(workspaceId, sessionId).catch(cause => {
+              if (!isErrorReported(cause)) onError(errorMessage(cause));
+            });
+          }}><span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('thread.archive.archiveSession')}</span></button> : null}
           <button
             type="button"
             role="menuitem"
@@ -299,7 +310,7 @@ export default function AgentSessionsContextMenus({
             }}
           >
             <span className="codicon codicon-trash agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">删除会话</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.sessions.delete')}</span>
           </button>
         </div>
         </AnchoredOverlay>
@@ -317,52 +328,68 @@ export default function AgentSessionsContextMenus({
           role="menu"
           onPointerDown={(event) => event.stopPropagation()}
         >
-          {canStartWorkspace ? (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={startingWorkspaceIds.has(workspaceMenu.workspaceId)}
-              onClick={() => {
-                const target = workspaceMenu;
-                onCloseWorkspaceMenu();
-                void onStartWorkspace(target.workspaceId).catch((error: unknown) => {
-                  if (isErrorReported(error)) return;
-                  onError(
-                    `启动工作区失败 (${target.workspaceId}): ${errorMessage(error)}`,
-                  );
-                });
-              }}
-            >
-              <span className={`codicon ${startingWorkspaceIds.has(workspaceMenu.workspaceId) ? "codicon-loading codicon-modifier-spin" : "codicon-play"} agent-sessions-menu-item-icon`} aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">
-                {startingWorkspaceIds.has(workspaceMenu.workspaceId)
-                  ? "正在启动"
-                  : "启动工作区"}
-              </span>
+          <button type="button" role="menuitem" onClick={() => {
+            const target = workspaceMenu;
+            onCloseWorkspaceMenu();
+            void onOpenWorkspaceDetails(target.workspaceId).catch((error: unknown) => {
+              if (!isErrorReported(error)) onError(t('gateway.workspaceDetails.openFailed', target.workspaceId, errorMessage(error)));
+            });
+          }}>
+            <span className="codicon codicon-info agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('gateway.workspaceDetails.title')}</span>
+          </button>
+          {onOpenArchivedSessions ? <button type="button" role="menuitem"
+            onClick={() => { onCloseWorkspaceMenu(); onOpenArchivedSessions(workspaceMenu.workspaceId); }}>
+            <span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t('thread.archive.sessions')}</span>
+          </button> : null}
+          {workspaceMenu.isDefault ? (
+            <div className="agent-sessions-menu-disabled-note">{t('navigation.workspace.defaultCurrent')}</div>
+          ) : workspaceMenu.canSetDefault && onSetDefaultWorkspace ? (
+            <button type="button" role="menuitem" onClick={() => {
+              const { workspaceId } = workspaceMenu;
+              onCloseWorkspaceMenu();
+              void onSetDefaultWorkspace(workspaceId).catch((error: unknown) => {
+                if (!isErrorReported(error)) onError(errorMessage(error));
+              });
+            }}>
+              <span className="codicon codicon-home agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.setDefault')}</span>
+            </button>
+          ) : null}
+          {workspaceMenu.canMigrate && onMigrateWorkspace ? (
+            <button type="button" role="menuitem" onClick={() => {
+              onCloseWorkspaceMenu();
+              onMigrateWorkspace(workspaceMenu.workspaceId);
+            }}>
+              <span className="codicon codicon-folder-opened agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">{t('navigation.migration.menu')}</span>
+            </button>
+          ) : null}
+          {workspaceMenu.canManageBackend ? (
+            <button type="button" role="menuitem" onClick={() => {
+              const { workspaceId } = workspaceMenu;
+              onCloseWorkspaceMenu();
+              void onManageBackend(workspaceId).catch((error: unknown) => {
+                if (!isErrorReported(error)) onError(t('navigation.workspace.manageBackendFailed', workspaceId, errorMessage(error)));
+              });
+            }}>
+              <span className="codicon codicon-pulse agent-sessions-menu-item-icon" aria-hidden="true" />
+              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.manageBackend')}</span>
             </button>
           ) : null}
           <button
             type="button"
             role="menuitem"
-            disabled={
-              workspaceMenu.status === "offline"
-              || startingWorkspaceIds.has(workspaceMenu.workspaceId)
-            }
+            disabled={workspaceMenu.status === "offline"}
             onClick={() => {
               const target = workspaceMenu;
               onCloseWorkspaceMenu();
-              void onCreateWorkspaceSession(target.workspaceId, target.name).catch(
-                (error: unknown) => {
-                  if (isErrorReported(error)) return;
-                  onError(
-                    `新建工作区会话失败 (${target.workspaceId}): ${errorMessage(error)}`,
-                  );
-                },
-              );
+              onCreateCatalogSession(target.workspaceId, target.name);
             }}
           >
             <span className="codicon codicon-comment-add agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">新建会话</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.sessions.new')}</span>
           </button>
           <button
             type="button"
@@ -375,7 +402,7 @@ export default function AgentSessionsContextMenus({
             }}
           >
             <span className="codicon codicon-new-folder agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">新建会话文件夹</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.folder.newSessionFolder')}</span>
           </button>
           <button
             type="button"
@@ -387,33 +414,22 @@ export default function AgentSessionsContextMenus({
             }}
           >
             <span className="codicon codicon-edit agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">重命名</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.rename')}</span>
           </button>
           <button
             type="button"
             role="menuitem"
-            title="复制可供 Agent 和软件解析的通用工作区信息"
+            title={t('navigation.clipboard.copyWorkspaceHint')}
             onClick={handleCopyWorkspaceInformation}
           >
             <span className="codicon codicon-info agent-sessions-menu-item-icon" aria-hidden="true" />
-            <span className="agent-sessions-menu-item-label">复制工作区信息</span>
+            <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyWorkspace')}</span>
           </button>
-          {canStopWorkspace ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="danger agent-sessions-menu-item-separated"
-              onClick={handleStopWorkspace}
-            >
-              <span className="codicon codicon-debug-stop agent-sessions-menu-item-icon" aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">关闭工作区</span>
-            </button>
-          ) : null}
           {workspaceMenu.removable ? (
             <button
               type="button"
               role="menuitem"
-              className={`danger${canStopWorkspace ? "" : " agent-sessions-menu-item-separated"}`}
+              className="danger agent-sessions-menu-item-separated"
               onClick={() => {
                 const target = workspaceMenu;
                 onCloseWorkspaceMenu();
@@ -421,11 +437,11 @@ export default function AgentSessionsContextMenus({
               }}
             >
               <span className="codicon codicon-trash agent-sessions-menu-item-icon" aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">删除工作区</span>
+              <span className="agent-sessions-menu-item-label">{t('navigation.workspace.delete')}</span>
             </button>
           ) : (
             <div className="agent-sessions-menu-disabled-note">
-              默认工作区不能删除
+              {t(workspaceMenu.isDefault ? 'navigation.workspace.defaultCannotDelete' : 'navigation.workspace.cannotRemove')}
             </div>
           )}
         </div>

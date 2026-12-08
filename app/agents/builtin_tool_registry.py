@@ -2,8 +2,25 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
+from app.domain.tool_ids import SEND_CHANNEL_MESSAGE_TOOL_ID, BrowserToolId
+
+_BROWSER_TOOL_FACTORIES = MappingProxyType({
+    BrowserToolId.LIST_PAGE.value: "app.agents.tools.browser:create_list_browser_page_tool",
+    BrowserToolId.OPEN_PAGE.value: "app.agents.tools.browser:create_open_browser_page_tool",
+    BrowserToolId.READ_PAGE.value: "app.agents.tools.browser:create_read_page_tool",
+    BrowserToolId.NAVIGATE_PAGE.value: "app.agents.tools.browser:create_navigate_page_tool",
+    BrowserToolId.CLICK_ELEMENT.value: "app.agents.tools.browser:create_click_element_tool",
+    BrowserToolId.TYPE_IN_PAGE.value: "app.agents.tools.browser:create_type_in_page_tool",
+    BrowserToolId.HOVER_ELEMENT.value: "app.agents.tools.browser:create_hover_element_tool",
+    BrowserToolId.DRAG_ELEMENT.value: "app.agents.tools.browser:create_drag_element_tool",
+    BrowserToolId.HANDLE_DIALOG.value: "app.agents.tools.browser:create_handle_dialog_tool",
+    BrowserToolId.SCREENSHOT_PAGE.value: "app.agents.tools.browser:create_screenshot_page_tool",
+    BrowserToolId.RUN_PLAYWRIGHT_CODE.value: "app.agents.tools.browser:create_run_playwright_code_tool",
+})
+
 _BUILTIN_TOOL_FACTORIES = MappingProxyType(
     {
+        SEND_CHANNEL_MESSAGE_TOOL_ID: "app.agents.tools.channel_messages:create_send_channel_message_tool",
         "connections.manage": "app.agents.tools.connections:create_connections_tool",
         "read_context": "app.agents.tools.session_history:create_read_context_tool",
         "search_context": "app.agents.tools.session_history:create_search_context_tool",
@@ -11,17 +28,7 @@ _BUILTIN_TOOL_FACTORIES = MappingProxyType(
         "search_resources": "app.agents.tools.resource_search:create_search_resources_tool",
         "web_search": "app.agents.tools.web:create_web_search_tool",
         "fetch_webpage": "app.agents.tools.web:create_fetch_webpage_tool",
-        "listBrowserPage": "app.agents.tools.browser:create_list_browser_page_tool",
-        "openBrowserPage": "app.agents.tools.browser:create_open_browser_page_tool",
-        "readPage": "app.agents.tools.browser:create_read_page_tool",
-        "navigatePage": "app.agents.tools.browser:create_navigate_page_tool",
-        "clickElement": "app.agents.tools.browser:create_click_element_tool",
-        "typeInPage": "app.agents.tools.browser:create_type_in_page_tool",
-        "hoverElement": "app.agents.tools.browser:create_hover_element_tool",
-        "dragElement": "app.agents.tools.browser:create_drag_element_tool",
-        "handleDialog": "app.agents.tools.browser:create_handle_dialog_tool",
-        "screenshotPage": "app.agents.tools.browser:create_screenshot_page_tool",
-        "runPlaywrightCode": "app.agents.tools.browser:create_run_playwright_code_tool",
+        **_BROWSER_TOOL_FACTORIES,
         "test_tool_2": "app.agents.tools.testing:create_test_tool_2",
         "large_test_output": "app.agents.tools.testing:create_large_test_output_tool",
     }
@@ -50,9 +57,3 @@ def builtin_tool_id_for_factory(factory_path: str) -> str | None:
         if registered_path == factory_path:
             return tool_id
     return None
-
-
-def browser_tool_ids() -> tuple[str, ...]:
-    """浏览器业务 owner 提供的稳定工具集合；不从 Skill 正文注册工具。"""
-    return tuple(tool_id for tool_id, factory in _BUILTIN_TOOL_FACTORIES.items()
-                 if factory.startswith("app.agents.tools.browser:"))

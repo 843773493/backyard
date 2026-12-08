@@ -9,10 +9,6 @@ from time import perf_counter_ns
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from app.services.infrastructure import rollout_checkpoint_runtime as runtime
-from app.services.infrastructure.rollout_context.checkpoint.durable import (
-    operations,
-    persistence,
-)
 from app.services.infrastructure.rollout_context.fork import snapshot_copy
 from app.services.infrastructure.rollout_context.storage.catalog.unreferenced_content import (
     collect_unreferenced_content,
@@ -80,8 +76,7 @@ def measured_collect(connection):
     return removed
 
 
-for owner in (operations, persistence, snapshot_copy):
-    owner.collect_unreferenced_content = measured_collect
+snapshot_copy.collect_unreferenced_content = measured_collect
 
 
 @app.get("/__test__/history-storage-metrics")

@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.fuzzy import is_subsequence
 from app.core.resource_uri import thread_resource_uri
+from app.core.session_control_thread_catalog.search import (
+    ThreadDirectoryScope,
+    ThreadNameRow,
+)
 from app.schemas.internal_v2.session_navigation.thread_search import (
+    SessionThreadDirectoryDTO,
     SessionThreadSearchResultDTO,
     SessionThreadSearchResultsDTO,
 )
@@ -19,7 +24,7 @@ from app.services.business.session_navigation.read_service import (
 )
 from app.services.business.session_service import SessionService
 
-_MAX_SCANNED_NODES = 64
+_MAX_SESSION_PAGES = 64
 _MAX_SCANNED_THREADS = 512
 _QUERY_SECONDS = 1.0
 
@@ -92,7 +97,7 @@ async def search_session_threads(
     if state.node_offset > len(snapshot.items):
         raise ThreadSearchCursorError("position_out_of_bounds", "Thread 搜索 cursor 目录位置越界")
     items: list[SessionThreadSearchResultDTO] = []
-    scanned_nodes = scanned_threads = 0
+    session_pages = scanned_threads = 0
     scanned_session_ids: set[str] = set()
     reason: Literal["result_limit", "scan_limit", "deadline"] | None = None
     while state.node_offset < len(snapshot.items):
@@ -100,18 +105,19 @@ async def search_session_threads(
         if len(items) >= limit:
             reason = "result_limit"
             break
-        if (
-            scanned_nodes >= _MAX_SCANNED_NODES
-            or scanned_threads >= _MAX_SCANNED_THREADS
-        ):
+        if scanned_threads >= _MAX_SCANNED_THREADS:
             reason = "scan_limit"
             break
         if monotonic() >= deadline:
             reason = "deadline"
             break
         node = snapshot.items[state.node_offset]
-        scanned_nodes += 1
         if node.session is not None:
+            # Folder 保留目录游标坐标，但不消耗实际 Thread 读取的名额。
+            if session_pages >= _MAX_SESSION_PAGES:
+                reason = "scan_limit"
+                break
+            session_pages += 1
             # 期限覆盖准入等待；原受保护 worker 仍结算后才释放 Session 句柄。
             waiting = asyncio.timeout(budget.remaining())
             try:
@@ -180,4 +186,63 @@ async def search_session_threads(
         limited_reason=reason,
         scanned_sessions=len(scanned_session_ids),
         scanned_threads=scanned_threads,
+    )
+
+
+class _ThreadDirectoryCursor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workspace_id: str
+    gateway_id: str
+    session_id: str
+    scope: ThreadDirectoryScope
+    query: str
+    session_revision: int
+    thread_revision: int
+    after_thread_id: str
+
+
+async def query_thread_directory(
+    sessions: SessionService, session_id: str, *, gateway_id: str,
+    scope: ThreadDirectoryScope, query: str, limit: int,
+    cursor: str | None, recent_thread_ids: tuple[str, ...],
+) -> SessionThreadDirectoryDTO:
+    query = query.strip().casefold()
+    previous = None
+    if cursor:
+        try:
+            previous = _ThreadDirectoryCursor.model_validate_json(base64.b64decode(
+                cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True,
+            ))
+        except ValueError as error:
+            raise ThreadSearchCursorError("malformed", "Thread 目录 cursor 格式无效") from error
+        if (previous.workspace_id, previous.gateway_id, previous.session_id) != (sessions.workspace_id, gateway_id, session_id):
+            raise ThreadSearchCursorError("owner_mismatch", "Thread 目录 cursor 与当前会话不匹配")
+        if (previous.scope, previous.query) != (scope, query):
+            raise ThreadSearchCursorError("query_mismatch", "Thread 目录 cursor 与当前范围或查询不匹配")
+    node, revision, rows, recent, has_more = await sessions.thread_directory_page(
+        session_id, scope=scope, query=query, limit=limit,
+        session_revision=previous.session_revision if previous else None,
+        thread_revision=previous.thread_revision if previous else None,
+        after_thread_id=previous.after_thread_id if previous else None,
+        recent_thread_ids=recent_thread_ids if previous is None and not query and scope == "active" else (),
+    )
+
+    def item(row: ThreadNameRow) -> SessionThreadSearchResultDTO:
+        return SessionThreadSearchResultDTO(
+            workspace_id=sessions.workspace_id, session_id=session_id, thread_id=row.thread_id,
+            kind=row.kind, title=row.title or row.thread_id, session_title=node.name,
+            archived_at=row.archived_at, created_at=row.created_at,
+            thread_uri=thread_resource_uri(sessions.workspace_id, session_id, row.thread_id, gateway_authority=gateway_id),
+        )
+
+    return SessionThreadDirectoryDTO(
+        session_node_revision=node.node_revision, thread_catalog_revision=revision,
+        session_archived_at=node.archived_at,
+        items=[item(row) for row in rows], recent=[item(row) for row in recent],
+        cursor=base64.urlsafe_b64encode(_ThreadDirectoryCursor(
+            workspace_id=sessions.workspace_id, gateway_id=gateway_id, session_id=session_id, scope=scope, query=query,
+            session_revision=node.node_revision, thread_revision=revision,
+            after_thread_id="" if rows[-1].kind == "main" else rows[-1].thread_id,
+        ).model_dump_json().encode()).decode().rstrip("=") if has_more else None,
     )

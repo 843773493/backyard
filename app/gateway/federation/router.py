@@ -12,24 +12,28 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated
 
+from boxteam_plugin_sdk.request_context import require_current_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 
-from app.core.trace_middleware import require_current_request_id
 from app.gateway.auth import verify_gateway_token
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.endpoint import (
     FederationChannelServer,
     serve_federation_channel,
 )
-from app.gateway.federation.errors import FederationError
-from app.gateway.federation.grants import GrantTarget
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.rpc import FederationRpcService
+from app.protocol.federation import FederationError
+from app.schemas.gateway.federation_targets import GrantTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import (
     CommunicationDiscoveryRequest,
     CommunicationGatewayRequest,
     CommunicationObservationRequest,
+)
+from app.schemas.internal_v2.session_fork_transfer import (
+    FORK_OWNER_RESPONSE_TIMEOUT_SECONDS,
+    SessionForkTransferRequest,
 )
 
 router = APIRouter(prefix="/api/gateway/federation", tags=["gateway-federation"])
@@ -63,7 +67,8 @@ async def federation_channel(websocket: WebSocket) -> None:
             gateway_root=websocket.app.state.federation_gateway_root,
             credential_store=_credential_store(websocket),
             handler=service.request_handler(),
-            local_role=service.local_role,
+            # 接受入口拨号时，本连接是目标侧；本进程也管理其它远端不改变该方向。
+            local_role="spoke",
             on_channel_ready=service.register_channel,
             on_channel_closed=service.unregister_channel,
         ),
@@ -89,10 +94,15 @@ async def discover_communication_target(payload: CommunicationDiscoveryRequest, 
 async def relay_communication(payload: CommunicationGatewayRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)]):
     service = request.app.state.federation_rpc_service
     try:
+        timeout = FEDERATION_DEADLINE_SECONDS
         if payload.fork_target is not None:
-            if payload.body.get("source_gateway_id") != service.gateway_id:
+            transfer = SessionForkTransferRequest.model_validate(payload.body)
+            if transfer.source_gateway_id != service.gateway_id:
                 raise ValueError("fork relay origin 不是当前 Gateway")
             target = payload.fork_target
+            if transfer.waits_for_owner:
+                # capture/create 等待冻结或目标发布，分块及其他 RPC 沿用普通联邦期限。
+                timeout = FORK_OWNER_RESPONSE_TIMEOUT_SECONDS
         elif payload.mutation_target is not None:
             from app.schemas.internal_v2.communication import TextMutationRelayRequest
 
@@ -101,6 +111,7 @@ async def relay_communication(payload: CommunicationGatewayRequest, request: Req
                 "gateway_id": mutation.source_gateway_id, "workspace_id": mutation.source_workspace_id,
             })
             target = payload.mutation_target
+            timeout = min(timeout, mutation.mutation.timeout_ms / 1000)
         elif payload.navigation_target is not None:
             if payload.body.get("source_gateway_id") != service.gateway_id:
                 raise ValueError("资源导航 origin 不是当前 Gateway")
@@ -115,9 +126,6 @@ async def relay_communication(payload: CommunicationGatewayRequest, request: Req
                 raise TypeError("通信 relay 缺少 source")
             service.session_main.require_local_source(service.gateway_id, source)
             target = GrantTarget(payload.target.gateway_id, payload.target.workspace_id, payload.target.session_id)
-        timeout = FEDERATION_DEADLINE_SECONDS
-        if payload.mutation_target is not None:
-            timeout = min(timeout, mutation.mutation.timeout_ms / 1000)
         if payload.operation == "wait":
             observation = CommunicationObservationRequest.model_validate(payload.body)
             deadline = observation.query["deadline"]["deadline_at_utc"]

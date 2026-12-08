@@ -30,7 +30,7 @@ def file_tools(configure_filesystem_tools, tmp_path: Path):
     return source, navigation, {tool.name: tool for tool in middleware.tools}
 
 
-@pytest.mark.parametrize("name", ["ls", "read_file", "glob", "grep"])
+@pytest.mark.parametrize("name", ["glob", "read_file", "grep"])
 @pytest.mark.parametrize("synchronous", [False, True])
 @pytest.mark.parametrize("failure", ["filesystem", "transport"])
 @pytest.mark.parametrize("log_fails", [False, True])
@@ -82,7 +82,7 @@ async def test_navigation_rejection_survives_log_error_and_retries_same_tool(
         sink_error, = diagnostic_sink.errors
         record, = diagnostic_sink.records
         assert sink_error.errno == errno.ENOTDIR
-        assert record.exc_info is not None and record.exc_info[1] is error
+        assert type(error).__name__ in record.getMessage() and str(error) in record.getMessage()
         assert any(str(sink_error) in note for note in error.__notes__)
     else:
         assert not diagnostic_sink.errors and not getattr(error, "__notes__", [])
@@ -121,12 +121,12 @@ async def test_owned_reader_without_errno_keeps_filesystem_failure_and_same_refe
     assert json.loads(message.content) == {
         "owner": "resource_file_operations", "code": "execution_failed", "reason": "filesystem",
         "type": "PermissionError", "errno": None,
-        "message": "目标文件系统访问失败: stage=file-access, error=PermissionError, errno=None" + (
+        "message": "目标文件系统访问失败: stage=file-access, error=PermissionError, errno=None, reason=原生reader拒绝 /private/owned-reader/secret" + (
             ", diagnostic_sink_error=NotADirectoryError" if log_fails else ""),
     }
     if log_fails:
         record, = diagnostic_sink.records
-        assert record.exc_info is not None and record.exc_info[1] is error
+        assert type(error).__name__ in record.getMessage() and str(error) in record.getMessage()
         assert len(diagnostic_sink.errors) == 1
         assert any(str(diagnostic_sink.errors[0]) in note for note in error.__notes__)
     state["failing"] = False

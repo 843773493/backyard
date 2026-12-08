@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -21,6 +21,26 @@ WORKBENCH_BUILD_TIMEOUT_SECONDS = 180
 WORKBENCH_BUILD_MEMORY_LIMIT_KB = 4194304
 
 
+@cache
+def validate_source_workbench_assets(project_root: Path, assets: Path) -> dict[str, object]:
+    """只在装具准备阶段校验显式注入的当前源码制品。"""
+    result = subprocess.run(
+        ["bun", "src/clients/workbench/scripts/build-receipt.mjs", str(project_root), str(assets)],
+        cwd=project_root, capture_output=True, text=True, timeout=30, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(f"当前源码 Workbench 预构建制品校验失败: {assets}\n{result.stderr}")
+    return json.loads(result.stdout)
+
+
+def source_workbench_assets(request: pytest.FixtureRequest, prepared: str | None) -> Path:
+    if not prepared:
+        return request.getfixturevalue("web_workbench_assets")
+    assets = Path(prepared).resolve(strict=True)
+    validate_source_workbench_assets(request.config.rootpath, assets)
+    return assets
+
+
 @dataclass(frozen=True)
 class WorkbenchBuild:
     assets: Path
@@ -31,6 +51,8 @@ class WorkbenchBuild:
 @pytest.fixture(scope="session")
 def shared_web_workbench_build(integration_test_gate: None) -> WorkbenchBuild:
     context = TestRunContext.from_test_file(Path("tests/harness/python/web_workbench.py")).prepare()
+    artifacts = context.run_root / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
     assets = context.runtime_root_for_node("shared-workbench-build") / "dist"
     command = ["bun", "run", "build", "--outdir", str(assets)]
     supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
@@ -40,13 +62,13 @@ def shared_web_workbench_build(integration_test_gate: None) -> WorkbenchBuild:
         "--timeout-seconds", str(WORKBENCH_BUILD_TIMEOUT_SECONDS), "--", *command,
     ]
     directory = context.project_root / "src/clients/workbench"
-    log_path = context.artifacts_dir / "workbench-build.log"
+    log_path = artifacts / "workbench-build.log"
     receipt: dict[str, object] = {
         "command": command, "cwd": str(directory), "exit_code": None,
         "log": str(log_path), "assets": str(assets), "timeout_seconds": WORKBENCH_BUILD_TIMEOUT_SECONDS,
         "supervised_command": supervised_command, "memory_limit_kb": WORKBENCH_BUILD_MEMORY_LIMIT_KB,
     }
-    receipt_path = context.artifacts_dir / "workbench-build.json"
+    receipt_path = artifacts / "workbench-build.json"
     started = time.monotonic()
     try:
         with log_path.open("x", encoding="utf-8") as log, stage("shared.workbench.build", scope="session"):
@@ -65,6 +87,7 @@ def shared_web_workbench_build(integration_test_gate: None) -> WorkbenchBuild:
         if process.returncode == 124:
             raise subprocess.TimeoutExpired(command, WORKBENCH_BUILD_TIMEOUT_SECONDS)
         if process.returncode == 0:
+            receipt["build"] = json.loads((assets / "build-receipt.json").read_text(encoding="utf-8"))
             receipt["version"] = json.loads((assets / "version.json").read_text(encoding="utf-8"))
             with (assets / "out/main.js").open("rb") as main:
                 receipt["main_sha256"] = hashlib.file_digest(main, "sha256").hexdigest()
@@ -85,12 +108,12 @@ def web_workbench_assets(
     request: pytest.FixtureRequest, shared_web_workbench_build: WorkbenchBuild,
 ) -> Path:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    artifacts = context.run_root / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
     build = shared_web_workbench_build
-    log_path = context.artifacts_dir / "workbench-build.log"
-    shutil.copyfile(build.log_path, log_path)
     receipt = json.loads(build.receipt_path.read_text(encoding="utf-8"))
-    receipt.update(log=str(log_path), shared_build_receipt=str(build.receipt_path))
-    (context.artifacts_dir / "workbench-build.json").write_text(
+    receipt.update(shared_build_receipt=str(build.receipt_path))
+    (artifacts / "workbench-build.json").write_text(
         json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
     return build.assets

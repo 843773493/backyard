@@ -1,16 +1,15 @@
 :root {
-  color-scheme: var(--boxteam-color-scheme);
+  color-scheme: var(--bt-color-scheme, light dark);
 
   /* 字体与排版 */
-  --bt-font-family: var(--vscode-font-family);
-  --bt-font-family-mono: var(--monaco-monospace-font);
   --bt-font-size: 13px;
+  --bt-font-size-small: 12px;
   --bt-font-size-heading: 18px;
-  --bt-font-size-label: 11px;
+  --bt-line-height: 20px;
+  --bt-line-height-small: 18px;
   --bt-font-weight: 400;
 
-  /* 配色仅来自 Workbench；--bt-* 是共享组件的语义别名。 */
-  --bt-page-background: var(--vscode-boxteam-chat-background);
+  /* 从宿主提供的语义色派生布局与表面材质。 */
   --bt-canvas-background: var(--bt-page-background);
   --bt-chrome-surface: color-mix(
     in srgb,
@@ -39,11 +38,6 @@
     var(--bt-panel-background) 34%,
     transparent
   );
-  --bt-bottom-panel-background: color-mix(
-    in srgb,
-    var(--bt-panel-background) 58%,
-    transparent
-  );
   --bt-bottom-panel-header-background: color-mix(
     in srgb,
     var(--bt-surface-muted) 28%,
@@ -57,11 +51,6 @@
   --bt-bottom-panel-list-background: color-mix(
     in srgb,
     var(--bt-panel-background) 68%,
-    transparent
-  );
-  --bt-bottom-panel-viewer-background: color-mix(
-    in srgb,
-    var(--bt-critical-surface) 68%,
     transparent
   );
   --bt-runtime-preview-background: color-mix(
@@ -78,71 +67,24 @@
   --bt-surface-backdrop-filter: blur(12px) saturate(1.08);
   --bt-chrome-backdrop-filter: var(--bt-surface-backdrop-filter);
   --bt-workspace-backdrop-filter: none;
-  --bt-panel-background: var(--vscode-editor-background);
-  --bt-surface-background: var(--vscode-editor-background);
-  --bt-surface-raised: var(--vscode-editorWidget-background);
-  --bt-surface-muted: var(--vscode-textCodeBlock-background);
-  --bt-overlay-background: var(--vscode-editorWidget-background);
-  --bt-input-background: var(--vscode-input-background);
-  --bt-input-foreground: var(--vscode-input-foreground);
-  --bt-dropdown-background: var(--vscode-dropdown-background);
-  --bt-dropdown-foreground: var(--vscode-dropdown-foreground);
-  --bt-menu-background: var(--vscode-menu-background);
-  --bt-menu-foreground: var(--vscode-menu-foreground);
-  --bt-code-background: var(--vscode-textCodeBlock-background);
-  --bt-chat-input-background: var(--vscode-boxteam-chat-inputBackground);
+  --bt-panel-background: var(--bt-surface-background);
+  --bt-surface-muted: var(--bt-code-background);
+  --bt-overlay-background: var(--bt-surface-raised);
+  --bt-chat-input-background: var(--boxteam-theme-composer-tint, var(--bt-composer-input-background));
 
   /* 文字与图标 */
-  --bt-text-primary: var(--vscode-editor-foreground);
-  --bt-text-muted: var(--vscode-descriptionForeground);
-  --bt-text-subtle: var(--vscode-descriptionForeground);
-  --bt-text-disabled: var(--vscode-disabledForeground);
-  --bt-text-on-strong: var(--vscode-button-foreground);
-  --bt-icon-foreground: var(--vscode-icon-foreground);
-  --bt-link-foreground: var(--vscode-textLink-foreground);
+  --bt-text-subtle: var(--bt-text-muted);
+  --bt-text-on-strong: var(--bt-button-foreground);
 
   /* 边框、选中态与阴影 */
-  --bt-border: var(--vscode-panel-border, transparent);
-  --bt-panel-border: var(--vscode-panel-border, transparent);
-  --bt-input-border: var(--vscode-input-border, transparent);
-  --bt-menu-border: var(--vscode-menu-border, transparent);
-  --bt-overlay-border: var(--vscode-editorWidget-border, transparent);
-  --bt-chat-input-border: var(--vscode-input-border, transparent);
-  --bt-chat-request-border: var(--vscode-chat-requestBorder, transparent);
-  --bt-quote-border: var(--vscode-textBlockQuote-border, transparent);
-  --bt-focus-border: var(--vscode-focusBorder);
-  --bt-chat-input-focus-border: var(--vscode-focusBorder);
-  --bt-selection-background: var(--vscode-editor-selectionBackground);
-  --bt-selection-muted-background: var(--vscode-editor-inactiveSelectionBackground);
-  --bt-active-selection-background: var(--vscode-list-activeSelectionBackground);
-  --bt-active-selection-foreground: var(--vscode-list-activeSelectionForeground);
-  --bt-menu-selection-background: var(--vscode-menu-selectionBackground);
-  --bt-menu-selection-foreground: var(--vscode-menu-selectionForeground);
-  --bt-menu-separator-background: var(--vscode-menu-separatorBackground);
-  --bt-hover-background: var(--vscode-list-hoverBackground);
-  --bt-toolbar-hover-background: var(--vscode-toolbar-hoverBackground);
-  --bt-toolbar-active-background: var(--vscode-toolbar-activeBackground);
-  --bt-section-header-background: var(--vscode-sideBarSectionHeader-background, transparent);
-  --bt-surface-shadow: 0 8px 24px var(--vscode-widget-shadow);
-  --bt-scrim-background: var(--vscode-editorGroup-dropBackground);
-  --bt-highlight-soft: var(--vscode-list-hoverBackground);
+  --bt-border: var(--bt-panel-border);
+  --bt-chat-input-border: var(--bt-input-border);
+  --bt-chat-input-focus-border: var(--bt-focus-border);
+  --bt-highlight-soft: var(--bt-hover-background);
 
   /* 操作与状态 */
-  --bt-accent: var(--vscode-focusBorder);
-  --bt-accent-soft: var(--vscode-textLink-foreground);
-  --bt-button-background: var(--vscode-button-background);
-  --bt-button-foreground: var(--vscode-button-foreground);
-  --bt-button-border: var(--vscode-button-border, transparent);
-  --bt-button-secondary-background: var(--vscode-button-secondaryBackground);
-  --bt-button-secondary-foreground: var(--vscode-button-secondaryForeground);
-  --bt-badge-background: var(--vscode-badge-background);
-  --bt-badge-foreground: var(--vscode-badge-foreground);
-  --bt-progress-background: var(--vscode-progressBar-background);
-  --bt-status-success: var(--vscode-testing-iconPassed);
-  --bt-status-warning: var(--vscode-editorWarning-foreground);
-  --bt-status-danger: var(--vscode-errorForeground);
-  --bt-status-danger-background: color-mix(in srgb, var(--vscode-errorForeground) 8%, transparent);
-  --bt-status-info: var(--vscode-editorInfo-foreground);
+  --bt-accent: var(--bt-focus-border);
+  --bt-accent-soft: var(--bt-link-foreground);
   --bt-status-bar-background: color-mix(
     in srgb,
     var(--bt-panel-background) 58%,
@@ -150,18 +92,8 @@
   );
   --bt-status-bar-border: var(--bt-panel-border);
   --bt-status-bar-foreground: var(--bt-text-primary);
-  --bt-chat-avatar-background: var(--vscode-chat-avatarBackground);
-  --bt-chat-request-background: var(--vscode-boxteam-chat-requestBackground);
 
   /* 控件细节 */
-  --bt-chat-input-foreground: var(--vscode-input-foreground);
-  --bt-chat-input-placeholder: var(--vscode-input-placeholderForeground);
-  --bt-scrollbar-background: var(--vscode-scrollbarSlider-background);
-  --bt-scrollbar-hover-background: var(--vscode-scrollbarSlider-hoverBackground);
-  --bt-terminal-background: var(--vscode-terminal-background, var(--vscode-editor-background));
-  --bt-terminal-foreground: var(--vscode-terminal-foreground);
-  --bt-terminal-muted: var(--vscode-descriptionForeground);
-  --bt-terminal-border: var(--vscode-panel-border, transparent);
   --bt-radius-small: 4px;
   --bt-radius-medium: 6px;
   --bt-radius-large: 8px;
@@ -169,7 +101,9 @@
   --bt-surface-gap: 10px;
   --bt-surface-border: 1px solid var(--bt-panel-border);
 
-  font-family: var(--bt-font-family);
+  font-family: var(--bt-font-family, system-ui);
   font-size: var(--bt-font-size);
   font-weight: var(--bt-font-weight);
+  /* 紧凑界面共享基线；正文、Markdown 与代码在所属样式中定义行距。 */
+  line-height: var(--bt-line-height);
 }

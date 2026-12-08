@@ -1,6 +1,7 @@
+import '../../../../../harness/js/workbench-locale.ts';
 import * as q from '../query.fixture.ts';
 import { PickerHost } from './picker.fixture.mjs';
-import { WorkspaceQuickAccess } from '../../../../../../src/clients/workbench/src/search/quickAccess.js';
+import { WorkspaceQuickAccess } from '../../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
 import { EmptyFileEditorSearch } from '../../../../../../src/clients/workbench/upstream/src/vs/sessions/contrib/editor/browser/emptyFileEditorSearch.js';
 import { AttachContextAction } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/chat/browser/actions/chatContextActions.js';
 import { QuickAccessController } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/browser/quickAccess.js';
@@ -46,7 +47,7 @@ function fixture(items = []) {
     [q.IUriIdentityService, { extUri: q.extUri, onDidChange: q.Event.None }],
     [IQuickInputService, host], [IEditorService, editors],
     [IHistoryService, { getHistory: () => [{ resource: uri('history.txt') }, { resource: q.URI.parse('forbidden:/hidden.txt') }] }],
-    [IContextKeyService, { contextMatchesRules: () => true }], [IKeybindingService, { lookupKeybinding: () => undefined }],
+    [IContextKeyService, { contextMatchesRules: () => true, getContextKeyValue: () => undefined }], [IKeybindingService, { lookupKeybinding: () => undefined }],
     [IOpenerService, { open: fail }], [INotificationService, { error: error => { throw error; } }],
     [IQuickChatService, { enabled: false, open: fail }], [IViewsService, {}], [IFileService, {}],
     [IAccessibilityService, { isScreenReaderOptimized: () => false }], [IAccessibleViewService, {}],

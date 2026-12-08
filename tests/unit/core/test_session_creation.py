@@ -62,7 +62,7 @@ def make_metadata(**overrides: object) -> dict[str, object]:
         "delegation": None,
         "generation_origin": None,
         "current_agent_id": "default",
-        "current_provider_id": "default_provider",
+        "current_model_plan_id": "default_provider",
         "context_source_session_id": None,
     }
     metadata.update(overrides)
@@ -156,6 +156,7 @@ def build_session_directory(
             record.main_thread_id,
             datetime.fromisoformat(record.created_at),
             TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         control.initialize_fence("active", 1)
         control.verify_matches_catalog_main_thread(record.main_thread_id)
@@ -671,7 +672,7 @@ async def test_create_writes_stripped_session_json(
     metadata = make_metadata(
         kind="normal",
         generation_origin=generation_origin,
-        current_provider_id="provider-x",
+        current_model_plan_id="provider-x",
     )
     result = await do_create(service, metadata=metadata)
     manifest_path = (
@@ -690,8 +691,9 @@ async def test_create_writes_stripped_session_json(
     assert result.node.updated_at == result.node.created_at
     assert result.node.session_kind == "normal"
     assert json.loads(result.node.generation_origin_json) == generation_origin
-    assert result.node.current_agent_id == "default"
-    assert result.node.current_provider_id == "provider-x"
+    with closing(SessionControlStore(manifest_path.parent / CONTROL_DATABASE_NAME, read_only=True)) as control:
+        selection = control.get_thread_selection(result.main_thread_id)
+    assert (selection.agent_id, selection.model_plan_id) == ("default", "provider-x")
     assert result.node.context_source_session_id is None
 
 
@@ -792,18 +794,18 @@ async def test_published_replay_preserves_current_catalog_business_fields(
     folder = store.create_folder(make_node_id(), WORKSPACE_ID, None, "发布后归档")
     store.move_node(first.session_id, folder.node_id)
     store.rename_node(first.session_id, "发布后名称")
-    updated = store.update_session_configuration(
-        first.session_id,
-        current_agent_id="coder",
-        current_provider_id=None,
-        updated_at=datetime(2026, 10, 9, tzinfo=UTC),
-    )
+    control_path = manifest_path.parent / CONTROL_DATABASE_NAME
+    with closing(SessionControlStore(control_path)) as control:
+        previous = control.get_thread_selection(first.main_thread_id)
+        updated = control.update_thread_selection(
+            first.main_thread_id, previous.revision, agent_id="coder", model_plan_id="default",
+        )
 
     replayed = await do_create(service)
 
-    assert replayed.node == updated
-    assert replayed.node.current_agent_id == "coder"
-    assert replayed.node.current_provider_id is None
+    assert replayed.node == store.get_node(first.session_id)
+    with closing(SessionControlStore(control_path, read_only=True)) as control:
+        assert control.get_thread_selection(first.main_thread_id) == updated
     assert replayed.node.parent_node_id == folder.node_id
     assert replayed.node.display_name == "发布后名称"
     assert store.get_creation_record("key-1") == record
@@ -1288,8 +1290,8 @@ async def test_cas_failure_locator_occupied_preserves_until_explicit_abort(
     store.connection.execute(
         "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, "
         "title_source, state, revision, workspace_id, created_at, "
-        "storage_relative_locator, main_thread_id, session_kind, current_agent_id, updated_at) "
-        "VALUES (?, 'session', NULL, '占位', 'user', 'active', 1, ?, ?, ?, ?, 'normal', 'default', ?)",
+        "storage_relative_locator, main_thread_id, session_kind, updated_at) "
+        "VALUES (?, 'session', NULL, '占位', 'user', 'active', 1, ?, ?, ?, ?, 'normal', ?)",
         (
             make_node_id(),
             WORKSPACE_ID,
@@ -1397,7 +1399,7 @@ def test_preimage_hash_deterministic_and_sensitive() -> None:
     )
     # 键插入顺序不同不影响 preimage（canonical JSON sort_keys）
     reordered = {
-        "current_provider_id": "default_provider",
+        "current_model_plan_id": "default_provider",
         "context_source_session_id": None,
         "kind": "normal",
         "delegation": None,

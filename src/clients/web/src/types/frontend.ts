@@ -3,18 +3,20 @@ import type { SessionViewState } from "../state/sessionViewState";
 import type {
   Agent,
   GatewayWorkspace,
-  LLMRequestLogRecord,
+  LLMRequestLogSummaryDTO,
   Message,
   Session,
+  ThreadSelectionDTO,
   SessionChangeset,
   SessionChangesetListItem,
   SessionCompactResult,
   SessionGoal,
   SessionResource,
   TraceEvent,
-  TurnResponsePart,
+  TurnResponseItem,
+  TurnSummary,
   WebUiSettings,
-  DeliveryPolicy,
+  ComposerDelivery,
   JobStatus,
 } from "./backend";
 import type { SessionTurnTimeline } from "../state/session/turnTimeline";
@@ -29,6 +31,8 @@ export type ConversationContentView =
   | "agent";
 
 export type CreatableSessionConnectionKind = "terminal" | "browser";
+
+export type QuickForkDestination = "child_thread" | "child_session";
 
 export type FrontendEventSource =
   | "frontend"
@@ -71,6 +75,10 @@ export type FrontendReceivedEvent =
   | FrontendReceivedTraceEvent
   | FrontendReceivedLifecycleEvent;
 
+export type SupplementalConversationInput = (import("./protocol").TurnUserMessage | import("./protocol").TurnUserMessageSummary) & {
+  supplement_item_id: string;
+};
+
 export interface ConversationView {
   conversationId: string;
   /**
@@ -80,7 +88,12 @@ export interface ConversationView {
   displayMode: "history" | "live";
   /** 展示历史中的权威 Turn 身份；待处理消息和旧诊断路径没有该字段。 */
   turnId?: string;
+  executionId?: string;
+  turnStartedAt?: string;
+  taskTrigger?: string;
   turnRevision?: number;
+  /** 远处历史正文已释放，进入渲染范围时从权威历史补读。 */
+  bodyEvicted?: true;
   /** 实际历史读取快照；不能用当前活动会话或时间线最新快照替代。 */
   sourceViewId?: string;
   sourceViewRevision?: number;
@@ -90,16 +103,24 @@ export interface ConversationView {
   rootLogicalItemOrdinal?: number;
   /** 后端 Turn 原始状态；status 是前端为展示折叠后的状态。 */
   turnStatus?: JobStatus;
+  /** 原终态提交的失败事实；不从 Item 或工具 attempt 推断。 */
+  turnFailure?: TurnSummary["failure"];
+  lastModelRequest?: TurnSummary["last_model_request"];
   activityStats?: {
     duration_ms: number | null;
     item_count: number;
     first_item_sequence?: number | null;
     last_item_sequence?: number | null;
   };
+  activityOutline?: {beforeCursor: string | null};
+  /** 原历史详情受预算限制；轮廓补读仍沿同一个 Item 游标。 */
+  historyTruncated?: boolean;
   sessionId: string;
   /** pending-request 提供的精确 thread 归属，不从消息 DTO 或展示坐标推导。 */
   threadId?: string;
   userMessage: Message | null;
+  /** 原 Turn 内的补充输入；沿历史正文窗口释放，不建立普通队列项。 */
+  supplementalInputs?: SupplementalConversationInput[];
   /** 当历史 trace 不完整时，用持久化 Assistant 消息恢复最终正文。 */
   assistantMessages?: Message[];
   thinkingBlocks?: Array<{
@@ -111,7 +132,8 @@ export interface ConversationView {
     status: string;
     tool_call_id?: string | null;
   }>;
-  responseParts?: TurnResponsePart[];
+  activityItems?: import("../state/messageStream/types").LiveActivityItem[];
+  responseItems?: TurnResponseItem[];
   messageStream?: {
     connectionStatus: MessageStreamState["connectionStatus"];
     streamStatus: MessageStreamState["streamStatus"];
@@ -119,6 +141,8 @@ export interface ConversationView {
     failure: MessageStreamState["failure"];
     protocolError?: MessageStreamState["protocolError"];
     activeState?: MessageStreamState["activeState"];
+    modelCalls?: MessageStreamState["modelCalls"];
+    recovery?: MessageStreamState["recovery"];
     activities?: MessageStreamState["activities"];
     resumable: boolean;
   };
@@ -128,10 +152,13 @@ export interface ConversationView {
   pending: boolean;
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
-  deliveryPolicy?: DeliveryPolicy;
+  queueOperationId?: string;
+  queueDispatchPolicy?: ComposerDelivery;
   enqueueSequence?: number;
   waitingReason?: string | null;
   queueSnapshotVersion?: number;
+  queueThreadRevision?: number;
+  queueReorderable?: boolean;
   pendingPosition?: number;
   /** 后端 dispatch 快照直投的队列事实：排队 Job 数与含活动 Job 的待处理总数。 */
   queuedJobCount?: number;
@@ -183,11 +210,11 @@ export interface AppState {
   sessions: Session[];
   sessionAttachmentSummaries: Map<string, SessionAttachmentSummary>;
   currentSession: Session | null;
+  threadSelection: ThreadSelectionDTO | null;
   currentSessionWorkspaceId: string | null;
   turnTimelinesBySession: Map<string, SessionTurnTimeline>;
-  traceEvents: TraceEvent[];
   messageStreamsByTurnStream?: Map<string, MessageStreamState>;
-  llmRequestLogs: LLMRequestLogRecord[];
+  llmRequestLogs: LLMRequestLogSummaryDTO[];
   llmRequestLogsLoadedAt: string | null;
   llmRequestLogsLoading: boolean;
   llmRequestLogsError: string | null;
@@ -204,8 +231,8 @@ export interface AppState {
   eventQueuesBySession: Map<string, FrontendReceivedEvent[]>;
   sessionTraceHistoryBySession: Map<string, SessionTraceHistoryState>;
   pendingConversations: Map<string, ConversationView[]>;
+  pendingQueueVersions: Map<string, Map<string, number>>;
   activeJobIdsBySession: Map<string, string>;
-  unreadSessionKeys: Set<string>;
   status: string;
   error: string | null;
   isBootstrapping: boolean;
@@ -221,6 +248,9 @@ export interface AppState {
   lastCompactResult: SessionCompactResult | null;
   currentGoal: SessionGoal | null;
   currentGoalSessionId: string | null;
+  currentGoalControlRevision: number;
+  currentGoalSyncVersion: number;
+  sessionExecutionSyncError: string | null;
   goalLoading: boolean;
   goalError: string | null;
 }

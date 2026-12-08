@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway import ssh_config
 from app.gateway.auth import verify_gateway_token
-from app.gateway.config import ConfiguredRemoteGateway, GatewayConfig
+from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import workspaces_lifecycle
 from app.gateway.routes._shared import get_registry
@@ -75,10 +75,8 @@ def test_user_ssh_config_lists_concrete_hosts_and_includes(
 ):
     hosts = list_user_ssh_hosts(ssh_config_with_includes)
 
-    assert [(host.alias, host.hostname, host.port, host.username) for host in hosts] == [
-        ("dev", "dev.example.com", 2222, "developer"),
-        ("jump", "jump.example.com", 22, "ops"),
-    ]
+    assert hosts == ["dev", "jump"]
+    stub_ssh_config_resolution.assert_not_called()
     assert (
         resolve_user_ssh_host("dev", ssh_config_with_includes).hostname
         == "dev.example.com"
@@ -105,16 +103,12 @@ def rejected_ssh_config(
     "/private/ssh-config-location-marker/config", r"C:\Users\ssh-config-location-marker\config",
     r"\\ssh-config-location-marker\share\config",
 ], indirect=True)
-@pytest.mark.parametrize("entry", ["list", "resolve"])
 def test_ssh_config_failure_keeps_raw_process_output_in_diagnostics(
-    rejected_ssh_config: tuple[Path, str, Mock], entry: str, caplog: pytest.LogCaptureFixture,
+    rejected_ssh_config: tuple[Path, str, Mock], caplog: pytest.LogCaptureFixture,
 ) -> None:
     config, detail, run = rejected_ssh_config
     with pytest.raises(RuntimeError) as raised:
-        if entry == "list":
-            list_user_ssh_hosts(config)
-        else:
-            resolve_user_ssh_host("dev", config)
+        resolve_user_ssh_host("dev", config)
     assert str(raised.value) == "解析 SSH Host dev 失败: stage=effective_config, returncode=255"
     assert "ssh-config-location-marker" not in str(raised.value)
     assert f"stdout: {detail}" in caplog.text
@@ -126,9 +120,8 @@ def test_ssh_config_failure_keeps_raw_process_output_in_diagnostics(
     "/private/ssh-config-location-marker/config", r"C:\Users\ssh-config-location-marker\config",
     r"\\ssh-config-location-marker\share\config",
 ], indirect=True)
-@pytest.mark.parametrize("entry", ["list", "resolve"])
 def test_ssh_config_process_failure_survives_diagnostic_sink_failure(
-    rejected_ssh_config: tuple[Path, str, Mock], entry: str,
+    rejected_ssh_config: tuple[Path, str, Mock],
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     config, detail, run = rejected_ssh_config
@@ -136,10 +129,7 @@ def test_ssh_config_process_failure_survives_diagnostic_sink_failure(
     emit = Mock(side_effect=sink)
     monkeypatch.setattr(caplog.handler, "emit", emit)
     with pytest.raises(RuntimeError) as raised:
-        if entry == "list":
-            list_user_ssh_hosts(config)
-        else:
-            resolve_user_ssh_host("dev", config)
+        resolve_user_ssh_host("dev", config)
     assert str(raised.value) == (
         "解析 SSH Host dev 失败: stage=effective_config, returncode=255, diagnostic_sink_error=OSError"
     )
@@ -155,10 +145,7 @@ def test_ssh_config_process_failure_survives_diagnostic_sink_failure(
     run.assert_called_once_with(["ssh", "-G", "dev"], capture_output=True, text=True, timeout=10, check=False)
     # 配置修复后同入口重新解析，不因日志次错缓存失败或空连接清单。
     run.return_value = subprocess.CompletedProcess(["ssh", "-G", "dev"], 0, "hostname example.invalid\nuser developer\nport 22\n", "")
-    if entry == "list":
-        assert [host.alias for host in list_user_ssh_hosts(config)] == ["dev"]
-    else:
-        assert resolve_user_ssh_host("dev", config).hostname == "example.invalid"
+    assert resolve_user_ssh_host("dev", config).hostname == "example.invalid"
     assert run.call_count == 2
 
 
@@ -227,7 +214,7 @@ def test_ssh_config_read_failure_keeps_native_details_only_in_diagnostics(
     stub_ssh_config_resolution.assert_not_called()
     # 同入口的显式重试重新读取，不能把失败当成空清单或丢失 Include。
     if entry == "list":
-        assert [host.alias for host in list_user_ssh_hosts(config)] == ["dev", "jump"]
+        assert list_user_ssh_hosts(config) == ["dev", "jump"]
     else:
         assert resolve_user_ssh_host("dev", config).hostname == "dev.example.com"
     assert attempts.call_count == 2
@@ -242,7 +229,7 @@ def test_ssh_host_and_include_accept_openssh_assignment_syntax(
     config = tmp_path / "config"
     config.write_text(f'  Host{separator}dev\nInclude{separator}"{included}" # 注释\n', encoding="utf-8")
 
-    assert [host.alias for host in list_user_ssh_hosts(config)] == ["dev", "jump"]
+    assert list_user_ssh_hosts(config) == ["dev", "jump"]
     assert resolve_user_ssh_host("jump", config).hostname == "jump.example.com"
 
 
@@ -331,6 +318,7 @@ def test_add_ssh_request_accepts_selection_or_complete_manual_connection():
     resolved_manual = resolve_ssh_connection_request(
         manual,
         Mock(spec=GatewayWorkspaceRegistry),
+        (),
     )
     assert resolved_manual.host == "dev.example.com"
     assert resolved_manual.username == "developer"
@@ -340,7 +328,7 @@ def test_add_ssh_request_accepts_selection_or_complete_manual_connection():
         AddRemoteGatewayRequest(remote_gateway_port=8014)
     with pytest.raises(ValidationError, match="必须且只能选择"):
         AddRemoteGatewayRequest(
-            connection_workspace_id="gw_test",
+            connection_id="rgw_test",
             ssh_config_host="dev",
             remote_gateway_port=8014,
         )
@@ -372,22 +360,12 @@ def test_ssh_config_selection_uses_pairing_command_from_gateway_config(
             username="Administrator",
         ),
     )
-    monkeypatch.setattr(
-        "app.gateway.ssh_connections.load_gateway_config",
-        lambda: GatewayConfig(
-            workspaces=(
-                ConfiguredRemoteGateway(
-                    name="Windows Gateway",
-                    host="127.0.0.1",
-                    port=22022,
-                    username="Administrator",
-                    private_key_path="~/.ssh/a4500-windows-vm",
-                    ssh_config_host="a4500-windows-vm",
-                    remote_pair_command="python -m app.gateway.federation_pairing",
-                ),
-            )
-        ),
-    )
+    configured = (ConfiguredRemoteGateway(
+        name="Windows Gateway", host="127.0.0.1", port=22022,
+        username="Administrator", private_key_path="~/.ssh/a4500-windows-vm",
+        ssh_config_host="a4500-windows-vm",
+        remote_pair_command="python -m app.gateway.federation_pairing",
+    ),)
 
     resolved = resolve_ssh_connection_request(
         AddRemoteGatewayRequest(
@@ -395,6 +373,7 @@ def test_ssh_config_selection_uses_pairing_command_from_gateway_config(
             remote_gateway_port=8014,
         ),
         Mock(spec=GatewayWorkspaceRegistry),
+        configured,
     )
 
     assert resolved.ssh_config_host == "a4500-windows-vm"
@@ -501,6 +480,7 @@ def ssh_loop_client(
     monkeypatch.setattr("app.gateway.ssh_connections.list_user_ssh_hosts", lambda: list_user_ssh_hosts(config))
     registry = Mock(spec=GatewayWorkspaceRegistry)
     registry.targets.return_value = ()
+    registry.remote_gateway_connections.return_value = ()
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
     application.include_router(workspaces_lifecycle.router)
@@ -525,5 +505,6 @@ def test_ssh_connection_list_does_not_publish_config_location(
     included.write_text("# repaired\n", encoding="utf-8")
     retried = ssh_loop_client.get("/api/gateway/ssh-connections", headers={"X-Request-ID": "ssh-include-retry"})
     assert retried.status_code == 200
-    assert retried.json()["data"] == {"items": []}
+    assert retried.json()["data"]["items"] == []
+    assert retried.json()["data"]["config_path"] == str(Path.home() / ".ssh" / "config")
     assert retried.json()["request_id"] == retried.headers["X-Request-ID"] == "ssh-include-retry"

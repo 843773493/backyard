@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import re
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -11,6 +10,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
+import regex
 from langchain_core.messages import AIMessage
 
 from app.abstractions.session_context import (
@@ -41,17 +41,19 @@ from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextSearchRequest,
 )
-from app.services.business.session_context_query_service import (
-    SessionContextQueryService,
-)
-from app.services.business.session_context_resource import (
-    SessionContextCursorCodec,
-    context_assembly_identity,
+from app.services.business.session_context_query.pagination import (
+    encode_session_context_cursor,
     session_context_read_operation,
+)
+from app.services.business.session_context_query.resources import (
+    context_assembly_identity,
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
+)
+from app.services.business.session_context_query.workspace import (
+    SessionContextQueryService,
 )
 
 BACKEND_WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"
@@ -67,7 +69,7 @@ def _resign_cursor_offset(cursor: str, offset: int) -> str:
     """保留原 cursor 的签名身份，只改写 offset，用于伪造越界游标。"""
     padded = cursor + "=" * (-len(cursor) % 4)
     payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-    return SessionContextCursorCodec.encode(
+    return encode_session_context_cursor(
         resource_identity=payload["resource_identity"],
         uri=payload["uri"],
         scope=payload["scope"],
@@ -130,7 +132,6 @@ class _FakeSessionLookup:
                 uri=session_resource_uri(BACKEND_WORKSPACE_ID, "ses_target"),
                 scope="workspace",
                 title="目标会话",
-                current_agent_id="default",
                 thread_id="thread_target",
                 created_at=timestamp,
                 updated_at=timestamp,
@@ -142,7 +143,6 @@ class _FakeSessionLookup:
                 uri=session_resource_uri(BACKEND_WORKSPACE_ID, "ses_other"),
                 scope="workspace",
                 title="其他会话",
-                current_agent_id="reviewer",
                 thread_id="thread_other",
                 created_at=timestamp,
                 updated_at=timestamp,
@@ -301,7 +301,7 @@ async def test_assemblies_read_uses_catalog_resolved_main_thread():
     assembly_source = create_autospec(
         SessionContextAssemblySourceProtocol, spec_set=True
     )
-    assembly_source.list_context_assemblies.return_value = ()
+    assembly_source.list_context_assembly_summaries.return_value = ()
     service = SessionContextQueryService(
         message_source=_FakeMessageSource(),
         session_lookup=_FakeSessionLookup(),
@@ -312,7 +312,7 @@ async def test_assemblies_read_uses_catalog_resolved_main_thread():
     result = await service.read_context(_session_request(view="assemblies"))
 
     assert result.items == []
-    assembly_source.list_context_assemblies.assert_called_once_with(
+    assembly_source.list_context_assembly_summaries.assert_called_once_with(
         "ses_target",
         "thread_target",
     )
@@ -378,7 +378,7 @@ async def test_assembly_history_projection_uses_session_thread_pair():
         "ses_target",
         "thread_target",
     )
-    assembly_source.list_context_assemblies.assert_not_called()
+    assembly_source.list_context_assembly_summaries.assert_not_called()
     assembly_source.read_context_assembly_history.assert_called_once_with(
         "ses_target",
         "thread_target",
@@ -439,10 +439,10 @@ def assembly_selection_query() -> AssemblySelectionQueryFixture:
         plan_hash="plan-hash", request_hash="request-hash", history_view_revision=1,
         source_overlay_epoch=1, target_format="langchain", compiler_version="compiler",
         provider_version="provider", projector_id="projector", projector_version="1",
-        selection=tuple(selection), loss=(),
+        selection=tuple(selection), selection_count=len(selection), loss=(),
     )
     assembly_source = create_autospec(SessionContextAssemblySourceProtocol, spec_set=True)
-    assembly_source.list_context_assemblies.return_value = (snapshot,)
+    assembly_source.list_context_assembly_summaries.return_value = (snapshot,)
     assembly_source.list_context_assembly_ids.return_value = (snapshot.assembly_id,)
     assembly_source.read_context_assembly_history.return_value = SessionContextHistoryProjection(
         assembly=snapshot, messages=[], losses=(), resource_activation=None,
@@ -552,9 +552,9 @@ async def test_default_assembly_revision_and_cursor_use_structure_without_body_h
         assembly_id="asm_second", session_id=snapshot.session_id,
         plan_id="plan_second", plan_hash="second-sensitive-plan-hash",
         history_view_revision=2, source_overlay_epoch=2,
-        selection=snapshot.selection, target_format=snapshot.target_format,
+        selection=snapshot.selection, selection_count=len(snapshot.selection), target_format=snapshot.target_format,
     )
-    service._assembly_source.list_context_assemblies.return_value = (snapshot, second)
+    service._assembly_source.list_context_assembly_summaries.return_value = (snapshot, second)
     list_request = _session_request(view="assemblies", limit=1, max_chars=65_536)
     listing = await service.read_context(list_request)
     list_revision = "assemblies:" + hashlib.sha256(
@@ -717,9 +717,9 @@ async def test_empty_inventory_rejects_invalid_regex_before_any_candidate_read(
         await service.search_context(_workspace_inventory_search_request(query="[", match_mode="regex"))
     assert caught.value.detail() == {
         "owner": "session_context_query", "code": "invalid_regex", "reason": "invalid_search_pattern",
-        "message": "query 不是有效正则表达式: unterminated character set at position 0",
+        "message": "query 不是有效正则表达式: unterminated character set at position 1",
     }
-    assert isinstance(caught.value.__cause__, re.error)
+    assert isinstance(caught.value.__cause__, regex.error)
     read_inventory.assert_not_awaited()
     assert source.context_state_owners == []
 
@@ -765,6 +765,42 @@ async def test_search_literal_by_default_regex_explicit_and_structured_match_can
         )
     )
     assert regex.total_matches == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inventory", [False, True])
+async def test_catalog_search_revision_tracks_directory_and_mixed_search_tracks_messages(
+    session_context_service_factory, inventory,
+):
+    source = _FakeMessageSource()
+    service = session_context_service_factory(source)
+    request = (_workspace_inventory_search_request if inventory else _session_search_request)(
+        query="会话", sources=["session_catalog"], max_results=1,
+    )
+    first = await service.search_context(request)
+    mixed_request = request.model_copy(update={"sources": ["session_catalog", "effective_context"]})
+    mixed = await service.search_context(mixed_request)
+
+    source.records.append({"role": "assistant", "content": "新增消息"})
+    assert await service.search_context(request) == first
+    with pytest.raises(SessionContextRevisionChangedError):
+        await service.search_context(mixed_request.model_copy(update={"revision": mixed.revision}))
+    if first.has_more:
+        following = await service.search_context(request.model_copy(update={"cursor": first.next_cursor}))
+        assert following.matches[0].resource_identity != first.matches[0].resource_identity
+        with pytest.raises(SessionContextRevisionChangedError):
+            await service.search_context(mixed_request.model_copy(update={"cursor": first.next_cursor}))
+        with pytest.raises(SessionContextCursorError) as caught:
+            await service.search_context(request.model_copy(update={"cursor": first.next_cursor, "query": "新查询"}))
+        assert caught.value.reason == "query_mismatch"
+
+    match = first.matches[0]
+    expanded = await service.read_context(_session_request(view="messages"))
+    assert expanded.revision != match.revision
+    assert expanded.items[-1].text == "新增消息"
+    service._session_lookup.sessions[0].title += " 已重命名"
+    with pytest.raises(SessionContextRevisionChangedError):
+        await service.search_context(request.model_copy(update={"revision": first.revision}))
 
 
 @pytest.mark.asyncio
@@ -818,6 +854,33 @@ async def test_large_search_budget_checks_each_match_without_copying_prior_match
     )
     assert next_page.total_matches == 200
     assert next_page.matches[0].record_index == result.matches[-1].record_index + 1
+
+
+@pytest.mark.asyncio
+async def test_information_exposes_compaction_owner_and_status_changes_revision(session_context_service_factory):
+    service = session_context_service_factory(_FakeMessageSource())
+    states = {"status": "scheduled", "candidate_id": "candidate-first", "task_id": "task-first"}
+    owners = []
+
+    def status(owner):
+        owners.append((owner.session_id, owner.thread_id))
+        return dict(states)
+
+    service.bind_compaction_source(status)
+    first = await service.read_context(_session_request(view="information"))
+    assert first.items[0].data["compaction"] == {
+        **states, "session_id": "ses_target", "thread_id": "thread_target",
+    }
+    states["status"] = "ready"
+    ready = await service.read_context(_session_request(view="information"))
+    assert ready.items[0].data["compaction"]["status"] == "ready"
+    assert ready.compacted is True
+    assert ready.revision != first.revision
+    states["status"] = "applied"
+    applied = await service.read_context(_session_request(view="information"))
+    assert applied.items[0].data["compaction"]["status"] == "applied"
+    assert applied.revision != ready.revision
+    assert owners == [("ses_target", "thread_target")] * 3
 
 
 @pytest.mark.asyncio
@@ -956,7 +1019,7 @@ async def test_read_cursor_offset_beyond_items_is_rejected(
     assert len(first.items) == 9
     assert first.next_cursor is None
 
-    beyond = SessionContextCursorCodec.encode(
+    beyond = encode_session_context_cursor(
         resource_identity=request.resource_identity,
         uri=request.uri,
         scope=request.scope,
@@ -977,7 +1040,7 @@ async def test_read_cursor_offset_beyond_items_is_rejected(
     tail = await service.read_context(
         request.model_copy(
             update={
-                "cursor": SessionContextCursorCodec.encode(
+                "cursor": encode_session_context_cursor(
                     resource_identity=request.resource_identity,
                     uri=request.uri,
                     scope=request.scope,

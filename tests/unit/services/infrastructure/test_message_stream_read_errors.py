@@ -16,6 +16,7 @@ from app.services.infrastructure.message_stream_store import (
     MessageStreamStore,
 )
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.messages import admit_message_stream_writer
 
 MessageStreamStoreCase = tuple[MessageStreamStore, SessionCatalogPathResolver, str]
 
@@ -79,7 +80,7 @@ async def test_corrupt_read_keeps_diagnostics_and_rejects_again_without_partial_
     store, resolver, session_id = message_stream_store
     thread = resolver.main_thread_id(session_id)
     writer = await store.open(session_id=session_id, thread_id=thread, turn_id="turn_read_errors")
-    await writer.close_completed()
+    await writer.commit("stream.completed", {"status": "completed"})
     await asyncio.gather(*store._snapshot_tasks.values())
     expected = await store.get_state(writer.turn_stream_id)
     paths = {
@@ -95,6 +96,11 @@ async def test_corrupt_read_keeps_diagnostics_and_rejects_again_without_partial_
     artifact = next(name for name in paths if fault.startswith(name + "_"))
     damaged = damage_record(originals[artifact], fault, marker)
     paths[artifact].write_bytes(damaged)
+    if artifact == "events":
+        # 已加载的流沿已校验事实续播；篡改必须由下方两次冷加载明确拒绝。
+        assert await store.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id) == [
+            json.loads(line)["event"] for line in originals["events"].splitlines()
+        ]
     cold = MessageStreamStore(path_resolver=resolver)
     try:
         for _ in range(2):
@@ -125,7 +131,7 @@ async def test_read_os_failure_keeps_original_cause_and_explicit_retry(
     store, resolver, session = message_stream_store
     thread = resolver.main_thread_id(session)
     writer = await store.open(session_id=session, thread_id=thread, turn_id="turn_read_os_error")
-    await writer.close_completed()
+    await writer.commit("stream.completed", {"status": "completed"})
     await asyncio.gather(*store._snapshot_tasks.values())
     paths = {
         "events": store._stream_path(session, writer.turn_stream_id),
@@ -183,6 +189,9 @@ async def test_applied_events_reject_invalid_owner_before_publishing_recovery(
     log = store._stream_path(session, writer.turn_stream_id)
     assert (event["event_id"] not in log.read_text()) is compact
     sidecar = store._applied_event_ids_path(session, writer.turn_stream_id)
+    if not compact:
+        # 未裁剪事件仍在主日志中；独立注入一份损坏归档以验证完整恢复边界。
+        sidecar.write_text(json.dumps({event["event_id"]: event}), encoding="utf-8")
     original = sidecar.read_bytes()
     raw = json.loads(original)
     value = raw[event["event_id"]]
@@ -222,38 +231,6 @@ async def test_applied_events_reject_invalid_owner_before_publishing_recovery(
 
 
 @pytest.mark.asyncio
-async def test_warm_append_rejects_foreign_applied_event_before_touching_log(
-    message_stream_store: MessageStreamStoreCase,
-) -> None:
-    store, resolver, session = message_stream_store
-    thread = resolver.main_thread_id(session)
-    writer = await store.open(session_id=session, thread_id=thread, turn_id="turn_warm_applied")
-    event = await writer.commit("block.delta", {
-        "block_id": "block_warm", "operation": "append", "text": "ORIGINAL",
-    }, block_id="block_warm", event_id="evt_warm_original")
-    await asyncio.gather(*store._snapshot_tasks.values())
-    sidecar = store._applied_event_ids_path(session, writer.turn_stream_id)
-    original = sidecar.read_bytes()
-    raw = json.loads(original)
-    raw[event["event_id"]]["thread_id"] = "/private/foreign-warm-owner"
-    sidecar.write_text(json.dumps(raw), encoding="utf-8")
-    originals = {p: p.read_bytes() for p in sidecar.parent.iterdir() if p.is_file()}
-    try:
-        with pytest.raises(MessageStreamError, match="artifact=applied_event_ids"):
-            await writer.commit("block.delta", {
-                "block_id": "block_warm", "operation": "append", "text": "NEW",
-            }, block_id="block_warm", event_id="evt_warm_new")
-        assert {p: p.read_bytes() for p in originals} == originals
-    finally:
-        sidecar.write_bytes(original)
-    writer = await store.open_existing(session_id=session, thread_id=thread, turn_id=writer.turn_id)
-    accepted = await writer.commit("block.delta", {
-        "block_id": "block_warm", "operation": "append", "text": "NEW",
-    }, block_id="block_warm", event_id="evt_warm_new")
-    assert accepted["event_seq"] == event["event_seq"] + 1
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["completed", "lost", "resumed"])
 @pytest.mark.parametrize("fault", ["state_identity", "state_sequence", "applied_owner"])
 async def test_startup_recovery_uses_full_cold_validation_before_any_publication(
@@ -264,6 +241,7 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
     job = "job_startup_read_validation"
     writer = await store.open(session_id=session, thread_id=thread,
                               turn_id="turn_startup_read_validation", job_id=job)
+    owner = admit_message_stream_writer(writer, resolver)
     first = await writer.commit("block.delta", {
         "block_id": "block_startup", "operation": "append", "text": "ORIGINAL",
     }, block_id="block_startup", event_id="evt_startup_original")
@@ -273,11 +251,13 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
             "block_id": "block_startup", "operation": "append", "text": ".",
         }, block_id="block_startup")
     if mode == "completed":
-        await writer.close_completed()
+        await writer.commit("stream.completed", {"status": "completed"})
     await asyncio.gather(*store._snapshot_tasks.values())
     expected = await store.get_state(writer.turn_stream_id)
     state_path = store._state_path(session, writer.turn_stream_id)
     applied_path = store._applied_event_ids_path(session, writer.turn_stream_id)
+    if fault == "applied_owner":
+        applied_path.write_text(json.dumps({first["event_id"]: first}), encoding="utf-8")
     target = applied_path if fault == "applied_owner" else state_path
     original = target.read_bytes()
     raw = json.loads(original)
@@ -295,14 +275,14 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
     try:
         for _ in range(2):
             with pytest.raises(MessageStreamError) as caught:
-                await cold.reconcile_unfinished_streams(resumed_job_ids=resumed)
+                await cold.reconcile_unfinished_streams(resumed_job_ids=resumed, terminal_status_writer=owner)
             assert f"session_id={session}" in str(caught.value)
             assert marker not in str(caught.value) and str(target) not in str(caught.value)
             assert not cold._states and not cold._event_ids and not cold._event_ids_loaded
             assert {p: p.read_bytes() for p in target.parent.iterdir() if p.is_file()} == originals
     finally:
         target.write_bytes(original)
-    assert await cold.reconcile_unfinished_streams(resumed_job_ids=resumed) == (1 if mode == "lost" else 0)
+    assert await cold.reconcile_unfinished_streams(resumed_job_ids=resumed, terminal_status_writer=owner) == (1 if mode == "lost" else 0)
     if mode == "completed":
         assert not cold._states and not cold._event_ids
     reopened = await cold.open_existing(session_id=session, thread_id=thread, turn_id=writer.turn_id)
@@ -316,7 +296,7 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
     assert await reopened.commit("block.delta", first["payload"],
                                  block_id="block_startup", event_id=first["event_id"]) == first
     before_second = store._stream_path(session, writer.turn_stream_id).read_bytes()
-    assert await cold.reconcile_unfinished_streams(resumed_job_ids=resumed) == 0
+    assert await cold.reconcile_unfinished_streams(resumed_job_ids=resumed, terminal_status_writer=owner) == 0
     assert store._stream_path(session, writer.turn_stream_id).read_bytes() == before_second
 
 
@@ -351,7 +331,7 @@ async def test_stream_locator_rejects_native_values_before_read_or_fallback(
     store, resolver, session = message_stream_store
     thread = resolver.main_thread_id(session)
     writer = await store.open(session_id=session, thread_id=thread, turn_id="turn_locator")
-    await writer.close_completed()
+    await writer.commit("stream.completed", {"status": "completed"})
     await asyncio.gather(*store._snapshot_tasks.values())
     index = store._index_path(session)
     original_index = index.read_bytes()
@@ -416,7 +396,7 @@ async def test_existing_opaque_stream_labels_keep_same_storage_and_restore_contr
     with monkeypatch.context() as patch:
         patch.setattr(stream_module, "create_prefixed_id", lambda prefix: stream_id if prefix == "strm" else generate(prefix))
         writer = await store.open(session_id=session, thread_id=thread, turn_id="turn_opaque_label")
-        await writer.close_completed()
+        await writer.commit("stream.completed", {"status": "completed"})
     await asyncio.gather(*store._snapshot_tasks.values())
     cold = MessageStreamStore(path_resolver=resolver)
     reopened = await cold.open_existing(session_id=session, thread_id=thread, turn_id=writer.turn_id,

@@ -8,7 +8,7 @@ Job；claim 与 bound 状态由唯一 store 管理。失败保留 pending 与 la
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -148,7 +148,9 @@ class InitialExecutionBindingWorker:
         """显式关闭；重复关闭是幂等 no-op。"""
         self._started = False
 
-    def bind_pending_once(self) -> tuple[InitialExecutionBindingAttempt, ...]:
+    def bind_pending_once(
+        self, *, eligible: Callable[[ThreadExecutionIntent], bool] | None = None,
+    ) -> tuple[InitialExecutionBindingAttempt, ...]:
         """单轮消费全部 pending intent；失败在本轮结束后显式抛出。
 
         逐条流程：claim（冲突按并发契约分类跳过）→ binder → identity
@@ -170,7 +172,7 @@ class InitialExecutionBindingWorker:
         attempts: list[InitialExecutionBindingAttempt] = []
         failures: list[str] = []
         for intent in self._store.list_pending_initial_execution_intents():
-            if intent.initial_state == "idle":
+            if intent.initial_state == "idle" or eligible is not None and not eligible(intent):
                 continue
             attempt = self._consume_one(intent, binder)
             attempts.append(attempt)

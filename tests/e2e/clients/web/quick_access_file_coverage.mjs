@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { searchRequest, searchReceipt } from '../../../support/workbench/search-observation.mjs';
-import { writeWorkspaceSettings } from '../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../support/workbench/settings.mjs';
 import { verifyNestedSearchRoots } from './quick_access_nested_roots.mjs';
 
 const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
@@ -58,7 +58,7 @@ try {
   await page.goto(new URL('/api/gateway/health', baseUrl).href, { waitUntil: 'domcontentloaded' });
   await api('/api/gateway/managed-workspaces', { method: 'POST', body: JSON.stringify({ root_path: workspaceB, name: '覆盖隔离 B' }) });
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const ownerA = workspaces.data.active_workspace;
   const headers = { 'X-BoxTeam-Workspace-Id': ownerA.workspace_id, 'X-BoxTeam-Target-Gateway-Id': ownerA.gateway_id };
@@ -71,7 +71,7 @@ try {
   const ownerB = { gateway_id: b.gateway_id, workspace_id: b.workspace_id };
   result.owners = [ownerA, ownerB];
   const root = roots.data.workspace_uri;
-  await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off', 'search.useIgnoreFiles': false, 'search.maxResults': 2 });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'search.useIgnoreFiles': false, 'search.maxResults': 2 });
   const file = await page.evaluate(({ ownerA, root }) => globalThis.workbench.URI.from({ scheme: 'boxteam-file',
     authority: ownerA.gateway_id, path: `/${ownerA.workspace_id}/${encodeURIComponent(root)}/00-dirty.txt` }).toString(), { ownerA, root });
   await command('_workbench.open', file, [undefined, { pinned: true }]);
@@ -110,7 +110,7 @@ try {
   await expect(quick).toContainText('选择快速访问搜索范围');
   await quick.locator('.monaco-list-row').filter({ hasText: ownerB.gateway_id })
     .filter({ hasText: ownerB.workspace_id }).getByRole('checkbox').click();
-  await quick.getByRole('button', { name: 'OK', exact: true }).click();
+  await quick.getByRole('button', { name: '确定', exact: true }).click();
   await quick.locator('input').first().fill('?');
   await quick.getByRole('option', { name: /^%,/ }).click();
   await quick.locator('input').first().fill('%coverageword');

@@ -1,15 +1,18 @@
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.runtime.agent_runtime import (
-    build_session_agent_runtime,
-    get_configured_custom_tool_names,
-)
+import pytest
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
+
+from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+from app.runtime.agent_runtime import assemble_agent, prepare_agent_model
 
 
-def test_build_session_agent_runtime_injects_job_service() -> None:
+def test_assemble_agent_injects_job_service() -> None:
     config_service = MagicMock()
     config_service.resolve_agent_id.return_value = "default"
+    config_service.get_agent_tool_config.return_value = {"custom": []}
+    config_service.resolve_agent_confirmation_tool_names.return_value = set()
     dependency_provider = MagicMock()
     job_service = MagicMock()
     dependency_provider.get_job_service.return_value = job_service
@@ -21,10 +24,12 @@ def test_build_session_agent_runtime_injects_job_service() -> None:
     resource_activation = MagicMock()
     skill_catalog = MagicMock()
 
-    with patch(
-        "app.agents.agent_factory.create_runtime_deep_agent_for_session"
-    ) as create_runtime:
-        build_session_agent_runtime(
+    with (
+        patch("app.runtime.agent_runtime.prepare_agent_model"),
+        patch("app.agents.graph_binding.GRAPH_FACTORY_REGISTRY.resolve") as resolve_factory,
+    ):
+        create_runtime = resolve_factory.return_value
+        assemble_agent(
             session_id="session_test",
             thread_id="thread_test",
             agent_id="default",
@@ -32,11 +37,11 @@ def test_build_session_agent_runtime_injects_job_service() -> None:
             workspace_root=Path("/workspace"),
             config_service=config_service,
             background_task_registry=MagicMock(),
-            background_message_bus=MagicMock(),
+            background_mailbox=MagicMock(),
             job_event_bus=MagicMock(),
             dependency_provider=dependency_provider,
             mcp_tools=mcp_tools,
-            graph_binding_store=MagicMock(),
+            graph_binding=DEEP_AGENT_GRAPH_BINDING,
             model_visibility_overrides=visibility_overrides,
             resource_registry=resource_registry,
             resource_activation=resource_activation,
@@ -62,23 +67,52 @@ def test_build_session_agent_runtime_injects_job_service() -> None:
     assert create_runtime.call_args.kwargs["workspace_root"] == Path("/workspace")
 
 
-def test_get_configured_custom_tool_names_excludes_mcp_extensions() -> None:
+@pytest.mark.asyncio
+async def test_thread_lifetime_closes_all_candidate_model_pools(direct_proxy_routes) -> None:
+    """真实模型工厂与 SDK 池归现有 scope，包含尚未被路由选中的回退模型。"""
     config_service = MagicMock()
-    config_service.get_agent_tool_config.return_value = {
-        "custom": [
-            {
-                "name": "web_search",
-                "factory": "example.tools:create_web_search",
-            }
-        ]
+    config_service.expand_llm_model.side_effect = dict
+    config_service.get_agent_runtime_config.return_value = {
+        "system_prompt": "test", "runtime_identity_description": "test", "config_revision": "config:lifetime",
+        "models": [{
+            "provider_id": "test", "model_id": name, "model": "test-model",
+            "endpoint": "http://model.invalid/v1", "api_key": "test-key", "custom_llm_provider": "openai",
+            "proxy_routes": direct_proxy_routes,
+            "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}},
+        } for name in ("primary", "fallback")],
     }
-    config_service.resolve_agent_tool_policy.return_value.enabled_names = frozenset(
-        {"web_search", "mcp__tui-mcp__list_sessions"}
-    )
+    scope = LifetimeScope("thread-models")
+    setup = prepare_agent_model("default", config_service, lifetime_scope=scope)
+    pools = []
+    try:
+        for candidate in setup.routing_middleware._candidates:
+            pools.append(candidate.model._provider_http_client(is_async=True)._client)
+            pools.append(candidate.model._provider_http_client(is_async=False)._client)
+        assert all(not pool.is_closed for pool in pools)
+    finally:
+        await scope.close()
+    assert all(pool.is_closed for pool in pools)
 
-    result = get_configured_custom_tool_names(
-        agent_id="default",
-        config_service=config_service,
-    )
 
-    assert result == {"web_search"}
+async def test_candidate_binding_failure_keeps_created_model_in_scope(monkeypatch) -> None:
+    config = MagicMock()
+    config.expand_llm_model.side_effect = dict
+    config.get_agent_runtime_config.return_value = {
+        "models": [{"provider_id": "test", "model_id": "primary"}],
+    }
+    model = MagicMock(aclose=AsyncMock(), cooldown_identity="model:release-test")
+    failure = ValueError("候选能力解析失败")
+
+    def fail_candidate(**_kwargs):
+        raise failure
+
+    monkeypatch.setattr("app.runtime.provider_model.build_model_from_provider", lambda *_a, **_k: model)
+    monkeypatch.setattr("app.agents.model_capability_routing.build_provider_model_candidate", fail_candidate)
+    scope = LifetimeScope("candidate-binding-failure")
+    try:
+        with pytest.raises(ValueError) as observed:
+            prepare_agent_model("default", config, lifetime_scope=scope)
+        assert observed.value is failure
+    finally:
+        await scope.close()
+    model.aclose.assert_awaited_once()

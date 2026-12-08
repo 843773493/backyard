@@ -1,19 +1,22 @@
-import { useCallback, useRef, type MutableRefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import {
   loadSessionHistory,
   StaleTurnCursorHttpError,
   StaleTurnReferenceHttpError,
   type LoadAroundTurn,
+  type LoadDirectionalTurnPage,
 } from "../../api/session/sessionTurnHistory";
 import {
   applyTurnHistoryPage,
+  applyHistoryFragment,
   decideTurnProjectionEpoch,
   writeTurnTimelineCache,
   type SessionTurnTimeline,
 } from "../../state/session/turnTimeline";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import { errorMessage } from "../../utils/errorMessage";
+import { t } from "../../../../shared/core/i18n/index.js";
 import {
   preserveTimelineAfterTransientNetworkFailure,
   timelineForScope,
@@ -175,7 +178,7 @@ export function useInitialTurnLoader({
           turnTimelinesBySession: writeTurnTimelineCache(
             previous.turnTimelinesBySession,
             sessionCacheKey,
-            applyTurnHistoryPage(timeline, page, "before"),
+            applyTurnHistoryPage(timeline, page, "around"),
           ),
         };
       });
@@ -316,8 +319,8 @@ export function useDirectionalTurnLoader({
   requestSignal: AbortSignal;
   setState: SetAppState;
   direction: TurnPageDirection;
-}): () => Promise<void> {
-  return useCallback(async () => {
+}): LoadDirectionalTurnPage {
+  return useCallback<LoadDirectionalTurnPage>(async (beforeApply) => {
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     const targetGeneration = generationRef.current;
     const currentTimeline = getCurrentTimeline();
@@ -360,9 +363,15 @@ export function useDirectionalTurnLoader({
         requestSignal,
         threadId,
       );
+      requestSignal.throwIfAborted();
+      if (generationRef.current !== targetGeneration) return;
+      const live = getCurrentTimeline();
+      if (!live || live.generation !== targetGeneration || pageCursor(live, direction) !== cursor) return;
+      // 读取等待期间仍可滚动或重新测量；采样提交前的实际视口，不在 state updater 内读 DOM。
+      if (decideTurnProjectionEpoch(live.projectionEpoch, page.projection_epoch) === "apply") beforeApply?.();
       setState((previous) => {
         const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
-        if (timeline.generation !== targetGeneration) return previous;
+        if (timeline.generation !== targetGeneration || pageCursor(timeline, direction) !== cursor) return previous;
         const epochDecision = decideTurnProjectionEpoch(
           timeline.projectionEpoch,
           page.projection_epoch,
@@ -476,11 +485,11 @@ export function useDirectionalTurnLoader({
   ]);
 }
 
-export function useOlderTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): () => Promise<void> {
+export function useOlderTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): LoadDirectionalTurnPage {
   return useDirectionalTurnLoader({ ...props, direction: "before" });
 }
 
-export function useNewerTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): () => Promise<void> {
+export function useNewerTurnLoader(props: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">): LoadDirectionalTurnPage {
   return useDirectionalTurnLoader({ ...props, direction: "after" });
 }
 
@@ -497,8 +506,10 @@ export function useAroundTurnLoader({
 }: Omit<Parameters<typeof useDirectionalTurnLoader>[0], "direction">):
   LoadAroundTurn {
   const activeRequestRef = useRef<AbortController | null>(null);
-  return useCallback<LoadAroundTurn>(async (anchorTurnId, navigationSignal, anchorMessage, toolResultId) => {
-    if (apiPort === null || !sessionId || !sessionCacheKey || !anchorTurnId) {
+  const [afterWindowCommit, setAfterWindowCommit] = useState<() => void>();
+  useLayoutEffect(() => { afterWindowCommit?.(); }, [afterWindowCommit]);
+  return useCallback<LoadAroundTurn>(async (anchorTurnId, navigationSignal, anchorMessage, toolResultId, item, executionId, context) => {
+    if (apiPort === null || !sessionId || !sessionCacheKey || !anchorTurnId && !item && !executionId) {
       throw new Error("当前会话尚未就绪，无法定位轮次");
     }
     const targetGeneration = generationRef.current;
@@ -542,72 +553,109 @@ export function useAroundTurnLoader({
             ...timeline,
             loadingBefore: true,
             loadingAfter: true,
-            error: null,
           },
         ),
       };
     });
     try {
-      const page = await loadSessionHistory(
-        apiPort,
-        sessionId,
-        {
-          direction: "around",
-          anchor_turn_id: anchorTurnId,
-          ...(anchorMessage ? { anchor_message: anchorMessage } : {}),
-          ...(toolResultId ? { anchor_tool_result: toolResultId } : {}),
-          before_turns: CURSOR_HISTORY_TURNS,
-          after_turns: CURSOR_HISTORY_TURNS,
-        },
-        workspaceId,
-        signal,
-        currentTimeline.threadId,
-      );
-      signal.throwIfAborted();
-      if (!isCurrentRequest()) throw new Error("轮次定位请求的会话线程已切换");
-      if (page.thread_id !== currentTimeline.threadId) throw new Error("指定轮次历史的 thread owner 与请求不一致");
-      if (anchorMessage && !page.located_message) throw new Error("指定消息缺少后端核验的原文，无法定位");
-      if (toolResultId && page.located_tool_result?.item_id !== toolResultId) throw new Error("指定工具结果缺少后端核验的原调用身份");
-      if (![...page.items, ...(page.summaries ?? [])].some((turn) => turn.turn_id === anchorTurnId)) {
-        throw new Error("当前会话线程中未找到指定轮次：" + anchorTurnId);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const page = await loadSessionHistory(
+          apiPort,
+          sessionId,
+          {
+            direction: executionId ? "tail" : "around",
+            ...(executionId ? { execution_id: executionId } : item ? { anchor_item_id: item.item_id } : { anchor_turn_id: anchorTurnId }),
+            ...(anchorMessage ? { anchor_message: anchorMessage } : {}),
+            ...(toolResultId ? { anchor_tool_result: toolResultId } : {}),
+            ...(context ? {anchor_context:context} : {}),
+            ...(item ? { include: ["user", "metadata", "internal", "final_response"] as const } : {}),
+            ...(!executionId ? { before_turns: CURSOR_HISTORY_TURNS, after_turns: CURSOR_HISTORY_TURNS } : { include: ["internal", "text", "final_response"] as const }),
+          },
+          workspaceId,
+          signal,
+          currentTimeline.threadId,
+        );
+        signal.throwIfAborted();
+        if (!isCurrentRequest()) throw new Error("轮次定位请求的会话线程已切换");
+        if (page.thread_id !== currentTimeline.threadId) throw new Error("指定轮次历史的 thread owner 与请求不一致");
+        if (context && ![...page.items.flatMap(turn => turn.response_items ?? []),
+          ...(page.internal_executions ?? []).flatMap(execution => execution.response_items)].some(part =>
+          part.kind === "context_notice" && part.context_model_call_id === context.model_call_id && part.context_anchor === context.anchor)) {
+          throw new Error(t("chat.process.positionLost"));
+        }
+        if (anchorMessage && !page.located_message) throw new Error("指定消息缺少后端核验的原文，无法定位");
+        if (toolResultId && page.located_tool_result?.item_id !== toolResultId) throw new Error("指定工具结果缺少后端核验的原调用身份");
+        if (!item && !executionId && ![...page.items, ...(page.summaries ?? [])].some((turn) => turn.turn_id === anchorTurnId)) {
+          throw new Error("当前会话线程中未找到指定轮次：" + anchorTurnId);
+        }
+        const timeline = getCurrentTimeline();
+        if (decideTurnProjectionEpoch(timeline?.projectionEpoch ?? null, page.projection_epoch) !== "apply") {
+          throw new Error("轮次历史版本已变化，请刷新历史后重试指定轮次");
+        }
+        const isOutdated = (current: SessionTurnTimeline | null) =>
+          (page.source_view_revision ?? -1) < (current?.historyViewRevision ?? -1);
+        if (isOutdated(timeline)) continue;
+
+        const targetItemId = item?.item_id ?? toolResultId ?? anchorMessage?.item_id;
+        const targetTurnId = page.located_item?.turn_id ?? page.located_tool_result?.turn_id ?? page.located_message?.turn_id;
+        const targetExecutionId = page.located_item?.execution_id;
+        let body: Awaited<ReturnType<typeof loadSessionHistory>> | undefined;
+        const hasBody = targetItemId && (page.items.some(turn => turn.response_items?.some(part =>
+          part.source.item_id === targetItemId && part.projection === "detail"))
+          || page.internal_executions?.some(execution => execution.display_items.some(part => part.item_id === targetItemId)
+            || execution.response_items.some(part => part.source.item_id === targetItemId && part.projection === "detail")));
+        if (targetItemId && (targetTurnId || targetExecutionId) && !item?.heading && !hasBody
+          && page.located_item?.semantic_kind !== "user_input" && page.located_message?.role !== "user") {
+          try {
+            body = await loadSessionHistory(apiPort, sessionId, {
+              direction: "tail", item_ids: [targetItemId],
+              ...(targetTurnId ? {turn_ids: [targetTurnId]} : {execution_id: targetExecutionId}),
+              source_view_id: page.source_view_id, source_view_revision: page.source_view_revision,
+              include: ["internal", "text", "reasoning_detail", "reasoning_summary", "encrypted_reasoning_meta", "tool_call", "tool_result", "final_response"],
+            }, workspaceId, signal, currentTimeline.threadId);
+          } catch (error) {
+            // 补读绑定首段快照。历史推进时，从原锚点重新核验，不单独重发旧补读。
+            if (error instanceof StaleTurnCursorHttpError && attempt === 0) continue;
+            throw error;
+          }
+        }
+        signal.throwIfAborted();
+        if (!isCurrentRequest()) throw new Error("定位正文返回时线程已切换");
+        // 与时间线同批提交。在 React 结算并发更新后，再确认定位窗口确实应用。
+        await new Promise<void>(resolve => {
+          const onAbort = () => resolve();
+          signal.addEventListener("abort", onAbort, { once: true });
+          setState(previous => {
+            if (signal.aborted || activeRequestRef.current !== controller) return previous;
+            const current = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+            if (current.generation !== targetGeneration || current.threadId !== currentTimeline.threadId || isOutdated(current)
+              || decideTurnProjectionEpoch(current.projectionEpoch, page.projection_epoch) !== "apply") return previous;
+            const window = applyTurnHistoryPage(current, page, "around");
+            return {
+              ...previous,
+              turnTimelinesBySession: writeTurnTimelineCache(
+                previous.turnTimelinesBySession, sessionCacheKey, body ? applyHistoryFragment(window, body) : window,
+              ),
+            };
+          });
+          setAfterWindowCommit(() => () => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+        signal.throwIfAborted();
+        if (!isCurrentRequest()) throw new Error("定位窗口提交时线程已切换");
+        const committed = getCurrentTimeline();
+        if (isOutdated(committed) || committed?.projectionEpoch !== page.projection_epoch) continue;
+        return page.located_item ?? page.located_message ?? page.located_tool_result ?? undefined;
       }
-      const epochDecision = decideTurnProjectionEpoch(getCurrentTimeline()?.projectionEpoch ?? null, page.projection_epoch);
-      if (epochDecision !== "apply") {
-        throw new Error("轮次历史版本已变化，请刷新历史后重试指定轮次");
-      }
-      setState((previous) => {
-        if (signal.aborted || !isCurrentRequest()) return previous;
-        const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
-        if (timeline.generation !== targetGeneration) return previous;
-        return {
-          ...previous,
-          turnTimelinesBySession: writeTurnTimelineCache(
-            previous.turnTimelinesBySession,
-            sessionCacheKey,
-            applyTurnHistoryPage(timeline, page, "around"),
-          ),
-        };
-      });
-      return page.located_message ?? page.located_tool_result ?? undefined;
     } catch (error) {
-      if (signal.aborted) {
-        releaseLoading();
-        throw error;
-      }
-      if (!isCurrentRequest()) throw error;
-      if (error instanceof StaleTurnReferenceHttpError || error instanceof HttpRequestError && error.status === 404) {
-        // 指定目标不存在只属于本次导航；保留可用历史与它的事件流。
-        releaseLoading();
-        throw error;
-      }
-      if (isTransientNetworkError(error)) {
-        writeTransientNetworkPreserved(setState, sessionCacheKey, targetGeneration);
-        throw error;
-      }
-      const message = errorMessage(error);
-      writeTurnLoadFailure(setState, sessionCacheKey, targetGeneration, message);
+      // 定位调用方负责展示失败，当前历史窗口及其错误状态仍归原历史加载流程。
+      releaseLoading();
       throw error;
     }
+    releaseLoading();
+    throw new Error(t("chat.turnNavigation.historyChanged"));
   }, [
     apiPort,
     generationRef,

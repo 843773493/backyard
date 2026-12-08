@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, spyOn, test } from 'bun:test';
 import { ThreadHistoryCache, type ThreadHistoryOwner } from './threadHistoryCache';
+import { browserViewKey, readBrowserView, updateBrowserView } from './browserViewStore';
 import { applyTurnBootstrap, applyTurnHistoryPage, beginTurnBootstrap, createSessionTurnTimeline, upsertTurns } from './session/turnTimeline';
 import { bootstrap, HISTORY_SOURCE_BINDING, SESSION_ID, THREAD_ID, WORKSPACE_ID, turnDetail } from '../hooks/sessionTurnHistory/testFixtures';
 
@@ -13,13 +14,43 @@ function history(scopeKey = 'scope-a') {
 }
 
 describe('独立于 Tab 的会话历史镜像', () => {
+  test('查看固定 Thread 的用量只读取原索引，不加载正文、不提交待写镜像', async () => {
+    const target = owner('history-inspect'), other = { ...target, threadId: 'other-thread' };
+    const cache = new ThreadHistoryCache();
+    cache.remember(target, history(), failure);
+    cache.remember(other, { ...history(), threadId: other.threadId }, failure);
+    await cache.flush(other);
+    const get = spyOn(IDBObjectStore.prototype, 'get');
+    try {
+      const pending = await cache.inspect(target);
+      expect(pending.persisted).toBeNull();
+      expect(pending.memory?.bytes).toBeGreaterThan(0);
+      expect(pending.pending).toBe(true);
+      expect(get.mock.calls.map(([key]) => key)).toEqual([browserViewKey(target.gatewayId, 'thread-history-v1')]);
+      get.mockClear();
+      await cache.flush(target);
+      const saved = await new ThreadHistoryCache().inspect(target);
+      expect(saved.persisted?.bytes).toBe(pending.memory?.bytes);
+      expect(saved.memory).toBeNull();
+      expect(saved.pending).toBe(false);
+      await cache.remove(target);
+      expect((await cache.inspect(target)).persisted).toBeNull();
+      expect((await cache.inspect(other)).persisted?.bytes).toBeGreaterThan(0);
+      expect(await cache.read(other, 'unchanged')).not.toBeNull();
+    } finally { get.mockRestore(); }
+  });
+
   test('释放后可从数据库恢复正文、详情与真实分页窗口，但不能复活实时游标和活动 Job', async () => {
     const target = owner('history-reopen');
     const cache = new ThreadHistoryCache();
     cache.remember(target, history(), failure);
-    expect((await cache.read(target, 'new-scope'))?.scopeKey).toBe('new-scope');
+    const loaded = cache.readLoadedWindow(target, 'new-scope');
+    expect(loaded?.turnsById.job_latest).toEqual(turnDetail(1));
+    expect(loaded?.phase).toBe('ready');
     await cache.flush(target);
-    const restored = await new ThreadHistoryCache().read(target, 'reloaded-scope');
+    const reloaded = new ThreadHistoryCache();
+    const restored = await reloaded.read(target, 'reloaded-scope');
+    expect(reloaded.readLoadedWindow(target, 'reloaded-scope')).toBeUndefined();
     expect(restored?.turnsById.job_latest).toEqual(turnDetail(1));
     expect(restored?.beforeCursor).toBe('real-before-cursor');
     expect(restored?.restoredFromCache).toBe(true);
@@ -91,6 +122,31 @@ describe('独立于 Tab 的会话历史镜像', () => {
     await cache.flush(target);
     expect(await cache.read(target, 'scope')).toBeNull();
     expect(await new ThreadHistoryCache().read(target, 'scope')).toBeNull();
+  });
+
+  test('旧 Part 镜像版本只失效当前条目，保留其它历史和草稿，并允许权威快照重建', async () => {
+    const target = owner('history-format-upgrade'), other = { ...target, threadId: 'other-thread' };
+    const writer = new ThreadHistoryCache();
+    writer.remember(target, history(), failure);
+    writer.remember(other, { ...history(), threadId: other.threadId }, failure);
+    await writer.flushAll();
+    const key = browserViewKey(target.gatewayId, 'thread-history', target.workspaceId, target.sessionId, target.threadId);
+    const index = browserViewKey(target.gatewayId, 'thread-history-v1');
+    await updateBrowserView(key, current => ({ ...current as object, version: 2 }));
+    await updateBrowserView(`draft:${key}`, () => '保留草稿');
+    const diagnostics = spyOn(console, 'warn');
+    try {
+      const reader = new ThreadHistoryCache();
+      expect(await reader.read(target, 'scope')).toBeNull();
+      expect(await readBrowserView(key)).toBeUndefined();
+      expect(await readBrowserView<Record<string, unknown>>(index)).not.toHaveProperty(key);
+      expect(await readBrowserView<string>(`draft:${key}`)).toBe('保留草稿');
+      expect((await reader.read(other, 'other-scope'))?.threadId).toBe(other.threadId);
+      expect(diagnostics).toHaveBeenCalledWith('会话历史展示缓存格式已失效，将重新同步', { owner: target, version: 2 });
+      reader.remember(target, history(), failure);
+      await reader.flushAll();
+      expect((await new ThreadHistoryCache().read(target, 'rebuilt'))?.turnsById).toEqual(history().turnsById);
+    } finally { diagnostics.mockRestore(); }
   });
 
   test('清除期间尚未完成的磁盘读取不能重新交付或恢复旧镜像，其它 Thread 不受影响', async () => {

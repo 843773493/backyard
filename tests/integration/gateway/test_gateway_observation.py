@@ -14,14 +14,14 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_service_plugins import PYTHON_PLUGIN
 from tests.support.plugin_package import install_plugin, native_plugin_target
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
 )
+from tests.support.service_plugin_probe import PYTHON_PLUGIN
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def observation_gateway(request: pytest.FixtureRequest, integration_workspace_ro
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
-        port=integration_port_block_for_file(Path(request.node.path)).port(0),
+        port=integration_ports_for_file(Path(request.node.path)).port(0),
         boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
         extra_env={name: os.environ.get(name, "unused-observation-test-key") for name in (
             "OPENCODE_ZEN_API_KEY", "KILO_API_KEY", "OPENROUTER_API_KEY", "CCTQ_API_KEY",
@@ -71,9 +71,10 @@ def test_gateway_collection_hot_switches_through_original_source_writer(
         path = f"/api/gateway/config/sources/{source_key}"
         document = exchange("GET", path)
         config = commentjson.loads(document["jsonc"])
-        config["telemetry"] = {"runtime": {"enabled": enabled, "sample_ratio": 1, "sample_buffer_limit": 2}}
-        config["statistics"] = {"runtime": {"enabled": enabled, "collection_interval_ms": 1000}}
-        config.setdefault("plugins", {})["runtime"] = {"entries": [binding]}
+        settings = config.setdefault("settings", {}).setdefault("gateway", {})
+        settings["telemetry"] = {"runtime": {"enabled": enabled, "sample_ratio": 1, "sample_buffer_limit": 2}}
+        settings["statistics"] = {"runtime": {"enabled": enabled, "collection_interval_ms": 1000}}
+        settings.setdefault("plugins", {})["runtime"] = {"entries": [binding]}
         result = exchange("PUT", path, json={
             "gateway_id": document["gateway_id"], "source_key": source_key,
             "jsonc": json.dumps(config), "base_file_digest": document["file_digest"],

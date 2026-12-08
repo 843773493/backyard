@@ -192,7 +192,7 @@ def test_model_call_lookup_recovers_original_identity_after_store_restart(
     ) is None
 
 
-@pytest.mark.parametrize("origin", ["user_turn", "internal"])
+@pytest.mark.parametrize("origin", ["turn", "internal"])
 @pytest.mark.parametrize("lookup", ["identity", "model_call", "admission"])
 def test_cold_activation_read_shares_snapshot_with_parent_lineage(
     activation_store, storage, sessions_root, monkeypatch, request, origin, lookup,

@@ -22,7 +22,11 @@ from pydantic import (
 
 from app.core.resource_uri import parse_session_artifact_uri
 from app.domain.itemized.execution_admission import ExecutionBinding
-from app.schemas.internal_v2.pending_request import DeliveryBoundary, DeliveryPolicy
+from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
+from app.schemas.internal_v2.pending_request import (
+    QueueDispatchBoundary,
+    QueueDispatchPolicy,
+)
 from app.schemas.internal_v2.session_changes import SessionChangeFileURI
 
 # assistant 文本流的载体闭集：``markdown`` 为可见正文，``reasoning`` 为思考内容。
@@ -32,6 +36,8 @@ TextStreamKind = Literal["markdown", "reasoning"]
 
 class BaseEvent(BaseModel):
     """所有事件的基类"""
+    # 此次登记现行事件 envelope 为 v1；后续不兼容字段变化必须递增，不混用 Trace SQLite schema。
+    format_version: Literal[1] = 1
     event_id: str
     part_id: str | None = None
     job_id: str
@@ -82,7 +88,7 @@ class JobCreatedPayload(BaseModel):
     execution_binding: ExecutionBinding | None = None
     gateway_id: str | None = None
     request_id: str | None = None
-    delivery_policy: DeliveryPolicy | None = None
+    queue_dispatch_policy: QueueDispatchPolicy | None = None
     enqueue_sequence: int | None = Field(default=None, ge=1)
     queue_snapshot_version: int = Field(default=0, ge=0)
 
@@ -92,6 +98,7 @@ class JobStartedPayload(BaseModel):
     # started 冻结真实执行 owner；终态与重启收口不得把 Job 映射到默认 thread。
     session_id: str = Field(min_length=1)
     thread_id: str = Field(min_length=1)
+    dispatch: JobDispatchSnapshotDTO
 
 
 class JobCompletedPayload(BaseModel):
@@ -117,6 +124,7 @@ class StatusChangePayload(BaseModel):
     """STATUS_CHANGE 事件的 payload"""
     status: str
     reason: str
+    execution_id: str | None = None
     session_id: str | None = None
     title: str | None = None
     blocked_by_job_id: str | None = None
@@ -125,8 +133,8 @@ class StatusChangePayload(BaseModel):
     pending_job_count: int | None = Field(default=None, ge=1)
     message_id: str | None = None
     enqueue_sequence: int | None = Field(default=None, ge=1)
-    delivery_policy: DeliveryPolicy | None = None
-    boundary: DeliveryBoundary | None = None
+    queue_dispatch_policy: QueueDispatchPolicy | None = None
+    boundary: QueueDispatchBoundary | None = None
     queue_snapshot_version: int = Field(default=0, ge=0)
 
 
@@ -150,6 +158,8 @@ class GoalUpdatedPayload(BaseModel):
 class GoalClearedPayload(BaseModel):
     session_id: str
     thread_id: str
+    control_revision: int = Field(ge=0)
+    sync_version: int = Field(ge=0)
 
 
 class ModelTokenUsagePayload(BaseModel):

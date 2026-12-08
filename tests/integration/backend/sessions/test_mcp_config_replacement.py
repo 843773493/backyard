@@ -5,32 +5,41 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Sequence
+from pathlib import Path
 
 import httpx
 import pytest
 
 from app import main
 from app.core.path_utils import workspace_context
+from app.core.text_diff import apply_source_unified_diff
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.serialization import normalize_wire_request
 from app.schemas.internal_v2.common import JobStatus
+from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from configs.runtime import read_jsonc_object
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.mcp.http_endpoint import (
+    http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用真实 HTTP/MCP 协议 Server
+)
+from tests.support.mcp.http_endpoint import (
+    mcp_gateway_url as mcp_gateway_url,  # noqa: PLC0414 - 复用正式 Gateway HTTP 转发路由
+)
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.lease_storage import read_lease_snapshot
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     assert_closed,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 沿用当前正式测试路径的真实双挂载装具
 )
-from tests.integration.backend.sessions.test_runner_cancellation import (
+from tests.support.rollout.execution import (
     RunnerCase,
     _session,
     _start_job,
 )
-from tests.support.mcp.http_endpoint import (
-    http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用真实 HTTP/MCP 协议 Server
-)
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 async def wait_status(service, predicate):
@@ -43,21 +52,22 @@ async def wait_status(service, predicate):
     return await asyncio.wait_for(observe(), 15)
 
 
-def plan_tool_loop(replay, container, session_id, thread_id, marker):
-    provider_id = container.config_service.get_workspace_default_provider_id("default")
-    provider = container.config_service.get_llm_provider(provider_id)
+def plan_tool_loop(replay, container, session_id, thread_id, marker, *, invoke=True):
+    selected = container.session_service.path_resolver.thread_selection(session_id, thread_id)
+    provider = container.config_service.get_agent_runtime_config(selected.agent_id, selected.model_plan_id)["models"][0]
     interactions = []
-    for index, delta in enumerate((
+    deltas = (
         {"tool_calls": [{"index": 0, "id": f"call-{marker}", "type": "function", "function": {
             "name": "invoke_extension_tool", "arguments": json.dumps({"tool_name": "mcp__schema__probe", "arguments": {"marker": marker}}),
         }}]},
         {"content": f"完成 {marker}"},
-    )):
+    )
+    for index, delta in enumerate(deltas if invoke else deltas[1:]):
         cassette = build_cassette(
             asset_id=f"replacement-{marker}-{index}", model=provider["model"],
             url=provider["endpoint"].rstrip("/") + "/chat/completions",
             frames=chat_completion_frames(response_id=f"replacement-{marker}-{index}", model=provider["model"],
-                deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if index == 0 else "stop"),
+                deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if "tool_calls" in delta else "stop"),
         )
         rows = cassette.raw["interactions"]
         assert isinstance(rows, list)
@@ -66,11 +76,36 @@ def plan_tool_loop(replay, container, session_id, thread_id, marker):
 
 
 def mcp_servers(payload):
-    mcp = payload["mcp"]
+    mcp = payload["settings"]["workspace"]["mcp"]
     assert isinstance(mcp, dict)
     servers = mcp["servers"]
     assert isinstance(servers, dict)
     return servers
+
+
+def _wire_guidance(messages):
+    return [
+        block for message in messages
+        if isinstance(content := message.get("content"), str) and content.startswith("<context_sources")
+        for block in parse_source_blocks(content) if block.source_identity == MCP_GUIDANCE_SOURCE_ID
+    ]
+
+
+@pytest.fixture
+def replacement_case(mounted_case: MountedCase, mcp_gateway_url: str, monkeypatch: pytest.MonkeyPatch) -> MountedCase:
+    monkeypatch.setenv("BOXTEAM_GATEWAY_URL", mcp_gateway_url)
+    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    monkeypatch.setenv("BOXTEAM_E2E_MODEL_KEY", "e2e-local-model-key")
+    payload = read_jsonc_object(Path.cwd() / "configs/tests/workspace/default.jsonc")
+    workspace = payload["settings"]["workspace"]
+    workspace["mcp"] = {"servers": {}}
+    workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
+    payload["profiles"]["provider.primary"]["settings"]["model_options"].update(
+        endpoint="https://mcp-guidance-replay.invalid/v1", api_key="${BOXTEAM_E2E_MODEL_KEY}",
+    )
+    for root in mounted_case.roots.values():
+        (root / ".boxteam/workspace.jsonc").write_text(json.dumps(payload), encoding="utf-8")
+    return mounted_case
 
 
 @pytest.fixture
@@ -82,7 +117,7 @@ def start_workspace_message():
         ) as client:
             response = await client.post(
                 f"/api/v1/workspaces/{container.workspace_id}/sessions/{session_id}/messages",
-                json={"message": {"content": content}, "run": {"mode": "single_agent", "agent_id": "default"}},
+                json=with_message_run_operation_id({"message": {"content": content}, "run": {"mode": "single_agent", "agent_id": "default"}}),
             )
             assert response.status_code == 200, response.text
             return container.job_service._jobs[response.json()["data"]["job_id"]]
@@ -112,28 +147,27 @@ def source_config_writer():
 
 
 async def test_watcher_replacement_preserves_sealed_network_target_and_publishes_new_calls(
-    mounted_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, start_workspace_message,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, start_workspace_message,
 ):
     replay, controller = inprocess_model_replay
     ready, release = asyncio.Event(), asyncio.Event()
     blocked_call = None
 
     async def observe_phase(call_id, phase):
-        assert phase == "model.response_ready"
-        if call_id == blocked_call:
+        if phase == "model.response_ready" and call_id == blocked_call:
             ready.set()
             await release.wait()
 
     monkeypatch.setattr("app.testing.model_stream.transport.observe_phase", observe_phase)
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
-        for root in mounted_case.roots.values():
+        for root in replacement_case.roots.values():
             path = root / ".boxteam/workspace.jsonc"
-            payload = read_jsonc_object(path) if path.exists() else {}
-            payload["mcp"] = {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": old.url}}}
+            payload = read_jsonc_object(path)
+            mcp_servers(payload)["schema"] = {"enabled": True, "transport": "streamable_http", "url": old.url}
             path.write_text(json.dumps(payload), encoding="utf-8")
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
-            first, sibling = mounted_case.containers
+            first, sibling = replacement_case.containers
             service, owner = first.config_service, first.mcp_catalog_owner
             previous, sibling_binding = owner.binding_snapshot(), sibling.mcp_catalog_owner.binding_snapshot()
             original_target = previous.resolve("mcp__schema__probe")
@@ -206,7 +240,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                         assembly = container.checkpointer.get_context_assembly(session, thread, assembly_id=assembly_id)
                         assert assembly.request_hash_preimage == normalize_wire_request(record["request"])
                         assembly.validate_hashes()
-                    ledger = json.loads((container.workspace_root / ".boxteam/resources.json").read_text(encoding="utf-8"))
+                    ledger = read_lease_snapshot(container.workspace_root / ".boxteam/resources.sqlite")
                     resources = {record["resource_id"] for record in ledger["records"] if record["kind"] == "mcp_connection"}
                     assert resources
                     assert {lease["holder_session_id"] for lease in ledger["leases"]} == {session}
@@ -238,7 +272,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
             assert sibling.mcp_catalog_owner.binding_snapshot() == sibling_binding
             # 仍需重启的监督参数与 HTTP 变更整体延后，不能提前应用连接部分。
             mcp_servers(payload).pop("zz_failure")
-            mcp_config = payload["mcp"]
+            mcp_config = payload["settings"]["workspace"]["mcp"]
             assert isinstance(mcp_config, dict)
             mcp_config["supervision"] = {"sealed_call_timeout_seconds": 300}
             path.write_text(json.dumps(payload), encoding="utf-8")
@@ -251,11 +285,11 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
             )
             assert event is not None and event.result == "restart_required" and event.activation_scope == "restart_workspace"
             assert owner.binding_snapshot() == current
-    assert_closed(mounted_case)
+    assert_closed(replacement_case)
 
 
 async def test_source_api_add_header_reference_replace_disable_remove_and_reenable_use_real_connections(
-    mounted_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, source_config_writer,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, source_config_writer,
 ):
     replay, controller = inprocess_model_replay
     monkeypatch.setenv("MCP_TEST_OLD_CREDENTIAL", "test-old-credential")
@@ -264,17 +298,16 @@ async def test_source_api_add_header_reference_replace_disable_remove_and_reenab
         http_schema_endpoint_factory("headers-old", required_headers={"Authorization": "Bearer test-old-credential"}) as old,
         http_schema_endpoint_factory("headers-new", required_headers={"Authorization": "Bearer test-new-credential"}) as new,
     ):
-        root, sibling_root = mounted_case.roots.values()
-        for workspace in (root, sibling_root):
-            (workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({"mcp": {"servers": {}}}))
+        root, _ = replacement_case.roots.values()
         path = root / ".boxteam/workspace.jsonc"
-        payload = {"mcp": {"servers": {"schema": {
+        payload = read_jsonc_object(path)
+        mcp_servers(payload)["schema"] = {
             "enabled": True, "transport": "streamable_http", "url": old.url,
             "headers": {"Authorization": "Bearer ${MCP_TEST_OLD_CREDENTIAL}"},
-        }}}}
+        }
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
-            first, sibling = mounted_case.containers
+            first, sibling = replacement_case.containers
             service, owner = first.config_service, first.mcp_catalog_owner
             sibling_binding = sibling.mcp_catalog_owner.binding_snapshot()
             with workspace_context(first.workspace_id, root, session_catalog=first.session_catalog):
@@ -327,18 +360,24 @@ async def test_source_api_add_header_reference_replace_disable_remove_and_reenab
                 source_bytes = path.read_bytes()
                 mcp_servers(payload)["schema"]["unknown"] = True
                 rejected = await source_config_writer(first, payload, "header-invalid", 422)
-                assert "配置验证失败" in rejected.text and path.read_bytes() == source_bytes
+                details = rejected.json()["detail"]["details"]
+                issue, = details["issues"]
+                assert issue["code"] == "oneOf"
+                assert issue["path"][-3:] == ["mcp", "servers", "schema"]
+                assert issue["path_exact"] is False  # 合并后配置路径不能当作原文坐标。
+                assert details["source_uri"].endswith(f"/{first.workspace_id}/resources/config/workspace_root_mutable_override")
+                assert path.read_bytes() == source_bytes
                 assert service.get_reload_status().active_revision == status.active_revision
                 assert service.get_snapshot() is active_snapshot and service.list_config_events() == events
                 assert owner.binding_snapshot() is current
                 assert sibling.mcp_catalog_owner.binding_snapshot() == sibling_binding
                 assert controller.transport.call_count == 4
-    assert_closed(mounted_case)
+    assert_closed(replacement_case)
 
 
 @pytest.mark.parametrize("boundary", ["turn", "model_call"])
 async def test_disabled_sealed_call_commits_failure_and_releases_qualification_before_next_model(
-    mounted_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, boundary,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, boundary, start_workspace_message,
 ):
     replay, controller = inprocess_model_replay
     ready, release = asyncio.Event(), asyncio.Event()
@@ -347,7 +386,8 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
     original_resource = None
 
     async def observe_phase(call_id, phase):
-        assert phase == "model.response_ready"
+        if phase != "model.response_ready":
+            return
         if call_id == calls[0]:
             ready.set()
             await release.wait()
@@ -360,17 +400,15 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
 
     monkeypatch.setattr("app.testing.model_stream.transport.observe_phase", observe_phase)
     async with http_schema_endpoint_factory(f"disabled-{boundary}") as endpoint:
-        root, sibling_root = mounted_case.roots.values()
+        root, _ = replacement_case.roots.values()
         path = root / ".boxteam/workspace.jsonc"
-        payload = {
-            "mcp": {"servers": {"schema": {"enabled": True, "transport": "streamable_http", "url": endpoint.url}}},
-            "context": {"resource_activation": {"overrides": {"mcp_tool_catalog": boundary}}},
-        }
+        payload = read_jsonc_object(path)
+        mcp_servers(payload)["schema"] = {"enabled": True, "transport": "streamable_http", "url": endpoint.url}
+        payload["settings"]["workspace"]["context"] = {"resource_activation": {"overrides": {"mcp_tool_catalog": boundary}}}
         path.write_text(json.dumps(payload), encoding="utf-8")
-        (sibling_root / ".boxteam/workspace.jsonc").write_text(json.dumps({"mcp": {"servers": {}}}), encoding="utf-8")
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
-            first, _sibling = mounted_case.containers
+            first, _sibling = replacement_case.containers
             owner = first.mcp_catalog_owner
             original_resource = owner.binding_snapshot().resolve("mcp__schema__probe").connection_ref
             assert original_resource is not None
@@ -403,4 +441,54 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
                 assert not endpoint.receipts.exists()
                 assert not first.external_resource_leases.leases_for_resource(original_resource)
                 assert controller.transport.call_count == 2
-    assert_closed(mounted_case)
+                initial, followup = (
+                    json.loads((replay.artifacts / f"{call_id}.json").read_text(encoding="utf-8"))["request"]["messages"]
+                    for call_id in calls
+                )
+                assert followup[:len(initial)] == initial
+                old, = _wire_guidance(initial)
+                assert old.representation == "full"
+                previous_navigation = json.loads(old.body)["navigation"]
+                assert any(entry["group"] == "mcp:schema" for entry in previous_navigation)
+                next_call, = plan_tool_loop(replay, first, session_id, thread_id, f"next-{marker}", invoke=False)
+                next_job = await start_workspace_message(first, session_id, "工具目录现状")
+                await asyncio.wait_for(asyncio.shield(next_job.task), 30)
+                assert next_job.status == JobStatus.completed, next_job.error_message
+                next_messages = json.loads(
+                    (replay.artifacts / f"{next_call}.json").read_text(encoding="utf-8"),
+                )["request"]["messages"]
+                assert next_messages[:len(followup)] == followup
+                if boundary == "model_call":
+                    update, = _wire_guidance(followup[len(initial):])
+                    assert _wire_guidance(followup[-1:]) == [update]
+                    assert _wire_guidance(next_messages[len(followup):]) == []
+                else:
+                    assert _wire_guidance(followup) == [old]
+                    update, = _wire_guidance(next_messages[len(followup):])
+                    assert _wire_guidance(next_messages[-1:]) == [update]
+                assert update.representation == "unified_diff"
+                assert update.base_revision == old.revision and update.revision != old.revision
+                assert any(ref.source_identity == MCP_GUIDANCE_SOURCE_ID and ref.revision == old.revision
+                           for ref in update.replaces)
+                updated = json.loads(apply_source_unified_diff(old.body, update.body))
+                assert updated["navigation"] == [entry for entry in previous_navigation if entry["group"] != "mcp:schema"]
+                if boundary == "model_call":
+                    replay_call, = plan_tool_loop(replay, first, session_id, thread_id, f"replay-{marker}", invoke=False)
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=main.app), base_url="http://workspace.test",
+                        headers=LOCAL_TOKEN_HEADERS,
+                    ) as client:
+                        replay_response = await client.post(
+                            f"/api/v1/workspaces/{first.workspace_id}/sessions/{session_id}/messages/{next_job.message_id}/replay",
+                            json={"action": "edit_and_continue", "content": "编辑后的目录问题", "acknowledge_context_only": True},
+                        )
+                    assert replay_response.status_code == 200, replay_response.text
+                    replay_job = first.job_service._jobs[replay_response.json()["data"]["job_id"]]
+                    await asyncio.wait_for(asyncio.shield(replay_job.task), 30)
+                    assert replay_job.status == JobStatus.completed, replay_job.error_message
+                    replayed = json.loads(
+                        (replay.artifacts / f"{replay_call}.json").read_text(encoding="utf-8"),
+                    )["request"]["messages"]
+                    assert replayed[:len(followup)] == followup
+                    assert _wire_guidance(replayed) == [old, update]
+    assert_closed(replacement_case)

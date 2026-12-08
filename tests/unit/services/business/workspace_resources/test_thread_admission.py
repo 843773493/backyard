@@ -12,7 +12,18 @@ import pytest
 
 from app.core.session_lifecycle_gate import OperationHolderGate, SessionLifecycleGate
 from app.services.business.workspace_resources import owner as owner_module
+from tests.support.processes.native_step import (
+    NativeStep,
+    wait_for_native_step,
+    yield_event_loop_turns,
+)
+from tests.support.processes.native_step import (
+    native_step as native_step,  # noqa: PLC0414
+)
 from tests.support.resource_owners.browser import BrowserOwnerFixture
+from tests.support.resource_owners.operation_fixtures import (
+    advance_clock as advance_clock,  # noqa: PLC0414
+)
 from tests.support.resource_owners.sessions import (
     SESSION_A,
     SESSION_B,
@@ -20,17 +31,6 @@ from tests.support.resource_owners.sessions import (
     THREAD_B,
 )
 from tests.support.resource_owners.terminal import TerminalOwnerFixture
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
-    NativeStep,
-    _entered,
-    _turns,
-)
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
-    native_step as native_step,  # noqa: PLC0414
-)
-from tests.unit.services.business.test_resource_operation_close_deadline import (
-    advance_clock as advance_clock,  # noqa: PLC0414
-)
 from tests.unit.services.business.test_workspace_resource_locking import (
     bundle as bundle,  # noqa: PLC0414
 )
@@ -42,8 +42,8 @@ def gates(bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytes
     original = bundle.sessions.session_write_admission
 
     @asynccontextmanager
-    async def admitting(sid: str):
-        async with gate.exclusive(sid), original(sid):
+    async def admitting(sid: str, *, new_operation: bool = False):
+        async with gate.exclusive(sid), original(sid, new_operation=new_operation):
             yield
 
     monkeypatch.setattr(bundle.sessions, "session_write_admission", admitting)
@@ -306,21 +306,21 @@ async def test_thread_lookup_settles_io_before_releasing_original_admission(
         pending = asyncio.create_task(access(), name="thread-admit-under-test")
         tasks.append(pending)
         try:
-            await asyncio.wait_for(queued.wait(), 2) if pool_wait else await _entered(native_step)
+            await asyncio.wait_for(queued.wait(), 2) if pool_wait else await wait_for_native_step(native_step)
             tasks.append(asyncio.create_task(contend()))
             if ending == "cancel":
                 pending.cancel("原Thread同步核验取消")
             elif ending == "deadline":
                 assert len(deadlines) == 1
                 deadlines[0].reschedule(loop.time())
-            await _turns()
+            await yield_event_loop_turns()
             assert not pending.done() and not session_entered.is_set() and bodies == []
             async with resource_holder.lock_for(SESSION_A, wait=False) as proof:
                 assert not proof.acquired
             if pool_wait:
                 assert not native_step.calls
                 pool_step.release.set()
-                await _entered(native_step)
+                await wait_for_native_step(native_step)
             native_step.release.set()
             if ending == "cancel":
                 with pytest.raises(asyncio.CancelledError, match="原Thread同步核验取消"):

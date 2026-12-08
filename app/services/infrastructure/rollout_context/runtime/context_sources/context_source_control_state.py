@@ -146,6 +146,7 @@ class ContextSourceRebuildState:
     states: tuple[ContextSourceControlState, ...]
     source_assembly: ContextAssemblySnapshot | None = None
     retained_source_refs: frozenset[tuple[str, str]] = frozenset()
+    rewind_source_refs: frozenset[tuple[str, str]] = frozenset()
 
 
 ContextSourceControlOperation = Literal["register", "observe", "track", "untrack", "activate_skill"]

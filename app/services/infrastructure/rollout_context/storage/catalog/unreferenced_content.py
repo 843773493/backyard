@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import sqlite3
 
-from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     snapshot_node_references,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     COLUMNS,
+    require_member_block_hash,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
-    delta_history_path,
-    delta_recovery_channels,
+    DeltaHistoryReader,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     read_state_value,
@@ -36,11 +35,7 @@ def collect_unreferenced_content(connection: sqlite3.Connection) -> dict[str, in
     ):
         read_state_value(connection, value_id, channel=channel, version=version,
                          checkpoint_ns=namespace, session_id=session, thread_id=thread)
-    for checkpoint_id, namespace in connection.execute(
-        "SELECT checkpoint_id,checkpoint_ns FROM checkpoints",
-    ):
-        delta_history_path(connection, checkpoint_id, checkpoint_ns=namespace,
-                           channels=delta_recovery_channels(connection, checkpoint_id))
+    DeltaHistoryReader(connection).validate_retained_checkpoints()
     nodes: set[tuple[str, str, str]] = set()
     for session, thread, raw in connection.execute("SELECT session_id,thread_id,snapshot_json FROM context_assemblies"):
         nodes.update(snapshot_node_references(connection, raw, owner=(session, thread)))
@@ -59,9 +54,7 @@ def collect_unreferenced_content(connection: sqlite3.Connection) -> dict[str, in
             f"SELECT member_index,{COLUMNS} FROM context_membership_items WHERE block_id=? ORDER BY member_index",
             (block,),
         ).fetchall()
-        if (not rows or [row[0] for row in rows] != list(range(len(rows)))
-                or sha256_jcs([list(row[1:]) for row in rows]) != digest):
-            raise ValueError(f"source-mismatch: 回收前view成员块hash不一致: {block}")
+        require_member_block_hash(block, digest, rows)
     unreferenced = [tuple(row) for row in connection.execute(
         "SELECT session_id,thread_id,node_id FROM assembly_content_nodes",
     ) if tuple(row) not in nodes]

@@ -35,6 +35,7 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.config_service import ConfigService
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
@@ -53,7 +54,9 @@ def browser_owner_fixture(tmp_path: Path) -> BrowserOwnerFixture:
 
 
 @pytest.fixture
-def browser_tool_context(browser_owner_fixture: BrowserOwnerFixture) -> Iterator[SimpleNamespace]:
+def browser_tool_context(
+    browser_owner_fixture: BrowserOwnerFixture, workspace_config_service: ConfigService,
+) -> Iterator[SimpleNamespace]:
     invocation = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(SESSION_A, THREAD_A))
     token = invocation.set_tool_call_id("tool-browser-test")
     scope_token = set_current_turn_execution_scope(TurnExecutionScope("execution-browser-test"))
@@ -67,8 +70,8 @@ def browser_tool_context(browser_owner_fixture: BrowserOwnerFixture) -> Iterator
         execution_admission_scope(admission, langgraph_thread_id=THREAD_A),
     ):
         try:
-            yield SimpleNamespace(session_id=SESSION_A, browser_resource_owner=browser_owner_fixture.owner,
-                                  invocation_context=invocation)
+            yield SimpleNamespace(session_id=SESSION_A, agent_id="default", browser_resource_owner=browser_owner_fixture.owner,
+                                  invocation_context=invocation, config_service=workspace_config_service)
         finally:
             invocation.reset_tool_call_id(token)
             reset_current_turn_execution_scope(scope_token)
@@ -204,10 +207,10 @@ async def test_open_reuses_only_current_thread_and_explicit_workspace_promotes(
 
 @pytest.mark.asyncio
 async def test_tool_rejects_missing_runtime_binding_before_any_side_effect(
-    browser_owner_fixture: BrowserOwnerFixture,
+    browser_owner_fixture: BrowserOwnerFixture, workspace_config_service: ConfigService,
 ) -> None:
     unbound_context = SimpleNamespace(session_id=SESSION_A, browser_resource_owner=browser_owner_fixture.owner,
-                              invocation_context=ToolInvocationContext())
+                              invocation_context=ToolInvocationContext(), config_service=workspace_config_service)
     with pytest.raises(RuntimeError, match="真实 ThreadRuntimeBinding"):
         await create_open_browser_page_tool(unbound_context).ainvoke({"url": "about:blank"})
     assert browser_owner_fixture.transport.creates == 0

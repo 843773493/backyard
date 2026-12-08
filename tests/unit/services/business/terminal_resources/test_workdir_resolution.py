@@ -11,16 +11,19 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    get_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 
+from app.abstractions.workspace_resources import ResourceRequestNotDispatched
 from app.core.resource_uri import ParsedResourceUri, resource_display_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import (
     get_current_gateway_id,
-    get_current_request_id,
     reset_current_gateway_id,
-    reset_current_request_id,
     set_current_gateway_id,
-    set_current_request_id,
 )
 from app.services.business.terminal_resources import owner as owner_module
 from app.services.business.terminal_resources.operations import TerminalOperations
@@ -75,7 +78,7 @@ async def test_workdir_failure_preserves_native_cause_without_publishing_locatio
 
     with monkeypatch.context() as patch, caplog.at_level(logging.ERROR):
         patch.setattr(Path, "resolve", failing)
-        with pytest.raises(RuntimeError if input_kind == "uri" else type(raw)) as caught:
+        with pytest.raises(ResourceRequestNotDispatched) as caught:
             await case.owner.create_terminal(session_id=SESSION_A, thread_id=THREAD_A,
                 holder_id="request:cwd-error", operation_id="cwd-error", cwd=cwd)
     assert "stage=terminal_workdir" in str(caught.value)
@@ -84,23 +87,19 @@ async def test_workdir_failure_preserves_native_cause_without_publishing_locatio
     cause = caught.value.__cause__
     if input_kind == "uri":
         assert f"uri={cwd}" in str(caught.value)
-        assert cause is not None and isinstance(cause, type(raw))
-        assert cause.__cause__ is raw
-        source_stage = "native-path-resolution" if error_kind == "runtime" else "目标解析"
-        assert f"stage={source_stage}" in str(cause)
-        assert str(case.root) not in str(cause)
     else:
         assert "private-native-cwd" not in str(caught.value)
-        assert cause is raw
-    if isinstance(raw, OSError) and input_kind != "uri":
-        assert isinstance(caught.value, OSError)
-        assert caught.value.errno == raw.errno
-    assert any(record.name == "app.core.failures" and record.exc_info and record.exc_info[1] is raw
+    while cause is not raw and cause is not None:
+        cause = cause.__cause__
+    assert cause is raw
+    if isinstance(raw, OSError):
+        assert f"errno={raw.errno}" in str(caught.value)
+    assert any(record.name == "app.core.failures" and str(raw) in record.getMessage()
                for record in caplog.records)
     assert str(target) in caplog.text
     if sink_fails:
         assert diagnostic_sink.errors
-        assert "diagnostic_sink_error=NotADirectoryError" in str(cause if input_kind == "uri" else caught.value)
+        assert "diagnostic_sink_error=NotADirectoryError" in str(caught.value)
         assert "diagnostic-log-secret" not in str(caught.value)
         assert any("diagnostic-log-secret" in note for note in raw.__notes__)
     assert (case.owner._store.path.read_bytes(), ledger_path.read_bytes()) == before
@@ -193,7 +192,7 @@ async def test_workdir_wait_preserves_loop_holder_input_and_original_failure(
                 with pytest.raises(asyncio.CancelledError, match="cwd 调用取消"):
                     await pending
             elif outcome == "failure":
-                with pytest.raises(RuntimeError if input_kind in {"uri", "gateway_uri"} else OSError) as caught:
+                with pytest.raises(ResourceRequestNotDispatched) as caught:
                     await pending
                 original: BaseException | None = caught.value
                 while original is not failure and original is not None:

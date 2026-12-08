@@ -175,7 +175,7 @@ def _admission(turn_id: str | None, *, execution_id: str | None = None):
     return ExecutionAdmission(
         session_id=SESSION_ID, thread_id="main", execution_id=identity,
         job_id=f"job-{identity}", admission_idempotency_key=f"admission-{identity}",
-        execution_origin="internal" if turn_id is None else "user_turn", turn_id=turn_id,
+        execution_origin="internal" if turn_id is None else "turn", turn_id=turn_id,
     )
 
 

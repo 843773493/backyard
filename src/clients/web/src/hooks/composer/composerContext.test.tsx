@@ -42,7 +42,6 @@ function appState(): AppState {
       session_id: "session",
       workspace_id: "workspace",
       title: "长会话",
-      current_agent_id: "default",
       created_at: "2026-07-28T00:00:00Z",
       updated_at: "2026-07-28T00:00:00Z",
     },
@@ -56,7 +55,6 @@ function appState(): AppState {
     pendingConversations: new Map(),
     activeJobIdsBySession: new Map(),
     turnTimelinesBySession: new Map(),
-    traceEvents: [],
   } as unknown as AppState;
 }
 
@@ -64,8 +62,11 @@ const composerActions: Omit<ComposerContextType, "state"> = {
   getLatestAssistantContent: () => null,
   setStatus: () => undefined,
   sendMessage: async () => undefined,
+  refreshTurnHistory: () => undefined,
   compactSession: async () => ({
     session_id: "session",
+    thread_id: "thread",
+    task_id: "compaction-test",
     status: "scheduled",
     message: "测试压缩",
     before_message_count: 0,
@@ -82,12 +83,8 @@ const composerActions: Omit<ComposerContextType, "state"> = {
     throw new Error("测试不调用 updateGoal");
   },
   clearGoal: async () => undefined,
-  interruptSession: async () => undefined,
   switchAgent: async () => undefined,
-  switchModel: async () => undefined,
-  refreshAgents: async () => undefined,
-  setWorkspaceDefaultAgent: async () => undefined,
-  setWorkspaceDefaultProvider: async () => undefined,
+  switchModelPlan: async () => undefined,
   switchContentView: () => undefined,
   createSession: async () => {
     throw new Error("测试不调用 createSession");
@@ -117,7 +114,7 @@ function ComposerBoundary({
 }
 
 describe("Composer React 状态边界", () => {
-  test("timeline 和 trace 更新不触发 Context consumer 重渲染", () => {
+  test("timeline 更新不触发 Context consumer 重渲染", () => {
     let renderCount = 0;
     const Consumer = React.memo(() => {
       useComposerState();
@@ -135,7 +132,6 @@ describe("Composer React 状态边界", () => {
     });
     const timelineDelta = {
       ...initial,
-      traceEvents: [{ event_id: "event_delta" }],
       turnTimelinesBySession: new Map([
         [SESSION_CACHE_KEY, {
           ...createSessionTurnTimeline(SESSION_CACHE_KEY),

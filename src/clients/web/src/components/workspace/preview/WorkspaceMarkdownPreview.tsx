@@ -1,4 +1,6 @@
 import { lazy, Suspense, useState } from "react";
+import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
+import { truncateDisplayText } from "../../../utils/displayText";
 
 const WorkspaceMarkdownRenderer = lazy(() => import("./WorkspaceMarkdownRenderer"));
 
@@ -7,7 +9,8 @@ interface WorkspaceMarkdownPreviewProps {
   workspaceId: string | null;
   path: string;
   content: string;
-  onOpenWorkspacePath: (path: string) => Promise<void>;
+  fragment?: string;
+  onOpenWorkspacePath: (path: string, fragment?: string) => Promise<void>;
 }
 
 /**
@@ -29,6 +32,7 @@ export default function WorkspaceMarkdownPreview({
   workspaceId,
   path,
   content,
+  fragment,
   onOpenWorkspacePath,
 }: WorkspaceMarkdownPreviewProps) {
   const [renderFullDocument, setRenderFullDocument] = useState(false);
@@ -39,30 +43,30 @@ export default function WorkspaceMarkdownPreview({
       {content.length > LARGE_MARKDOWN_PREVIEW_LENGTH ? (
         <div className="workspace-preview-truncation-notice" role="status">
           <span>
-            文档共 {content.length.toLocaleString()} 字符，已只渲染前{" "}
-            {LARGE_MARKDOWN_PREVIEW_LENGTH.toLocaleString()} 字符以避免界面卡顿。
+            {t("preview.markdown.bounded", formatNumber(content.length), formatNumber(LARGE_MARKDOWN_PREVIEW_LENGTH))}
           </span>
           <button
             type="button"
             onClick={() => setRenderFullDocument((value) => !value)}
           >
             {documentBounded
-              ? `渲染完整 Markdown（${content.length.toLocaleString()} 字符）`
-              : `仅显示前 ${LARGE_MARKDOWN_PREVIEW_LENGTH.toLocaleString()} 字符`}
+              ? t("chat.markdown.full", formatNumber(content.length))
+              : t("preview.markdown.collapse", formatNumber(LARGE_MARKDOWN_PREVIEW_LENGTH))}
           </button>
         </div>
       ) : null}
       <Suspense fallback={(
         <div className="workspace-markdown-preview-loading" role="status">
-          正在加载 Markdown 预览…
+          {t("preview.markdown.loading")}
         </div>
       )}>
         <WorkspaceMarkdownRenderer
           apiPort={apiPort}
           workspaceId={workspaceId}
           path={path}
+          fragment={fragment}
           content={documentBounded
-            ? content.slice(0, LARGE_MARKDOWN_PREVIEW_LENGTH)
+            ? truncateDisplayText(content, LARGE_MARKDOWN_PREVIEW_LENGTH)
             : content}
           onOpenWorkspacePath={onOpenWorkspacePath}
         />

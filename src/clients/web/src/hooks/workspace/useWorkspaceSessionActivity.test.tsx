@@ -9,7 +9,6 @@ import type { SessionActivity } from "../../types/backend";
 import { useWorkspaceSessionActivity } from "./useWorkspaceSessionActivity";
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
-import { sessionScopeKey } from "../../state/session/sessionScope";
 
 const API_PORT = 49_712;
 const WORKSPACE_TARGET = { gateway_id: "gateway-test", workspace_id: "00000000-0000-0000-0000-000000000001" };
@@ -68,7 +67,6 @@ function appState(
     apiPort: API_PORT,
     activeGatewayWorkspaceId: WORKSPACE_ID,
     gatewayWorkspaces,
-    unreadSessionKeys: new Set<string>(),
     status: "准备就绪",
   } as unknown as AppState;
 }
@@ -89,7 +87,6 @@ async function mountActivity(
     useWorkspaceSessionActivity({
       apiPort,
       workspaceTarget: WORKSPACE_TARGET,
-      currentSessionCacheKey: null,
       setState: (update) => {
         const next = typeof update === "function"
           ? (update as (previous: AppState) => AppState)(state)
@@ -146,59 +143,6 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     expect(listSpy.mock.calls[0]?.[0]).toBe(0);
     expect(streamSpy.mock.calls[0]?.[0]).toBe(0);
   });
-  test("同一会话重复活动不产生即时提交，已读事件重放不恢复未读", async () => {
-    installControlledWindow();
-    const listSpy = spyOn(sessionActivityApi, "listSessionActivity")
-      .mockResolvedValue({ items: [], next_cursor: 0 } as never);
-    let emitActivity!: (event: SessionActivity, nextCursor: number) => void;
-    const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity")
-      .mockImplementation(async (_apiPort, _target, options) => {
-        emitActivity = (event, nextCursor) => options?.onEvent?.(event, nextCursor);
-        await new Promise<void>((resolve) => {
-          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
-        });
-      });
-    restoreSpies.push(() => listSpy.mockRestore(), () => streamSpy.mockRestore());
-
-    let commitCount = 0;
-    let latestState!: AppState;
-    let clearUnread!: () => void;
-    function Probe(): React.ReactNode {
-      const [state, setState] = React.useState<AppState>(appState());
-      latestState = state;
-      clearUnread = () => {
-        setState((previous) => ({ ...previous, unreadSessionKeys: new Set<string>() }));
-      };
-      React.useEffect(() => { commitCount += 1; });
-      useWorkspaceSessionActivity({
-        apiPort: API_PORT,
-        workspaceTarget: WORKSPACE_TARGET,
-        currentSessionCacheKey: null,
-        setState,
-      });
-      return null;
-    }
-
-    await act(async () => { renderer = create(<Probe />); });
-    await drainMicrotasks();
-    const beforeActivity = commitCount;
-    await act(async () => { emitActivity(activity("evt-1"), 1); });
-    expect(commitCount).toBe(beforeActivity + 1);
-    const afterFirstActivity = commitCount;
-
-    await act(async () => { emitActivity(activity("evt-2"), 2); });
-
-    expect(latestState.unreadSessionKeys.has(sessionScopeKey(WORKSPACE_ID, "session-1"))).toBe(true);
-    expect(commitCount).toBe(afterFirstActivity);
-
-    await act(async () => { clearUnread(); });
-    const afterRead = commitCount;
-    await act(async () => { emitActivity(activity("evt-2"), 2); });
-
-    expect(latestState.unreadSessionKeys.has(sessionScopeKey(WORKSPACE_ID, "session-1"))).toBe(false);
-    expect(commitCount).toBe(afterRead);
-  });
-
   test("AppState 切换工作区 owner 后只重建一次订阅，并使用新 UUID", async () => {
     installWindow();
     const listedBackendWorkspaceIds: Array<string | null | undefined> = [];
@@ -238,7 +182,6 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
       useWorkspaceSessionActivity({
         apiPort: state.apiPort,
         workspaceTarget,
-        currentSessionCacheKey: null,
         setState,
       });
       return null;
@@ -271,7 +214,7 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     ]);
   });
 
-  test("流持续关闭时有界重连，耗尽后给可见终态而不是无限重连", async () => {
+  test("共享入口返回意外结束时只报告一次，不在 Hook 外层重开预算", async () => {
     installWindow();
     const listSpy = spyOn(sessionActivityApi, "listSessionActivity")
       .mockResolvedValue({ items: [], next_cursor: 0 } as never);
@@ -280,13 +223,12 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     const state = appState();
     await mountActivity(state, () => undefined);
 
-    // 冲刷到重连上限耗尽。
     for (let round = 0; round < SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 3; round += 1) {
       await flush();
     }
 
-    expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.status).toContain("已停止自动重连");
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(state.status).toContain("意外结束");
     listSpy.mockRestore();
     streamSpy.mockRestore();
   });
@@ -327,25 +269,29 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     refreshSpy.mockRestore();
   });
 
-  test("退避等待期间卸载时不再发起新的会话活动订阅", async () => {
+  test("共享入口恢复期间卸载会取消原订阅且不发起第二次调用", async () => {
     installControlledWindow();
     const listSpy = spyOn(sessionActivityApi, "listSessionActivity")
       .mockResolvedValue({ items: [], next_cursor: 0 } as never);
     const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity")
-      .mockRejectedValue(new Error("断开"));
-    await mountActivity(appState(), () => undefined);
+      .mockImplementation(async (_port, _target, options) => {
+        options?.onDisconnected?.(new TypeError("断开"));
+        await new Promise<void>((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      });
+    const state = appState();
+    await mountActivity(state, () => undefined);
 
-    // 首轮 list + stream 只依赖微任务；排空后即停在 waitForReconnect 退避等待中。
     await drainMicrotasks();
     expect(streamSpy.mock.calls.length).toBe(1);
+    expect(state.status).toContain("正在由共享订阅恢复: 断开");
     const listsAtUnmount = listSpy.mock.calls.length;
     const streamsAtUnmount = streamSpy.mock.calls.length;
     act(() => {
       renderer!.unmount();
       renderer = undefined;
     });
-    // 卸载会 abort；waitForReconnect 的 abort 监听同步兑现，若不复查 abort 就
-    // 递归重连，这里会在没有推进任何定时器的情况下再发出 list + stream。
     await drainMicrotasks();
 
     expect(listSpy.mock.calls.length).toBe(listsAtUnmount);
@@ -371,10 +317,11 @@ describe("useWorkspaceSessionActivity 游标失效有界重连", () => {
       await flush();
     }
 
-    // 游标恢复能力必须保留：每轮都刷新了会话摘要。
-    expect(refreshSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
+    // 六次领域恢复各自刷新会话摘要并重读有效 activity cursor；第七次 410 收口。
+    expect(refreshSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS);
+    expect(listSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
     expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.status).toContain("已停止自动重连");
+    expect(state.status).toContain("已停止自动恢复");
     listSpy.mockRestore();
     streamSpy.mockRestore();
     refreshSpy.mockRestore();

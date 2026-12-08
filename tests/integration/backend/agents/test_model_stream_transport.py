@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from copy import deepcopy
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -19,6 +19,7 @@ from langchain_core.messages import (
 )
 from langgraph.checkpoint.base import empty_checkpoint
 
+from app.agents.providers import provider_http_client
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
@@ -37,6 +38,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.runtime.litellm_runtime import litellm
 from app.runtime.model_stream import ModelStreamTransportController
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -50,6 +52,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.testing.model_stream import (
     ModelCallIdentity,
     ModelStreamHTTPTransport,
+    RequestSpec,
     StreamScenario,
     build_cassette,
     chat_completion_frames,
@@ -95,6 +98,14 @@ class SealedTransportOwner:
             name="协议测试说明", description="真实协议测试的系统说明",
             internal_locator="instruction-producer://transport", root_placement="root_eligible",
         ), tracking_status="tracked")
+        if isinstance(model, BoxteamOpenAIResponsesModel):
+            # Responses 的工具回放素材覆盖工作台请求中独立投影的上下文来源。
+            self.manager.register(ContextSourceDescriptor(
+                source_id="instruction:transport-context", source_kind="agent_instructions",
+                name="工作区说明", description="随用户消息投影的工作区说明",
+                internal_locator="instruction-producer://transport-context", root_placement="tail_only",
+            ), tracking_status="tracked")
+            self.manager.observe("instruction:transport-context", "使用当前工作区的测试文件。")
 
     @contextmanager
     def call_scope(
@@ -163,11 +174,9 @@ class SealedTransportOwner:
             assert self.saver.get_context_assembly(
                 self.owner.session_id, self.owner.thread_id, assembly_id=snapshot.assembly_id,
             ) == snapshot
-            native = self.saver.project_context_plan_to_native(
-                self.owner.session_id, self.owner.thread_id, prepared["plan"],
-            ) if responses else None
             with sealed_assembly_dispatch_scope(
-                prepared["dispatch_ref"], snapshot, resource_refs=prepared["resource_refs"], native_projection=native,
+                prepared["dispatch_ref"], snapshot, resource_refs=prepared["resource_refs"],
+                provider_params=prepared["provider_params"],
             ):
                 yield prepared["messages"]
 
@@ -190,26 +199,30 @@ class SealedTransportOwner:
 
 
 @pytest.fixture
-def transport_dispatch(tmp_path: Path, frozen_provider_activation):
+async def transport_dispatch(tmp_path: Path, frozen_provider_activation):
     """多个并发 owner 共用 fixture catalog；每个 owner 独立 admission 与封存。"""
-    def create(model, *, identity: ModelCallIdentity | None = None) -> SealedTransportOwner:
-        session_id = identity.session_id if identity is not None else "ses_" + create_uuid_hex()
-        thread_id = identity.thread_id if identity is not None else "thr_" + create_uuid_hex()
-        sessions = tmp_path / ".boxteam/sessions"
-        seed_catalog_session_bundle(sessions, session_id, main_thread_id=thread_id)
-        saver = RolloutCheckpointSaver(sessions)
-        return SealedTransportOwner(model, saver, MutationIntentOwner(session_id, thread_id), frozen_provider_activation)
+    async with AsyncExitStack() as cleanup:
+        def create(model, *, identity: ModelCallIdentity | None = None) -> SealedTransportOwner:
+            cleanup.push_async_callback(model.aclose)
+            session_id = identity.session_id if identity is not None else "ses_" + create_uuid_hex()
+            thread_id = identity.thread_id if identity is not None else "thr_" + create_uuid_hex()
+            sessions = tmp_path / ".boxteam/sessions"
+            seed_catalog_session_bundle(sessions, session_id, main_thread_id=thread_id)
+            saver = RolloutCheckpointSaver(sessions)
+            return SealedTransportOwner(model, saver, MutationIntentOwner(session_id, thread_id), frozen_provider_activation)
 
-    return create
+        yield create
 
 
-def _model() -> BoxteamLiteLLMChatModel:
+def _model(*, api_key: str = "test-key", no_proxy: bool = False) -> BoxteamLiteLLMChatModel:
     return BoxteamLiteLLMChatModel(
         model="openai/big-pickle",
-        api_key="test-key",
+        api_key=api_key,
         api_base="https://opencode.ai/zen/v1",
         custom_llm_provider="openai",
+        no_proxy=no_proxy,
         streaming=True,
+        proxy_routes=ProxyRoutes(()),
     )
 
 
@@ -221,6 +234,7 @@ def _chat_tool_model() -> BoxteamLiteLLMChatModel:
         custom_llm_provider="openai",
         provider_id="primary",
         streaming=True,
+        proxy_routes=ProxyRoutes(()),
     )
 
 
@@ -231,6 +245,7 @@ def _sequence_model() -> BoxteamLiteLLMChatModel:
         api_base="https://provider.example/v1",
         custom_llm_provider="openai",
         streaming=True,
+        proxy_routes=ProxyRoutes(()),
     )
 
 
@@ -318,15 +333,18 @@ async def _responses_parallel_tool_calls(
     }
 
 
-def _responses_model() -> BoxteamOpenAIResponsesModel:
+def _responses_model(request: RequestSpec) -> BoxteamOpenAIResponsesModel:
+    model_name = request.match["model"]
+    assert isinstance(model_name, str)
     return BoxteamOpenAIResponsesModel(
-        model="gpt-5.6-luna",
+        model=model_name,
         api_key="test-key",
-        api_base="https://www.cctq.ai/v1",
+        api_base=request.url.removesuffix("/responses"),
         custom_llm_provider="openai",
         provider_id="backup_3",
         responses_store=False,
         streaming=True,
+        proxy_routes=ProxyRoutes(()),
     )
 
 
@@ -376,19 +394,38 @@ def _sequence_scenario() -> StreamScenario:
 
 
 @pytest.mark.asyncio
-async def test_litellm_replay_preserves_provider_url_and_parser_chain(transport_dispatch) -> None:
+@pytest.mark.parametrize("api_key", ["test-key", ""])
+@pytest.mark.parametrize("no_proxy", [False, True])
+async def test_litellm_replay_preserves_provider_url_and_parser_chain(
+    transport_dispatch, monkeypatch: pytest.MonkeyPatch, api_key: str, no_proxy: bool,
+) -> None:
     config = load_model_stream_config(CHAT_BASIC_CONFIG_PATH)
     controller = ModelStreamTransportController.configure(config)
     if controller is None:
         raise RuntimeError("model stream replay controller 未安装")
     try:
-        text = await _visible_text(transport_dispatch(_model()), "测试 LiteLLM replay")
+        controller.ensure_installed()
+        replay_request = controller.transport.handle_async_request
 
-        assert text == "基础回放"
+        async def check_auth(request: httpx.Request) -> httpx.Response:
+            assert request.headers.get("Authorization") == (f"Bearer {api_key}" if api_key else None)
+            return await replay_request(request)
+
+        monkeypatch.setattr(controller.transport, "handle_async_request", check_auth)
+        monkeypatch.setenv("OPENAI_API_KEY", "unrelated-process-key")
+        for _ in range(2):
+            model = _model(api_key=api_key, no_proxy=no_proxy)
+            try:
+                text = await _visible_text(transport_dispatch(model), "测试 LiteLLM replay")
+                assert text == "基础回放"
+            finally:
+                await model.aclose()
+            assert controller.installed
         assert controller.transport.request_urls == (
             "https://opencode.ai/zen/v1/chat/completions",
+            "https://opencode.ai/zen/v1/chat/completions",
         )
-        assert controller.transport.hit_counts == {0: 1}
+        assert controller.transport.hit_counts == {0: 2}
     finally:
         await controller.aclose()
 
@@ -465,9 +502,10 @@ async def test_litellm_responses_replay_uses_real_aresponses_parser(transport_di
     if controller is None:
         raise RuntimeError("Responses model stream replay controller 未安装")
     try:
+        request = controller.scenario.cassette.interactions[0].request
         results = await asyncio.gather(
             *(
-                _responses_reasoning_and_tool(transport_dispatch(_responses_model()))
+                _responses_reasoning_and_tool(transport_dispatch(_responses_model(request)))
                 for _ in range(12)
             )
         )
@@ -481,9 +519,7 @@ async def test_litellm_responses_replay_uses_real_aresponses_parser(transport_di
                 "read_file",
             )
         ] * 12
-        assert controller.transport.request_urls == (
-            "https://www.cctq.ai/v1/responses",
-        ) * 12
+        assert controller.transport.request_urls == (request.url,) * 12
         assert controller.transport.hit_counts == {0: 12}
     finally:
         await controller.aclose()
@@ -496,9 +532,10 @@ async def test_litellm_responses_replay_preserves_interleaved_parallel_tools(tra
     if controller is None:
         raise RuntimeError("Responses parallel tool replay controller 未安装")
     try:
+        request = controller.scenario.cassette.interactions[0].request
         results = await asyncio.gather(
             *(
-                _responses_parallel_tool_calls(transport_dispatch(_responses_model()))
+                _responses_parallel_tool_calls(transport_dispatch(_responses_model(request)))
                 for _ in range(8)
             )
         )
@@ -508,9 +545,7 @@ async def test_litellm_responses_replay_preserves_interleaved_parallel_tools(tra
                 "call_parallel_two": ("read_file", '{"path":"test.md"}'),
         }
         assert results == [expected] * 8
-        assert controller.transport.request_urls == (
-            "https://www.cctq.ai/v1/responses",
-        ) * 8
+        assert controller.transport.request_urls == (request.url,) * 8
         assert controller.transport.hit_counts == {0: 8}
     finally:
         await controller.aclose()
@@ -552,29 +587,27 @@ async def test_different_cassettes_match_concurrently(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_transport_controller_restores_litellm_async_session() -> None:
+async def test_transport_controller_never_changes_litellm_shared_clients() -> None:
     import litellm.llms.custom_httpx.llm_http_handler as litellm_http_handler
 
     previous_factory = litellm_http_handler.get_async_httpx_client
     previous_session = litellm.aclient_session
-    if previous_session is not None:
-        raise RuntimeError("测试开始前 LiteLLM async session 已存在")
     config = load_model_stream_config(CONFIG_PATH)
     controller = ModelStreamTransportController.configure(config)
     if controller is None:
         raise RuntimeError("model stream replay controller 未安装")
 
-    assert controller.client is None
+    assert not controller.installed
     assert litellm.aclient_session is previous_session
     controller.ensure_installed()
-    installed_client = controller.client
-    assert installed_client is not None
-    assert litellm.aclient_session is installed_client
+    transport = controller.transport
+    assert controller.installed
+    assert litellm.aclient_session is previous_session
     controller.ensure_installed()
-    assert controller.client is installed_client
+    assert controller.transport is transport
     await controller.aclose()
     await controller.aclose()
-    assert installed_client.is_closed
+    assert not controller.installed
     assert litellm.aclient_session is previous_session
     assert litellm_http_handler.get_async_httpx_client is previous_factory
 
@@ -583,26 +616,28 @@ async def test_transport_controller_restores_litellm_async_session() -> None:
 async def test_litellm_exact_call_identity_isolated_for_concurrent_tool_loops(
     tmp_path: Path,
     transport_dispatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    previous_session = litellm.aclient_session
-    if previous_session is not None:
-        raise RuntimeError("测试开始前 LiteLLM async session 已存在")
     transport = ModelStreamHTTPTransport(
         scenario=_sequence_scenario(),
         mode="replay",
         replay_policy="call_identity",
         artifact_root=tmp_path,
     )
-    client = httpx.AsyncClient(transport=transport)
-    litellm.aclient_session = client
+    # 从实例 transport 边界注入，不依赖已不承载模型请求的 SDK 全局 session。
+    monkeypatch.setattr(provider_http_client, "model_stream_async_transport",
+                        lambda *_: httpx.MockTransport(transport.handle_async_request))
 
     async def run_session(owner: int) -> tuple[str, str]:
         model = transport_dispatch(_sequence_model(), identity=_call_identity(owner, 0))
-        with replay_model_call(_call_identity(owner, 0)):
-            first = await _visible_text(model, "执行第一轮", identity=_call_identity(owner, 0))
-        with replay_model_call(_call_identity(owner, 1)):
-            second = await _visible_text(model, "执行第二轮", identity=_call_identity(owner, 1))
-        return first, second
+        try:
+            with replay_model_call(_call_identity(owner, 0)):
+                first = await _visible_text(model, "执行第一轮", identity=_call_identity(owner, 0))
+            with replay_model_call(_call_identity(owner, 1)):
+                second = await _visible_text(model, "执行第二轮", identity=_call_identity(owner, 1))
+            return first, second
+        finally:
+            await model.model.aclose()
 
     try:
         results = await asyncio.gather(
@@ -610,8 +645,7 @@ async def test_litellm_exact_call_identity_isolated_for_concurrent_tool_loops(
             run_session(2),
         )
     finally:
-        litellm.aclient_session = previous_session
-        await client.aclose()
+        await transport.aclose()
 
     assert results == [("第一轮", "第二轮"), ("第一轮", "第二轮")]
     assert transport.hit_counts == {0: 1, 1: 1, 2: 1, 3: 1}

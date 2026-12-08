@@ -31,12 +31,12 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container as production_fork_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -122,7 +122,7 @@ async def test_product_session_creation_cancel_preserves_original_record_and_rec
                 creating = asyncio.create_task(client.post(url, json=request.model_dump(mode="json")))
                 tasks.append(creating)
                 try:
-                    await _entered(native_step)
+                    await wait_for_native_step(native_step)
                     # 独立只读连接核对原件，不能在被测writer持有连接锁时从事件循环重入它。
                     with closing(sqlite3.connect(catalog.database_path)) as reader:
                         frozen = reader.execute(
@@ -136,7 +136,7 @@ async def test_product_session_creation_cancel_preserves_original_record_and_rec
                         assert frozen[4] == ("published" if stage == "publish-after" else "preparing")
                     tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
                     creating.cancel("取消产品 Session 创建等待")
-                    await _turns()
+                    await yield_event_loop_turns()
                     assert not creating.done() and not entered[0].is_set()
                     if stage in {"freeze", "publish-before", "publish-after"}:
                         assert not entered[1].is_set()

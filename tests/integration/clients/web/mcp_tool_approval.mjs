@@ -23,10 +23,9 @@ try {
   page.on("pageerror", (error) => errors.push(String(error)));
   const target = new URL(fixture.baseUrl);
   await page.goto(target.href, { waitUntil: "domcontentloaded" });
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const session = page.locator(`button[data-session-id="${fixture.sessionId}"]`);
-  await expect(session).toContainText(fixture.sessionTitle);
+  await expect(session).toHaveAccessibleName(`查看会话 ${fixture.sessionTitle}`);
   await session.dblclick();
   const thread = page.locator(`section.boxteam-thread[data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
   await expect(thread).toBeVisible();
@@ -81,7 +80,7 @@ try {
   // 刷新后从目标后端重新读取同一检查点，不依赖内存表单状态。
   await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(thread).toBeVisible();
+  await expect(thread).toBeVisible({ timeout: 30_000 });
   await panel.getByRole("heading", { name: "确认工具操作" }).waitFor({ timeout: 30000 });
   const actions = panel.locator("fieldset");
   assert.equal(await actions.count(), 2);

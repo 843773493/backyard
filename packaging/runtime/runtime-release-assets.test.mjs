@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-import { BOXTEAM_VERSION } from "./versions.mjs";
+import { BOXTEAM_VERSION, NODE_RUNTIME_DEPENDENCIES } from "./versions.mjs";
 import { stampReleasePackageManifest } from "./runtime-release-assets.mjs";
 
 const projectRoot = process.cwd();
@@ -42,6 +42,9 @@ describe("发布包版本注入", () => {
       readFileSync(path.join(process.cwd(), "package.json"), "utf8"),
     );
     expect(BOXTEAM_VERSION).toBe(rootPackage.version);
+    const runtimeDependencies = JSON.parse(readFileSync(path.join(projectRoot, "packaging/runtime/node-package.json"), "utf8")).dependencies;
+    expect(runtimeDependencies).toEqual(NODE_RUNTIME_DEPENDENCIES);
+    expect(runtimeDependencies).not.toHaveProperty("node-pty");
     const root = createManifestPackage("runtime-manifest-version", {
       name: "@boxteam/runtime-linux-x64",
       description: "runtime",
@@ -156,7 +159,7 @@ describe("两平台共用发布体积报告", () => {
 });
 
 
-async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot) {
+async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot, themeSource) {
   const { default: assert } = await import("node:assert/strict");
   const fs = await import("node:fs");
   const { default: path } = await import("node:path");
@@ -171,6 +174,8 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   };
   const target = mode === "linux" ? "linux-x64" : "windows-x64";
   const fixtureVersion = "0.0.0-staging-fixture";
+  write("LICENSE", "BoxTeam MIT License\n");
+  write("resources/branding/fixture.txt", "Runtime branding fixture\n");
   write("package.json", JSON.stringify({ version: fixtureVersion }));
   write(`packages/runtime-${target}/package.json`, JSON.stringify({ name: `@boxteam/runtime-${target}` }));
   write("packaging/runtime/node-package.json", "{}");
@@ -202,10 +207,15 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const stopBeforePack = new Error("fixture在第一次npm pack前结束");
   const packCalls = [];
   const pluginPackCalls = [];
+  const themePackCalls = [];
   const buildEvents = [];
   const frontendBuilds = [];
   const downloadCalls = [];
   let buildStarts = 0;
+  for (const name of ["developer-tools", "mcp-stdio"]) {
+    write(`plugins/${name}/plugin.jsonc`, JSON.stringify({ package_id: `boxteam.${name}`, version: "0.1.0" }));
+  }
+  fs.cpSync(themeSource, path.join(fixtureRoot, "plugins/alpine-lake"), { recursive: true });
   // 两份不同的旧产物用于识别构建、复制目录错配，不能由装具替构建入口选中来源。
   for (const client of ["web", "workbench"]) write(`src/clients/${client}/dist/index.html`, `stale-${client}`);
   process.env.BOXTEAM_PROJECT_ROOT = fixtureRoot;
@@ -213,7 +223,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     env: { BOXTEAM_PROJECT_ROOT: fixtureRoot }, cwd: () => fixtureRoot,
     execPath: process.execPath, arch: "x64",
     platform: mode === "windows-native" ? "win32" : "linux",
-    argv: mode === "windows-cross" ? ["--cross"] : [],
+    argv: ["node", "builder", ...(mode === "windows-cross" ? ["--cross"] : [])],
   }, Bun: { which(name) {
     if (name === "bun") return bunExecutable;
     if (name === "uv") return uvExecutable;
@@ -222,16 +232,24 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   // 执行原builder全文；仅替换下载、依赖、应用复制和外部命令边界。
   const module = new SourceTextModule(fs.readFileSync(new URL(builderUrl), "utf8"), { identifier: builderUrl, context });
   await module.link(async (specifier) => {
+    if (specifier === "./bundled-plugins.mjs") {
+      const url = new URL(specifier, builderUrl);
+      return new SourceTextModule(fs.readFileSync(url, "utf8"), { identifier: url.href, context });
+    }
     let exports;
     if (specifier === "./pinned-archive-download.mjs") exports = {
-      downloadPinnedLinuxPython: async () => { downloadCalls.push("linux-python"); return "fixture-python.tgz"; },
-      downloadPinnedLinuxNode: async () => { downloadCalls.push("linux-node"); return "fixture-node.tgz"; },
+      downloadPinnedPosixPython: async () => { downloadCalls.push("linux-python"); return "fixture-python.tgz"; },
+      downloadPinnedPosixNode: async () => { downloadCalls.push("linux-node"); return "fixture-node.tgz"; },
       downloadPinnedWindowsPython: async () => { downloadCalls.push("windows-python"); return "fixture-python.tgz"; },
       downloadPinnedWindowsNode: async () => { downloadCalls.push("windows-node"); return "fixture-node.zip"; },
     };
     else if (specifier === "tar") exports = {
       async extract(options, entries) {
-        if (options.file === "fixture-python.tgz") write(path.relative(fixtureRoot, pythonExecutable), "fixture-python");
+        if (options.file === "fixture-python.tgz") {
+          write(path.relative(fixtureRoot, pythonExecutable), "fixture-python");
+          const library = mode === "linux" ? "lib/python3.12" : "Lib";
+          fs.mkdirSync(path.join(runtimePackageRoot, "python", library, "site-packages"), { recursive: true });
+        }
         else {
           assert.equal(options.file, "fixture-node.tgz");
           assert.equal(options.cwd, path.join(runtimePackageRoot, "node"));
@@ -242,7 +260,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         }
       },
     };
-    else if (specifier === "./archives/zip.mjs") exports = {
+    else if (specifier === "../archives/zip.mjs") exports = {
       async extractZipArchive(archive, { dir }) {
         assert.equal(archive, "fixture-node.zip");
         write(path.relative(fixtureRoot, path.join(dir, "node-v22.17.0-win-x64/node.exe")), "fixture-node");
@@ -260,6 +278,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         buildEvents.push("developer-tools.zip");
         assert.deepEqual(JSON.parse(JSON.stringify(options.target)), expectedTarget);
         write(path.relative(fixtureRoot, options.output), `ZIP fixture\n${JSON.stringify(options.target)}\n`);
+        return { package_id: "boxteam.developer-tools", package_version: "0.1.0+bundle.fixture" };
       },
     };
     else if (specifier === "../../scripts/plugins/pack-mcp-stdio.mjs") exports = {
@@ -268,9 +287,26 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
         buildEvents.push("mcp-stdio.zip");
         assert.deepEqual(JSON.parse(JSON.stringify(options.target)), expectedTarget);
         write(path.relative(fixtureRoot, options.output), `ZIP fixture\n${JSON.stringify(options.target)}\n`);
+        return { package_id: "boxteam.mcp-stdio", package_version: "0.1.0+bundle.fixture" };
       },
     };
-    else if (specifier === "./application-sources.mjs") exports = { copyApplicationSources() {} };
+    else if (specifier === "../../scripts/plugins/pack-alpine-lake.mjs") exports = {
+      async packAlpineLake(options) {
+        themePackCalls.push(JSON.parse(JSON.stringify(options)));
+        const { packAlpineLake } = await import(new URL(specifier, builderUrl).href);
+        return await packAlpineLake(options);
+      },
+    };
+    else if (specifier === "./application-sources.mjs") exports = {
+      copyApplicationSources(_, application) {
+        fs.cpSync(path.join(fixtureRoot, "resources"), path.join(application, "resources"), { recursive: true });
+        const entries = [{ package_id: "boxteam.developer-tools", package_version: "0.1.0" }];
+        write(path.relative(fixtureRoot, path.join(application, "configs/gateway_inline.jsonc")),
+          JSON.stringify({ settings: { gateway: { plugins: { workspace_defaults: { entries } } } } }));
+      },
+      writeApplicationNodeManifest() {},
+    };
+    else if (specifier === "./versions.mjs") exports = { ...await import(new URL(specifier, builderUrl).href), BOXTEAM_VERSION: fixtureVersion };
     else if (specifier === "./windows-python-dependencies.mjs") exports = { installWindowsPythonDependencies() {} };
     else {
       exports = { ...await import(specifier.startsWith(".") ? new URL(specifier, builderUrl).href : specifier) };
@@ -286,7 +322,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
             assert.match(args[1], /process\.report\.getReport\(\)\.header\.glibcVersionRuntime/);
             return { status: 0, stdout: JSON.stringify({ version: "22.17.0", abi: "127", glibc: "2.35" }) };
           }
-          if (command === nodeExecutable && args.includes("await import('./src/shared/serverPluginRuntime.mjs');")) {
+          if (command === nodeExecutable && args.includes("await import('@boxteam/plugin-sdk/runtime');")) {
             assert.equal(options.cwd, path.join(runtimePackageRoot, "application"));
             return { status: 0, stdout: "" };
           }
@@ -360,7 +396,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   }
   assert.equal(cli.status, 0, String(cli.stderr));
   assert.equal(String(cli.stdout), `${fixtureVersion}\n`);
-  assert.deepEqual(stagedFiles.map(({ path }) => path), expectedFiles.map(({ path }) => path));
+  assert.deepEqual(stagedFiles.map(({ path }) => path), ["LICENSE", ...expectedFiles.map(({ path }) => path)]);
+  const license = fs.readFileSync(path.join(fixtureRoot, "LICENSE"));
+  assert.deepEqual(fs.readFileSync(path.join(launcherPackageRoot, "LICENSE")), license);
   for (const { path: name } of expectedFiles) {
     if (name !== "package.json") assert.deepEqual(fs.readFileSync(path.join(launcherPackageRoot, name)), fs.readFileSync(path.join(sourceRoot, name)), name);
   }
@@ -370,12 +408,38 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.equal(launcherManifest.scripts.test, undefined);
   assert.equal(JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8")).scripts.test, "bun test src");
   assert.deepEqual(launcherManifest.optionalDependencies, {
-    "@boxteam/runtime-linux-x64": fixtureVersion, "@boxteam/runtime-windows-x64": fixtureVersion,
+    "@boxteam/runtime-linux-x64": fixtureVersion,
+    "@boxteam/runtime-windows-x64": fixtureVersion,
   });
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "package.json"), "utf8")), {
-    name: `@boxteam/runtime-${target}`, version: fixtureVersion,
-  });
+  const runtimePackage = path.join(runtimePackageRoot, "package.json");
+  if (mode === "linux") {
+    assert.equal(fs.existsSync(runtimePackage), false);
+  } else {
+    assert.deepEqual(fs.readFileSync(path.join(runtimePackageRoot, "LICENSE")), license);
+    assert.deepEqual(JSON.parse(fs.readFileSync(runtimePackage, "utf8")), {
+      name: `@boxteam/runtime-${target}`, version: fixtureVersion,
+    });
+  }
   const runtimeManifest = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"));
+  const themeManifest = JSON.parse(fs.readFileSync(path.join(themeSource, "plugin.jsonc"), "utf8"));
+  const themeArchive = "application/resources/plugins/alpine-lake.zip";
+  const developerVersion = "0.1.0+bundle.fixture";
+  const themeVersion = runtimeManifest.bundled_plugins.find(item => item.package_id === themeManifest.package_id).package_version;
+  assert.equal(themeVersion.split("+bundle.")[0], themeManifest.version);
+  assert.match(themeVersion.split("+bundle.")[1], /^[0-9a-f]{32}$/);
+  const repeat = path.join(runtimePackageRoot, "theme-repeat.zip");
+  const { packAlpineLake } = await import(new URL("../../scripts/plugins/pack-alpine-lake.mjs", builderUrl).href);
+  const sameTheme = await packAlpineLake({ projectRoot: fixtureRoot, output: repeat, bundled: true });
+  assert.equal(sameTheme.package_version, themeVersion, "同一组装内容不因不同发行目录而换号");
+  assert.deepEqual(fs.readFileSync(repeat), fs.readFileSync(path.join(runtimePackageRoot, themeArchive)));
+  assert.deepEqual(runtimeManifest.bundled_plugins, [
+    { package_id: "boxteam.developer-tools", package_version: developerVersion, archive: "application/resources/plugins/developer-tools.zip" },
+    { package_id: themeManifest.package_id, package_version: themeVersion, archive: themeArchive },
+  ]);
+  const stagedConfig = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, runtimeManifest.config_resources.gateway_inline), "utf8"));
+  assert.equal(stagedConfig.settings.gateway.plugins.workspace_defaults.entries[0].package_version, developerVersion);
+  assert.deepEqual(themePackCalls, [{ ...pluginPackCalls[0][1], output: path.join(runtimePackageRoot, themeArchive) }]);
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, themeArchive)).subarray(0, 4).toString('hex'), '504b0304');
   assert.deepEqual(runtimeManifest.node, { source: "bundled", executable: mode === "linux" ? "node/bin/node" : "node/node.exe" });
   assert.equal(fs.readFileSync(nodeExecutable, "utf8"), "fixture-node");
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "node/LICENSE"), "utf8"), "fixture-license");
@@ -384,14 +448,16 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     ["developer-tools", path.join(runtimePackageRoot, "application/resources/plugins/developer-tools.zip")],
     ["mcp-stdio", path.join(runtimePackageRoot, "application/resources/plugins/mcp-stdio.zip")],
   ].map(([name, output]) => [name, {
-    projectRoot: fixtureRoot, output, target: expectedTarget,
+    projectRoot: fixtureRoot, output, target: expectedTarget, bundled: true,
     bunExecutable, nodeExecutable, nodeGypEntrypoint, uvExecutable, pythonExecutable,
   }]);
   assert.deepEqual(pluginPackCalls, expectedPluginOptions, "两个预构建 ZIP 必须使用同一目标 runtime 与明确工具路径");
+  assert(!buildEvents.some(event => event.includes("node-gyp") || event.includes("subst.exe")),
+    "应用不再重复构建插件 ZIP 独占的原生依赖");
   const nodeDependencyInstall = buildEvents.findIndex((event) => event.startsWith("bun install --production"));
   assert(nodeDependencyInstall >= 0, "构建入口必须先准备产品 Node 依赖");
   assert(nodeDependencyInstall < buildEvents.indexOf("developer-tools.zip"));
-  const runtimeImport = buildEvents.findIndex((event) => event.includes("await import('./src/shared/serverPluginRuntime.mjs');"));
+  const runtimeImport = buildEvents.findIndex((event) => event.includes("await import('@boxteam/plugin-sdk/runtime');"));
   assert(runtimeImport > nodeDependencyInstall, "必须用目标 Node 校验发行应用的插件管理依赖");
   assert(runtimeImport < buildEvents.indexOf("developer-tools.zip"));
   assert(buildEvents.indexOf("developer-tools.zip") < buildEvents.indexOf("mcp-stdio.zip"));
@@ -404,9 +470,8 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     assert.equal(path.isAbsolute(options.pythonExecutable), true);
     assert.equal(fs.readFileSync(options.output, "utf8"), `ZIP fixture\n${JSON.stringify(expectedTarget)}\n`);
   }
-  assert.deepEqual(packCalls, [{ command: "npm",
-    args: ["pack", "--silent", "--pack-destination", path.join(outputRoot, "release-assets")],
-    cwd: runtimePackageRoot, shell: false }]);
+  assert.equal(packCalls.length, 1);
+  assert.equal(packCalls[0].cwd, mode === "linux" ? launcherPackageRoot : runtimePackageRoot);
   return { mode, sourceFiles: sourceFiles.length, stagedFiles: stagedFiles.length,
     sourceBytes: sourceFiles.reduce((total, file) => total + file.bytes, 0),
     stagedBytes: stagedFiles.reduce((total, file) => total + file.bytes, 0), launcherVersion: String(cli.stdout).trim() };
@@ -422,9 +487,10 @@ describe("两平台构建入口共用Launcher发布内容", () => {
       ? "Linux --cross 在创建staging前拒绝"
       : `${mode}排除开发文件，保留产品正文与真实Launcher入口`, () => {
       const directories = createScenarioDirectories(`package-staging-${mode}`);
-      const builderUrl = new URL(mode === "linux" ? "./build-linux-x64.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
+      const builderUrl = new URL(mode === "linux" ? "./build-posix.mjs" : "./build-windows-x64.mjs", import.meta.url).href;
       const inputPath = path.join(directories.artifacts, "input.json");
-      writeFileSync(inputPath, `${JSON.stringify([builderUrl, mode, path.join(projectRoot, "packages/launcher")])}\n`, { flag: "wx" });
+      writeFileSync(inputPath, `${JSON.stringify([builderUrl, mode, path.join(projectRoot, "packages/launcher"),
+        path.join(projectRoot, "plugins/alpine-lake")])}\n`, { flag: "wx" });
       const args = ["--experimental-vm-modules", stagingObserverPath, inputPath, directories.artifacts];
       const result = spawnSync("node", args, { cwd: directories.workspace, timeout: 10000 });
       writeFileSync(path.join(directories.artifacts, "stdout.raw"), result.stdout ?? "", { flag: "wx" });

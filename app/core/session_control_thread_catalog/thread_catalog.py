@@ -27,14 +27,22 @@ import logging
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store.validators import (
     uuid7_embedded_utc_date,
 )
-from app.core.session_control_store.contracts import ThreadGraphBindingRecord
+from app.core.session_control_store.contracts import (
+    ThreadGraphBindingRecord,
+    ThreadSelection,
+    ThreadSelectionChangedError,
+)
+from app.core.session_control_thread_catalog.search import (
+    ThreadCatalogRevisionChangedError,
+)
 from app.core.sqlite_state import load_sql
 
 __all__ = [
@@ -79,9 +87,13 @@ def read_fence_row(
 
 # 当前 thread_catalog：main/child 共用唯一 catalog，旧生成数据不在此升级。
 THREAD_CATALOG_TABLE_DDL = load_sql(__package__, "migrations/thread_catalog.sql")
-
-
-
+THREAD_ARCHIVE_DDLS = tuple(
+    load_sql(__package__, f"migrations/{name}.sql")
+    for name in ("thread_archive_column", "thread_catalog_archived_index", "thread_catalog_metadata", "thread_catalog_revision_seed",
+                 "thread_catalog_revision_insert", "thread_catalog_revision_archive",
+                 "thread_archive_operations", "thread_archive_operation_target_index",
+                 "thread_archive_operation_running_index")
+)
 
 LIFECYCLE_FENCE_TABLE_DDL = load_sql(__package__, "migrations/lifecycle_fence.sql")
 
@@ -140,17 +152,61 @@ class ChildThreadRow:
     created_at: str
 
 
+def read_published_child_thread_locator(connection: sqlite3.Connection, thread_id: str) -> str:
+    """共享已发布 child 的精确读取；维护预检不打开运行期控制库。"""
+    validate_thread_id(thread_id)
+    row = connection.execute(
+        "SELECT tc.kind, tc.created_at, "
+        "tcr.state, tcr.final_relative_locator, tcr.child_created_at "
+        "FROM thread_catalog AS tc "
+        "LEFT JOIN thread_creation_records AS tcr "
+        "ON tcr.child_thread_id = tc.thread_id "
+        "WHERE tc.thread_id = ?",
+        (thread_id,),
+    ).fetchone()
+    if row is None:
+        raise KeyError(
+            "thread catalog 不存在目标 child thread: "
+            f"thread_id={thread_id!r}"
+        )
+    if str(row["kind"]) != "child":
+        raise RuntimeError(
+            "目标 thread catalog 行不是 child（fail closed）: "
+            f"thread_id={thread_id!r}, kind={row['kind']!r}"
+        )
+    if row["state"] is None:
+        raise RuntimeError(
+            "child thread 缺少 thread creation record（库被外部改动，"
+            f"fail closed）: thread_id={thread_id!r}"
+        )
+    if str(row["state"]) != "published":
+        raise RuntimeError(
+            "child thread creation record 尚未 published（fail closed）: "
+            f"thread_id={thread_id!r}, state={row['state']!r}"
+        )
+    locator = str(row["final_relative_locator"])
+    validate_thread_relative_locator(locator)
+    if str(row["created_at"]) != str(
+        row["child_created_at"]
+    ) or not locator.endswith(f"/{thread_id}"):
+        raise RuntimeError(
+            "child thread catalog 与 creation record 不一致（fail closed）: "
+            f"thread_id={thread_id!r}, locator={locator!r}"
+        )
+    return locator
+
+
 class ThreadCatalogMixin:
     """SessionControlStore 的 thread catalog 与 lifecycle fence 方法族。
 
-    依赖宿主类提供 database_path、_connection 与 _ensure_open()。
+    依赖宿主提供 SQLite 连接及提交后通知的事务。
     """
 
     database_path: Path
     _connection: sqlite3.Connection
 
     def _require_thread_catalog_graph_binding_columns(self) -> None:
-        """当前 catalog 必须完整携带 GraphBinding 列，不从旧数据补写。"""
+        """核验 GraphBinding 和 Thread 选择共同依赖的 catalog 列。"""
         columns = {
             str(row["name"])
             for row in self._connection.execute(
@@ -162,13 +218,17 @@ class ThreadCatalogMixin:
             "graph_revision",
             "graph_schema_hash",
             "capability_profile_hash",
+            "agent_id",
+            "model_plan_id",
+            "selection_revision",
+            "archived_at",
         }
         present = columns & expected
         if present != expected:
-            logger.error("thread_catalog GraphBinding 列不完整: path=%s present=%s", self.database_path, sorted(present))
+            logger.error("thread_catalog 必需列不完整: path=%s missing=%s", self.database_path, sorted(expected - present))
             raise RuntimeError(
-                "thread_catalog GraphBinding 列不完整（库被外部改动，fail closed）: "
-                f"artifact=session_control, stage=schema_columns, present={sorted(present)}"
+                "thread_catalog 必需列不完整: "
+                f"artifact=session_control, stage=schema_columns, missing={sorted(expected - present)}"
             )
 
     def initialize_main_thread(
@@ -176,6 +236,9 @@ class ThreadCatalogMixin:
         thread_id: str,
         created_at: datetime,
         graph_binding: ThreadGraphBindingRecord,
+        *,
+        agent_id: str,
+        model_plan_id: str,
     ) -> None:
         """create-or-get 唯一 main row：已存在且一致 → 幂等；不一致 → fail closed。
 
@@ -210,8 +273,9 @@ class ThreadCatalogMixin:
                 self._connection.execute(
                     "INSERT INTO thread_catalog (thread_id, kind, created_at, "
                     "graph_id, graph_revision, graph_schema_hash, "
-                    "capability_profile_hash) VALUES (?, 'main', ?, ?, ?, ?, ?)",
-                    (thread_id, created_at_text, *graph_binding_values),
+                    "capability_profile_hash, agent_id, model_plan_id) "
+                    "VALUES (?, 'main', ?, ?, ?, ?, ?, ?, ?)",
+                    (thread_id, created_at_text, *graph_binding_values, agent_id, model_plan_id),
                 )
             else:
                 if len(rows) > 1:
@@ -247,6 +311,43 @@ class ThreadCatalogMixin:
             self._connection.execute("ROLLBACK")
             raise
         self._connection.execute("COMMIT")
+        self._notify_committed()
+
+    def get_thread_selection(self, thread_id: str) -> ThreadSelection:
+        validate_thread_id(thread_id)
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT agent_id, model_plan_id, selection_revision FROM thread_catalog WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Thread 不存在: {thread_id}")
+        return ThreadSelection(*row)
+
+    def update_thread_selection(
+        self, thread_id: str, expected_revision: int, *, agent_id: str, model_plan_id: str,
+    ) -> ThreadSelection:
+        self._ensure_open()
+        with self._write_transaction(notify=False):
+            current = self.get_thread_selection(thread_id)
+            if current.revision != expected_revision:
+                raise ThreadSelectionChangedError(
+                    f"Thread 的 Agent 或模型方案已变更: thread_id={thread_id}, "
+                    f"expected_revision={expected_revision}, revision={current.revision}"
+                )
+            if (current.agent_id, current.model_plan_id) == (agent_id, model_plan_id):
+                return current
+            fence = read_fence_row(self._connection, database_path=self.database_path)
+            if fence["state"] != "active":
+                raise RuntimeError(f"会话正在删除: thread_id={thread_id}")
+            selection = ThreadSelection(agent_id, model_plan_id, current.revision + 1)
+            self._connection.execute(
+                "UPDATE thread_catalog SET agent_id = ?, model_plan_id = ?, selection_revision = ? "
+                "WHERE thread_id = ?",
+                (selection.agent_id, selection.model_plan_id, selection.revision, thread_id),
+            )
+        self._notify_committed(thread_id=thread_id)
+        return selection
 
     @staticmethod
     def _graph_binding_record_from_row(
@@ -288,7 +389,7 @@ class ThreadCatalogMixin:
         self,
         thread_id: str,
     ) -> ThreadGraphBindingRecord | None:
-        """读取 thread 唯一持久 selector；未绑定行返回 None。"""
+        """读取 Thread 创建时记录的 selector；未绑定行返回 None。"""
         validate_thread_id(thread_id)
         self._ensure_open()
         row = self._connection.execute(
@@ -334,6 +435,7 @@ class ThreadCatalogMixin:
             self._connection.execute("ROLLBACK")
             raise
         self._connection.execute("COMMIT")
+        self._notify_committed()
 
     def cas_fence_transition(self, expected_generation: int, new_state: str) -> bool:
         """CAS 推进 fence 状态（语义对齐 R10
@@ -395,6 +497,7 @@ class ThreadCatalogMixin:
             self._connection.execute("ROLLBACK")
             return False
         self._connection.execute("COMMIT")
+        self._notify_committed()
         return True
 
     def get_main_thread(self) -> sqlite3.Row:
@@ -424,47 +527,8 @@ class ThreadCatalogMixin:
         record 未发布或两者的创建时间不一致，都表示控制库被外部改动，
         解析器必须 fail closed。
         """
-        validate_thread_id(thread_id)
         self._ensure_open()
-        row = self._connection.execute(
-            "SELECT tc.kind, tc.created_at, "
-            "tcr.state, tcr.final_relative_locator, tcr.child_created_at "
-            "FROM thread_catalog AS tc "
-            "LEFT JOIN thread_creation_records AS tcr "
-            "ON tcr.child_thread_id = tc.thread_id "
-            "WHERE tc.thread_id = ?",
-            (thread_id,),
-        ).fetchone()
-        if row is None:
-            raise KeyError(
-                "thread catalog 不存在目标 child thread: "
-                f"thread_id={thread_id!r}"
-            )
-        if str(row["kind"]) != "child":
-            raise RuntimeError(
-                "目标 thread catalog 行不是 child（fail closed）: "
-                f"thread_id={thread_id!r}, kind={row['kind']!r}"
-            )
-        if row["state"] is None:
-            raise RuntimeError(
-                "child thread 缺少 thread creation record（库被外部改动，"
-                f"fail closed）: thread_id={thread_id!r}"
-            )
-        if str(row["state"]) != "published":
-            raise RuntimeError(
-                "child thread creation record 尚未 published（fail closed）: "
-                f"thread_id={thread_id!r}, state={row['state']!r}"
-            )
-        locator = str(row["final_relative_locator"])
-        validate_thread_relative_locator(locator)
-        if str(row["created_at"]) != str(
-            row["child_created_at"]
-        ) or not locator.endswith(f"/{thread_id}"):
-            raise RuntimeError(
-                "child thread catalog 与 creation record 不一致（fail closed）: "
-                f"thread_id={thread_id!r}, locator={locator!r}"
-            )
-        return locator
+        return read_published_child_thread_locator(self._connection, thread_id)
 
     def get_fence(self) -> tuple[str, int]:
         """返回 (state, generation)；缺失抛 KeyError。"""
@@ -490,25 +554,118 @@ class ThreadCatalogMixin:
             )
 
     def get_thread_catalog_revision(self) -> int:
-        """返回 catalog precondition revision 的本轮度量：thread_catalog 行数。
-
-        本轮 thread_catalog 只有插入型变更（行数单调不减），行数等价于
-        单调 revision；8.5 引入删除/移动时应在同库补建真正的 revision
-        计数（TODO(8.5)）。
-        """
+        """读取与目录写入一起提交的单调版本。"""
         self._ensure_open()
-        return int(
-            self._connection.execute("SELECT COUNT(*) FROM thread_catalog").fetchone()[
-                0
-            ]
-        )
+        return int(self._connection.execute(
+            "SELECT revision FROM thread_catalog_metadata WHERE id = 1"
+        ).fetchone()[0])
 
-    def list_child_thread_rows(self) -> tuple[ChildThreadRow, ...]:
-        """只读返回 thread_catalog 全部 child row（API 投影用）。"""
+    def thread_archive_state(self, thread_id: str) -> sqlite3.Row:
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT kind, archived_at, EXISTS ("
+            "SELECT 1 FROM thread_archive_operations AS operation "
+            "WHERE operation.thread_id = target.thread_id AND operation.state = 'running'"
+            ") AS pending FROM thread_catalog AS target WHERE target.thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Thread 不存在: {thread_id}")
+        return row
+
+    def require_thread_archive_open(
+        self, session_id: str, thread_id: str, *, allow_archived: bool = False,
+    ) -> sqlite3.Row:
+        state = self.thread_archive_state(thread_id)
+        if not allow_archived and state["archived_at"] is not None:
+            raise SessionArchiveConflictError("thread_archived", session_id, thread_id, "Thread 已归档，请先恢复 Thread")
+        if state["pending"]:
+            raise SessionArchiveConflictError("archive_in_progress", session_id, thread_id, "Thread 正在归档，请等待停止收尾")
+        return state
+
+    def protected_child_thread(self) -> tuple[str, bool] | None:
+        row = self._connection.execute(
+            "SELECT thread_id, 1 FROM thread_catalog WHERE kind = 'child' AND archived_at IS NOT NULL "
+            "UNION ALL SELECT thread_id, 0 FROM thread_archive_operations WHERE state = 'running' LIMIT 1"
+        ).fetchone()
+        return (row[0], bool(row[1])) if row is not None else None
+
+    def thread_archive_operation(
+        self, thread_id: str, *, identity: tuple[str, str, str] | None = None,
+    ) -> sqlite3.Row | None:
+        if identity is None:
+            return self._connection.execute(
+                "SELECT * FROM thread_archive_operations WHERE thread_id = ? ORDER BY sequence DESC LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        return self._connection.execute(
+            "SELECT * FROM thread_archive_operations "
+            "WHERE thread_id = ? AND gateway_id = ? AND actor = ? AND operation_id = ?",
+            (thread_id, *identity),
+        ).fetchone()
+
+    def running_thread_archives(self) -> list[sqlite3.Row]:
+        return self._connection.execute(
+            "SELECT * FROM thread_archive_operations WHERE state = 'running'",
+        ).fetchall()
+
+    def active_thread_archive_operations(self) -> list[sqlite3.Row]:
+        return self._connection.execute(
+            "SELECT operation.* FROM thread_catalog AS target "
+            "JOIN thread_archive_operations AS operation ON operation.sequence = ("
+            "SELECT sequence FROM thread_archive_operations WHERE thread_id = target.thread_id "
+            "ORDER BY sequence DESC LIMIT 1) WHERE target.kind = 'child' AND target.archived_at IS NULL",
+        ).fetchall()
+
+    def begin_thread_archive(
+        self, session_id: str, thread_id: str, *, identity: tuple[str, str, str],
+        session_revision: int, thread_revision: int, archived: bool,
+    ) -> sqlite3.Row:
+        with self._write_transaction(notify=False):
+            row = self.require_thread_archive_open(session_id, thread_id, allow_archived=True)
+            revision = self.get_thread_catalog_revision()
+            if thread_revision != revision:
+                raise ThreadCatalogRevisionChangedError(session_id, thread_revision, revision)
+            if row["kind"] != "child":
+                raise ValueError(f"主 Thread 随会话归档与恢复: thread_id={thread_id}")
+            state = "running" if archived and row["archived_at"] is None else "committed"
+            if not archived and row["archived_at"] is not None:
+                self._connection.execute("UPDATE thread_catalog SET archived_at = NULL WHERE thread_id = ?", (thread_id,))
+            return self._connection.execute(
+                "INSERT INTO thread_archive_operations "
+                "(thread_id, gateway_id, actor, operation_id, archived, session_node_revision, thread_catalog_revision, state) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (thread_id, *identity, archived, session_revision, thread_revision, state),
+            ).fetchone()
+
+    def update_thread_archive(self, sequence: int, *, state: str, error_detail: str | None = None) -> None:
+        with self._write_transaction(notify=False):
+            row = self._connection.execute(
+                "UPDATE thread_archive_operations SET state = ?, error_detail = ?, receipt_revision = receipt_revision + 1 "
+                "WHERE sequence = ? AND state = 'running' RETURNING thread_id",
+                (state, error_detail, sequence),
+            ).fetchone()
+            if row is None:
+                recorded = self._connection.execute(
+                    "SELECT 1 FROM thread_archive_operations WHERE sequence = ?", (sequence,),
+                ).fetchone()
+                if recorded is None:
+                    raise KeyError(f"Thread 归档操作不存在: sequence={sequence}")
+                # 提交结果未知时按原序号核对，已提交终态不接受改写。
+                return
+            if state == "committed":
+                self._connection.execute(
+                    "UPDATE thread_catalog SET archived_at = ? WHERE thread_id = ?",
+                    (datetime.now(UTC).isoformat(), row["thread_id"]),
+                )
+
+    def list_child_thread_rows(self, *, include_archived: bool = True) -> tuple[ChildThreadRow, ...]:
+        """精确内部枚举默认包含归档，普通发现显式收窄。"""
         self._ensure_open()
         rows = self._connection.execute(
             "SELECT thread_id, created_at FROM thread_catalog "
-            "WHERE kind = 'child' ORDER BY created_at, thread_id"
+            "WHERE kind = 'child' AND (? OR archived_at IS NULL) ORDER BY created_at, thread_id",
+            (include_archived,),
         ).fetchall()
         return tuple(
             ChildThreadRow(

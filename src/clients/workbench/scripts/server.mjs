@@ -2,10 +2,31 @@ import { createServer } from 'node:http';
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { resolve, extname, sep, join, relative } from 'node:path';
-import httpProxy from 'http-proxy';
+import { createProxyServer } from 'http-proxy-3';
 
 /** @type {Record<string, string>} */
-const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.ttf': 'font/ttf' };
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf' };
+function acceptsGzip(header = '') {
+  const encodings = new Map(header.toLowerCase().split(',').map(value => {
+    const [coding, ...parameters] = value.split(';');
+    return [coding.trim(), !parameters.some(parameter => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(parameter))];
+  }));
+  return encodings.get('gzip') ?? encodings.get('*') ?? false;
+}
+
+/**
+ * Gateway 未返回响应时只标记本机传输边界，沿用已有请求 ID。
+ * @param {NodeJS.ErrnoException} cause
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string} component
+ */
+export function gatewayProxyFailureHeaders(cause, request, component) {
+  const context = { source: { component }, stage: 'gateway_connect',
+    target: { component: 'gateway' }, error_type: cause.code ?? cause.name };
+  return { 'X-BoxTeam-Error-Context': JSON.stringify(context),
+    ...(request.headers['x-request-id'] ? { 'X-Request-ID': request.headers['x-request-id'] } : {}),
+  };
+}
 /** @param {{ root: string; gateway?: string }} options */
 export function createWorkbenchServer({ root: directory, gateway }) {
   const root = resolve(directory);
@@ -13,10 +34,10 @@ export function createWorkbenchServer({ root: directory, gateway }) {
   const assets = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : [];
   if (!Array.isArray(assets) || !assets.every(path => typeof path === 'string')) throw new Error(`静态资源缓存清单必须是路径列表：${manifest}`);
   const immutableAssets = new Set(assets);
-  const proxy = httpProxy.createProxyServer({ target: gateway, ws: true });
-  proxy.on('proxyReq', (outgoing, _request, response) => {
-    // SSE 请求体结束后，页面关闭只触发响应 close；同步释放该请求的上游连接。
-    response.once('close', () => outgoing.destroy());
+  const proxy = createProxyServer({ target: gateway, ws: true });
+  proxy.on('proxyReqWs', (outgoing, _request, client) => {
+    // 101 返回之前也要在客户端关闭时取消上游握手。
+    client.once('close', () => outgoing.destroy());
   });
   proxy.on('error', (cause, request, response) => {
     // 路径足以定位失败；WebSocket 查询参数包含凭据，不得写入日志。
@@ -24,7 +45,10 @@ export function createWorkbenchServer({ root: directory, gateway }) {
     const message = `Gateway 代理失败：${path}，${cause.message}`;
     console.error(message);
     if ('writeHead' in response) {
-      if (!response.headersSent) response.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      if (response.headersSent) { response.destroy(cause); return; }
+      response.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8',
+        ...gatewayProxyFailureHeaders(cause, request, 'workbench_host'),
+      });
       response.end(message);
     } else {
       response.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
@@ -41,27 +65,32 @@ export function createWorkbenchServer({ root: directory, gateway }) {
     }
     const path = resolve(root, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
     if (!path.startsWith(root + sep)) { response.writeHead(403); response.end('禁止访问'); return; }
-    const file = await stat(path).catch(cause => {
+    const resourcePath = relative(root, path).split(sep).join('/');
+    const hasGzip = immutableAssets.has(`${resourcePath}.gz`);
+    const useGzip = hasGzip && acceptsGzip(request.headers['accept-encoding']);
+    const representation = useGzip ? `${path}.gz` : path;
+    const file = await stat(representation).catch(cause => {
       if (cause.code === 'ENOENT' || cause.code === 'ENOTDIR') return null;
       throw cause;
     });
     if (!file?.isFile()) { response.writeHead(404, { 'Cache-Control': 'no-store' }); response.end(`资源不存在：${url.pathname}`); return; }
-    const resourcePath = relative(root, path).split(sep).join('/');
     const callback = resourcePath === 'mcp-oauth-callback.html';
     // 与原 VS Code serveFile 一样只使用 stat 观察值；不为再验证重读 bundle 或计算正文 hash。
     const etag = `W/"${[file.ino, file.size, file.mtimeMs].join('-')}"`;
     const headers = {
       'Content-Type': mime[extname(path)] ?? 'application/octet-stream',
+      ...(hasGzip ? { Vary: 'Accept-Encoding' } : {}),
+      ...(useGzip ? { 'Content-Encoding': 'gzip' } : {}),
       'Cache-Control': callback ? 'no-store' : immutableAssets.has(resourcePath)
         ? 'public, max-age=31536000, immutable' : 'no-cache',
       ...(callback ? { 'Referrer-Policy': 'no-referrer' } : { ETag: etag }),
     };
-    if (!callback && ['GET', 'HEAD'].includes(request.method) && request.headers['if-none-match']?.split(',')
+    if (!callback && (request.method === 'GET' || request.method === 'HEAD') && request.headers['if-none-match']?.split(',')
       .some(value => value.trim() === '*' || value.trim().replace(/^W\//, '') === etag.slice(2))) {
       response.writeHead(304, headers); response.end(); return;
     }
     if (request.method === 'HEAD') { response.writeHead(200, { ...headers, 'Content-Length': file.size }); response.end(); return; }
-    const stream = createReadStream(path);
+    const stream = createReadStream(representation);
     response.once('close', () => stream.destroy());
     stream.on('error', cause => response.destroy(cause));
     stream.once('open', () => { response.writeHead(200, { ...headers, 'Content-Length': file.size }); stream.pipe(response); });
@@ -75,7 +104,6 @@ export function createWorkbenchServer({ root: directory, gateway }) {
   });
   // SSE 由后端心跳维持，不以开发服务器的空闲期限截断。
   server.timeout = 0;
-  server.on('close', () => proxy.close());
   return server;
 
 }

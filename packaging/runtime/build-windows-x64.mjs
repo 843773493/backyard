@@ -1,17 +1,16 @@
 import {
   cpSync,
   existsSync,
-  mkdtempSync,
   mkdirSync,
-  readFileSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import crossSpawn from "cross-spawn";
 import { extract as extractTar } from "tar";
-import { createZipArchive, extractZipArchive } from "./archives/zip.mjs";
+import { extractZipArchive } from "../archives/zip.mjs";
+import { buildWindowsDistribution } from "./windows/distribution.mjs";
 
 import {
   BOXTEAM_VERSION,
@@ -27,14 +26,13 @@ import {
   writeRuntimeSizeReport,
 } from "./runtime-release-assets.mjs";
 import { installWindowsPythonDependencies } from "./windows-python-dependencies.mjs";
-import { rebuildWindowsNodePty } from "./windows-node-pty-build.mjs";
+import { finalizePythonStaging } from "./python-staging.mjs";
 import {
   downloadPinnedWindowsPython,
   downloadPinnedWindowsNode,
 } from "./pinned-archive-download.mjs";
-import { copyApplicationSources } from "./application-sources.mjs";
-import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
-import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
+import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
+import { stageBundledPlugins } from "./bundled-plugins.mjs";
 import {
   beginRuntimeBuild,
   publishRuntimeBuildResult,
@@ -43,7 +41,8 @@ import {
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
-const outputRoot = path.join(projectRoot, "out", "packaging", "windows-x64");
+const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" }, cross: { type: "boolean" } } });
+const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const downloadRoot = path.join(outputRoot, "downloads");
 const pythonDownloadRoot = path.resolve(
   process.env.BOXTEAM_PYTHON_DOWNLOAD_ROOT ?? downloadRoot,
@@ -62,7 +61,6 @@ const tarballRoot = path.join(outputRoot, "tarballs");
 const releaseAssetRoot = path.join(outputRoot, "release-assets");
 const standaloneRoot = path.join(outputRoot, "standalone");
 const installerRoot = path.join(outputRoot, "installer");
-const standaloneDirectoryName = `boxteam-windows-x64-${BOXTEAM_VERSION}`;
 const crossBuild = process.argv.includes("--cross");
 function run(command, args, options = {}) {
   const result = crossSpawn.sync(command, args, {
@@ -84,21 +82,26 @@ function run(command, args, options = {}) {
 function precompilePythonBytecode(pythonExecutable, applicationRoot) {
   // 编译第三方依赖（site-packages）与应用源码的字节码缓存，随安装包分发，
   // 避免用户首次运行时现场编译导致冷启动超时（Windows 上可能超过 120 秒）。
+  // 串行编译固定模块处理顺序，避免 marshal 的引用编码随 worker 调度变化。
   const compileArguments = [
+    "-B",
     "-m",
     "compileall",
     "-q",
-    "-j",
-    "0",
     "-f",
+    // 发行的源码与字节码成对替换，去掉构建路径和时间戳，使跨版本的同一依赖可复用。
+    "--invalidation-mode",
+    "unchecked-hash",
+    "-s",
+    runtimePackageRoot,
   ];
   const sourceRoots = [
     path.join(runtimePackageRoot, "python", "Lib", "site-packages"),
     path.join(applicationRoot, "app"),
+    path.join(applicationRoot, "boxteam_plugin_sdk"),
   ];
   if (crossBuild) {
     // 目标 Python 无法在 Linux 上执行；主次版本相同时，主机 compileall 生成的字节码可由 Windows 运行时使用。
-    compileArguments.push("-s", runtimePackageRoot);
     run("uv", ["run", "python", ...compileArguments, ...sourceRoots]);
     return;
   }
@@ -106,10 +109,7 @@ function precompilePythonBytecode(pythonExecutable, applicationRoot) {
 }
 
 function installNodeDependencies(applicationRoot, nodeExecutable) {
-  cpSync(
-    path.join(projectRoot, "packaging", "runtime", "node-package.json"),
-    path.join(applicationRoot, "package.json"),
-  );
+  writeApplicationNodeManifest(projectRoot, applicationRoot, { nodeExecutable });
   const installArguments = ["install", "--production", "--exact", "--ignore-scripts"];
   if (crossBuild) {
     // 这里只准备目标依赖；完整插件原生制品仍由 packer 校验，不能用 Linux 构建代替。
@@ -123,16 +123,7 @@ function installNodeDependencies(applicationRoot, nodeExecutable) {
     },
   });
   if (!crossBuild) {
-    // Windows 原生构建只运行受控 node-gyp，不允许任何依赖安装 hook。
-    // 把应用目录映射到短盘符，避免 MSVC 在深层 staging 中创建中间文件失败。
-    rebuildWindowsNodePty({
-      applicationRoot,
-      nodeExecutable,
-      pythonExecutable: path.join(runtimePackageRoot, "python", "python.exe"),
-      nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js"),
-      run,
-    });
-    run(nodeExecutable, ["--input-type=module", "--eval", "await import('./src/shared/serverPluginRuntime.mjs');"], {
+    run(nodeExecutable, ["--input-type=module", "--eval", "await import('@boxteam/plugin-sdk/runtime');"], {
       cwd: applicationRoot,
     });
   }
@@ -220,15 +211,11 @@ async function installChromium(applicationRoot, chromiumRoot, nodeExecutable) {
   return packagedExecutable;
 }
 
-function writeRuntimeMetadata({
-  runtimeRoot = runtimePackageRoot,
-  chromiumExecutable,
-  chromiumExecutableRelative,
-  distribution = "npm",
-}) {
+function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
+  const runtimeRoot = runtimePackageRoot;
   const manifest = {
     schema_version: 1,
-    distribution,
+    distribution: "npm",
     version: BOXTEAM_VERSION,
     // npm pack 会排除包内符号链接，因此必须指向实际解释器文件。
     python_executable: "python/python.exe",
@@ -240,9 +227,10 @@ function writeRuntimeMetadata({
       workspace_schema: "application/configs/workspace_schema.jsonc",
     },
     skill_resources: "application/resources/skills",
+    bundled_plugins: bundledPlugins,
     web_assets: "web",
     chromium_executable:
-      chromiumExecutableRelative ?? path.relative(runtimeRoot, chromiumExecutable),
+      path.relative(runtimeRoot, chromiumExecutable),
     node: {
       source: "bundled",
       executable: "node/node.exe",
@@ -259,6 +247,7 @@ function writeRuntimeMetadata({
         python: PYTHON_RUNTIME_WINDOWS_X64,
         node_runtime: NODE_RUNTIME_WINDOWS_X64,
         node_dependencies: NODE_RUNTIME_DEPENDENCIES,
+        copyparty: "MIT（许可证随锁定 Python wheel 分发）",
         playwright: "Apache-2.0",
         chromium: "Chromium 项目随附许可文件，仅打包 manifest 指向的浏览器资源",
       },
@@ -279,140 +268,6 @@ function npmPack(packageRoot, destinationRoot) {
     throw new Error(`npm pack 返回未知结果: ${filename}`);
   }
   return path.join(destinationRoot, outputLines[0]);
-}
-
-function writeStandaloneLauncherScripts(packageRoot) {
-  writeFileSync(
-    path.join(packageRoot, "boxteam.cmd"),
-    [
-      "@echo off",
-      "setlocal",
-      'set "BOXTEAM_RUNTIME_MANIFEST=%~dp0runtime\\runtime-manifest.json"',
-      '"%~dp0runtime\\node\\node.exe" "%~dp0launcher\\bin\\boxteam.mjs" %*',
-      "exit /b %ERRORLEVEL%",
-      "",
-    ].join("\r\n"),
-  );
-  writeFileSync(
-    path.join(packageRoot, "boxteam-doctor.cmd"),
-    [
-      "@echo off",
-      "setlocal",
-      'set "BOXTEAM_RUNTIME_MANIFEST=%~dp0runtime\\runtime-manifest.json"',
-      '"%~dp0runtime\\node\\node.exe" "%~dp0launcher\\bin\\boxteam.mjs" doctor %*',
-      "exit /b %ERRORLEVEL%",
-      "",
-    ].join("\r\n"),
-  );
-  writeFileSync(
-    path.join(packageRoot, "README.txt"),
-    [
-      "BoxTeam Windows x64 便携版",
-      "",
-      "运行：双击 BoxTeam.exe；也可以在 PowerShell 中执行 .\\boxteam.cmd。",
-      "诊断：双击 BoxTeamDoctor.exe，或执行 .\\boxteam-doctor.cmd --json。",
-      "",
-      "本目录已经包含 Node、Python、Web UI 和 Chromium，无需安装 npm、Node、Python 或 Bun。",
-      "安装版默认安装到 C:\\Program Files\\BoxTeam，可在安装器中选择其他目录。",
-      "请保持目录结构完整；配置和运行日志默认写入当前用户的 .boxteams 目录。",
-      "",
-    ].join("\r\n"),
-  );
-}
-
-async function stageStandalonePackage() {
-  // NSIS 无法读取超过 Windows MAX_PATH 的递归输入，独立包直接生成到短的物理临时目录。
-  const physicalProjectRoot = realpathSync.native(projectRoot);
-  const packageStageRoot = mkdtempSync(path.join(path.parse(physicalProjectRoot).root, "bt-"));
-  const packageRoot = path.join(packageStageRoot, standaloneDirectoryName);
-  const runtimeRoot = path.join(packageRoot, "runtime");
-  const launcherRoot = path.join(packageRoot, "launcher");
-  const standaloneArchive = path.join(
-    standaloneRoot,
-    `${standaloneDirectoryName}.zip`,
-  );
-  try {
-    rmSync(packageRoot, { recursive: true, force: true });
-    rmSync(standaloneArchive, { force: true });
-    mkdirSync(standaloneRoot, { recursive: true });
-    cpSync(runtimePackageRoot, runtimeRoot, { recursive: true });
-
-    const npmManifest = JSON.parse(
-      readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"),
-    );
-    writeRuntimeMetadata({
-      runtimeRoot,
-      chromiumExecutableRelative: npmManifest.chromium_executable,
-      distribution: "standalone",
-    });
-    cpSync(launcherPackageRoot, launcherRoot, { recursive: true });
-    // 便携版已有内置 runtime，仅安装 Launcher 依赖及其 Windows 原生预构建。
-    const launcherManifestPath = path.join(launcherRoot, "package.json");
-    const launcherManifest = JSON.parse(readFileSync(launcherManifestPath, "utf8"));
-    delete launcherManifest.optionalDependencies;
-    writeFileSync(launcherManifestPath, `${JSON.stringify(launcherManifest, null, 2)}\n`);
-    run("bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"], { cwd: launcherRoot });
-    const windowsLauncher = buildWindowsLauncher();
-    cpSync(windowsLauncher, path.join(packageRoot, "BoxTeam.exe"));
-    cpSync(windowsLauncher, path.join(packageRoot, "BoxTeamDoctor.exe"));
-    writeStandaloneLauncherScripts(packageRoot);
-
-    await createZipArchive(packageRoot, standaloneArchive);
-    return { standaloneArchive, packageRoot, packageStageRoot };
-  } catch (error) {
-    rmSync(packageStageRoot, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-function buildWindowsLauncher() {
-  const compiler =
-    process.env.BOXTEAM_WINDOWS_CC ??
-    (crossBuild ? "x86_64-w64-mingw32-gcc" : "gcc");
-  const launcherOutputRoot = path.join(stageRoot, "windows-launcher");
-  const launcherOutput = path.join(launcherOutputRoot, "BoxTeam.exe");
-  mkdirSync(launcherOutputRoot, { recursive: true });
-  const compilerPath = path.dirname(compiler);
-  const compilerEnvironment = path.isAbsolute(compiler)
-    ? { ...process.env, PATH: `${compilerPath}${path.delimiter}${process.env.PATH ?? ""}` }
-    : process.env;
-  run(compiler, [
-    "-municode",
-    "-mconsole",
-    "-O2",
-    "-s",
-    path.join(projectRoot, "packaging", "runtime", "windows-launcher.c"),
-    "-o",
-    launcherOutput,
-  ], { env: compilerEnvironment });
-  if (!existsSync(launcherOutput)) {
-    throw new Error(`Windows 原生启动器未生成: ${launcherOutput}`);
-  }
-  return launcherOutput;
-}
-
-function buildWindowsInstaller(packageRoot) {
-  const installerArchive = path.join(
-    installerRoot,
-    `${standaloneDirectoryName}-setup.exe`,
-  );
-  const nsisCommand = process.env.BOXTEAM_NSIS_BIN ?? "makensis";
-  const nsisEnvironment = process.env.BOXTEAM_NSIS_ROOT
-    ? { ...process.env, NSISDIR: process.env.BOXTEAM_NSIS_ROOT }
-    : process.env;
-  mkdirSync(installerRoot, { recursive: true });
-  run(nsisCommand, [
-    `-DVERSION=${BOXTEAM_VERSION}`,
-    `-DINPUTDIR=${packageRoot}`,
-    `-DOUTPUT=${installerArchive}`,
-    path.join(projectRoot, "packaging", "runtime", "boxteam-installer.nsi"),
-  ], {
-    env: nsisEnvironment,
-  });
-  if (!existsSync(installerArchive)) {
-    throw new Error(`Windows 安装器未生成: ${installerArchive}`);
-  }
-  return installerArchive;
 }
 
 async function main() {
@@ -485,8 +340,7 @@ async function main() {
       python: { version: PYTHON_RUNTIME_WINDOWS_X64.version, abi: "cp312" },
     },
   };
-  await packDeveloperTools({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/developer-tools.zip") });
-  await packMcpStdio({ ...pluginBuild, output: path.join(applicationRoot, "resources/plugins/mcp-stdio.zip") });
+  const bundledPlugins = await stageBundledPlugins(applicationRoot, pluginBuild);
 
   run("bun", ["run", "build"], {
     cwd: path.join(projectRoot, "src", "clients", "workbench"),
@@ -501,7 +355,8 @@ async function main() {
     path.join(runtimePackageRoot, "chromium"),
     nodeExecutable,
   );
-  writeRuntimeMetadata({ chromiumExecutable });
+  writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
+  finalizePythonStaging(path.join(runtimePackageRoot, "python"), "windows-x64");
   stageRuntimeAndLauncherPackages({
     projectRoot, platform: "windows-x64", runtimePackageRoot, launcherPackageRoot,
   });
@@ -523,13 +378,9 @@ async function main() {
     npmPack(downloader.packageRoot, tarballRoot),
     npmPack(launcherPackageRoot, tarballRoot),
   ];
-  const { standaloneArchive, packageRoot, packageStageRoot } = await stageStandalonePackage();
-  let installerArchive;
-  try {
-    installerArchive = buildWindowsInstaller(packageRoot);
-  } finally {
-    rmSync(packageStageRoot, { recursive: true, force: true });
-  }
+  const { standaloneArchive, installerArchive } = await buildWindowsDistribution({
+    projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run,
+  });
   const releaseAssets = [
     {
       filename: path.basename(fullRuntimeTarball),

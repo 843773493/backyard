@@ -7,7 +7,6 @@ import asyncio
 import json
 
 from app.core.session_catalog_store import SessionCreationRecord
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.fork_retention_release import (
@@ -20,6 +19,7 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     CheckpointForkSource,
     RolloutForkResult,

@@ -10,15 +10,12 @@ import commentjson
 import httpx
 import psutil
 
-from tests.integration.gateway.test_plugin_install_operations import (
-    source_gateway as source_gateway,  # noqa: PLC0414 - 复用原独立 Gateway，零业务 Backend
-)
-from tests.integration.gateway.test_service_plugins import PYTHON_PLUGIN
 from tests.support.plugin_package import install_plugin, native_plugin_target
+from tests.support.service_plugin_probe import PYTHON_PLUGIN
 
 
-def test_reinstalled_version_validates_retained_parameters_before_binding(source_gateway) -> None:
-    client, context, _ = source_gateway
+def test_reinstalled_version_validates_retained_parameters_before_binding(plugin_control_gateway) -> None:
+    client, context, _ = plugin_control_gateway
     gateway_id = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
     target = {"gateway_id": gateway_id}
     package_id, plugin_id = "proof.parameter-rebinding", "probe"
@@ -42,7 +39,7 @@ def test_reinstalled_version_validates_retained_parameters_before_binding(source
     def save(version: str | None, value: str | int, *, enabled: bool = True, expected: int = 200) -> None:
         document = exchange("GET", source_path).raise_for_status().json()["data"]
         source = commentjson.loads(document["jsonc"])
-        source["plugins"] = {"runtime": {"entries": [] if version is None else [{
+        source.setdefault("settings", {}).setdefault("gateway", {})["plugins"] = {"runtime": {"entries": [] if version is None else [{
             "package_id": package_id, "plugin_id": plugin_id, "package_version": version, "enabled": enabled}]},
             "configuration": {"values": {package_id: {plugin_id: {"value": value}}}}}
         response = exchange("PUT", source_path, {**target, "source_key": "gateway_mutable_override",

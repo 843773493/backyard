@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import errno
 import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,3 +78,45 @@ def test_existing_capture_directory_remains_owned_by_original_request(source_cap
     assert isinstance(caught.value.__cause__, FileExistsError)
     assert str(captured) in caplog.text and sentinel.read_bytes() == b'existing snapshot'
     assert (source / 'sentinel').read_bytes() == b'original' and lock.read_bytes() == b'original-lock'
+
+
+def test_full_snapshot_never_bulk_copies_uncommitted_jsonl_tail(tmp_path, monkeypatch):
+    session = tmp_path / "session"
+    rollout = session / "threads" / "thread" / "rollout"
+    rollout.mkdir(parents=True)
+    committed = b'{"committed":true}\n'
+    log = rollout / "rollout.jsonl"
+    with log.open("wb") as stream:
+        stream.write(committed)
+        # 大的越界尾部模拟写入正文后、提交 SQLite 之前退出。
+        stream.truncate(len(committed) + 16 * 1024 * 1024)
+    (rollout.parent / ".rollout.write.lock").touch()
+    with closing(sqlite3.connect(rollout / "index.sqlite")) as connection, connection:
+        connection.executescript("""
+            CREATE TABLE database_meta (singleton_id INTEGER, committed_jsonl_offset INTEGER);
+            CREATE TABLE context_plan_details (detail_ref TEXT, session_id TEXT, thread_id TEXT, assembly_id TEXT, relative_path TEXT);
+        """)
+        connection.execute("INSERT INTO database_meta VALUES (1, ?)", (len(committed),))
+    with closing(sqlite3.connect(session / "session-control.sqlite")) as connection, connection:
+        connection.executescript("""
+            CREATE TABLE thread_catalog (thread_id TEXT, kind TEXT);
+            INSERT INTO thread_catalog VALUES ('thread', 'main');
+            CREATE TABLE lifecycle_fence (id INTEGER, state TEXT, generation INTEGER);
+            INSERT INTO lifecycle_fence VALUES (1, 'active', 1);
+        """)
+    copy_file = shutil.copy2
+
+    def no_bulk_copy(source, target, *args, **kwargs):
+        assert Path(source) != log, "整段复制后 truncate 仍会读取未提交尾部"
+        return copy_file(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", no_bulk_copy)
+    storage = SimpleNamespace(storage=SimpleNamespace(
+        root=lambda *_args, **_kwargs: rollout, fork_paths=SimpleNamespace(session_node=lambda _session_id: session),
+    ))
+    captured = source_snapshot.capture_fork_rollout_snapshot(
+        storage, source_session_id="session", source_thread_id="thread",
+        captured_root=tmp_path / "capture", snapshot_id="snapshot-test", rollout_lock_held=True,
+    )
+    assert (captured.captured_root / "rollout/rollout.jsonl").read_bytes() == committed
+    assert log.stat().st_size == len(committed) + 16 * 1024 * 1024

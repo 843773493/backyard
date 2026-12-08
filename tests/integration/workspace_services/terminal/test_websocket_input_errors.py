@@ -13,20 +13,22 @@ import httpx
 import pytest
 import websockets
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    TerminalPluginService,
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    DeveloperToolsPluginProcess,
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import TestFilePorts
 from tests.support.workspaces import prepare_default_test_workspace
 
 
 @pytest.fixture
 def terminal_service(
-    request: pytest.FixtureRequest, integration_backend_port: int,
+    request: pytest.FixtureRequest, integration_backend_port: int, integration_service_ports: TestFilePorts,
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[TerminalPluginService, int, Path, TestRunContext]]:
+    prepared_developer_tools_package: Path,
+) -> Iterator[tuple[DeveloperToolsPluginProcess, int, Path, TestRunContext]]:
     with TestRunContext.from_test_file(Path(request.path)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -36,16 +38,17 @@ def terminal_service(
             workspace_root=run.workspace_root / uuid4().hex,
             template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
         )
-        port = integration_backend_port + 62
-        process = start_terminal_plugin_service(
-            backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+        port = integration_service_ports.port(62)
+        process = start_developer_tools_plugin(
+            plugin_id="terminal", backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+            prepared_package_root=prepared_developer_tools_package,
         )
-        run.add_cleanup("Terminal 插件进程", lambda: stop_terminal_plugin_service(process))
+        run.add_cleanup("Terminal 插件进程", lambda: stop_developer_tools_plugin(process))
         yield process, port, root, run
 
 
 async def test_rejected_inputs_preserve_same_connection_and_native_shell(
-    terminal_service: tuple[TerminalPluginService, int, Path, TestRunContext],
+    terminal_service: tuple[DeveloperToolsPluginProcess, int, Path, TestRunContext],
 ) -> None:
     plugin, _port, root, run = terminal_service
     paths = ("/private/terminal-ws", r"C:\private\terminal-ws", r"\\host\share\terminal-ws")

@@ -9,22 +9,21 @@ from urllib.parse import urlparse
 import commentjson
 import httpx
 import pytest
-
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
+from boxteam_plugin_sdk.request_context import (
     reset_current_request_id,
-    set_current_gateway_id,
     set_current_request_id,
 )
+
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
 )
 from app.schemas.search_federation import GatewayContextSearchRequest
-from app.services.business.gateway_context_query_service import (
+from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
 )
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -35,20 +34,7 @@ from app.services.business.session_context_resource import (
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
 )
-from tests.e2e.system.gateway.gateway_docker import (
-    docker_daemon_error,
-    ensure_gateway_ssh_container,
-)
-from tests.e2e.system.gateway.gateway_target import (
-    GatewaySshTarget,
-    GatewayTargetE2EPaths,
-    build_remote_pair_command,
-    install_gateway_ssh_assets_for_e2e,
-    read_remote_workspace_owner,
-    start_remote_gateway_via_ssh,
-    stop_remote_gateway,
-)
-from tests.support.ports import e2e_port_block_for_file
+from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     GatewayProcess,
@@ -56,6 +42,19 @@ from tests.support.processes.gateway import (
     start_gateway_process,
     workspace_id_from_response,
     write_gateway_remote_gateway_config,
+)
+from tests.support.processes.gateway_docker import (
+    docker_daemon_error,
+    ensure_gateway_ssh_container,
+)
+from tests.support.processes.gateway_ssh import (
+    GatewaySshTarget,
+    GatewayTargetE2EPaths,
+    build_remote_pair_command,
+    install_gateway_ssh_assets_for_e2e,
+    read_remote_workspace_owner,
+    start_remote_gateway_via_ssh,
+    stop_remote_gateway,
 )
 
 
@@ -78,7 +77,7 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
     if docker_error is not None:
         pytest.skip(f"Docker daemon 当前不可访问: {docker_error}")
 
-    port_block = e2e_port_block_for_file(Path(request.node.fspath))
+    port_block = e2e_ports_for_file(Path(request.node.fspath))
     local_workspace = Path(e2e_workspace_root_path).resolve()
     boxteam_home = local_workspace.parent / "boxteam-home"
     gateway_port = port_block.port(21)
@@ -96,7 +95,7 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
     try:
         docker_target = ensure_gateway_ssh_container(
             known_hosts_path=(
-                local_workspace.parent / "artifacts" / "gateway_ssh_known_hosts"
+                docker_e2e_paths.artifacts / "gateway_ssh_known_hosts"
             ),
         )
         remote_gateway_pid = start_remote_gateway_via_ssh(
@@ -120,7 +119,7 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
             ssh_port=docker_target.ssh_port,
             username=docker_target.username,
             remote_gateway_port=remote_gateway_port,
-            private_key_path=install_gateway_ssh_assets_for_e2e(local_workspace),
+            private_key_path=install_gateway_ssh_assets_for_e2e(docker_e2e_paths.artifacts),
             remote_pair_command=build_remote_pair_command(
                 docker_target,
                 remote_boxteam_home=remote_boxteam_home,
@@ -308,7 +307,7 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
         gateway = None
         config_path = boxteam_home / "config" / "gateway.jsonc"
         config_payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        config_payload["workspaces"] = []
+        config_payload.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = []
         config_path.write_text(
             json.dumps(config_payload, ensure_ascii=False, indent=2),
             encoding="utf-8",

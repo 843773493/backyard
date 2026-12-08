@@ -9,11 +9,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.tool_call_identity import matches_tool_call_id
 from app.schemas.internal_v2.common import JobStatus
+from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.turn import (
     TurnActivityStatsDTO,
     TurnDetailDTO,
-    TurnResponsePartDTO,
+    TurnModelRequestDTO,
+    TurnResponseItemDTO,
     TurnThinkingBlockDTO,
     TurnToolSummaryDTO,
 )
@@ -22,7 +24,6 @@ from app.services.mapping.itemized.history_turns.content import (
     is_internal,
     message_id,
     message_time,
-    nonnegative_int,
     projection_time,
     thinking_blocks,
     user_message,
@@ -44,12 +45,12 @@ def build_detail(
     turn_id: str,
     thread_id: str,
     job_id: str,
-    root_logical_item_ordinal: int,
+    root_logical_item_ordinal: int | None,
     source_view_id: str,
     source_view_revision: int,
     message_sequences: list[int] | None = None,
     projection: Mapping[str, object] | None = None,
-    response_parts: list[TurnResponsePartDTO] | None = None,
+    response_items: list[TurnResponseItemDTO] | None = None,
     tool_call_ids: frozenset[str] | None = None,
     include_final: bool = True,
 ) -> TurnDetailDTO:
@@ -64,7 +65,10 @@ def build_detail(
     # root 不可见时仍使用原消息时间；Turn 索引时间只作为活动统计基准。
     created_at = (
         projection_time(projection, "user_created_at")
-        if not user_messages and projection is not None
+        if projection is not None and (not user_messages or (
+            "root_message_id" in projection
+            and all(item.id != projection["root_message_id"] for item in user_messages)
+        ))
         else first_message_at
     )
     final = (
@@ -198,22 +202,10 @@ def build_detail(
     activity_stats = TurnActivityStatsDTO()
     raw_activity_stats = projection.get("activity_stats") if projection else None
     if projection is not None and isinstance(raw_activity_stats, Mapping):
-        # 历史统计沿这份 Turn 消息投影的起止时间，不改用 acceptance/终态控制时间。
-        projection_seconds = (updated_at - projection_time(projection, "created_at")).total_seconds()
-        if projection_seconds < 0:
+        # 消息投影仍校验自身时间顺序；耗时只消费原 owner 的生命周期计量。
+        if updated_at < projection_time(projection, "created_at"):
             raise ValueError("历史 Turn projection 结束时间早于创建时间")
-        activity_stats = TurnActivityStatsDTO(
-            duration_ms=int(projection_seconds * 1000),
-            item_count=nonnegative_int(raw_activity_stats.get("item_count")),
-            first_item_sequence=(
-                nonnegative_int(raw_activity_stats.get("first_item_sequence"))
-                or None
-            ),
-            last_item_sequence=(
-                nonnegative_int(raw_activity_stats.get("last_item_sequence"))
-                or None
-            ),
-        )
+        activity_stats = TurnActivityStatsDTO.model_validate(raw_activity_stats)
     tool_summary, tool_summary_truncated = bounded_tool_summary(
         projected_tool_summary
         or [
@@ -225,9 +217,23 @@ def build_detail(
             for item in decoded_tool_items
         ]
     )
+    projected_users = [user_message(session_id, turn_id, item, index)
+                       for index, item in enumerate(user_messages)]
+    supplements = projection.get("user_supplements", {}) if projection is not None else {}
+    for item in projected_users:
+        if position := supplements.get(item.message_id):
+            item.supplement_item_id, item.logical_item_ordinal, receipt = position
+            if receipt is not None:
+                item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
+    last_model_request = projection.get("last_model_request") if projection is not None else None
     detail = TurnDetailDTO(
+        failure=projection.get("failure") if projection is not None else None,
         turn_id=turn_id,
         job_id=job_id,
+        execution_id=projection.get("execution_id") if projection is not None else None,
+        root_input_item_id=projection.get("root_input_item_id") if projection is not None else None,
+        started_at=projection.get("started_at") if projection is not None else None,
+        task_trigger=projection.get("task_trigger") if projection is not None else None,
         session_id=session_id,
         ordinal=ordinal,
         root_logical_item_ordinal=root_logical_item_ordinal,
@@ -247,10 +253,7 @@ def build_detail(
             for index, item in enumerate(user_messages)
         ],
         merged_job_ids=[],
-        user_messages=[
-            user_message(session_id, turn_id, item, index)
-            for index, item in enumerate(user_messages)
-        ],
+        user_messages=projected_users,
         response_preview=final_text[:1000],
         preview_truncated=len(final_text) > 1000 or final_text_truncated,
         assistant_text=assistant_text,
@@ -258,7 +261,8 @@ def build_detail(
         tool_summary=tool_summary,
         tool_summary_truncated=tool_summary_truncated,
         final_response=final_text,
-        response_parts=response_parts or [],
+        response_items=response_items or [],
+        last_model_request=TurnModelRequestDTO.model_validate(last_model_request) if last_model_request is not None else None,
         items=selected_tool_items,
         detail_truncated=tool_summary_truncated or final_text_truncated,
         activity_stats=activity_stats,

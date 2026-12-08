@@ -2,6 +2,7 @@ import { gatewayWorkspaceKey } from "../workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
 import { HttpRequestError } from "../http";
 import {
+  isSessionUnavailableError,
   forkSessionContext,
   getSessionForkSourcePoint,
   getSessionMainThread,
@@ -243,4 +244,19 @@ describe("会话列表 API 的 CursorPage 契约", () => {
     await expect(listSessions(48_307, gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }))).rejects
       .toThrow("后端响应缺少 data 字段: boom");
   });
+});
+
+
+describe("会话删除确认", () => {
+  for (const [status, detail, unavailable] of [
+    [404, "Session not found", true],
+    [409, { code: "session_deletion_pending", message: "会话正在删除" }, true],
+    [409, { code: "snapshot_changed" }, false],
+    [409, "session_deletion_pending", false],
+    [500, { code: "session_deletion_pending" }, false],
+  ] as const) {
+    test(`${status} ${JSON.stringify(detail)} → ${unavailable}`, () => {
+      expect(isSessionUnavailableError(new HttpRequestError(status, "", detail, "/sessions/test", null))).toBe(unavailable);
+    });
+  }
 });

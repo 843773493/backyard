@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
+from datetime import datetime
 from functools import cache
 from typing import Any, cast
 
+from boxteam.workspace.message.v1 import message_stream_pb2
 from google.protobuf import json_format
 from google.protobuf.descriptor import Descriptor, FieldDescriptor
 from google.protobuf.message import Message
@@ -14,9 +16,9 @@ from app.protocol.codecs.json import (
     event_payload_fields,
     map_enum_values,
     message_to_json,
+    restore_message_integers,
     timestamp_from_datetime,
 )
-from app.protocol.generated.boxteam.workspace.message.v1 import message_stream_pb2
 
 _PAYLOAD_FIELDS = event_payload_fields(
     cast(Descriptor, message_stream_pb2.MessageStreamEvent.DESCRIPTOR), aliases={
@@ -60,8 +62,6 @@ def message_stream_to_proto(
     if emitted_at is not None:
         if not isinstance(emitted_at, str):
             raise TypeError("消息流 emitted_at 必须是 ISO 字符串")
-        from datetime import datetime
-
         parsed = datetime.fromisoformat(emitted_at)
         event.emitted_at.CopyFrom(timestamp_from_datetime(parsed))
     identity_fields = _identity_fields(cast(Descriptor, event.DESCRIPTOR))
@@ -97,6 +97,7 @@ def message_stream_to_proto(
             )
         if envelope_value is None and isinstance(payload_value, str):
             setattr(event, field_name, payload_value)
+    payload = _with_activity_timing(event.type, payload, value.get("emitted_at"))
     target = getattr(event, payload_field.name)
     if event.type == "stream.snapshot" and isinstance(payload.get("snapshot"), Mapping):
         payload = cast(Mapping[str, Any], payload["snapshot"])
@@ -120,9 +121,11 @@ def message_stream_to_json(
         raise ValueError(f"消息流事件 type 与 payload 不一致: expected={expected.name if expected else None}, actual={payload_field}")
     payload_message = cast(Message, getattr(value, payload_field))
     payload = map_enum_values(message_to_json(payload_message), cast(Descriptor, payload_message.DESCRIPTOR), to_proto=False)
+    restore_message_integers(payload, payload_message)
     if value.type == "stream.snapshot":
-        _restore_snapshot_integers(payload, payload_message)
         payload = _denormalize_snapshot(payload)
+    else:
+        _restore_activity_timing_zero(payload)
     result: dict[str, Any] = {field.name: getattr(value, field.name)
                               for field in _required_envelope_fields(cast(Descriptor, value.DESCRIPTOR))}
     result["payload"] = payload
@@ -217,9 +220,6 @@ def _normalize_payload(event_type: str, payload: Mapping[str, Any]) -> dict[str,
                     model_call.pop("reason", None)
             for tool_call in snapshot.get("tool_calls", []):
                 if isinstance(tool_call, dict):
-                    # tool-call 聚合需要记录模型调用归属，但公共 ToolCall
-                    # 没有该内部对账字段；运行中的快照也必须经过同一投影。
-                    tool_call.pop("model_call_id", None)
                     # tool-call 聚合会保留旧版本的内部错误详情，但公共
                     # ToolCall 没有 error 字段；终态 StreamFailure 承载对用户
                     # 可见的失败原因，不能让旧字段把整个 snapshot 编码成 500。
@@ -255,20 +255,6 @@ def _normalize_tool_status(payload: dict[str, Any]) -> None:
         payload["status"] = "completed"
 
 
-def _restore_snapshot_integers(payload: dict[str, object], message: Message) -> None:
-    # Protobuf JSON 将64位整数转成字符串；只还原实际声明并出现的字段，不解释动态正文。
-    for field, value in message.ListFields():
-        if field.cpp_type in (FieldDescriptor.CPPTYPE_INT64, FieldDescriptor.CPPTYPE_UINT64):
-            payload[field.name] = list(value) if field.is_repeated else value
-        elif field.message_type is not None and not field.message_type.full_name.startswith("google.protobuf."):
-            if field.is_repeated:
-                items = cast(list[dict[str, object]], payload[field.name])
-                for item, source in zip(items, value, strict=True):
-                    _restore_snapshot_integers(item, source)
-            else:
-                _restore_snapshot_integers(cast(dict[str, object], payload[field.name]), value)
-
-
 def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     interrupt_request_id = payload.pop("interrupt_request_id", None)
     interrupt_status = payload.pop("interrupt_status", None)
@@ -277,4 +263,44 @@ def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             "request_id": interrupt_request_id,
             "status": interrupt_status,
         }
+    for collection in ("blocks", "tool_executions"):
+        for entity in payload.get(collection, []):
+            _restore_activity_timing_zero(entity)
     return payload
+
+
+def _restore_activity_timing_zero(payload: Mapping[str, Any]) -> None:
+    # 样本消息的 presence 已经区分缺失和零；Proto JSON 会省略其中的零值。
+    if isinstance(timing := payload.get("activity_timing"), dict):
+        timing.setdefault("elapsed_ms", 0)
+
+
+def _elapsed_sample(start: object, end: object) -> dict[str, int] | None:
+    if not isinstance(start, str) or not isinstance(end, str):
+        return None
+    started, ended = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    if started.tzinfo is None or ended.tzinfo is None or ended < started:
+        return None
+    return {"elapsed_ms": int((ended - started).total_seconds() * 1000)}
+
+
+def _with_activity_timing(event_type: str, payload: Mapping[str, Any], emitted_at: object) -> Mapping[str, Any]:
+    """从原事件的时间事实派生样本；恢复中的 running 镜像不证明执行仍活着。"""
+    if event_type == "stream.snapshot":
+        snapshot = dict(payload)
+        for collection in ("blocks", "tool_executions"):
+            snapshot[collection] = [{**entity, **({"activity_timing": sample} if (sample := _elapsed_sample(
+                entity.get("started_at"), entity.get("execution_completed_at") if collection == "tool_executions"
+                else entity.get("completed_at") if entity.get("status") == "completed" else None,
+            )) is not None else {})} for entity in payload.get(collection, [])]
+        return snapshot
+    if event_type == "tool.started":
+        sample = _elapsed_sample(payload.get("started_at"), emitted_at)
+    elif event_type == "tool.completed":
+        sample = _elapsed_sample(payload.get("started_at"), payload.get("execution_completed_at"))
+    elif event_type == "block.started":
+        # 块在此事件打开，此刻的累计耗时为零。
+        sample = {"elapsed_ms": 0} if emitted_at is not None else None
+    else:
+        sample = None
+    return {**payload, "activity_timing": sample} if sample is not None else payload

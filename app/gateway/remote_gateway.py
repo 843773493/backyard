@@ -4,11 +4,16 @@ import asyncio
 import logging
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from app.core.path_utils import get_gateway_root
-from app.gateway.config import ConfiguredRemoteGateway, resolve_gateway_path
+from app.core.shielded_cleanup import run_sync_shielded
+from app.gateway.config import (
+    ConfiguredRemoteGateway,
+    GatewayConfig,
+    resolve_gateway_path,
+)
 from app.gateway.credentials import (
     FederationCredentialStore,
     load_or_create_gateway_id,
@@ -32,6 +37,11 @@ from app.gateway.runtime.consumer_protocol import (
     GatewayRuntimeHealthProof,
 )
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.gateway.ssh_connections import resolve_ssh_connection_request
+
+if TYPE_CHECKING:
+    from app.gateway.runtime.port_forwarding import PortForwardManager
+    from app.schemas.gateway.ssh import UpdateRemoteGatewayRequest
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +154,7 @@ async def _prepare_remote_gateway(
     health_request_timeout_seconds: float,
     health_poll_interval_seconds: float,
     source_owner: Literal["config", "manual"] = "config",
+    expected_remote_gateway_id: str | None = None,
 ) -> tuple[RemoteGatewayConnection, WorkspaceRuntime, list[dict[str, object]]]:
     """建立并验证远程 tunnel；成功前不触碰本地 registry。"""
 
@@ -174,18 +185,21 @@ async def _prepare_remote_gateway(
     credential_store = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
     )
-    credential = await asyncio.to_thread(
-        obtain_pairing_credential_over_ssh,
-        connection_id=connection_id,
-        local_gateway_id=local_gateway_id,
-        host=configured.host,
-        port=configured.port,
-        username=configured.username,
-        private_key_path=resolved_private_key_path,
-        ssh_config_host=configured.ssh_config_host,
-        remote_pair_command=configured.remote_pair_command,
-    )
-    credential_store.put(credential)
+    if expected_remote_gateway_id is not None:
+        # 编辑已有连接沿原授权验证对端身份，不在新地址上悄悄建立另一份授权。
+        credential = credential_store.get(connection_id)
+    else:
+        credential = await asyncio.to_thread(
+            obtain_pairing_credential_over_ssh,
+            connection_id=connection_id,
+            local_gateway_id=local_gateway_id,
+            host=configured.host,
+            port=configured.port,
+            username=configured.username,
+            private_key_path=resolved_private_key_path,
+            ssh_config_host=configured.ssh_config_host,
+            remote_pair_command=configured.remote_pair_command,
+        )
     provisional = RemoteGatewayConnection(
         connection_id=connection_id,
         name=configured.name or configured.host,
@@ -214,11 +228,12 @@ async def _prepare_remote_gateway(
         manifest, remote_workspaces = await discover_remote_gateway(
             gateway_url=runtime.service_urls["workspace_api"],
             credential=credential,
+            expected_remote_gateway_id=expected_remote_gateway_id,
         )
-        if not remote_workspaces:
-            raise RuntimeError("远程 Gateway 没有可导入的直接管理工作区")
         if int(manifest["protocol_version"]) != FEDERATION_PROTOCOL_VERSION:
             raise RuntimeError("远程 Gateway 联邦协议版本不匹配")
+        if expected_remote_gateway_id is None:
+            credential_store.put(credential)
         connection = RemoteGatewayConnection(
             connection_id=provisional.connection_id,
             name=provisional.name,
@@ -259,6 +274,7 @@ async def register_remote_gateway(
     activate: bool = False,
     health_request_timeout_seconds: float = 2,
     health_poll_interval_seconds: float = 0.5,
+    expected_revision: str | None = None,
 ) -> tuple[WorkspaceTarget, ...]:
     configured = ConfiguredRemoteGateway(
         name=name,
@@ -278,16 +294,24 @@ async def register_remote_gateway(
         remote_gateway_port=remote_gateway_port,
         activate=activate,
     )
+    existing = registry.assert_remote_connection_revision(configured.connection_id, expected_revision) if expected_revision is not None else None
+    if existing is None and any(item.connection_id == configured.connection_id for item in registry.remote_gateway_connections()):
+        raise ValueError("连接已登记，请从连接列表编辑或重连")
     connection, runtime, remote_workspaces = await _prepare_remote_gateway(
         log_dir=log_dir,
         configured=configured,
         health_request_timeout_seconds=health_request_timeout_seconds,
         health_poll_interval_seconds=health_poll_interval_seconds,
         source_owner="manual",
+        expected_remote_gateway_id=existing.remote_gateway_id if existing is not None else None,
     )
     previous_commit = registry._last_committed_snapshot
     previous_revision = registry.registry_revision
     try:
+        if expected_revision is not None:
+            registry.assert_remote_connection_revision(connection.connection_id, expected_revision)
+        elif any(item.connection_id == connection.connection_id for item in registry.remote_gateway_connections()):
+            raise ValueError("连接已被其它请求登记，请使用已有连接")
         gateway_url = runtime.service_urls["workspace_api"]
         return _synchronize_projected_workspaces(
             registry=registry,
@@ -296,7 +320,7 @@ async def register_remote_gateway(
             remote_workspaces=remote_workspaces,
             remote_config_event_cursor=connection.remote_config_event_cursor,
             activate=activate,
-            preserve_custom_names=False,
+            preserve_custom_names=existing is not None,
             runtime=runtime,
         )
     except BaseException:
@@ -494,6 +518,63 @@ async def reconcile_configured_remote_gateways(
     return len(staged_connections)
 
 
+async def disconnect_remote_gateway_connection(
+    *, registry: GatewayWorkspaceRegistry, connection_id: str, expected_revision: str,
+    config: GatewayConfig, port_forwards: PortForwardManager,
+) -> None:
+    """关闭准入并结清本入口观察，再回收隧道；停用与删除共用此生命周期。"""
+    registry.disable_remote_gateway(connection_id, expected_revision)
+    disabled_revision = registry.remote_connection_revision(connection_id)
+    deadline = asyncio.get_running_loop().time() + config.gateway_process_connection_drain_timeout_seconds
+    try:
+        # 只在显式关闭操作期间等待现有引用，不增加空闲轮询或远端诊断。
+        while registry._has_route_references_for_connection(connection_id):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError(f"连接观察未在关闭期限内释放，连接已停用: {connection_id}")
+            await asyncio.sleep(0.05)
+        registry.assert_remote_connection_revision(connection_id, disabled_revision)
+        await port_forwards.disconnect_host(connection_id)
+        registry.assert_remote_connection_revision(connection_id, disabled_revision)
+    finally:
+        await run_sync_shielded(registry._close_retired_remote_gateway_runtimes, connection_id)
+
+
+async def update_remote_gateway_connection(
+    *, registry: GatewayWorkspaceRegistry, connection_id: str, payload: UpdateRemoteGatewayRequest,
+    config: GatewayConfig, port_forwards: PortForwardManager, log_dir: Path,
+) -> None:
+    """连接编辑、启停共用原注册／重连 owner；HTTP 层只负责合同和错误映射。"""
+    current = registry.assert_remote_connection_revision(connection_id, payload.expected_revision)
+    if payload.enabled is not None:
+        if payload.connection is not None or payload.name != current.name:
+            raise ValueError("启停连接与编辑参数必须分别提交")
+        if payload.enabled:
+            await reconnect_remote_gateway(registry=registry, connection_id=connection_id, log_dir=log_dir,
+                health_request_timeout_seconds=config.gateway_process_health_request_timeout_seconds,
+                health_poll_interval_seconds=config.gateway_process_health_poll_interval_seconds, expected_revision=payload.expected_revision)
+        else:
+            await disconnect_remote_gateway_connection(registry=registry, connection_id=connection_id,
+                expected_revision=payload.expected_revision, config=config, port_forwards=port_forwards)
+    elif payload.connection is None:
+        registry.update_remote_gateway_metadata(replace(current, name=payload.name), payload.expected_revision)
+    else:
+        if payload.connection.connection_id:
+            raise ValueError("编辑连接必须选择 SSH 别名或填写 SSH 参数")
+        resolved = await run_sync_shielded(resolve_ssh_connection_request, payload.connection, registry, config.workspaces)
+        if not current.enabled:
+            registry.update_remote_gateway_metadata(replace(current, name=payload.name, host=resolved.host, port=resolved.port,
+                username=resolved.username, private_key_path=resolved.private_key_path, ssh_config_host=resolved.ssh_config_host,
+                remote_gateway_port=resolved.remote_gateway_port,
+                remote_pair_command=resolved.remote_pair_command or current.remote_pair_command), payload.expected_revision)
+            return
+        await register_remote_gateway(registry=registry, log_dir=log_dir, name=payload.name,
+            host=resolved.host, port=resolved.port, username=resolved.username, private_key_path=resolved.private_key_path,
+            ssh_config_host=resolved.ssh_config_host, remote_gateway_port=resolved.remote_gateway_port, connection_id=current.connection_id,
+            remote_pair_command=resolved.remote_pair_command or current.remote_pair_command, expected_revision=payload.expected_revision,
+            health_request_timeout_seconds=config.gateway_process_health_request_timeout_seconds,
+            health_poll_interval_seconds=config.gateway_process_health_poll_interval_seconds)
+
+
 async def reconnect_remote_gateway(
     *,
     registry: GatewayWorkspaceRegistry,
@@ -501,8 +582,12 @@ async def reconnect_remote_gateway(
     log_dir: Path,
     health_request_timeout_seconds: float = 2,
     health_poll_interval_seconds: float = 0.5,
+    expected_revision: str | None = None,
 ) -> tuple[WorkspaceTarget, ...]:
     connection = registry.remote_gateway_connection(connection_id)
+    original_revision = registry.remote_connection_revision(connection_id)
+    if not connection.enabled and expected_revision is None:
+        raise PermissionError("远端连接已停用，请先启用")
     gateway_root = get_gateway_root()
     credential_store = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
@@ -522,7 +607,6 @@ async def reconnect_remote_gateway(
         ssh_config_host=connection.ssh_config_host,
         remote_pair_command=connection.remote_pair_command,
     )
-    credential_store.put(credential)
     runtime = await start_remote_gateway_tunnel(
         connection=connection,
         log_dir=log_dir,
@@ -535,11 +619,15 @@ async def reconnect_remote_gateway(
             credential=credential,
             expected_remote_gateway_id=connection.remote_gateway_id,
         )
-        if not remote_workspaces:
-            raise RuntimeError("远程 Gateway 没有可导入的直接管理工作区")
         if int(manifest["protocol_version"]) != connection.protocol_version:
             raise RuntimeError("远程 Gateway 持久化协议版本与当前响应不一致")
         connection = _connection_with_manifest_state(connection, manifest)
+        if expected_revision is not None:
+            registry.assert_remote_connection_revision(connection_id, expected_revision)
+        elif registry.remote_connection_revision(connection_id) != original_revision:
+            raise ValueError("连接参数在重连期间已变化，请按最新参数重新连接")
+        credential_store.put(credential)
+        connection = replace(connection, enabled=True, connection_error=None)
         previous_commit = registry._last_committed_snapshot
         previous_revision = registry.registry_revision
         return _synchronize_projected_workspaces(
@@ -573,6 +661,7 @@ async def refresh_remote_gateway_projections(
     connection_id: str,
 ) -> tuple[WorkspaceTarget, ...]:
     connection = registry.remote_gateway_connection(connection_id)
+    runtime = registry._remote_gateway_runtimes.get(connection_id)
     credential = FederationCredentialStore(
         storage_path=get_gateway_root() / "credentials" / "federation.json"
     ).get(connection_id)
@@ -584,7 +673,10 @@ async def refresh_remote_gateway_projections(
     )
     if int(manifest["protocol_version"]) != connection.protocol_version:
         raise RuntimeError("远程 Gateway 持久化协议版本与当前响应不一致")
-    connection = _connection_with_manifest_state(connection, manifest)
+    # 只接受当前连接代的响应，避免迟到的发现结果复活已停用或已替换的连接。
+    if registry._remote_gateway_runtimes.get(connection_id) is not runtime:
+        raise ValueError("连接在刷新期间已变化，请按最新连接重新读取")
+    connection = _connection_with_manifest_state(registry.remote_gateway_connection(connection_id), manifest)
     return _synchronize_projected_workspaces(
         registry=registry,
         connection=connection,

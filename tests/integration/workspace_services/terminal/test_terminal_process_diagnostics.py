@@ -14,20 +14,22 @@ import httpx
 import psutil
 import pytest
 
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_backend import (
-    TerminalPluginService,
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    DeveloperToolsPluginProcess,
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
+from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.terminal_state import read_terminal_state
+from tests.support.ports import TestFilePorts
 from tests.support.workspaces import prepare_default_test_workspace
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux进程元数据与PTY；不代其它平台验收")
-TerminalService = tuple[TerminalPluginService, Path, Path, TestRunContext, list[psutil.Process]]
+TerminalService = tuple[DeveloperToolsPluginProcess, Path, Path, TestRunContext, list[psutil.Process]]
 
 
 @pytest.fixture
-def terminal_service(integration_backend_port: int, monkeypatch: pytest.MonkeyPatch) -> Iterator[TerminalService]:
+def terminal_service(integration_backend_port: int, integration_service_ports: TestFilePorts, monkeypatch: pytest.MonkeyPatch, prepared_developer_tools_package: Path) -> Iterator[TerminalService]:
     with TestRunContext.from_test_file(Path(__file__)) as run:
         root = prepare_default_test_workspace(
             workspace_root=run.workspace_root / uuid4().hex,
@@ -105,14 +107,14 @@ if (path.basename(process.argv[1] || "") === "backend.js") {
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
             env.setenv("BOXTEAM_TEST_TERMINAL_PROCESS_CONTROL", str(control))
-            port = integration_backend_port + 63
-            backend = start_terminal_plugin_service(backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir)
+            port = integration_service_ports.port(63)
+            backend = start_developer_tools_plugin(plugin_id="terminal", backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
         tracked: list[psutil.Process] = []
         try:
             yield backend, root, control, run, tracked
         finally:
             try:
-                stop_terminal_plugin_service(backend)
+                stop_developer_tools_plugin(backend)
             finally:
                 for observed in tracked:
                     with suppress(psutil.NoSuchProcess):
@@ -157,8 +159,8 @@ async def test_native_process_failure_keeps_unknown_identity_and_management_retr
         for key in ("os_pid", "pty_worker_pid", "process_group_id", "process_session_id", "process_start_time", "transport_owner_revision", "created_at"):
             assert current[key] == original[key]
         assert all(process.is_running() and process.status() != psutil.STATUS_ZOMBIE for process in observed_processes)
-        state_file = root / ".boxteam/terminal-manager/terminals.json"
-        persisted = json.loads(state_file.read_text())["terminals"][0]
+        state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
+        persisted = read_terminal_state(state_file)["terminals"][0]
         assert all(current[key] == value for key, value in persisted.items())
         attempts = [json.loads(line)["chunk"] for line in (control / "attempts.jsonl").read_text().splitlines()]
         assert len(attempts) == (2 if stage.endswith("-probe") else 1)

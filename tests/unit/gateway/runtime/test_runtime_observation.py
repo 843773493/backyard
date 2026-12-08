@@ -9,12 +9,14 @@ from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.observation import (
+    RuntimeObservation,
+    RuntimeObservationSettings,
+)
 from fastapi import FastAPI, Request
 
-from app.core.runtime_observation import RuntimeObservation
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.config import load_gateway_config
-from app.schemas.runtime_observation import RuntimeObservationSettings
 from configs.runtime import read_jsonc_object, validate_config
 
 
@@ -141,10 +143,16 @@ async def test_trace_reports_http_errors_without_collecting_business_input(
 
 def test_gateway_observation_uses_original_config_layers(tmp_path: Path) -> None:
     user, local = tmp_path / "gateway.jsonc", tmp_path / "gateway_local.jsonc"
-    user.write_text(json.dumps({"telemetry": {"runtime": {"enabled": True, "sample_buffer_limit": 8}}}))
-    local.write_text(json.dumps({"telemetry": {"runtime": {"sample_ratio": 0.25}},
-                                 "statistics": {"runtime": {"enabled": True}}}))
-    config = load_gateway_config(config_path=user, local_config_path=local,
+    user.write_text(json.dumps({
+        "config_version": 6, "extends": "builtin:gateway",
+        "settings": {"gateway": {"telemetry": {"runtime": {"enabled": True, "sample_buffer_limit": 8}}}},
+    }))
+    local.write_text(json.dumps({
+        "config_version": 6, "extends": "user:gateway",
+        "settings": {"gateway": {"telemetry": {"runtime": {"sample_ratio": 0.25}},
+                                  "statistics": {"runtime": {"enabled": True}}}},
+    }))
+    config = load_gateway_config(config_path=user, local_config_path=local, entry_path=local,
                                  schema_path=Path.cwd() / "configs/gateway_schema.jsonc")
     settings = RuntimeObservationSettings.from_gateway_config(config.payload)
     assert settings.telemetry.model_dump() == {"enabled": True, "sample_ratio": 0.25, "sample_buffer_limit": 8}
@@ -157,15 +165,22 @@ def test_gateway_observation_uses_original_config_layers(tmp_path: Path) -> None
     ("statistics", "collection_interval_ms", 999), ("statistics", "collection_interval_ms", 60001),
 ])
 def test_observation_schema_rejects_out_of_bounds_settings(domain: str, field: str, value: float) -> None:
-    payload = read_jsonc_object(Path.cwd() / "configs/gateway_inline.jsonc")
+    configs = Path.cwd() / "configs"
+    schema = configs / "gateway_schema.jsonc"
+    payload = load_gateway_config(config_path=configs / "gateway_inline.jsonc", schema_path=schema).payload
+    validate_config(payload, schema_path=schema)
     payload[domain]["runtime"][field] = value
-    with pytest.raises(ValueError):
-        validate_config(payload, schema_path=Path.cwd() / "configs/gateway_schema.jsonc")
+    with pytest.raises(ValueError, match=r"rule=(?:minimum|maximum)$"):
+        validate_config(payload, schema_path=schema)
 
 
 @pytest.mark.parametrize("domain", ["telemetry", "statistics"])
 def test_workspace_cannot_override_gateway_collection(domain: str) -> None:
-    payload = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    document = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    settings = document["settings"]
+    payload = {**settings["workspace"], "network": settings["network"], "config_version": document["config_version"]}
+    schema = Path.cwd() / "configs/workspace_schema.jsonc"
+    validate_config(payload, schema_path=schema)
     payload[domain] = {"runtime": {"enabled": True}}
-    with pytest.raises(ValueError):
-        validate_config(payload, schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
+    with pytest.raises(ValueError, match=r"rule=additionalProperties$"):
+        validate_config(payload, schema_path=schema)

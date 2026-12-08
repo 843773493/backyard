@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from app.core.identifier import validate_session_id, validate_thread_id
@@ -49,8 +51,10 @@ class InboxWritesMixin:
         reply_to_communication_id: str | None,
         payload_hash: str,
         content: str,
-        delivery_policy: str,
+        queue_dispatch_policy: str,
         request_id: str,
+        collaboration_json: str | None = None,
+        require_team: Callable[[sqlite3.Connection], None] | None = None,
     ) -> tuple[CommunicationInboxRecord, bool]:
         """create-or-get target inbox（gate 内短事务调用）。
 
@@ -88,23 +92,24 @@ class InboxWritesMixin:
             communication_id, payload_hash
         )
         with self._write_transaction() as connection:
-            main_row = connection.execute(
-                "SELECT thread_id FROM thread_catalog WHERE kind = 'main'"
-            ).fetchall()
-            if len(main_row) != 1:
-                raise RuntimeError(
-                    "session control main row 缺失或不唯一，拒绝建立 "
-                    f"communication inbox（fail closed）: path={self.database_path}, "
-                    f"main_rows={len(main_row)}"
-                )
-            main_thread_id = str(main_row[0]["thread_id"])
-            if main_thread_id != target_thread_id:
-                raise RuntimeError(
-                    "communication inbox 目标必须解析 main thread（main "
-                    f"binding 漂移，fail closed）: session_id={session_id!r}, "
-                    f"main_thread_id={main_thread_id!r}, "
-                    f"target_thread_id={target_thread_id!r}"
-                )
+            if require_team is None:
+                main_row = connection.execute(
+                    "SELECT thread_id FROM thread_catalog WHERE kind = 'main'"
+                ).fetchall()
+                if len(main_row) != 1:
+                    raise RuntimeError(
+                        "session control main row 缺失或不唯一，拒绝建立 "
+                        f"communication inbox（fail closed）: path={self.database_path}, "
+                        f"main_rows={len(main_row)}"
+                    )
+                main_thread_id = str(main_row[0]["thread_id"])
+                if main_thread_id != target_thread_id:
+                    raise RuntimeError(
+                        "communication inbox 目标必须解析 main thread（main "
+                        f"binding 漂移，fail closed）: session_id={session_id!r}, "
+                        f"main_thread_id={main_thread_id!r}, "
+                        f"target_thread_id={target_thread_id!r}"
+                    )
             if kind == "reply":
                 row = _fetch_outbox_row_by_communication(
                     connection, str(reply_to_communication_id)
@@ -151,9 +156,9 @@ class InboxWritesMixin:
                     kind=kind,
                     reply_to_communication_id=reply_to_communication_id,
                     payload_hash=payload_hash,
-                    content=content, delivery_policy=delivery_policy,
+                    content=content, queue_dispatch_policy=queue_dispatch_policy,
                     admission_id=admission_id,
-                    wakeup_key=wakeup_key,
+                    wakeup_key=wakeup_key, collaboration_json=collaboration_json,
                 )
                 if mismatches:
                     raise RuntimeError(
@@ -162,11 +167,13 @@ class InboxWritesMixin:
                         f"漂移字段={mismatches}"
                     )
                 return record, False
+            if require_team is not None:
+                require_team(connection)
             now_text = datetime.now(UTC).isoformat()
             connection.execute(
                 f"INSERT INTO communication_inbox ({_COMMUNICATION_INBOX_COLUMNS}) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "'target_accepted', NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)",
+                "'target_accepted', NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)",
                 (
                     communication_id,
                     session_id,
@@ -179,9 +186,10 @@ class InboxWritesMixin:
                     kind,
                     reply_to_communication_id,
                     payload_hash,
-                    content, delivery_policy, request_id,
+                    content, queue_dispatch_policy, request_id,
                     admission_id,
                     wakeup_key,
+                    collaboration_json,
                     now_text,
                     now_text,
                 ),
@@ -429,15 +437,15 @@ class InboxWritesMixin:
             return _communication_inbox_from_row(updated)
 
 
-    def drain_communication_inboxes(self, *, communication_id: str | None = None) -> None:
+    def drain_communication_inboxes(self, *, communication_id: str | None = None, reason: str = "target-deleted") -> None:
         """删除终结仍保留原 binding；未绑定取消，已绑定以 terminal 保存原 execution。"""
         selector = "" if communication_id is None else " AND communication_id=?"
-        parameters = (datetime.now(UTC).isoformat(),) + (() if communication_id is None else (communication_id,))
+        parameters = (reason, reason, datetime.now(UTC).isoformat()) + (() if communication_id is None else (communication_id,))
         with self._write_transaction() as connection:
             connection.execute(
                 "UPDATE communication_inbox SET "
                 "state=CASE WHEN job_id IS NULL THEN 'cancelled' ELSE 'terminal' END,"
-                "last_error='target-deleted',terminal_outcome='target-deleted',updated_at=? "
+                "last_error=?,terminal_outcome=?,updated_at=? "
                 "WHERE state NOT IN ('terminal','failed','cancelled')" + selector,
                 parameters,
             )

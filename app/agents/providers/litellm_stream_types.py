@@ -87,6 +87,9 @@ def _create_usage_metadata(usage: Any) -> UsageMetadata:
         input_details["cache_creation"] = int(cache_creation_tokens)
     if input_details:
         metadata["input_token_details"] = input_details
+    reasoning_tokens = _usage_value(_usage_value(usage, "completion_tokens_details"), "reasoning_tokens")
+    if reasoning_tokens is not None:
+        metadata["output_token_details"] = {"reasoning": int(reasoning_tokens)}
     return metadata
 
 

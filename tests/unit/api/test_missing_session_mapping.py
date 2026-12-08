@@ -60,7 +60,7 @@ def read_session_service():
 
 
 class _FakeGoalService:
-    async def get(self, session_id: str):
+    async def get_snapshot(self, session_id: str):
         raise NotFoundError(f"Session {session_id} not found")
 
 
@@ -80,12 +80,12 @@ class _FakeTraceSessionService:
 
 
 class _FakeLlmLogService:
-    def list_session_logs(self, session_id: str):
+    def list_session_log_summaries(self, session_id: str):
         raise CATALOG_KEY_ERROR
 
 
 class _FakeCompactionService:
-    async def compact(self, *, session_id: str):
+    async def request_compaction(self, *, session_id: str, thread_id: str | None = None):
         raise NotFoundError(f"Session {session_id} not found")
 
 
@@ -185,6 +185,24 @@ async def test_get_session_goal_maps_missing_session_to_404() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_session_goal_rejects_snapshot_below_minimum_sync_version() -> None:
+    class GoalService:
+        async def get_snapshot(self, session_id: str):
+            return type("Snapshot", (), {"sync_version": 3})()
+
+    with pytest.raises(HTTPException) as captured:
+        await sessions_api.get_session_goal(
+            "ses_019c1ef767ab76f28d14b419797b6c3",
+            minimum_sync_version=4,
+            _="local",
+            request_id="req",
+            goal_service=GoalService(),
+        )
+
+    assert captured.value.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_get_session_information_maps_missing_session_to_404() -> None:
     with pytest.raises(HTTPException) as captured:
         await sessions_api.get_session_information(
@@ -226,13 +244,14 @@ async def test_list_session_traces_maps_missing_session_to_404() -> None:
 
 
 @pytest.mark.asyncio
-async def test_llm_request_logs_maps_missing_session_to_404() -> None:
+async def test_llm_request_logs_maps_missing_session_to_404(read_session_service) -> None:
     with pytest.raises(HTTPException) as captured:
         await sessions_api.list_session_llm_request_logs(
             MISSING,
             _="local",
             request_id="req",
-            llm_request_log_service=_FakeLlmLogService(),
+            llm_request_log_reader=_FakeLlmLogService(),
+            sessions=read_session_service,
         )
 
     assert captured.value.status_code == 404

@@ -85,6 +85,28 @@ def message_to_json(message: Message) -> dict[str, object]:
     )
 
 
+def restore_message_integers(payload: dict[str, object], message: Message) -> None:
+    # Protobuf JSON 将64位整数转成字符串；只还原实际声明并出现的字段，不解释动态正文。
+    for field in message.DESCRIPTOR.fields:
+        if field.name not in payload or field.has_presence and not message.HasField(field.name):
+            continue
+        value = getattr(message, field.name)
+        if field.cpp_type in (FieldDescriptor.CPPTYPE_INT64, FieldDescriptor.CPPTYPE_UINT64):
+            payload[field.name] = list(value) if field.is_repeated else value
+        elif field.message_type is not None and not field.message_type.full_name.startswith("google.protobuf."):
+            if field.message_type.GetOptions().map_entry:
+                if field.message_type.fields_by_name["value"].message_type is not None:
+                    for key, source in value.items():
+                        restore_message_integers(payload[field.name][key], source)
+                continue
+            if field.is_repeated:
+                items = cast(list[dict[str, object]], payload[field.name])
+                for item, source in zip(items, value, strict=True):
+                    restore_message_integers(item, source)
+            else:
+                restore_message_integers(cast(dict[str, object], payload[field.name]), value)
+
+
 def struct_from_mapping(payload: Mapping[str, object]) -> Struct:
     struct = Struct()
     json_format.ParseDict(dict(payload), struct, ignore_unknown_fields=False)

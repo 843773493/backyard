@@ -1,9 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { searchEditorSourcePaths, transformSearchEditor } from './searchEditorTransform.mjs';
-import { outlineSourcePaths, transformOutline } from './outlineTransform.mjs';
-import { fileDialogSourcePaths, transformFileDialog } from './fileDialogTransform.mjs';
-import { mcpSourcePaths, transformMcp } from './mcpTransform.mjs';
+import { transformNlsCalls } from './shell/nlsTransform.mjs';
+import { searchEditorSourcePaths, transformSearchEditor } from './search/searchEditorTransform.mjs';
+import { searchModelSourcePaths, transformSearchModel } from './search/searchModelTransform.mjs';
+import { findSourcePaths, transformFind } from './search/findTransform.mjs';
+import { outlineSourcePaths, transformOutline } from './search/outlineTransform.mjs';
+import { fileDialogSourcePaths, transformFileDialog } from './workspace/fileDialogTransform.mjs';
+import { mcpSourcePaths, transformMcp } from './mcp/mcpTransform.mjs';
 import { extensionBrowserSourcePaths, transformExtensionBrowser } from './extensions/extensionBrowserTransform.mjs';
 import { extensionManagementSourcePaths, transformExtensionManagement, pruneUnusedImportsAndConstants } from './extensions/extensionManagementTransform.mjs';
 import { extensionDocumentSourcePaths, transformExtensionDocuments } from './extensions/extensionDocumentTransform.mjs';
@@ -11,57 +14,74 @@ import { extensionTabsSourcePaths, transformExtensionTabs } from './extensions/e
 import { extensionLanguageFeaturesSourcePaths, transformExtensionLanguageFeatures } from './extensions/extensionLanguageFeaturesTransform.mjs';
 import { extensionWorkspaceSymbolsSourcePaths, transformExtensionWorkspaceSymbols } from './extensions/extensionWorkspaceSymbolsTransform.mjs';
 import { extensionFileEventsSourcePaths, transformExtensionFileEvents } from './extensions/extensionFileEventsTransform.mjs';
-import { testingExtensionSourcePaths, transformTestingExtensions } from './testingExtensionTransform.mjs';
-import { onboardingKeymapSourcePaths, transformOnboardingKeymaps } from './onboardingKeymapTransform.mjs';
-import { chatExtensionCompletionSourcePaths, transformChatExtensionCompletion } from './chatExtensionCompletionTransform.mjs';
-import { settingsEditorScopeSourcePaths, transformSettingsEditorScope } from './settingsEditorScopeTransform.mjs';
-import { settingsEditorSourcePaths, transformSettingsEditor } from './settingsEditorTransform.mjs';
-import { settingsTreeScopeSourcePaths, transformSettingsTreeScope } from './settingsTreeScopeTransform.mjs';
-import { pluginDebugSourcePaths, transformPluginDebug } from './pluginDebugTransform.mjs';
-import { pluginCommandSourcePaths, transformPluginCommands } from './pluginCommandTransform.mjs';
-import { legacyCustomizationPluginSourcePaths, transformLegacyCustomizationPlugins } from './legacyCustomizationPluginTransform.mjs';
+import { testingExtensionSourcePaths, transformTestingExtensions } from './extensions/testingExtensionTransform.mjs';
+import { chatExtensionCompletionSourcePaths, transformChatExtensionCompletion } from './extensions/chatExtensionCompletionTransform.mjs';
+import { settingsEditorScopeSourcePaths, transformSettingsEditorScope } from './settings/settingsEditorScopeTransform.mjs';
+import { settingsEditorSourcePaths, transformSettingsEditor } from './settings/settingsEditorTransform.mjs';
+import { settingsTreeScopeSourcePaths, transformSettingsTreeScope } from './settings/settingsTreeScopeTransform.mjs';
+import { pluginDebugSourcePaths, transformPluginDebug } from './plugins/pluginDebugTransform.mjs';
+import { pluginCommandSourcePaths, transformPluginCommands } from './plugins/pluginCommandTransform.mjs';
+import { legacyCustomizationPluginSourcePaths, transformLegacyCustomizationPlugins } from './plugins/legacyCustomizationPluginTransform.mjs';
+import { harnessWelcomeSourcePaths, transformHarnessWelcome } from './shell/harnessWelcomeTransform.mjs';
+import { editorGroupSourcePaths, transformEditorGroups } from './workspace/editorGroupTransform.mjs';
+import { outputSourcePaths, transformOutput } from './panels/outputTransform.mjs';
+import { localHistorySourcePaths, transformLocalHistory } from './workspace/localHistoryTransform.mjs';
+import { fileEditorsSourcePaths, transformFileEditors } from './workspace/fileEditorsTransform.mjs';
+import { quickAccessSourcePaths, transformQuickAccess } from './search/quickAccessTransform.mjs';
+import { auxiliaryWindowSourcePaths, transformAuxiliaryWindows } from './shell/auxiliaryWindowTransform.mjs';
+import { productSurfaceSourcePaths, transformProductSurfaces } from './shell/productSurfaceTransform.mjs';
 
 export const pinnedUpstreamCommit = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
 export const transformedSourcePaths = [...new Set([
+  'src/vs/platform/actionWidget/browser/actionList.ts',
+  'src/vs/workbench/services/notification/common/notificationService.ts',
+  'src/vs/platform/files/common/files.ts',
+  'src/vs/platform/files/common/fileService.ts',
+  'src/vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler.ts',
+  'src/vs/workbench/services/themes/browser/workbenchThemeService.ts',
+  'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts',
+  ...auxiliaryWindowSourcePaths,
+  'src/vs/workbench/services/themes/common/colorThemeData.ts',
+  'src/vs/workbench/contrib/themes/browser/themes.contribution.ts',
   'src/vs/workbench/browser/web.main.ts',
   'src/vs/workbench/browser/layout.ts',
-  'src/vs/workbench/browser/quickaccess.ts',
-  'src/vs/platform/quickinput/browser/quickAccess.ts',
-  'src/vs/platform/quickinput/common/quickAccess.ts',
-  'src/vs/platform/quickinput/browser/helpQuickAccess.ts',
-  'src/vs/workbench/services/search/common/queryBuilder.ts',
-  'src/vs/workbench/contrib/search/browser/search.contribution.ts',
-  'src/vs/workbench/contrib/search/browser/searchQuickAccess.contribution.ts',
-  'src/vs/workbench/contrib/search/browser/quickTextSearch/textSearchQuickAccess.ts',
-  'src/vs/workbench/contrib/search/browser/searchTreeModel/searchModel.ts',
-  'src/vs/workbench/contrib/search/browser/searchTreeModel/match.ts',
-  'src/vs/workbench/contrib/search/browser/searchView.ts',
+  ...quickAccessSourcePaths,
+  ...productSurfaceSourcePaths,
+  ...localHistorySourcePaths,
   'src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts',
+  'src/vs/workbench/contrib/preferences/browser/keyboardLayoutPicker.ts',
   'src/vs/workbench/contrib/chat/common/plugins/agentPluginServiceImpl.ts',
   'src/vs/workbench/contrib/chat/browser/chat.view.contribution.ts',
   'src/vs/workbench/contrib/chat/browser/chatSlashCommands.ts',
   'src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts',
   'src/vs/workbench/browser/parts/views/viewPaneContainer.ts',
-  'src/vs/workbench/contrib/files/browser/editors/fileEditorInput.ts',
-  'src/vs/workbench/services/textfile/common/textEditorService.ts',
-  'src/vs/workbench/services/textfile/common/textFileEditorModel.ts',
-  'src/vs/workbench/services/editor/browser/editorResolverService.ts',
-  'src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts',
+  'src/vs/workbench/browser/parts/compositePart.ts',
+  ...outputSourcePaths,
+  ...fileEditorsSourcePaths,
   'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts',
   'src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts',
-  'src/vs/workbench/browser/parts/editor/editorGroupView.ts',
-  'src/vs/workbench/browser/parts/editor/editorPanes.ts',
-  'src/vs/workbench/browser/parts/editor/editorWithViewState.ts',
   'src/vs/workbench/services/configuration/common/configurationCache.ts',
+  'src/vs/workbench/services/configuration/browser/configuration.ts',
+  'src/vs/workbench/services/configuration/common/configurationEditing.ts',
   'src/vs/platform/workspaces/common/workspaces.ts',
-  'src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts',
+  'src/vs/platform/languagePacks/browser/languagePacks.ts',
+  'src/vs/nls.ts',
+  'src/vs/workbench/contrib/localization/common/localizationsActions.ts',
+  'src/vs/workbench/contrib/localization/browser/localization.contribution.ts',
+  'src/vs/workbench/services/localization/browser/localeService.ts',
+  'src/vs/workbench/services/host/browser/browserHostService.ts',
+  'src/vs/workbench/services/lifecycle/browser/lifecycleService.ts',
   'src/vs/platform/product/common/product.ts',
   'src/vs/workbench/contrib/webview/common/webview.ts',
   'src/vs/workbench/api/common/extHostWebview.ts',
   'src/vs/workbench/contrib/webview/browser/resourceLoading.ts',
+  'src/vs/workbench/contrib/webview/browser/webviewService.ts',
   'src/vs/platform/webview/common/mimeTypes.ts',
   'extensions/markdown-language-features/src/preview/preview.ts',
   ...searchEditorSourcePaths,
+  ...editorGroupSourcePaths,
+  ...searchModelSourcePaths,
+  ...findSourcePaths,
   ...outlineSourcePaths,
   ...fileDialogSourcePaths,
   ...mcpSourcePaths,
@@ -75,9 +95,9 @@ export const transformedSourcePaths = [...new Set([
   ...pluginCommandSourcePaths,
   ...extensionFileEventsSourcePaths,
   ...testingExtensionSourcePaths,
-  ...onboardingKeymapSourcePaths,
   ...chatExtensionCompletionSourcePaths,
   ...legacyCustomizationPluginSourcePaths,
+  ...harnessWelcomeSourcePaths,
   ...settingsEditorScopeSourcePaths,
   ...settingsEditorSourcePaths,
   ...settingsTreeScopeSourcePaths,
@@ -89,7 +109,7 @@ function replaceOnce(source, marker, replacement) {
 }
 
 /** 构建与 Vite 共用上游源码定制，不改写固定子模块。 */
-export function sourceTransform(root, productConfiguration, extensions) {
+export function sourceTransform(root, productConfiguration, extensions, nlsMessages = new Map(), localizationAssets = {}) {
   if (productConfiguration.commit !== pinnedUpstreamCommit) throw new Error(`上游版本不匹配：要求 ${pinnedUpstreamCommit}`);
   const upstream = join(root, 'upstream');
   const product = {
@@ -97,16 +117,104 @@ export function sourceTransform(root, productConfiguration, extensions) {
     // 官方 1.145.0 资源匹配当前 Webview v6 协议；保留原 UUID 子域隔离，替换上游陈旧的 v4 地址。
     webviewContentExternalBaseUrlTemplate: 'https://{{uuid}}.vscode-cdn.net/stable/a717861c07586a53d83b80d742cd3f59b20a6273/out/vs/workbench/contrib/webview/browser/pre/',
   };
-  // 当前工作台不支持外部 VSIX 键位包，产品配置不再注入其 Gallery 标识。
   delete product.onboardingKeymaps;
+  delete product.onboardingThemes;
+  delete product.reportIssueUrl;
+  delete product.nameShort;
+  delete product.nameLong;
   const replacements = {
-    '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/': JSON.stringify(product).slice(1, -1),
     '/*BUILD->INSERT_BUILTIN_EXTENSIONS*/': JSON.stringify(extensions).slice(1, -1),
   };
+  const productFields = JSON.stringify(product).slice(1, -1);
   return async function transformSource(path, source) {
     // 严格文本锚点使用统一行尾，不改写固定上游的检出原件。
     let contents = source.replace(/\r\n/g, '\n');
     for (const [marker, value] of Object.entries(replacements)) contents = contents.replace(marker, () => value);
+    if (path === join(upstream, 'src/vs/platform/product/common/product.ts')) {
+      // 产品身份供原生服务与直接读取 product 的编辑器共用，构建仍沿用上游版本及提交号。
+      const fallback = contents.indexOf('\n\t// Running out of sources\n\tif (Object.keys(product).length === 0)');
+      const end = contents.indexOf('\n}\n\nexport default product;', fallback);
+      if (fallback < 0 || end < 0) throw new Error('上游 Web 产品默认配置边界已变化');
+      contents = contents.slice(0, fallback) + contents.slice(end);
+      contents = 'declare const __BOXTEAM_PRODUCT__: Pick<IProductConfiguration, "nameShort" | "nameLong" | "reportIssueUrl">;\n' +
+        replaceOnce(contents, '/*BUILD->INSERT_PRODUCT_CONFIGURATION*/',
+          `${productFields}, nameShort: __BOXTEAM_PRODUCT__.nameShort, nameLong: __BOXTEAM_PRODUCT__.nameLong, reportIssueUrl: __BOXTEAM_PRODUCT__.reportIssueUrl`);
+    }
+    contents = transformAuxiliaryWindows(root, path, contents, replaceOnce);
+    contents = transformProductSurfaces(upstream, path, contents, replaceOnce);
+    if (path === join(upstream, 'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts')) {
+      // React DOM 从容器所属文档创建节点。沿用主窗口的构造域，插入时由浏览器将节点收归目标文档。
+      contents = replaceOnce(contents, `auxiliaryWindow.document.createElement = function () {
+			// Disallow \`createElement\` because it would create
+			// HTML Elements in the "wrong" context and break
+			// code that does "instanceof HTMLElement" etc.
+			throw new Error('Not allowed to create elements in child window JavaScript context. Always use the main window so that "xyz instanceof HTMLElement" continues to work.');
+		};`, 'auxiliaryWindow.document.createElement = mainWindow.document.createElement.bind(mainWindow.document);');
+      // 原生窗口类仍从宿主同步；外观由当前窗口投影，不能被主窗口下一次切焦或切主题冲掉。
+      contents = replaceOnce(contents, "disposables.add(trackAttributes(this.layoutService.mainContainer, container, ['class'])); // only class attribute", `
+        const mainContainer = this.layoutService.mainContainer;
+        const ownsAppearance = (name: string) => name.startsWith('boxteam-theme-') ||
+          name === 'boxteam-plugin-theme' || name === 'boxteam-accessible-colors';
+        const syncClasses = () => {
+          const next = [...Array.from(mainContainer.classList).filter(name => !ownsAppearance(name)),
+            ...Array.from(container.classList).filter(ownsAppearance)].join(' ');
+          if (container.className !== next) container.className = next;
+        };
+        syncClasses();
+        disposables.add(sharedMutationObserver.observe(mainContainer, disposables, { attributes: true, attributeFilter: ['class'] })(syncClasses));`);
+    }
+    if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts')) {
+      // 原生控制区所在的扩展窗口也需要共享标题栏承载背景并避让按钮。
+      contents = replaceOnce(contents, 'const useCustomTitle = isNative && hasCustomTitlebar(this.configurationService); // custom title in aux windows only enabled in native',
+        'const useCustomTitle = (isNative || Boolean(auxiliaryWindow.window.boxteamWindowControls)) && hasCustomTitlebar(this.configurationService);');
+    }
+    if (path === join(upstream, 'src/vs/platform/actionWidget/browser/actionList.ts')) {
+      // 已位于列表正上方的搜索框无需搬动。重复插入会让浏览器丢失输入焦点。
+      contents = replaceOnce(contents, 'if (listParent && this._filterContainer?.parentElement === listParent) {',
+        'if (listParent && this._filterContainer?.parentElement === listParent && this._filterContainer.nextElementSibling !== this.domNode) {');
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/notification/common/notificationService.ts')) {
+      contents = `import { errorDiagnostic, errorSummary, isErrorReported } from ${JSON.stringify(resolve(root, '../web/src/utils/errorMessage.js'))};
+import { copyTextToClipboard } from ${JSON.stringify(resolve(root, '../web/src/utils/clipboard.js'))};
+import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js'))};
+import { ILogService } from '../../../../platform/log/common/log.js';
+` + contents;
+      contents = replaceOnce(contents, '@IStorageService private readonly storageService: IStorageService',
+        '@IStorageService private readonly storageService: IStorageService,\n\t\t@ILogService private readonly logService: ILogService');
+      contents = replaceOnce(contents, 'this.model.addNotification({ severity: Severity.Error, message });',
+        'this.notify({ severity: Severity.Error, message });');
+      contents = replaceOnce(contents, 'notify(notification: INotification): INotificationHandle {\n\t\tconst toDispose = new DisposableStore();', `notify(notification: INotification): INotificationHandle {
+if (isErrorReported(notification.message)) return new NoOpNotification();
+const toDispose = new DisposableStore();
+if (notification.severity === Severity.Error && (typeof notification.message === 'string' || notification.message instanceof Error)) {
+  const original = notification.message;
+  const diagnostic = errorDiagnostic(original);
+  if (original instanceof Error) this.logService.error(diagnostic);
+  const copy = toDispose.add(new Action('boxteam.notification.copyDiagnostic', t('shell.copyDiagnostic'), undefined, true, async () => {
+    try { await copyTextToClipboard(diagnostic); }
+    catch (error) { this.logService.error(errorDiagnostic(error)); this.warn(errorSummary(error)); }
+  }));
+  notification = { ...notification, message: errorSummary(original), actions: { ...notification.actions,
+    secondary: [...(notification.actions?.secondary ?? []), copy] } };
+}`);
+    }
+    if (path === join(upstream, 'src/vs/platform/files/common/files.ts')) {
+      contents = replaceOnce(contents,
+        'readonly options?: IReadFileOptions | IWriteFileOptions | ICreateFileOptions\n\t) {\n\t\tsuper(message);',
+        'readonly options?: IReadFileOptions | IWriteFileOptions | ICreateFileOptions,\n\t\terrorOptions?: ErrorOptions\n\t) {\n\t\tsuper(message, errorOptions);');
+    }
+    if (path === join(upstream, 'src/vs/platform/files/common/fileService.ts')) {
+      contents = replaceOnce(contents,
+        'ensureFileSystemProviderError(error).toString()), toFileOperationResult(error), writeFileOptions);',
+        'ensureFileSystemProviderError(error).toString()), toFileOperationResult(error), writeFileOptions, { cause: error });');
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler.ts')) {
+      // 配置 owner 的原异常保留提交与 HTTP 诊断；仍由原保存通知维护动作、关闭和去重。
+      contents = replaceOnce(contents,
+        'message,\n\t\t\tactions\n\t\t});\n\t\tEvent.once(handle.onDidClose)',
+        "message: resource.scheme === 'boxteam-config-source' && fileOperationError.cause instanceof Error ? fileOperationError.cause : message,\n\t\t\tactions\n\t\t});\n\t\tEvent.once(handle.onDidClose)");
+    }
+    contents = transformOutput(root, path, contents, replaceOnce);
     contents = transformExtensionBrowser(root, path, contents, replaceOnce);
     contents = transformExtensionManagement(root, path, contents, replaceOnce);
     contents = transformExtensionDocuments(root, path, contents, replaceOnce);
@@ -115,7 +223,8 @@ export function sourceTransform(root, productConfiguration, extensions) {
     contents = transformExtensionLanguageFeatures(root, path, contents, replaceOnce);
     contents = transformExtensionFileEvents(root, path, contents, replaceOnce);
     contents = transformTestingExtensions(root, path, contents, replaceOnce);
-    contents = transformOnboardingKeymaps(root, path, contents, replaceOnce);
+    contents = transformHarnessWelcome(root, path, contents, replaceOnce);
+    contents = transformEditorGroups(root, path, contents, replaceOnce);
     contents = transformChatExtensionCompletion(root, path, contents);
     contents = transformLegacyCustomizationPlugins(root, path, contents, replaceOnce);
     contents = transformFileDialog(root, path, contents, replaceOnce);
@@ -123,7 +232,223 @@ export function sourceTransform(root, productConfiguration, extensions) {
     contents = transformSettingsTreeScope(root, path, contents, replaceOnce);
     contents = transformExtensionTabs(root, path, contents, replaceOnce);
     contents = transformExtensionWorkspaceSymbols(root, path, contents, replaceOnce);
+    contents = transformLocalHistory(root, path, contents, replaceOnce);
+    if (path === join(upstream, 'src/vs/platform/languagePacks/browser/languagePacks.ts')) {
+      // 浏览器只提供随产物分发的两种语言；不得从 Gallery 查询或下载翻译。
+      contents = replaceOnce(contents,
+        "import { URI } from '../../../base/common/uri.js';\n",
+        "import { URI } from '../../../base/common/uri.js';\nimport { Language } from '../../../base/common/platform.js';\n");
+      const start = contents.indexOf('export class WebLanguagePacksService');
+      if (start < 0) throw new Error('缺少 WebLanguagePacksService 定义');
+      const localizationResourceMap = JSON.stringify(localizationAssets);
+      contents = contents.slice(0, start) + `const builtinLocalizationResources: Record<string, string> = ${localizationResourceMap};
+
+export class WebLanguagePacksService extends LanguagePackBaseService {
+  constructor(@IExtensionGalleryService extensionGalleryService: IExtensionGalleryService) {
+    super(extensionGalleryService);
+  }
+
+  async getAvailableLanguages(): Promise<ILanguagePackItem[]> {
+    return [this.createQuickPickItem('zh-cn', Language.value() === 'en' ? 'Chinese (Simplified)' : '简体中文'), this.createQuickPickItem('en', 'English')];
+  }
+
+  async getBuiltInExtensionTranslationsUri(id: string, language: string): Promise<URI | undefined> {
+    const path = language === 'zh-cn' ? builtinLocalizationResources[id] : undefined;
+    if (!path) return undefined;
+    const root = globalThis._VSCODE_FILE_ROOT;
+    if (!root) throw new Error('缺少 Workbench 静态资源根目录');
+    return URI.joinPath(URI.parse(root), path);
+  }
+
+  getInstalledLanguages(): Promise<ILanguagePackItem[]> {
+    return Promise.resolve([]);
+  }
+}`;
+      for (const unused of [
+        "import { CancellationTokenSource } from '../../../base/common/cancellation.js';\n",
+        "import { IExtensionResourceLoaderService } from '../../extensionResourceLoader/common/extensionResourceLoader.js';\n",
+        "import { ILogService } from '../../log/common/log.js';\n",
+      ]) contents = replaceOnce(contents, unused, '');
+    }
+    if (path === join(upstream, 'src/vs/nls.ts')) {
+      contents = replaceOnce(contents,
+        `export function localize(data: ILocalizeInfo | string /* | number when built */, message: string /* | null when built */, ...args: (string | number | boolean | undefined | null)[]): string {
+	if (typeof data === 'number') {
+		return _format(lookupMessage(data, message), args);
+	}
+	return _format(message, args);
+}`,
+        `export function localize(data: ILocalizeInfo | string /* | number when built */, message: string /* | null when built */, ...args: (string | number | boolean | undefined | null)[]): string {
+  const key = typeof data === 'number' ? data : typeof data === 'string' ? data : data.key;
+  return _format(lookupMessage(key, message), args);
+}`);
+      contents = replaceOnce(contents,
+        'function lookupMessage(index: number, fallback: string | null): string {\n\tconst message = getNLSMessages()?.[index];',
+        `function lookupMessage(index: number | string, fallback: string | null): string {
+  const messages = getNLSMessages();
+  let message: string | undefined;
+  if (typeof index === 'number') message = messages?.[index];
+  else {
+    const separator = index.indexOf('#');
+    if (separator >= 0) {
+      const messageMap = messages as unknown as Record<string, Record<string, string>> | undefined;
+      message = messageMap?.[index.slice(0, separator)]?.[index.slice(separator + 1)];
+      if (typeof message !== 'string' && fallback) {
+        const extension = /^extensions\\/([^/]+)/.exec(index.slice(0, separator))?.[1];
+        if (extension) {
+          const extensionMap = messages as unknown as { extensions?: Record<string, Record<string, string>> };
+          message = extensionMap.extensions?.['vscode.' + extension]?.[fallback];
+        }
+      }
+    }
+  }`);
+      contents = replaceOnce(contents,
+        `export function localize2(data: ILocalizeInfo | string /* | number when built */, originalMessage: string, ...args: (string | number | boolean | undefined | null)[]): ILocalizedString {
+	let message: string;
+	if (typeof data === 'number') {
+		message = lookupMessage(data, originalMessage);
+	} else {
+		message = originalMessage;
+	}`,
+        `export function localize2(data: ILocalizeInfo | string /* | number when built */, originalMessage: string, ...args: (string | number | boolean | undefined | null)[]): ILocalizedString {
+  const key = typeof data === 'number' ? data : typeof data === 'string' ? data : data.key;
+  const message = lookupMessage(key, originalMessage);`);
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/localization/common/localizationsActions.ts')) {
+      contents = replaceOnce(contents,
+        `localize2('configureLocaleDescription', "Changes the locale of VS Code based on installed language packs. Common languages include French, Chinese, Spanish, Japanese, German, Korean, and more.")`,
+        `localize2('boxteamConfigureLocaleDescription', "Choose Simplified Chinese or English as the Workbench display language.")`);
+      contents = contents.replace("import { ILocaleService } from '../../../services/localization/common/locale.js';\n", "import { ILocaleService } from '../../../services/localization/common/locale.js';\nimport { Language } from '../../../../base/common/platform.js';\n");
+      contents = contents.replace("import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';\n", "import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';\nimport { INotificationService } from '../../../../platform/notification/common/notification.js';\n");
+      contents = contents.replace("\t\tconst languagePackService: ILanguagePackService = accessor.get(ILanguagePackService);\n", '');
+      contents = contents.replace("\t\tconst localeService: ILocaleService = accessor.get(ILocaleService);\n", "\t\tconst localeService: ILocaleService = accessor.get(ILocaleService);\n\t\tconst notificationService: INotificationService = accessor.get(INotificationService);\n");
+      contents = contents.replace("import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';\n", '');
+      contents = contents.replace("\t\tconst extensionWorkbenchService: IExtensionsWorkbenchService = accessor.get(IExtensionsWorkbenchService);\n", '');
+      contents = contents.replace("import { ILanguagePackItem, ILanguagePackService }", "import { ILanguagePackItem }");
+      contents = contents.replace('useSeparators: true', 'useSeparators: false');
+      const begin = contents.indexOf('\t\tconst installedLanguages = await languagePackService.getInstalledLanguages();');
+      const finish = contents.indexOf('\n\t\tqp.show();', begin);
+      if (begin < 0 || finish < 0) throw new Error('缺少显示语言 Quick Pick 区块');
+      contents = contents.slice(0, begin) + `\t\tconst disposables = new DisposableStore();
+\t\tconst qp = disposables.add(quickInputService.createQuickPick<ILanguagePackItem>({ useSeparators: false }));
+\t\tqp.matchOnDescription = true;
+\t\tqp.placeholder = localize('chooseLocale', 'Select Display Language');
+\t\tqp.items = [
+\t\t\t{ id: 'zh-cn', label: (Language.value() === 'en' ? 'Chinese (Simplified)' : '简体中文'), description: Language.value() === 'zh-cn' ? localize('currentDisplayLanguage', 'Current') : undefined },
+\t\t\t{ id: 'en', label: 'English', description: Language.value() === 'en' ? localize('currentDisplayLanguage', 'Current') : undefined },
+\t\t];
+\t\tdisposables.add(qp.onDidHide(() => disposables.dispose()));
+\t\tdisposables.add(qp.onDidAccept(async () => {
+\t\t\tconst selectedLanguage = qp.activeItems[0] as ILanguagePackItem | undefined;
+\t\t\tif (!selectedLanguage) return;
+\t\t\tqp.hide();
+\t\t\ttry {
+\t\t\t\tawait localeService.setLocale(selectedLanguage);
+\t\t\t} catch (error) {
+\t\t\t\tnotificationService.error(error);
+\t\t\t}
+\t\t}));` + contents.slice(finish);
+      contents = contents.replace("import { IQuickInputService, IQuickPickSeparator }", "import { IQuickInputService }");
+      const buttonMethod = '\n\tprivate withMoreInfoButton';
+      const buttonStart = contents.indexOf(buttonMethod);
+      if (buttonStart >= 0) {
+        const buttonEnd = contents.indexOf('\n\t}\n}', buttonStart);
+        if (buttonEnd < 0) throw new Error('缺少扩展详情按钮方法结尾');
+        contents = contents.slice(0, buttonStart) + contents.slice(buttonEnd + 3);
+      }
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/localization/browser/localization.contribution.ts')) {
+      contents = replaceOnce(contents,
+        "import { Registry } from '../../../../platform/registry/common/platform.js';\n",
+        '');
+      contents = replaceOnce(contents,
+        "import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry } from '../../../common/contributions.js';",
+        "import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';");
+      contents = replaceOnce(contents,
+        "import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';\n",
+        '');
+      contents = replaceOnce(contents,
+        "const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);\nworkbenchRegistry.registerWorkbenchContribution(WebLocalizationWorkbenchContribution, LifecyclePhase.Eventually);",
+        "registerWorkbenchContribution2('boxteam.localization.web', WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/localization/browser/localeService.ts')) {
+      // 清除偏好回到固定中文；语言包扩展 ID 不再参与本地语言 owner。
+      contents = contents.replaceAll('\t\t\tthis.hostService.restart();', '\t\t\tawait this.hostService.restart();');
+      contents = replaceOnce(contents,
+        "detail: localize('clearDisplayLanguageDetail', \"Press the reload button to refresh the page and use your browser's language.\"),",
+        "detail: localize('clearDisplayLanguageDetail', \"Press the reload button to use Simplified Chinese.\"),");
+      contents = replaceOnce(contents,
+        'if (locale === Language.value() || (!locale && Language.value() === navigator.language.toLowerCase())) {',
+        'if (locale === Language.value()) {');
+      contents = replaceOnce(contents,
+        'if (Language.value() === navigator.language.toLowerCase()) {',
+        "if (Language.value() === 'zh-cn') {");
+      contents = replaceOnce(contents,
+        "\t\t\tif (languagePackItem.extensionId) {\n\t\t\t\tlocaleStorage.setExtensionId(languagePackItem.extensionId);\n\t\t\t}",
+        '');
+      contents = contents.replace(/\n\s*localeStorage\.clearExtensionId\(\);/g, '');
+      contents = replaceOnce(contents, '\tprivate static readonly LOCAL_STORAGE_EXTENSION_ID_KEY = \'vscode.nls.languagePackExtensionId\';\n', '');
+      contents = contents.replace(/\n\tsetExtensionId\(extensionId: string\): void \{[\s\S]*?\n\t\}/, '');
+      contents = contents.replace(/\n\tgetExtensionId\(\): string \| null \{[\s\S]*?\n\t\}/, '');
+      contents = contents.replace(/\n\tclearExtensionId\(\): void \{[\s\S]*?\n\t\}/, '');
+      const serviceStart = contents.indexOf('class WebActiveLanguagePackService');
+      const serviceEndMarker = '\nregisterSingleton(ILocaleService';
+      const serviceEnd = contents.indexOf(serviceEndMarker, serviceStart);
+      if (serviceStart < 0 || serviceEnd < 0) throw new Error('缺少 WebActiveLanguagePackService 边界');
+      contents = contents.slice(0, serviceStart) + `class WebActiveLanguagePackService implements IActiveLanguagePackService {
+  _serviceBrand: undefined;
+  async getExtensionIdProvidingCurrentLocale(): Promise<string | undefined> { return undefined; }
+}
+` + contents.slice(serviceEnd);
+      for (const unused of [
+        ['Language, LANGUAGE_DEFAULT', 'Language'],
+        "import { CancellationToken } from '../../../../base/common/cancellation.js';\n",
+        "import { IExtensionGalleryService } from '../../../../platform/extensionManagement/common/extensionManagement.js';\n",
+        "import { ILogService } from '../../../../platform/log/common/log.js';\n",
+      ]) {
+        if (Array.isArray(unused)) contents = replaceOnce(contents, unused[0], unused[1]);
+        else contents = replaceOnce(contents, unused, '');
+      }
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/lifecycle/browser/lifecycleService.ts')) {
+      // 其它 beforeunload 监听仍可否决关闭。文档实际离开时由原 pagehide 监听释放服务。
+      contents = replaceOnce(contents,
+        '\t\t// No veto, continue to shutdown\n\t\treturn this.onUnload();',
+        '\t\tif (!vetoShutdown) {\n\t\t\tthis.onUnload();\n\t\t}');
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/host/browser/browserHostService.ts')) {
+      // renderer reload 与窗口关闭复用同一展示态提交入口。
+      contents = replaceOnce(contents, '\t\tthis.reload();', '\t\tawait this.reload();');
+      contents = replaceOnce(contents,
+        '\tasync reload(): Promise<void> {\n\t\tawait this.handleExpectedShutdown(ShutdownReason.RELOAD);',
+        `\tasync reload(): Promise<void> {
+\t\tconst lifecycle = (globalThis as typeof globalThis & { boxteamWorkbenchLifecycle?: { prepareToClose(): Promise<void> } }).boxteamWorkbenchLifecycle;
+\t\tif (!lifecycle) throw new Error('缺少 Workbench renderer 状态提交入口');
+\t\tawait lifecycle.prepareToClose();
+\t\tawait this.handleExpectedShutdown(ShutdownReason.RELOAD);`);
+    }
+    if (path === join(upstream, 'src/vs/workbench/contrib/preferences/browser/keyboardLayoutPicker.ts')) {
+      // 保留原键盘布局命令与服务，取消每个会话都常驻的 US 布局提示。
+      contents = replaceOnce(contents, 'registerWorkbenchContribution2(KeyboardLayoutPickerContribution.ID, KeyboardLayoutPickerContribution, WorkbenchPhase.BlockStartup);\n', '');
+      const start = contents.indexOf('export class KeyboardLayoutPickerContribution');
+      const end = contents.indexOf('interface LayoutQuickPickItem');
+      if (start < 0 || end < start) throw new Error('缺少键盘布局状态栏贡献边界');
+      contents = contents.slice(0, start) + contents.slice(end);
+      contents = pruneUnusedImportsAndConstants(path, contents);
+    }
     if (path === join(upstream, 'src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts')) {
+      // 本产品的 Agent 状态来自工作区，不能展示独立 Copilot 账号的状态。
+      contents = replaceOnce(contents, "import { ChatSetupContribution, ChatTeardownContribution } from './chatSetup/chatSetupContributions.js';\n", '');
+      contents = replaceOnce(contents, 'registerWorkbenchContribution2(ChatSetupContribution.ID, ChatSetupContribution, WorkbenchPhase.BlockRestore);\n', '');
+      contents = replaceOnce(contents, 'registerWorkbenchContribution2(ChatTeardownContribution.ID, ChatTeardownContribution, WorkbenchPhase.AfterRestored);\n', '');
+      contents = replaceOnce(contents, "import { registerQuickChatActions } from './actions/chatQuickInputActions.js';\n", '');
+      contents = replaceOnce(contents, 'registerQuickChatActions();\n', '');
+      contents = replaceOnce(contents, "import { ChatStatusBarEntry } from './chatStatus/chatStatusEntry.js';\n", '');
+      contents = replaceOnce(contents, 'registerWorkbenchContribution2(ChatStatusBarEntry.ID, ChatStatusBarEntry, WorkbenchPhase.BlockRestore);\n', '');
+      contents = replaceOnce(contents, "import { CodexStatusBarEntry } from './chatStatus/codexStatusEntry.js';\n", '');
+      contents = replaceOnce(contents, 'registerWorkbenchContribution2(CodexStatusBarEntry.ID, CodexStatusBarEntry, WorkbenchPhase.BlockRestore);\n', '');
+      contents = replaceOnce(contents, "import { EditorChatUsageContribution } from './editorChatUsage.contribution.js';\n", '');
+      contents = replaceOnce(contents, 'registerWorkbenchContribution2(EditorChatUsageContribution.ID, EditorChatUsageContribution, WorkbenchPhase.BlockRestore);\n', '');
       contents = replaceOnce(contents,
         "import { AgentPluginDiscoveryPriority, IAgentPluginService, agentPluginDiscoveryRegistry } from '../common/plugins/agentPluginService.js';",
         "import { IAgentPluginService } from '../common/plugins/agentPluginService.js';");
@@ -213,10 +538,41 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
       contents = replaceOnce(contents, 'return asWebviewUri(resource, this.#remoteInfo);',
         'return asWebviewUri(resource, this.#remoteInfo, this.#options.localResourceRoots ?? getDefaultLocalResourceRoots(this.#extension, this.#workspace));');
     }
+    if (path === join(upstream, 'src/vs/workbench/contrib/webview/browser/webviewService.ts')) {
+      contents = `import { onGatewayTokenInvalidated } from ${JSON.stringify(resolve(root, '../web/src/api/http.js'))};\nimport { workspaceContext } from ${JSON.stringify(join(root, 'src/workspace/workspaceContext.js'))};\nimport { INotificationService } from '../../../../platform/notification/common/notification.js';\nimport { localize } from '../../../../nls.js';\n` + contents;
+      contents = replaceOnce(contents, "import { Disposable, DisposableStore }", "import { Disposable, DisposableStore, toDisposable }");
+      contents = replaceOnce(contents, '@IInstantiationService protected readonly _instantiationService: IInstantiationService,',
+        '@IInstantiationService protected readonly _instantiationService: IInstantiationService,\n@INotificationService notificationService: INotificationService,');
+      const initialized = 'this._webviewThemeDataProvider = this._instantiationService.createInstance(WebviewThemeDataProvider);';
+      contents = replaceOnce(contents, initialized, `${initialized}
+// 沿原集合及 dispose 释放受控页面、Worker 通道和在途读取，不清持久缓存。
+const invalidate = () => {
+  let revoked = false;
+  for (const webview of this._webviews) {
+    if (webview.contentOptions.localResourceRoots?.some(root => root.scheme === 'boxteam-file')) {
+      webview.dispose();
+      revoked = true;
+    }
+  }
+  if (revoked) notificationService.warn(localize('boxteam.webview.identityChanged', "Gateway or access credentials changed. Reopen the preview."));
+};
+this._register(toDisposable(onGatewayTokenInvalidated(0, invalidate)));
+let gateway = workspaceContext.getSnapshot().gatewayId;
+this._register(toDisposable(workspaceContext.subscribe(() => {
+  const next = workspaceContext.getSnapshot().gatewayId;
+  if (gateway && gateway !== next) invalidate();
+  gateway = next;
+})));`);
+    }
     if (path === join(upstream, 'src/vs/workbench/contrib/webview/browser/resourceLoading.ts')) {
+      contents = `import { workspaceFileMimeType } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+      contents = replaceOnce(contents, 'const mime = getWebviewContentMimeType(requestUri); // Use the original path for the mime',
+        'let mime = getWebviewContentMimeType(requestUri);');
       // 原 Fetch Provider 的 stat 是零值占位，不能据此让 Worker 永久命中；HTTP 文件沿 fetch 自身再验证。
       contents = replaceOnce(contents, 'const readOptions: { etag?: string; position?: number; length?: number } = { etag: options.ifNoneMatch };',
-        'const isHttpResource = resourceToLoad.scheme === Schemas.http || resourceToLoad.scheme === Schemas.https;\nconst readOptions: { etag?: string; position?: number; length?: number } = { etag: isHttpResource ? undefined : options.ifNoneMatch };');
+        'mime = await workspaceFileMimeType(requestUri, token) ?? mime;\nconst isHttpResource = resourceToLoad.scheme === Schemas.http || resourceToLoad.scheme === Schemas.https;\nconst readOptions: { etag?: string; position?: number; length?: number } = { etag: isHttpResource ? undefined : options.ifNoneMatch };');
+      contents = replaceOnce(contents, 'logService.error(`Webview.loadLocalResource - Error using fileReader. requestUri=${requestUri}, resourceToLoad=${resourceToLoad}`);',
+        'logService.error(`Webview.loadLocalResource - Error using fileReader. requestUri=${requestUri}, resourceToLoad=${resourceToLoad}`, err);');
       contents = replaceOnce(contents, 'new WebviewResourceResponse.StreamSuccess(result.value, result.etag, result.mtime, mime, result.size)',
         'new WebviewResourceResponse.StreamSuccess(result.value, isHttpResource ? undefined : result.etag, isHttpResource ? undefined : result.mtime, mime, result.size)');
     }
@@ -239,134 +595,14 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
       const identity = 'const uriIdentityService = new UriIdentityService(fileService);';
       contents = replaceOnce(contents, identity, `${identity}\ninstallBackendFiles(fileService, uriIdentityService);`);
       contents = replaceOnce(contents, cacheSchemes, '[Schemas.file, Schemas.vscodeUserData, Schemas.tmp, workspaceFolder.scheme]');
+      contents = replaceOnce(contents, 'environmentService, fileService);\n\t\tconst workspaceService = new WorkspaceService',
+        'environmentService, fileService, logService);\n\t\tconst workspaceService = new WorkspaceService');
       // pagehide 的同步 shutdown 仍会产生延迟日志；数据库连接由浏览器随文档释放，不能提前关闭并中止事务。
       contents = replaceOnce(contents, closeDatabase, '// IndexedDB 连接随浏览器文档释放，保留关闭期间日志和设置写入的机会。');
-      contents = `import { installBackendFiles } from ${JSON.stringify(join(root, 'src/workspaceFiles.js'))};\nimport { installWorkspaceFileSystem, workspaceFolder } from ${JSON.stringify(join(root, 'src/filesystem.js'))};\n` + contents;
+      contents = `import { installBackendFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { installWorkspaceFileSystem, workspaceFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
     }
-    if (path === join(upstream, 'src/vs/workbench/services/editor/browser/editorResolverService.ts')) {
-      const entry = 'async resolveEditor(editor: IUntypedEditorInput, preferredGroup: PreferredGroup | undefined): Promise<ResolvedEditor> {';
-      contents = replaceOnce(contents, entry, `${entry}\n[editor] = await canonicalWorkspaceFileInputs([editor]);`);
-      contents = `import { canonicalWorkspaceFileInputs } from ${JSON.stringify(join(root, 'src/workspaceFiles.js'))};\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/workbench/services/textfile/common/textFileEditorModel.ts')) {
-      contents = replaceOnce(contents, 'interface IBackupMetaData extends IWorkingCopyBackupMeta {',
-        'interface IBackupMetaData extends IWorkingCopyBackupMeta {\nboxteamFileRevision?: string;\nboxteamConfigSource?: ConfigSourceBackup;');
-      contents = replaceOnce(contents, 'return { meta, content };',
-        'const revision = workspaceFileRevisionForBackup(this.fileService, this.resource);\nif (meta && revision !== undefined) meta.boxteamFileRevision = revision;\nconst source = configSourceBackup(this.fileService, this.resource);\nif (meta && source !== undefined) meta.boxteamConfigSource = source;\nreturn { meta, content };');
-      const restore = 'private async doResolveFromBackup(backup: IResolvedWorkingCopyBackup<IBackupMetaData>, encoding: string, options?: ITextFileResolveOptions): Promise<void> {';
-      contents = replaceOnce(contents, restore, `${restore}\nrestoreWorkspaceFileRevision(this.fileService, this.resource, backup.meta?.boxteamFileRevision);\nrestoreConfigSourceBackup(this.fileService, this.resource, backup.meta?.boxteamConfigSource);`);
-      contents = `import { configSourceBackup, restoreConfigSourceBackup, type ConfigSourceBackup } from ${JSON.stringify(join(root, 'src/settings/sourceEditor.js'))};\nimport { workspaceFileRevisionForBackup, restoreWorkspaceFileRevision } from ${JSON.stringify(join(root, 'src/workspaceFiles.js'))};\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts')) {
-      const entry = 'async createModelReference(resource: URI): Promise<IReference<IResolvedTextEditorModel>> {';
-      // FileEditorInput 先通过原 files.resolve 建立真实模型；沿该模型直接复用，不再向 owner 重复请求。
-      contents = replaceOnce(contents, entry, `${entry}\nif (!this.modelService.getModel(resource)) [resource] = await canonicalWorkspaceFileResources([resource]);`);
-      contents = `import { canonicalWorkspaceFileResources } from ${JSON.stringify(join(root, 'src/workspaceFiles.js'))};\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/editorGroupView.ts')) {
-      const entry = 'private restoreEditors(from: IEditorGroupView | ISerializedEditorGroupModel | null, groupViewOptions?: IEditorGroupViewOptions): Promise<void> | undefined {';
-      contents = replaceOnce(contents, entry, `private async restoreEditors(from: IEditorGroupView | ISerializedEditorGroupModel | null, groupViewOptions?: IEditorGroupViewOptions): Promise<void> {
-try {
-  await this.instantiationService.invokeFunction(accessor => {
-    const textEditors = accessor.get(ITextEditorService);
-    return canonicalRestoredWorkspaceFiles(this, input => textEditors.createTextEditor(input),
-      this.fileService, accessor.get(IWorkingCopyBackupService), this.uriIdentityService,
-      (source, target) => this.editorPane.restoreEditorViewState(source, target, this.uriIdentityService.extUri));
-  });
-} catch (error) {
-  this.titleControl.openEditors(this.editors);
-  this.instantiationService.invokeFunction(accessor => accessor.get(INotificationService).error(error instanceof Error ? error : String(error)));
-  return;
-}`);
-      contents = `import { canonicalRestoredWorkspaceFiles } from ${JSON.stringify(join(root, 'src/workspaceFiles.js'))};\nimport { ITextEditorService } from '../../../services/textfile/common/textEditorService.js';\nimport { IWorkingCopyBackupService } from '../../../services/workingCopy/common/workingCopyBackup.js';\nimport { INotificationService } from '../../../../platform/notification/common/notification.js';\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/editorPanes.ts')) {
-      const entry = 'private doInstantiateEditorPane(descriptor: IEditorPaneDescriptor): EditorPane {';
-      contents = replaceOnce(contents, entry, `restoreEditorViewState(source: EditorInput, target: EditorInput, comparer: IExtUri): object | undefined {
-  // 复用原 Pane 和 Memento；冷恢复此时只构造，不创建 DOM 或读取模型。
-  const pane = this.doInstantiateEditorPane(this.getEditorPaneDescriptor(source));
-  return pane instanceof AbstractEditorWithViewState ? pane.restoreEditorViewState(source, target, comparer) : undefined;
-}
-
-${entry}`);
-      contents = "import { AbstractEditorWithViewState } from './editorWithViewState.js';\nimport { IExtUri } from '../../../../base/common/resources.js';\n" + contents;
-    }
+    contents = transformFileEditors(root, path, contents, replaceOnce);
     contents = transformSettingsEditorScope(root, path, contents, replaceOnce);
-    if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/editorWithViewState.ts')) {
-      const entry = 'protected moveEditorViewState(source: URI, target: URI, comparer: IExtUri): void {';
-      contents = replaceOnce(contents, entry, `restoreEditorViewState(source: EditorInput, target: EditorInput, comparer: IExtUri): T | undefined {
-  const sourceResource = this.toEditorViewStateResource(source), targetResource = this.toEditorViewStateResource(target);
-  if (sourceResource && targetResource) this.moveEditorViewState(sourceResource, targetResource, comparer);
-  return this.loadEditorViewState(target);
-}
-
-${entry}`);
-    }
-    if (path === join(upstream, 'src/vs/workbench/contrib/mediaPreview/browser/imagePreviewEditor.ts')) {
-      contents = `import { onGatewayTokenInvalidated } from ${JSON.stringify(resolve(root, '../web/src/api/http.js'))};\n` + contents;
-      // 身份撤销沿原 input 释放 watcher、解码与 URL；旧 input 不能自动重读或恢复旧图。
-      const watch = 'this._inputDisposables.add(this._fileService.onDidFilesChange(onDidFilesChange));';
-      contents = replaceOnce(contents, watch, `${watch}
-if (input.resource.scheme === 'boxteam-file') {
-  this._inputDisposables.add(toDisposable(onGatewayTokenInvalidated(0, () => {
-    this._inputDisposables.clear();
-    this._loadId++;
-    this._viewer?.clear();
-    this._objectUrl.clear();
-    this._fileSize = undefined;
-    this._setMessage(localize('imagePreview.identityChanged', "Gateway 或访问凭据已改变，请重新打开图片"));
-    this._onDidChangeImageInfo.fire();
-  })));
-}`);
-      const read = 'const content = await this._fileService.readFile(input.resource, undefined, token);';
-      contents = replaceOnce(contents, read, `if (!this._isCurrentLoad(loadId, input) || token.isCancellationRequested) return;
-${read}`);
-      // 待解码 URL 也归原 input；成功显示后再转交原 MutableDisposable，不另建引用账本。
-      const createUrl = 'const url = URL.createObjectURL(blob);';
-      contents = replaceOnce(contents, createUrl, `${createUrl}
-const objectUrl = this._inputDisposables.add(toDisposable(() => URL.revokeObjectURL(url)));`);
-      const decoded = `if (!this._isCurrentLoad(loadId, input)) {
-\t\t\tURL.revokeObjectURL(url);`;
-      contents = replaceOnce(contents, decoded, `this._inputDisposables.deleteAndLeak(objectUrl);
-if (!this._isCurrentLoad(loadId, input)) {
-  objectUrl.dispose();`);
-      contents = replaceOnce(contents, 'this._objectUrl.value = toDisposable(() => URL.revokeObjectURL(url));',
-        'this._objectUrl.value = objectUrl;');
-      // 业务文件删除及读取失败不能继续把旧图当作当前成功；其余原生文件沿原版行为。
-      contents = replaceOnce(contents, 'if (e.contains(input.resource, FileChangeType.UPDATED, FileChangeType.ADDED)) {',
-        "if (e.contains(input.resource, FileChangeType.UPDATED, FileChangeType.ADDED) || input.resource.scheme === 'boxteam-file' && e.contains(input.resource, FileChangeType.DELETED)) {");
-      const swallowed = `} catch {
-\t\t\t// Keep showing the previous image, e.g. when the file is in the middle of being written
-\t\t\treturn;
-\t\t}`;
-      contents = replaceOnce(contents, swallowed, `} catch (error) {
-if (input.resource.scheme === 'boxteam-file' && this._isCurrentLoad(loadId, input)) {
-  this._viewer?.clear();
-  this._objectUrl.clear();
-  this._fileSize = undefined;
-  this._setMessage(localize('imagePreview.readFailed', "Unable to read image: {0}", error instanceof Error ? error.message : String(error)));
-  this._onDidChangeImageInfo.fire();
-}
-return;
-}`);
-    }
-    if (path === join(upstream, 'src/vs/workbench/contrib/files/browser/editors/fileEditorInput.ts')) {
-      const reference = 'private cachedTextFileModelReference: IReference<ITextFileEditorModel> | undefined = undefined;';
-      contents = replaceOnce(contents, reference, `${reference}
-private pendingTextFileModelReference: Promise<IReference<ITextFileEditorModel>> | undefined;`);
-      const acquire = `if (!this.cachedTextFileModelReference) {
-\t\t\t\tthis.cachedTextFileModelReference = await this.textModelService.createModelReference(this.resource) as IReference<ITextFileEditorModel>;
-\t\t\t}
-
-\t\t\tconst model = this.cachedTextFileModelReference.object;`;
-      // 分屏并发解析共用同一在途引用，只有取得引用的 Promise 写入缓存；关闭时仍由原 input 释放。
-      contents = replaceOnce(contents, acquire, `const reference = this.cachedTextFileModelReference ?? await (this.pendingTextFileModelReference ??=
-this.textModelService.createModelReference(this.resource).then(reference => {
-  this.cachedTextFileModelReference = reference as IReference<ITextFileEditorModel>;
-  return this.cachedTextFileModelReference;
-}).finally(() => { this.pendingTextFileModelReference = undefined; }));
-const model = reference.object;`);
-    }
     if (path === join(upstream, 'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts')) {
       // 旧版本的最后一个消费者取消时，只释放原分析条目，不能删掉后来建立的新版本缓存。
       const cancel = `data.source.cancel();
@@ -374,12 +610,54 @@ const model = reference.object;`);
       contents = replaceOnce(contents, cancel, `data.source.cancel();
 if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`);
     }
-    if (path === join(upstream, 'src/vs/workbench/services/textfile/common/textEditorService.ts')) {
-      contents = replaceOnce(contents, 'const textResourceEditorInput = input as IUntypedFileEditorInput;',
-        'const textResourceEditorInput = normalizeReadonlyInput(input as IUntypedFileEditorInput);');
-      contents = `import { normalizeReadonlyInput } from ${JSON.stringify(join(root, 'src/readonlyDocuments.js'))};\n` + contents;
+    if (path === join(upstream, 'src/vs/workbench/services/configuration/browser/configuration.ts')) {
+      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
+      contents = replaceOnce(contents, 'private readonly settingsResource: URI,', 'private readonly settingsResource: URI | undefined,');
+      contents = replaceOnce(contents, 'this.allResources = [this.settingsResource, ...this.standAloneConfigurationResources.map(([, resource]) => resource)];',
+        'this.allResources = [...(settingsResource ? [settingsResource] : []), ...standAloneConfigurationResources.map(([, resource]) => resource)];');
+      contents = replaceOnce(contents, 'donotResolveSettings ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),',
+        'donotResolveSettings || !this.settingsResource ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),');
+      // 占位根仍支持文件和独立的任务配置；旧 settings.json 只保留为文件，不再参与配置合并。
+      contents = replaceOnce(contents, 'const settingsResource = uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);',
+        'const settingsResource = isPlaceholderFolder(this.workspaceFolder.uri) ? undefined : uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);');
+      // 默认值／scope／信任变化只重解析已加载正文；真实文件变化仍由原 watcher 更新缓存。
+      contents = replaceOnce(contents, `const configurationModel = this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });
+\t\tthis.updateCache();
+\t\treturn configurationModel;`,
+        'return this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });');
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationEditing.ts')) {
+      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
+      contents = replaceOnce(contents, 'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\treturn workspace.folders[0].toResource(relativePath);',
+        'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\tresource = workspace.folders[0].uri;');
+      contents = replaceOnce(contents, `			if (target === EditableConfigurationTarget.WORKSPACE_FOLDER) {
+				if (resource) {
+					const folder = this.contextService.getWorkspaceFolder(resource);
+					if (folder) {
+						return folder.toResource(relativePath);
+					}
+				}
+			}`, `			if (resource) {
+				const folder = this.contextService.getWorkspaceFolder(resource);
+				if (folder && (relativePath !== FOLDER_SETTINGS_PATH || !isPlaceholderFolder(folder.uri))) {
+					return folder.toResource(relativePath);
+				}
+			}`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationCache.ts')) {
+      contents = `import { ILogService } from '../../../../platform/log/common/log.js';\n` + contents;
+      // 两个原缓存类共享启动时已有的 logger，不引入另一套诊断存储。
+      contents = contents.replaceAll('private readonly fileService: IFileService\n',
+        'private readonly fileService: IFileService,\n\t\tprivate readonly logService: ILogService\n');
+      contents = replaceOnce(contents, 'new CachedConfiguration({ type, key }, this.cacheHome, this.fileService)',
+        'new CachedConfiguration({ type, key }, this.cacheHome, this.fileService, this.logService)');
+      contents = replaceOnce(contents, `} catch (e) {
+\t\t\treturn '';
+\t\t}`, `} catch (error) {
+\t\t\tif ((error as FileOperationError).fileOperationResult === FileOperationResult.FILE_NOT_FOUND) return '';
+\t\t\tthis.logService.error('[ConfigurationCache] Read failed', this.cachedConfigurationFileResource.toString(), error);
+\t\t\tthrow error;
+\t\t}`);
       const save = `\tasync save(content: string): Promise<void> {
 \t\tconst created = await this.createCachedFolder();
 \t\tif (created) {
@@ -408,121 +686,50 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
 \t}\n`;
       contents = replaceOnce(contents, createFolder, '');
     }
-    if (path === join(upstream, 'src/vs/workbench/services/search/common/queryBuilder.ts')) {
-      const commonQuery = 'private commonQuery(folderResources: (IWorkspaceFolderData | URI)[] = [], options: ICommonQueryBuilderOptions = {}): ICommonQueryProps<uri> {';
-      contents = replaceOnce(contents, commonQuery, `${commonQuery}\noptions = scopeQueryOptions(this.workspaceContextService, folderResources, options);`);
-      const queryProps = 'const queryProps: ICommonQueryProps<uri> = {';
-      contents = replaceOnce(contents, queryProps, `assertSearchFolders(this.workspaceContextService, folderQueries);\n${queryProps}`);
-      // 业务 Provider 按完整 URI 选精确已打开文件，避免原 fsPath 分支重建为其它 authority 的根。
-      contents = replaceOnce(contents, 'if (options.onlyOpenEditors) {', 'if (options.onlyOpenEditors && !scopedSearch(this.workspaceContextService)) {');
-      contents = `import { scopeQueryOptions, assertSearchFolders, scopedSearch } from ${JSON.stringify(join(root, 'src/search/scope.js'))};\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/workbench/browser/quickaccess.ts')) {
-      // hide 会释放 Provider；异步关闭前先消费本次状态，不能在 await 后读取已 reset 的字段。
-      contents = replaceOnce(contents, '\tasync restore(): Promise<void> {\n\t\tif (this.editorViewState) {\n\t\t\tfor (const editor of this.openedTransientEditors) {',
-        '\tasync restore(): Promise<void> {\n\t\tconst editorViewState = this.editorViewState;\n\t\tconst openedTransientEditors = [...this.openedTransientEditors];\n\t\tthis.reset();\n\t\tif (editorViewState) {\n\t\t\tfor (const editor of openedTransientEditors) {');
-      contents = replaceOnce(contents, '\t\t\tawait this.editorViewState.group.openEditor(this.editorViewState.editor, {\n\t\t\t\tviewState: this.editorViewState.state,',
-        '\t\t\tawait editorViewState.group.openEditor(editorViewState.editor, {\n\t\t\t\tviewState: editorViewState.state,');
-      contents = replaceOnce(contents, '\n\t\t\tthis.reset();\n\t\t}\n\t}\n\n\treset()', '\n\t\t}\n\t}\n\n\treset()');
-    }
-    if (path === join(upstream, 'src/vs/platform/quickinput/common/quickAccess.ts')) {
-      contents = replaceOnce(contents, 'export interface IQuickAccessOptions {',
-        'export interface IQuickAccessOptions {\n/** 仅 pick 显式启用原 QuickPick 多选，show 保持原打开行为。 */\nreadonly canPickMany?: boolean;');
-    }
-    if (path === join(upstream, 'src/vs/platform/quickinput/browser/quickAccess.ts')) {
-      contents = replaceOnce(contents, '@IContextKeyService private readonly contextKeyService: IContextKeyService',
-        '@IContextKeyService private readonly contextKeyService: IContextKeyService,\n@IEditorService private readonly editors: IEditorService');
-      const entry = 'private doShowOrPick(value: string, pick: boolean, options?: IQuickAccessOptions): Promise<IQuickPickItem[] | undefined> | void {';
-      contents = replaceOnce(contents, entry, `${entry}\noptions = prepareSearchInvocation(options, this.editors, this.editors.activeEditorPane?.scopedContextKeyService || this.contextKeyService);`);
-      const picker = 'const picker = disposables.add(this.quickInputService.createQuickPick({ useSeparators: true }));';
-      contents = replaceOnce(contents, picker, `${picker}\nconst canPickMany = pick && options?.canPickMany === true;\npicker.canSelectMany = canPickMany;`);
-      contents = replaceOnce(contents, 'let pickPromise: DeferredPromise<IQuickPickItem[]> | undefined = undefined;',
-        'let pickPromise: DeferredPromise<IQuickPickItem[]> | undefined = undefined;\nlet didAccept = false;');
-      contents = replaceOnce(contents, 'e.veto();\n\t\t\t\tpicker.hide();', 'e.veto();\n\t\t\t\tdidAccept = true;\n\t\t\t\tpicker.hide();');
-      // 勾选会提前写 selectedItems，只有明确接受才能将多选结果交给调用方。
-      contents = replaceOnce(contents, 'if (picker.selectedItems.length === 0) {',
-        'const selectedItems = canPickMany && !didAccept ? [] : picker.selectedItems.slice(0);\nif (selectedItems.length === 0) {');
-      contents = replaceOnce(contents, 'pickPromise?.complete(picker.selectedItems.slice(0));', 'pickPromise?.complete(selectedItems);');
-      contents = `import { prepareSearchInvocation } from ${JSON.stringify(join(root, 'src/search/target.js'))};\nimport { IEditorService } from ${JSON.stringify(join(root, 'upstream/src/vs/workbench/services/editor/common/editorService.js'))};\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/platform/quickinput/browser/helpQuickAccess.ts')) {
-      contents = replaceOnce(contents, 'provide(picker: IQuickPick<IHelpQuickAccessPickItem, { useSeparators: true }>): IDisposable {',
-        'provide(picker: IQuickPick<IHelpQuickAccessPickItem, { useSeparators: true }>, _token: CancellationToken, options?: AnythingQuickAccessProviderRunOptions): IDisposable {');
-      contents = replaceOnce(contents, 'this.quickInputService.quickAccess.show(item.prefix, { preserveValue: true });',
-        'const providerOptions: AnythingQuickAccessProviderRunOptions = { ...options, includeHelp: item.prefix ? options?.includeHelp : false };\nthis.quickInputService.quickAccess.show(item.prefix, { preserveValue: true, providerOptions });');
-      contents = replaceOnce(contents, 'this.quickInputService.quickAccess.show(providerDescriptor.prefix, { preserveValue: true });',
-        'this.quickInputService.quickAccess.show(providerDescriptor.prefix, { preserveValue: true, providerOptions: options });');
-      contents = `import type { CancellationToken } from '../../../base/common/cancellation.js';\nimport type { AnythingQuickAccessProviderRunOptions } from '../common/quickAccess.js';\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/search.contribution.ts')) {
-      contents = replaceOnce(contents, 'ctorDescriptor: new SyncDescriptor(SearchView),', 'ctorDescriptor: new SyncDescriptor(ScopedSearchView),');
-      contents = replaceOnce(contents, "import { SearchView } from './searchView.js';",
-        `import { ScopedSearchView } from ${JSON.stringify(join(root, 'src/search/searchView.js'))};`);
-      contents = replaceOnce(contents, 'quickAccessRegistry.registerQuickAccessProvider({', 'quickAccessRegistry.registerQuickAccessProvider(selectTextSearchDescriptor({');
-      contents = replaceOnce(contents, '\n});\n\n// Configuration', '\n}));\n\n// Configuration');
-      contents = `import { selectTextSearchDescriptor } from ${JSON.stringify(join(root, 'src/search/textQuickAccess.js'))};\n` + contents;
-    }
-    if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchQuickAccess.contribution.ts')) {
-      contents = replaceOnce(contents, 'quickAccessRegistry.registerQuickAccessProvider({\n\tctor: AnythingQuickAccessProvider,',
-        'quickAccessRegistry.registerQuickAccessProvider(selectDefaultSearchDescriptor({\n\tctor: AnythingQuickAccessProvider,');
-      contents = replaceOnce(contents, '\n});\n\nquickAccessRegistry.registerQuickAccessProvider({\n\tctor: SymbolsQuickAccessProvider,',
-        '\n}));\n\nquickAccessRegistry.registerQuickAccessProvider({\n\tctor: SymbolsQuickAccessProvider,');
-      contents = replaceOnce(contents, 'quickAccessRegistry.registerQuickAccessProvider({\n\tctor: SymbolsQuickAccessProvider,',
-        'quickAccessRegistry.registerQuickAccessProvider(selectSymbolSearchDescriptor({\n\tctor: SymbolsQuickAccessProvider,');
-      contents = replaceOnce(contents, "commandId: 'workbench.action.showAllSymbols' }]\n});", "commandId: 'workbench.action.showAllSymbols' }]\n}));");
-      contents = `import { selectDefaultSearchDescriptor } from ${JSON.stringify(join(root, 'src/search/quickAccess.js'))};\nimport { selectSymbolSearchDescriptor } from ${JSON.stringify(join(root, 'src/search/symbolsQuickAccess.js'))};\n` + contents;
+    contents = transformQuickAccess(root, path, contents, replaceOnce);
+    if (path === join(upstream, 'src/vs/workbench/browser/parts/compositePart.ts')) {
+      contents = replaceOnce(contents,
+        'this.toolBar?.setActions(prepareActions(primaryActions), prepareActions(secondaryActions), menuIds);',
+        `// 标题动作刷新会重挂载原筛选框；保留仍存活的输入焦点，已删除的按钮不恢复。
+const focused = this.toolBar?.getElement().querySelector<HTMLElement>(':focus');
+this.toolBar?.setActions(prepareActions(primaryActions), prepareActions(secondaryActions), menuIds);
+if (focused?.isConnected) focused.focus();`);
     }
     if (path === join(upstream, 'src/vs/workbench/browser/parts/views/viewPaneContainer.ts')) {
       contents = replaceOnce(contents, 'return this.instantiationService.createInstance(viewDescriptor.ctorDescriptor.ctor, ...(viewDescriptor.ctorDescriptor.staticArguments || []), options);',
         'return createSearchView(this.instantiationService, viewDescriptor, options);');
       contents = `import { createSearchView } from ${JSON.stringify(join(root, 'src/search/viewFactory.js'))};\n` + contents;
     }
-    if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchView.ts')) {
-      contents = replaceOnce(contents, '@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,',
-        '@IWorkspaceContextService protected readonly contextService: IWorkspaceContextService,');
-      contents = replaceOnce(contents, 'private pauseSearching = false;', 'protected pauseSearching = false;');
-    }
-    if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchTreeModel/searchModel.ts')) {
-      const declaration = 'export class SearchModelImpl extends Disposable implements ISearchModel {';
-      contents = replaceOnce(contents, declaration, `${declaration}\npublic ownSearchContext(context: IDisposable): void { this._register(context); }`);
-    }
-    if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/searchTreeModel/match.ts')) {
-      // lcut 允许整词超出长度；有界片段的长前缀不能耗尽额度并隐藏真正命中。
-      const before = "const fullBefore = this._oneLinePreviewText.substring(0, this._rangeInPreviewText.startColumn - 1), before = lcut(fullBefore, 26, '…');";
-      contents = replaceOnce(contents, before, `const fullBefore = this._oneLinePreviewText.substring(0, this._rangeInPreviewText.startColumn - 1);
-let before = lcut(fullBefore, 26, '…');
-if (before.length > 26) before = '…' + Array.from(before).slice(-26).join('');`);
-    }
-    if (path === join(upstream, 'src/vs/workbench/contrib/search/browser/quickTextSearch/textSearchQuickAccess.ts')) {
-      // 由原 QueryBuilder 消费用户的 search.useIgnoreFiles，交目标文件 owner 解释规则。
-      contents = replaceOnce(contents, '\tdisregardIgnoreFiles: false,\n', '');
-      const transfer = `\t\tthis._viewsService.openView(VIEW_ID, false);
-\t\tconst viewlet: SearchView | undefined = this._viewsService.getActiveViewWithId(VIEW_ID) as SearchView;
-\t\tawait viewlet.replaceSearchModel(this.searchModel, this.currentAsyncSearch);
-
-\t\tthis.searchModel = this._instantiationService.createInstance(SearchModelImpl);
-\t\tthis.searchModel.location = SearchModelLocation.QUICK_ACCESS;`;
-      contents = replaceOnce(contents, transfer, `const transferredModel = this.searchModel;
-this._store.deleteAndLeak(transferredModel);
-transferSearchContext(this._contextService, transferredModel);
-const asyncSearch = this.currentAsyncSearch;
-this.searchModel = this._register(this._instantiationService.createInstance(SearchModelImpl));
-this.searchModel.location = SearchModelLocation.QUICK_ACCESS;
-let viewlet: SearchView;
-try {
-  const view = await this._viewsService.openView<SearchView>(VIEW_ID, false);
-  if (!view) throw new Error('原搜索视图不可用');
-  viewlet = view;
-  await viewlet.replaceSearchModel(transferredModel, asyncSearch);
-} catch (error) {
-  transferredModel.dispose();
-  throw error;
-}`);
-      contents = `import { transferSearchContext } from ${JSON.stringify(join(root, 'src/search/scope.js'))};\n` + contents;
-    }
     contents = transformOutline(root, path, contents, replaceOnce);
+    if (path === join(upstream, 'src/vs/workbench/contrib/themes/browser/themes.contribution.ts')) {
+      // 原 picker 承担一次操作的通知；恢复仍交原主题服务，不交全局未处理异常出口。
+      contents = replaceOnce(contents,
+        '@IInstantiationService private readonly instantiationService: IInstantiationService\n',
+        '@IInstantiationService private readonly instantiationService: IInstantiationService,\n\t\t@INotificationService private readonly notificationService: INotificationService\n');
+      contents = replaceOnce(contents,
+        'onUnexpectedError(err);\n\t\t\t\t\t\tthis.setTheme(currentTheme, undefined);',
+        'this.notificationService.error(failureMessage(err));\n\t\t\t\t\t\tthis.setTheme(currentTheme, undefined);');
+      contents = `import { failureMessage } from '@boxteam/plugin-sdk/failures';\n` + contents;
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/themes/common/colorThemeData.ts')) {
+      // 现代标签栏按显式覆盖识别配色，运行态 overlay 与原自定义颜色使用同一优先级。
+      contents = replaceOnce(contents,
+        'public getColorCustomization(colorId: ColorIdentifier): Color | undefined {\n\t\tconst customColor = this.customColorMap[colorId];',
+        'public getColorCustomization(colorId: ColorIdentifier): Color | undefined {\n\t\tconst customColor = this.transientColorMap?.[colorId] ?? this.customColorMap[colorId];');
+    }
+    if (path === join(upstream, 'src/vs/workbench/services/themes/browser/workbenchThemeService.ts')) {
+      // 保留原生预览／默认恢复，只修复加载失败的原因交付。
+      contents = replaceOnce(contents, 'themeData.location?.toString(), error.message));', 'themeData.location?.toString(), failureMessage(error)), { cause: error });');
+      contents = replaceOnce(contents,
+        "this.logService.info('Unable to reload {0}: {1}', this.currentColorTheme.location?.toString());",
+        "this.logService.error('Unable to reload {0}: {1}', this.currentColorTheme.location?.toString(), failureMessage(error));");
+      contents = `import { failureMessage } from '@boxteam/plugin-sdk/failures';\n` + contents;
+    }
     contents = transformMcp(root, path, contents, replaceOnce);
-    return transformSearchEditor(root, path, contents, replaceOnce);
+    contents = transformSearchEditor(root, path, contents, replaceOnce);
+    contents = transformSearchModel(root, path, contents, replaceOnce);
+    contents = transformFind(root, path, contents, replaceOnce);
+    return transformNlsCalls(upstream, path, contents, nlsMessages);
   };
 }
 
@@ -530,9 +737,15 @@ export function buildSourcePlugin(root, transformSource) {
   return {
     name: 'upstream-build-configuration',
     setup(builder) {
-      builder.onResolve({ filter: /\.css\?text$/ }, ({ path, resolveDir }) => ({ path: resolve(resolveDir, path.slice(0, -5)), namespace: 'session-stylesheet' }));
+      builder.onResolve({ filter: /\.css\?text$/ }, async ({ path, resolveDir, kind }) => {
+        const stylesheet = await builder.resolve(path.slice(0, -5), { resolveDir, kind });
+        if (stylesheet.errors.length) return { errors: stylesheet.errors };
+        return { path: stylesheet.path, namespace: 'session-stylesheet' };
+      });
       builder.onLoad({ filter: /.*/, namespace: 'session-stylesheet' }, async ({ path }) => ({ contents: await readFile(path, 'utf8'), loader: 'text' }));
       builder.onResolve({ filter: /^\.\/codicon\.ttf$/ }, () => ({ path: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') }));
+      // 产品品牌替换只发生在资源解析阶段，保留上游图标与样式原件。
+      builder.onResolve({ filter: /(^|\/)(?:code-icon|letterpress-(?:light|dark|hcLight|hcDark))\.svg$/ }, () => ({ path: resolve(root, '../../../resources/branding/icon.png') }));
       builder.onLoad({ filter: /\.ts$/ }, async ({ path }) => {
         if (path.endsWith('.d.ts')) return;
         const source = await readFile(path, 'utf8');

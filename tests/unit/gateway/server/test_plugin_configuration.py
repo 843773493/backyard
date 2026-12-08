@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -241,16 +242,22 @@ async def test_private_input_requires_configuration_write_before_creating_a_priv
     assert owner.slots == {}
 
 
-@pytest.mark.parametrize("workspace_id", [None, WORKSPACE_ID])
+@pytest.mark.parametrize("workspace_id,inventory", [(None, False), (WORKSPACE_ID, False), (None, True)])
 async def test_configuration_schema_events_follow_publication_and_revoke_without_runtime_access(
     plugin_configuration_gateway: tuple[FastAPI, GatewayPluginRuntime, GatewayWorkspaceRegistry],
-    tmp_path: Path, workspace_id: str | None,
+    tmp_path: Path, workspace_id: str | None, inventory: bool,
 ) -> None:
     app, owner, registry = plugin_configuration_gateway
     incoming: asyncio.Queue[Message] = asyncio.Queue()
     outgoing: asyncio.Queue[Message] = asyncio.Queue()
-    payload = {"gateway_id": GATEWAY_ID, "workspace_id": workspace_id}
-    path = CONFIGURATION_SCHEMAS_PATH + "/events"
+    payload = {"gateway_id": GATEWAY_ID, **({} if inventory else {"workspace_id": workspace_id})}
+    path = "/api/gateway/service-plugins/inventory/events" if inventory else CONFIGURATION_SCHEMAS_PATH + "/events"
+    if inventory:
+        app.state.gateway_config_reload = SimpleNamespace(config=SimpleNamespace(payload={}))
+        app.state.federation_policy_store.publish({"default_effect": "deny", "rules": [
+            {"capability": "service_plugin_installation_manage", "effect": "allow",
+             "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)},
+        ]})
     await incoming.put({"type": "http.request", "body": json.dumps(payload).encode(), "more_body": False})
     scope: Scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
         "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
@@ -261,25 +268,27 @@ async def test_configuration_schema_events_follow_publication_and_revoke_without
     async def snapshot() -> dict[str, object]:
         message = await asyncio.wait_for(outgoing.get(), 3)
         assert message["type"] == "http.response.body"
-        return json.loads(message["body"].decode().split("data: ", 1)[1])
+        return json.loads(message["body"].decode())["data"]
 
     try:
         start = await asyncio.wait_for(outgoing.get(), 3)
         assert start["type"] == "http.response.start" and start["status"] == 200
         assert (b"x-request-id", b"installed-schema-events") in start["headers"]
         first = await snapshot()
-        assert first["gateway_id"] == GATEWAY_ID and first["workspace_id"] == workspace_id
-        assert first["plugins"] == []
+        if not inventory:
+            assert first["gateway_id"] == GATEWAY_ID and first["workspace_id"] == workspace_id
+        assert first["packages" if inventory else "plugins"] == []
         await asyncio.to_thread(_install, owner, tmp_path, package_id="events.settings", version="1.0.0",
             plugin_id="settings", scope="workspace" if workspace_id else "gateway",
             configuration_schema={"type": "object", "properties": {"mode": {"type": "boolean"}}})
         installed = await snapshot()
-        plugins = installed["plugins"]
+        plugins = installed["packages" if inventory else "plugins"]
         assert isinstance(plugins, list)
-        assert [(item["package_id"], item["package_version"]) for item in plugins] == [("events.settings", "1.0.0")]
+        assert [(item["manifest"]["package_id"], item["manifest"]["version"]) if inventory
+                else (item["package_id"], item["package_version"]) for item in plugins] == [("events.settings", "1.0.0")]
         assert owner.slots == {}
         await asyncio.to_thread(owner.packages.uninstall, "events.settings", "1.0.0")
-        assert (await snapshot())["plugins"] == []
+        assert (await snapshot())["packages" if inventory else "plugins"] == []
         if workspace_id is None:
             app.state.federation_policy_store.publish({"default_effect": "deny", "rules": []})
         else:

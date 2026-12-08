@@ -4,7 +4,9 @@ import type {
   WorkspaceFileOperationReceipt,
 } from "../../types/backend";
 import type { WorkspaceUploadEntry } from "../../api/workspaceFilesystem";
+import { LOCAL_DATABASES, openBrowserDatabase } from "../browserPersistence";
 import { requireEmptyIdentityUpgrade, type IdentityUpgrade } from "../workspaceIdentityMigration/indexedDb";
+import { browserUuid } from "../../utils/browserUuid";
 
 export interface FileIntentScope {
   gatewayId: string;
@@ -38,9 +40,44 @@ export interface NewFileIntent {
   relativeChildPath?: string;
 }
 
-const DATABASE_NAME = "boxteam-workspace-file-intents";
 const RECORDS = "intents";
 const SEQUENCES = "sequences";
+type WorkspaceOwner = Pick<FileIntentScope, "gatewayId" | "workspaceId">;
+const listeners = new Set<(owner: WorkspaceOwner) => void>();
+let channel: BroadcastChannel | undefined;
+
+function notify(owner: WorkspaceOwner): void {
+  for (const listener of listeners) listener(owner);
+}
+
+function changed({ gatewayId, workspaceId }: FileIntentScope): void {
+  const owner = { gatewayId, workspaceId };
+  notify(owner);
+  if (channel) channel.postMessage(owner);
+  else if (typeof BroadcastChannel === "function") {
+    const publisher = new BroadcastChannel(LOCAL_DATABASES.files.name);
+    try { publisher.postMessage(owner); }
+    finally { publisher.close(); }
+  }
+}
+
+export function observeWorkspaceFileIntents(owner: WorkspaceOwner, onChange: () => void): () => void {
+  const listener = (value: WorkspaceOwner) => {
+    if (value.gatewayId === owner.gatewayId && value.workspaceId === owner.workspaceId) onChange();
+  };
+  listeners.add(listener);
+  if (!channel && typeof BroadcastChannel === "function") {
+    channel = new BroadcastChannel(LOCAL_DATABASES.files.name);
+    channel.onmessage = event => notify(event.data);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      channel?.close();
+      channel = undefined;
+    }
+  };
+}
 
 export function fileIntentScopeKey(scope: FileIntentScope): string {
   for (const value of Object.values(scope)) {
@@ -121,7 +158,7 @@ export function operationDependencyFrontier(
 export class WorkspaceFileIntentStore {
   constructor(private readonly database: IDBDatabase) {}
 
-  async loadForWorkspace(owner: Pick<FileIntentScope, "gatewayId" | "workspaceId">): Promise<StoredFileIntent[]> {
+  async loadForWorkspace(owner: WorkspaceOwner): Promise<StoredFileIntent[]> {
     const transaction = this.database.transaction(RECORDS, "readonly");
     const done = complete(transaction);
     const records = await result(transaction.objectStore(RECORDS).index("workspaceOwner")
@@ -192,7 +229,7 @@ export class WorkspaceFileIntentStore {
         stored = {
           scopeKey, scope: input.scope, directoryPath: input.directoryPath, command: input.command, receipt: null,
           intent: {
-            client_operation_id: `op_${crypto.randomUUID().replace(/-/g, "")}`,
+            client_operation_id: `op_${browserUuid().replaceAll("-", "")}`,
             client_sequence: sequence,
             directory_key: input.directoryKey,
             expected_directory_revision: revisionFrom ? null : input.directoryRevision,
@@ -200,7 +237,7 @@ export class WorkspaceFileIntentStore {
             depends_on: [...new Set(dependencies)],
             created_by_operation_id: input.createdByOperationId ?? null,
             relative_child_path: input.relativeChildPath ?? "",
-            client_ref: `file_${crypto.randomUUID()}`,
+            client_ref: `file_${browserUuid()}`,
           },
         };
         records.add(stored);
@@ -209,6 +246,7 @@ export class WorkspaceFileIntentStore {
     };
     await done.catch((error: unknown) => { throw invalid ?? error; });
     if (!stored) throw new Error("文件意图事务没有保存原请求");
+    changed(input.scope);
     return stored;
   }
 
@@ -218,14 +256,17 @@ export class WorkspaceFileIntentStore {
     const transaction = this.database.transaction(RECORDS, "readwrite");
     const done = complete(transaction);
     const store = transaction.objectStore(RECORDS);
+    let updated = false;
     const read = store.get([record.scopeKey, record.intent.client_operation_id]) as IDBRequest<StoredFileIntent | undefined>;
     read.onsuccess = () => {
       const current = read.result;
       if (current && (!current.receipt || current.receipt.receipt_revision < receipt.receipt_revision)) {
         store.put({ ...current, receipt });
+        updated = true;
       }
     };
     await done;
+    if (updated) changed(record.scope);
   }
 
   async remove(record: StoredFileIntent): Promise<void> {
@@ -233,41 +274,29 @@ export class WorkspaceFileIntentStore {
     const done = complete(transaction);
     transaction.objectStore(RECORDS).delete([record.scopeKey, record.intent.client_operation_id]);
     await done;
+    changed(record.scope);
   }
 }
 
 let opening: Promise<WorkspaceFileIntentStore> | null = null;
 
 export function openWorkspaceFileIntentDatabase(upgrade?: IdentityUpgrade): Promise<IDBDatabase> {
-  if (typeof indexedDB === "undefined") return Promise.reject(new Error("缺少 IndexedDB，不能持久受理文件操作"));
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, 2);
-    let upgradeError: Error | null = null;
-    request.onupgradeneeded = (event) => {
-      const transaction = request.transaction!;
-      if (upgradeError) { transaction.abort(); return; }
-      if (event.oldVersion === 0) {
-        const records = request.result.createObjectStore(RECORDS, { keyPath: ["scopeKey", "intent.client_operation_id"] });
-        records.createIndex("scopeKey", "scopeKey");
-        records.createIndex("workspaceOwner", ["scope.gatewayId", "scope.workspaceId"]);
-        request.result.createObjectStore(SEQUENCES, { keyPath: "scopeKey" });
-        return;
-      }
-      const records = transaction.objectStore(RECORDS);
-      if (upgrade) upgrade(transaction);
-      else requireEmptyIdentityUpgrade(transaction, [RECORDS, SEQUENCES], error => { upgradeError = error; });
-      records.deleteIndex("gatewayWorkspaceId");
+  return openBrowserDatabase(LOCAL_DATABASES.files, (database, transaction, oldVersion, fail) => {
+    if (oldVersion === 0) {
+      const records = database.createObjectStore(RECORDS, { keyPath: ["scopeKey", "intent.client_operation_id"] });
+      records.createIndex("scopeKey", "scopeKey");
       records.createIndex("workspaceOwner", ["scope.gatewayId", "scope.workspaceId"]);
-    };
-    request.onerror = () => { opening = null; reject(upgradeError ?? new Error(`打开文件意图存储失败: ${request.error?.message}`)); };
-    request.onblocked = () => {
-      upgradeError = new Error("文件意图身份升级被旧窗口阻塞，请关闭旧窗口后重试导入");
-      reject(upgradeError);
-    };
-    request.onsuccess = () => {
-      request.result.onversionchange = () => { request.result.close(); opening = null; };
-      resolve(request.result);
-    };
+      database.createObjectStore(SEQUENCES, { keyPath: "scopeKey" });
+      return;
+    }
+    const records = transaction.objectStore(RECORDS);
+    if (upgrade) upgrade(transaction);
+    else requireEmptyIdentityUpgrade(transaction, [RECORDS, SEQUENCES], fail);
+    records.deleteIndex("gatewayWorkspaceId");
+    records.createIndex("workspaceOwner", ["scope.gatewayId", "scope.workspaceId"]);
+  }).then(database => {
+    database.onversionchange = () => { database.close(); opening = null; };
+    return database;
   });
 }
 

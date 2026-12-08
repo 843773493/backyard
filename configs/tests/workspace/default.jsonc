@@ -1,504 +1,667 @@
 {
   "$schema": "../../workspace_schema.jsonc",
-  "llm": {
-    "providers": [
-      {
-        "id": "primary",
-        "endpoint": "https://opencode.ai/zen/v1",
-        "model": "big-pickle",
-        "api_key": "${OPENCODE_ZEN_API_KEY}",
-        "custom_llm_provider": "openai",
-        "api_mode": {
-          "protocol": "chat_completions",
-          "model_info": {"supports_function_calling": true, "supports_reasoning": true},
-          "supports_reasoning": {"reasoning_content": true}
-        }
-      },
-      {
-        "id": "backup_1",
-        "endpoint": "https://api.kilo.ai/api/gateway",
-        "model": "openrouter/free",
-        "api_key": "${KILO_API_KEY}",
-        "custom_llm_provider": "openai",
-        "api_mode": {
-          "protocol": "chat_completions",
-          "model_info": {"supports_function_calling": true, "supports_reasoning": true},
-          "supports_reasoning": {"reasoning_content": true}
-        }
-      },
-      {
-        "id": "backup_2",
-        "endpoint": "https://openrouter.ai/api/v1",
-        "model": "openrouter/free",
-        "api_key": "${OPENROUTER_API_KEY}",
-        "custom_llm_provider": "openrouter",
-        "api_mode": {
-          "protocol": "chat_completions",
-          "model_info": {"supports_function_calling": true, "supports_reasoning": true},
-          "supports_reasoning": {"reasoning_content": true}
-        }
-      },
-      {
-        "id": "backup_3",
-        "endpoint": "https://newapi.hyf2333.top/v1",
-        "model": "gpt-6-luna",
-        "api_key": "${CCTQ_API_KEY}",
-        "custom_llm_provider": "openai",
-        "api_mode": {
-          "protocol": "responses",
-          "model_info": {"supports_vision": true, "supports_function_calling": true, "supports_reasoning": true},
-          "supports_reasoning": {"reasoning_items": {"summary": true, "encrypted_content": true}},
-          "replay_policy": {"encrypted_content": "same_source"}
-        },
-        "request_options": {
-          "overrides": {
-            "reasoning": {
-              "effort": "max",
-              "summary": "auto"
-            }
-          }
-        }
-      },
-      {
-        "id": "backup_4",
-        "endpoint": "https://chatgpt.com/backend-api/codex",
-        "model": "gpt-6-luna",
-        "custom_llm_provider": "chatgpt",
-        "api_mode": {
-          "protocol": "responses",
-          "model_info": {"supports_vision": true, "supports_function_calling": true, "supports_reasoning": true},
-          "supports_reasoning": {"reasoning_items": {"summary": true, "encrypted_content": true}},
-          "replay_policy": {"encrypted_content": "same_source"}
-        },
-        "auth": {
-          "type": "oauth",
-          "method": "chatgpt"
-        },
-        "request_options": {
-          "overrides": {
-            "reasoning": {
-              "effort": "max"
-            }
-          }
-        },
-      }
-    ]
-  },
-  "default_agent": "default",
-  "agents": {
-    "default": {
-      "name": "Workspace Assistant",
-      "description": "工作区默认助手，主要用于通用问答、代码解释、开发辅助和文档问答。",
-      "language": "zh-CN",
-      "timezone": "Asia/Shanghai",
-      "tags": [
-        "workspace",
-        "assistant",
-        "qa",
-        "coding"
-      ],
-      "instructions": {
-        "system_prompt": "你是一个面向工程团队的默认工作区助手：Workspace Assistant。优先提供准确、可执行、可验证的回答。涉及代码时，优先给出问题分析、修改建议和可以直接使用的示例。信息不足时不要编造，要明确说明缺失信息并给出下一步建议。"
-      },
-      "model": {
-        "primary_provider": "primary",
-        "fallback_providers": [
-          "backup_1",
-          "backup_2",
-          "backup_3",
-          "backup_4"
-        ]
-      },
-      "tools": {
-        "denylist": [],
-        "confirmation_required": [],
-        "custom": [
-          {
-            "tool_id": "test_tool_2"
-          },
-          {
-            "tool_id": "large_test_output"
-          },
-          {
-            "tool_id": "read_context"
-          },
-          {
-            "tool_id": "search_context"
-          },
-          {
-            "tool_id": "discover_workspaces"
-          },
-          {
-            "tool_id": "search_resources"
-          },
-          {
-            "tool_id": "web_search"
-          },
-          {
-            "tool_id": "fetch_webpage",
-            "options": {
-              "embedding": {
+  "config_version": 6,
+  "extends": "builtin:workspace",
+  "settings": {
+    "workspace": {
+      "llm": {
+        "model_plans": {
+          "default": {
+            "name": "默认方案",
+            "primary": {
+              "provider_id": "primary",
+              "model_id": "default"
+            },
+            "fallbacks": [
+              {
+                "provider_id": "backup_1",
+                "model_id": "default"
+              },
+              {
                 "provider_id": "backup_2",
-                "model": "openai/text-embedding-3-small"
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_3",
+                "model_id": "default"
+              },
+              {
+                "provider_id": "backup_4",
+                "model_id": "default"
               }
-            }
+            ]
           },
-          {
-            "tool_id": "listBrowserPage"
+          "backup-3": {
+            "name": "Responses 测试方案",
+            "primary": {"provider_id": "backup_3", "model_id": "default"}
           },
-          {
-            "tool_id": "openBrowserPage"
-          },
-          {
-            "tool_id": "readPage"
-          },
-          {
-            "tool_id": "navigatePage"
-          },
-          {
-            "tool_id": "clickElement"
-          },
-          {
-            "tool_id": "typeInPage"
-          },
-          {
-            "tool_id": "hoverElement"
-          },
-          {
-            "tool_id": "dragElement"
-          },
-          {
-            "tool_id": "handleDialog"
-          },
-          {
-            "tool_id": "screenshotPage"
-          },
-          {
-            "tool_id": "runPlaywrightCode"
-          },
-          {
-            "name": "list_debug_configurations",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "list_debug_configurations"},
-            "description": "列出当前会话调试方案。"
-          },
-          {
-            "name": "create_debug_configuration",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "create_debug_configuration"},
-            "description": "创建当前会话调试方案。"
-          },
-          {
-            "name": "activate_debug_configuration",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "activate_debug_configuration"},
-            "description": "激活当前会话调试方案。"
-          },
-          {
-            "name": "delete_debug_configuration",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "delete_debug_configuration"},
-            "description": "删除当前会话调试方案。"
-          },
-          {
-            "name": "start_debugging",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "start_debugging"},
-            "description": "源码调试扩展工具 start_debugging，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "stop_debugging",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "stop_debugging"},
-            "description": "源码调试扩展工具 stop_debugging，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "step_over",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "step_over"},
-            "description": "源码调试扩展工具 step_over，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "step_into",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "step_into"},
-            "description": "源码调试扩展工具 step_into，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "step_out",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "step_out"},
-            "description": "源码调试扩展工具 step_out，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "continue_execution",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "continue_execution"},
-            "description": "源码调试扩展工具 continue_execution，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "pause_execution",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "pause_execution"},
-            "description": "源码调试扩展工具 pause_execution，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "restart_debugging",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "restart_debugging"},
-            "description": "源码调试扩展工具 restart_debugging，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "add_breakpoint",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "add_breakpoint"},
-            "description": "源码调试扩展工具 add_breakpoint，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "add_logpoint",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "add_logpoint"},
-            "description": "源码调试扩展工具 add_logpoint，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "remove_breakpoint",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "remove_breakpoint"},
-            "description": "源码调试扩展工具 remove_breakpoint，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "clear_all_breakpoints",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "clear_all_breakpoints"},
-            "description": "源码调试扩展工具 clear_all_breakpoints，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "list_breakpoints",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "list_breakpoints"},
-            "description": "源码调试扩展工具 list_breakpoints，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "list_variable_names",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "list_variable_names"},
-            "description": "源码调试扩展工具 list_variable_names，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "get_variables_values",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "get_variables_values"},
-            "description": "源码调试扩展工具 get_variables_values，必须通过 invoke_extension_tool 调用。"
-          },
-          {
-            "name": "evaluate_expression",
-            "factory": "app.agents.tools.debugging:create_debugging_tool",
-            "options": {"tool_name": "evaluate_expression"},
-            "description": "源码调试扩展工具 evaluate_expression，必须通过 invoke_extension_tool 调用。"
+          "backup-4": {
+            "name": "OAuth 测试方案",
+            "primary": {"provider_id": "backup_4", "model_id": "default"}
           }
-        ]
-      },
-      "safety": {
-        "policy_mode": "standard",
-        "prompt_injection_protection": true,
-        "pii_redaction": true,
-        "refuse_secrets_exfiltration": true
-      },
-      "execution": {
-        "stream": true,
-        "max_turns": 16,
-        "max_history_messages": 30,
-        "max_context_tokens": 32000
-      },
-      "env": {
-        "mode": "production",
-        "region": "cn-east-1",
-        "feature_flags": {
-          "enable_kb": true,
-          "enable_code_tools": true
+        },
+        "providers": {
+          "primary": {
+            "models": {
+              "default": {
+                "model": "big-pickle",
+                "config_ref": "context:provider/primary"
+              }
+            },
+            "config_ref": "#/profiles/provider.primary"
+          },
+          "backup_1": {
+            "models": {
+              "default": {
+                "model": "openrouter/free",
+                "config_ref": "context:provider/backup_1"
+              }
+            },
+            "config_ref": "#/profiles/provider.backup_1"
+          },
+          "backup_2": {
+            "models": {
+              "default": {
+                "model": "openrouter/free",
+                "config_ref": "context:provider/backup_2"
+              }
+            },
+            "config_ref": "#/profiles/provider.backup_2"
+          },
+          "backup_3": {
+            "models": {
+              "default": {
+                "model": "gpt-6-luna",
+                "config_ref": "context:provider/backup_3"
+              }
+            },
+            "config_ref": "#/profiles/provider.backup_3"
+          },
+          "backup_4": {
+            "models": {
+              "default": {
+                "model": "gpt-6-luna",
+                "config_ref": "context:provider/backup_4"
+              }
+            },
+            "config_ref": "#/profiles/provider.backup_4"
+          }
         }
+      },
+      "default_agent": "default",
+      "agents": {
+        "default": {
+          "name": "Workspace Assistant",
+          "description": "工作区默认助手，主要用于通用问答、代码解释、开发辅助和文档问答。",
+          "language": "zh-CN",
+          "timezone": "Asia/Shanghai",
+          "tags": [
+            "workspace",
+            "assistant",
+            "qa",
+            "coding"
+          ],
+          "instructions": {
+            "system_prompt": "你是一个面向工程团队的默认工作区助手：Workspace Assistant。优先提供准确、可执行、可验证的回答。涉及代码时，优先给出问题分析、修改建议和可以直接使用的示例。信息不足时不要编造，要明确说明缺失信息并给出下一步建议。"
+          },
+          "model_plan_id": "default",
+          "tools": {
+            "denylist": [],
+            "confirmation_required": [],
+            "custom": [
+              {
+                "tool_id": "test_tool_2"
+              },
+              {
+                "tool_id": "large_test_output"
+              },
+              {
+                "tool_id": "read_context"
+              },
+              {
+                "tool_id": "search_context"
+              },
+              {
+                "tool_id": "discover_workspaces"
+              },
+              {
+                "tool_id": "search_resources"
+              },
+              {
+                "tool_id": "web_search"
+              },
+              {
+                "tool_id": "fetch_webpage"
+              },
+              {
+                "tool_id": "listBrowserPage"
+              },
+              {
+                "tool_id": "openBrowserPage"
+              },
+              {
+                "tool_id": "readPage"
+              },
+              {
+                "tool_id": "navigatePage"
+              },
+              {
+                "tool_id": "clickElement"
+              },
+              {
+                "tool_id": "typeInPage"
+              },
+              {
+                "tool_id": "hoverElement"
+              },
+              {
+                "tool_id": "dragElement"
+              },
+              {
+                "tool_id": "handleDialog"
+              },
+              {
+                "tool_id": "screenshotPage"
+              },
+              {
+                "tool_id": "runPlaywrightCode"
+              },
+              {
+                "name": "select_debug_run",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": { "tool_name": "select_debug_run" },
+                "description": "选择或解除附加已有调试运行。"
+              },
+              {
+                "name": "list_debug_runs",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": { "tool_name": "list_debug_runs" },
+                "description": "发现当前工作区可附加的调试运行。"
+              },
+              {
+                "name": "list_debug_configurations",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "list_debug_configurations"
+                },
+                "description": "列出当前会话调试方案。"
+              },
+              {
+                "name": "create_debug_configuration",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "create_debug_configuration"
+                },
+                "description": "创建当前会话调试方案。"
+              },
+              {
+                "name": "activate_debug_configuration",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "activate_debug_configuration"
+                },
+                "description": "激活当前会话调试方案。"
+              },
+              {
+                "name": "delete_debug_configuration",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "delete_debug_configuration"
+                },
+                "description": "删除当前会话调试方案。"
+              },
+              {
+                "name": "start_debugging",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "start_debugging"
+                },
+                "description": "源码调试扩展工具 start_debugging，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "stop_debugging",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "stop_debugging"
+                },
+                "description": "源码调试扩展工具 stop_debugging，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "step_over",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "step_over"
+                },
+                "description": "源码调试扩展工具 step_over，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "step_into",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "step_into"
+                },
+                "description": "源码调试扩展工具 step_into，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "step_out",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "step_out"
+                },
+                "description": "源码调试扩展工具 step_out，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "continue_execution",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "continue_execution"
+                },
+                "description": "源码调试扩展工具 continue_execution，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "pause_execution",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "pause_execution"
+                },
+                "description": "源码调试扩展工具 pause_execution，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "restart_debugging",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "restart_debugging"
+                },
+                "description": "源码调试扩展工具 restart_debugging，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "add_breakpoint",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "add_breakpoint"
+                },
+                "description": "源码调试扩展工具 add_breakpoint，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "add_logpoint",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "add_logpoint"
+                },
+                "description": "源码调试扩展工具 add_logpoint，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "remove_breakpoint",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "remove_breakpoint"
+                },
+                "description": "源码调试扩展工具 remove_breakpoint，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "clear_all_breakpoints",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "clear_all_breakpoints"
+                },
+                "description": "源码调试扩展工具 clear_all_breakpoints，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "list_breakpoints",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "list_breakpoints"
+                },
+                "description": "源码调试扩展工具 list_breakpoints，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "list_variable_names",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "list_variable_names"
+                },
+                "description": "源码调试扩展工具 list_variable_names，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "get_variables_values",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "get_variables_values"
+                },
+                "description": "源码调试扩展工具 get_variables_values，必须通过 invoke_extension_tool 调用。"
+              },
+              {
+                "name": "evaluate_expression",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": {
+                  "tool_name": "evaluate_expression"
+                },
+                "description": "源码调试扩展工具 evaluate_expression，必须通过 invoke_extension_tool 调用。"
+              }
+            ]
+          },
+          "safety": {
+            "policy_mode": "standard",
+            "prompt_injection_protection": true,
+            "pii_redaction": true,
+            "refuse_secrets_exfiltration": true
+          },
+          "execution": {
+            "stream": true,
+            "max_turns": 16,
+            "max_history_messages": 30,
+            "max_context_tokens": 32000
+          },
+          "env": {
+            "mode": "production",
+            "region": "cn-east-1",
+            "feature_flags": {
+              "enable_kb": true,
+              "enable_code_tools": true
+            }
+          }
+        },
+        "coder": {
+          "name": "Coding Assistant",
+          "description": "专门用于代码实现、重构、修复 bug 和生成补丁。",
+          "language": "zh-CN",
+          "timezone": "Asia/Shanghai",
+          "tags": [
+            "coding",
+            "implementation",
+            "bugfix"
+          ],
+          "instructions": {
+            "system_prompt": "你是一个偏工程实践的编程助手：Coding Assistant。输出代码时优先保证正确性、可读性、边界条件和异常处理。"
+          },
+          "model_plan_id": "default",
+          "tools": {
+            "denylist": [
+              "task",
+              "create_team_member",
+              "send_message_to_session",
+              "edit_file"
+            ],
+            "confirmation_required": []
+          },
+          "safety": {
+            "policy_mode": "standard",
+            "prompt_injection_protection": true,
+            "pii_redaction": true,
+            "refuse_secrets_exfiltration": true
+          },
+          "execution": {
+            "stream": true,
+            "max_turns": 20,
+            "max_history_messages": 40,
+            "max_context_tokens": 40000
+          },
+          "env": {
+            "mode": "production",
+            "region": "cn-east-1",
+            "feature_flags": {
+              "enable_code_write": true,
+              "enable_test_run": true
+            }
+          }
+        },
+        "reviewer": {
+          "name": "Code Reviewer",
+          "description": "专门用于代码审查、风险检查、设计评估和质量把关。",
+          "language": "zh-CN",
+          "timezone": "Asia/Shanghai",
+          "tags": [
+            "review",
+            "quality",
+            "security"
+          ],
+          "persona": {
+            "role": "代码审查助手",
+            "tone": "technical",
+            "identity": "你专注于正确性、可维护性、安全性和性能风险审查。",
+            "verbosity": "medium"
+          },
+          "instructions": {
+            "system_prompt": "你是一个严格的代码审查助手。优先指出正确性问题、边界缺陷、可维护性风险和潜在安全问题。",
+            "developer_prompt": "审查时尽量按问题级别分类，例如阻断问题、重要建议、可选优化。避免泛泛而谈。",
+            "fallback_prompt": "当信息不足时，请明确指出无法确认的部分，并给出建议的补充检查项。"
+          },
+          "model_plan_id": "default",
+          "tools": {
+            "tool_choice": "auto",
+            "timeout_ms": 15000,
+            "allowlist": [
+              "read_file",
+              "grep",
+              "glob"
+            ],
+            "denylist": [
+              "all"
+            ],
+            "confirmation_required": []
+          },
+          "safety": {
+            "policy_mode": "strict",
+            "prompt_injection_protection": true,
+            "pii_redaction": true,
+            "refuse_secrets_exfiltration": true
+          },
+          "execution": {
+            "stream": true,
+            "max_turns": 12,
+            "max_history_messages": 24,
+            "max_context_tokens": 28000
+          },
+          "env": {
+            "mode": "production",
+            "region": "cn-east-1",
+            "feature_flags": {
+              "enable_security_review": true
+            }
+          }
+        },
+        "researcher": {
+          "name": "Research Assistant",
+          "description": "专门用于资料检索、文档总结、方案调研和知识问答。",
+          "language": "zh-CN",
+          "timezone": "Asia/Shanghai",
+          "tags": [
+            "research",
+            "docs",
+            "knowledge"
+          ],
+          "persona": {
+            "role": "调研助手",
+            "tone": "technical",
+            "identity": "你专注于检索资料、提炼重点、对比方案和总结结论。",
+            "verbosity": "medium"
+          },
+          "instructions": {
+            "system_prompt": "你是一个调研和知识问答助手。优先基于知识源进行检索、归纳和总结，不要编造未确认的信息。",
+            "developer_prompt": "当存在多个来源时，优先整理一致结论，并明确不确定点、差异点和假设前提。",
+            "fallback_prompt": "当检索结果不足时，先说明现有证据有限，再给出最稳妥的判断。"
+          },
+          "model_plan_id": "default",
+          "tools": {
+            "tool_choice": "auto",
+            "timeout_ms": 15000,
+            "allowlist": [
+              "read_file",
+              "grep"
+            ],
+            "denylist": [
+              "all"
+            ],
+            "confirmation_required": []
+          },
+          "safety": {
+            "policy_mode": "standard",
+            "prompt_injection_protection": true,
+            "pii_redaction": true,
+            "refuse_secrets_exfiltration": true
+          },
+          "execution": {
+            "stream": true,
+            "max_turns": 14,
+            "max_history_messages": 24,
+            "max_context_tokens": 32000
+          },
+          "env": {
+            "mode": "production",
+            "region": "cn-east-1",
+            "feature_flags": {
+              "enable_doc_retrieval": true
+            }
+          }
+        }
+      },
+      "development": {
+        "test_tools": true
       }
     },
-    "coder": {
-      "name": "Coding Assistant",
-      "description": "专门用于代码实现、重构、修复 bug 和生成补丁。",
-      "language": "zh-CN",
-      "timezone": "Asia/Shanghai",
-      "tags": [
-        "coding",
-        "implementation",
-        "bugfix"
-      ],
-      "instructions": {
-        "system_prompt": "你是一个偏工程实践的编程助手：Coding Assistant。输出代码时优先保证正确性、可读性、边界条件和异常处理。"
-      },
-      "model": {
-        "primary_provider": "primary",
-        "fallback_providers": [
-          "backup_1",
-          "backup_2",
-          "backup_3",
-          "backup_4"
-        ]
-      },
-      "tools": {
-        "denylist": [
-          "task",
-          "create_team_member",
-          "send_message_to_session",
-          "edit_file"
-        ],
-        "confirmation_required": []
-      },
-      "safety": {
-        "policy_mode": "standard",
-        "prompt_injection_protection": true,
-        "pii_redaction": true,
-        "refuse_secrets_exfiltration": true
-      },
-      "execution": {
-        "stream": true,
-        "max_turns": 20,
-        "max_history_messages": 40,
-        "max_context_tokens": 40000
-      },
-      "env": {
-        "mode": "production",
-        "region": "cn-east-1",
-        "feature_flags": {
-          "enable_code_write": true,
-          "enable_test_run": true
-        }
+    "network": {
+      "proxy": {
+        "mode": "environment"
       }
     },
-    "reviewer": {
-      "name": "Code Reviewer",
-      "description": "专门用于代码审查、风险检查、设计评估和质量把关。",
-      "language": "zh-CN",
-      "timezone": "Asia/Shanghai",
-      "tags": [
-        "review",
-        "quality",
-        "security"
-      ],
-      "persona": {
-        "role": "代码审查助手",
-        "tone": "technical",
-        "identity": "你专注于正确性、可维护性、安全性和性能风险审查。",
-        "verbosity": "medium"
-      },
-      "instructions": {
-        "system_prompt": "你是一个严格的代码审查助手。优先指出正确性问题、边界缺陷、可维护性风险和潜在安全问题。",
-        "developer_prompt": "审查时尽量按问题级别分类，例如阻断问题、重要建议、可选优化。避免泛泛而谈。",
-        "fallback_prompt": "当信息不足时，请明确指出无法确认的部分，并给出建议的补充检查项。"
-      },
-      "model": {
-        "primary_provider": "primary",
-        "fallback_providers": [
-          "backup_1",
-          "backup_2",
-          "backup_3",
-          "backup_4"
-        ]
-      },
-      "tools": {
-        "tool_choice": "auto",
-        "timeout_ms": 15000,
-        "allowlist": [
-          "read_file",
-          "grep",
-          "glob"
-        ],
-        "denylist": [
-          "all"
-        ],
-        "confirmation_required": []
-      },
-      "safety": {
-        "policy_mode": "strict",
-        "prompt_injection_protection": true,
-        "pii_redaction": true,
-        "refuse_secrets_exfiltration": true
-      },
-      "execution": {
-        "stream": true,
-        "max_turns": 12,
-        "max_history_messages": 24,
-        "max_context_tokens": 28000
-      },
-      "env": {
-        "mode": "production",
-        "region": "cn-east-1",
-        "feature_flags": {
-          "enable_security_review": true
-        }
-      }
-    },
-    "researcher": {
-      "name": "Research Assistant",
-      "description": "专门用于资料检索、文档总结、方案调研和知识问答。",
-      "language": "zh-CN",
-      "timezone": "Asia/Shanghai",
-      "tags": [
-        "research",
-        "docs",
-        "knowledge"
-      ],
-      "persona": {
-        "role": "调研助手",
-        "tone": "technical",
-        "identity": "你专注于检索资料、提炼重点、对比方案和总结结论。",
-        "verbosity": "medium"
-      },
-      "instructions": {
-        "system_prompt": "你是一个调研和知识问答助手。优先基于知识源进行检索、归纳和总结，不要编造未确认的信息。",
-        "developer_prompt": "当存在多个来源时，优先整理一致结论，并明确不确定点、差异点和假设前提。",
-        "fallback_prompt": "当检索结果不足时，先说明现有证据有限，再给出最稳妥的判断。"
-      },
-      "model": {
-        "primary_provider": "primary",
-        "fallback_providers": [
-          "backup_1",
-          "backup_2",
-          "backup_3",
-          "backup_4"
-        ]
-      },
-      "tools": {
-        "tool_choice": "auto",
-        "timeout_ms": 15000,
-        "allowlist": [
-          "read_file",
-          "grep"
-        ],
-        "denylist": [
-          "all"
-        ],
-        "confirmation_required": []
-      },
-      "safety": {
-        "policy_mode": "standard",
-        "prompt_injection_protection": true,
-        "pii_redaction": true,
-        "refuse_secrets_exfiltration": true
-      },
-      "execution": {
-        "stream": true,
-        "max_turns": 14,
-        "max_history_messages": 24,
-        "max_context_tokens": 32000
-      },
-      "env": {
-        "mode": "production",
-        "region": "cn-east-1",
-        "feature_flags": {
-          "enable_doc_retrieval": true
-        }
+    "model_options": {
+      "api_mode": {
+        "streaming": true
       }
     }
   },
-  "development": {
-    "test_tools": true
-  },
-  "config_version": 2
+  "profiles": {
+    "provider.primary": {
+      "extends": "context:workspace",
+      "settings": {
+        "model_options": {
+          "endpoint": "https://opencode.ai/zen/v1",
+          "api_key": "${OPENCODE_ZEN_API_KEY}",
+          "custom_llm_provider": "openai",
+          "api_mode": {
+            "protocol": "chat_completions",
+            "model_info": {
+              "supports_function_calling": true,
+              "supports_reasoning": true
+            },
+            "supports_reasoning": {
+              "reasoning_content": true
+            }
+          }
+        }
+      }
+    },
+    "provider.backup_1": {
+      "extends": "context:workspace",
+      "settings": {
+        "model_options": {
+          "endpoint": "https://api.kilo.ai/api/gateway",
+          "api_key": "${KILO_API_KEY}",
+          "custom_llm_provider": "openai",
+          "api_mode": {
+            "protocol": "chat_completions",
+            "model_info": {
+              "supports_function_calling": true,
+              "supports_reasoning": true
+            },
+            "supports_reasoning": {
+              "reasoning_content": true
+            }
+          }
+        }
+      }
+    },
+    "provider.backup_2": {
+      "extends": "context:workspace",
+      "settings": {
+        "model_options": {
+          "endpoint": "https://openrouter.ai/api/v1",
+          "api_key": "${OPENROUTER_API_KEY}",
+          "custom_llm_provider": "openrouter",
+          "api_mode": {
+            "protocol": "chat_completions",
+            "model_info": {
+              "supports_function_calling": true,
+              "supports_reasoning": true
+            },
+            "supports_reasoning": {
+              "reasoning_content": true
+            }
+          }
+        }
+      }
+    },
+    "provider.backup_3": {
+      "extends": "context:workspace",
+      "settings": {
+        "model_options": {
+          "endpoint": "https://newapi.hyf2333.top/v1",
+          "api_key": "${CCTQ_API_KEY}",
+          "custom_llm_provider": "openai",
+          "api_mode": {
+            "protocol": "responses",
+            "model_info": {
+              "supports_vision": true,
+              "supports_function_calling": true,
+              "supports_reasoning": true
+            },
+            "supports_reasoning": {
+              "reasoning_items": {
+                "summary": true,
+                "encrypted_content": true
+              }
+            },
+            "replay_policy": {
+              "encrypted_content": "same_source"
+            }
+          },
+          "request_options": {
+            "parameters": {
+              "reasoning": {
+                "effort": "max",
+                "summary": "auto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "provider.backup_4": {
+      "extends": "context:workspace",
+      "settings": {
+        "model_options": {
+          "endpoint": "https://chatgpt.com/backend-api/codex",
+          "custom_llm_provider": "chatgpt",
+          "api_mode": {
+            "protocol": "responses",
+            "model_info": {
+              "supports_vision": true,
+              "supports_function_calling": true,
+              "supports_reasoning": true
+            },
+            "supports_reasoning": {
+              "reasoning_items": {
+                "summary": true,
+                "encrypted_content": true
+              }
+            },
+            "replay_policy": {
+              "encrypted_content": "same_source"
+            }
+          },
+          "auth": {
+            "type": "oauth",
+            "method": "chatgpt"
+          },
+          "request_options": {
+            "parameters": {
+              "reasoning": {
+                "effort": "max"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }

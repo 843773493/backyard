@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +16,14 @@ import pytest
 import app.core.session_subtree_delete as deletion
 from app.core.session_catalog_store import SessionCatalogStore, SubtreeDeleteRecord
 from app.core.session_subtree_delete import SessionSubtreeDeleteService
+from tests.support.processes.native_step import (
+    NativeStep,
+    wait_for_native_step,
+    yield_event_loop_turns,
+)
+from tests.support.processes.native_step import (
+    native_step as native_step,  # noqa: PLC0414
+)
 from tests.unit.core.test_session_subtree_delete import create_physical_session
 from tests.unit.core.test_session_subtree_delete import (
     service as service,  # noqa: PLC0414
@@ -23,39 +32,6 @@ from tests.unit.core.test_session_subtree_delete import (
     sessions_root as sessions_root,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import store as store  # noqa: PLC0414
-
-
-@dataclass
-class NativeStep:
-    entered: threading.Event = field(default_factory=threading.Event)
-    release: threading.Event = field(default_factory=threading.Event)
-    calls: list[int] = field(default_factory=list)
-
-    def block(self) -> None:
-        self.calls.append(threading.get_ident())
-        self.entered.set()
-        if not self.release.wait(5):
-            raise TimeoutError("测试原生故障点未被事件循环释放")
-
-
-@pytest.fixture
-def native_step() -> Iterator[NativeStep]:
-    step = NativeStep()
-    try:
-        yield step
-    finally:
-        step.release.set()
-
-
-async def _turns() -> None:
-    for _ in range(10):
-        await asyncio.sleep(0)
-
-
-async def _entered(step: NativeStep) -> None:
-    async with asyncio.timeout(2):
-        while not step.entered.is_set():
-            await asyncio.sleep(0.001)
 
 
 @pytest.mark.parametrize("stage", ["remove", "barrier"])
@@ -104,7 +80,7 @@ async def test_gc_keeps_gate_and_loop_available_until_original_io_finishes(
         nonlocal queued
         if wait_kind == "pool" and operation == service._collect_operation_replay and queued is None:
             queued = loop.run_in_executor(None, pool_step.block)
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
             gc_queued.set()
         return await original_worker(operation, *args, **kwargs)
 
@@ -119,17 +95,17 @@ async def test_gc_keeps_gate_and_loop_available_until_original_io_finishes(
             loop.set_default_executor(executor)
         collecting = asyncio.create_task(service.collect_expired_operation_replays(now=now))
         if wait_kind == "native":
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         else:
             await gc_queued.wait()
-            await _turns()
+            await yield_event_loop_turns()
             assert not native_step.calls, "原回收应仍在唯一线程池中排队"
         assert not collecting.done()
         if cancel:
             collecting.cancel("取消原回收等待")
         same_gate = asyncio.create_task(take_same_gate())
         concurrent = asyncio.create_task(service.collect_expired_operation_replays(now=now))
-        await _turns()
+        await yield_event_loop_turns()
         assert not collecting.done() and not concurrent.done() and not gate_entered.is_set()
         async with service._session_gate.exclusive(peer.node_id):
             assert store.get_node(peer.node_id).state == "active"
@@ -208,3 +184,26 @@ async def test_gc_propagates_original_io_failure_and_retries_frozen_locator(
         pass
     assert await service.collect_expired_operation_replays(now=now) is None
     assert not target.exists() and store.get_subtree_delete_record(key) == record
+
+
+async def test_gc_preserves_unknown_isolated_history_without_blocking_other_deletes(
+    service: SessionSubtreeDeleteService, store: SessionCatalogStore, sessions_root: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    old = create_physical_session(store, sessions_root, parent_node_id=None)
+    current = create_physical_session(store, sessions_root, parent_node_id=None)
+    await service.delete(idempotency_key="unknown-history", root_node_id=old.node_id)
+    await service.delete(idempotency_key="known-history", root_node_id=current.node_id)
+    old_target = deletion.session_delete_isolation_directory(sessions_root, "unknown-history", old.node_id)
+    current_target = deletion.session_delete_isolation_directory(sessions_root, "known-history", current.node_id)
+    old_db = old_target / "session-control.sqlite"
+    with closing(sqlite3.connect(old_db)) as connection:
+        connection.execute("PRAGMA user_version=20")
+    original = old_db.read_bytes()
+    record = store.get_subtree_delete_record("known-history")
+    await service.collect_expired_operation_replays(
+        now=datetime.fromisoformat(record.record_updated_at) + timedelta(days=2),
+    )
+    assert old_db.read_bytes() == original
+    assert not current_target.exists()
+    assert old.node_id in caplog.text and "原件保留" in caplog.text

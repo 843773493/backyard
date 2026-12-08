@@ -25,6 +25,7 @@ import portalocker
 from app.core.atomic_fs import native_io_path
 from app.core.failures import report_failure
 from app.core.sqlite_state import sqlite_file_uri, validate_sqlite_path_budget
+from app.domain.itemized.identity.item_projection import ToolExecutionEvidence
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage import (
     schema as storage_version,
@@ -89,7 +90,7 @@ class MessageCodec(Protocol):
 
     def visible_text(self, message: Mapping[str, object]) -> str: ...
 
-    def reasoning_rows(self, message: Mapping[str, object]) -> list[dict[str, object]]: ...
+    def reasoning_rows(self, items: Sequence[CanonicalItemRecord]) -> list[dict[str, object]]: ...
 
     def from_dict(self, value: object) -> object: ...
 
@@ -113,6 +114,22 @@ class RolloutManifest:
 
 
 @dataclass(frozen=True, slots=True)
+class RolloutViewPrefix:
+    """由冻结 view 成员身份和位置限定的有序前缀。"""
+
+    view_id: str
+    item_id: str
+    logical_ordinal: int
+    block_ordinal: int
+    anchor_mode: str
+    retained_notice_ids: tuple[str, ...]
+
+    @property
+    def last_included_ordinal(self) -> int:
+        return self.logical_ordinal - (self.anchor_mode == "before")
+
+
+@dataclass(frozen=True, slots=True)
 class RolloutTurnAnchor:
     """完整 Turn 锚点；来源 checkpoint 与截断前的框架状态 header 分别定位。"""
 
@@ -126,9 +143,21 @@ class RolloutTurnAnchor:
     user_message_sequence: int
     last_message_sequence: int
     final_message_sequence: int | None
-    anchor_mode: str
-    cutoff_message_sequence: int
+    prefix: RolloutViewPrefix
+    active_view_id: str
+    history_view_revision: int
 
+
+@dataclass(frozen=True, slots=True)
+class RolloutReplayTarget:
+    """公开 Replay 使用同一 SQLite 快照的定位、校验和回执数据。"""
+
+    message_sequence: int
+    message_ordinal: int
+    anchor: RolloutTurnAnchor
+    message_version: str
+    is_latest_user: bool
+    has_assistant_reply: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +197,13 @@ class InternalExecutionHistoryEntry:
     elapsed_ms: int
     created_at: str
     updated_at: str
-    item: CanonicalItemRecord
+    item: CanonicalItemRecord | None
+    failure: dict[str, object] | None = None
+    activity: dict[str, object] | None = None
+    coordinates: dict[str, object] | None = None
+    terminal_commit_id: int | None = None
+    tool_execution: ToolExecutionEvidence | None = None
+    tool_outcome: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

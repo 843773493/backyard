@@ -86,11 +86,9 @@ def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
         assert failed.json() == {"detail": expected}
         assert failed.headers["X-Request-ID"]
     else:
-        expected_type = "RuntimeError" if stage is None else exception_type
-        assert failed.json()["message"] == f"请求处理失败: stage=http_request, error={expected_type}"
-        assert any(record.exc_info and record.exc_info[1] and
-                   f"{type(record.exc_info[1]).__name__}: {record.exc_info[1]}" == expected for record in caplog.records)
+        assert failed.json()["message"] == expected
         assert failed.json()["request_id"] == failed.headers["X-Request-ID"]
+    assert native_path not in (failed.json().get("message") or failed.json()["detail"])
     diagnostics = [
         record for record in caplog.records
         if record.name == "app.services.infrastructure.browser_manager_client"
@@ -106,10 +104,6 @@ def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
         assert diagnostics[0].exc_info is not None
         cause = diagnostics[0].exc_info[1]
         assert type(cause) is cause_type
-        assert any(
-            record.exc_info is not None and record.exc_info[1].__cause__ is cause
-            for record in caplog.records if record.name == "app.core.failures"
-        )
     browser_owner_bundle.restart()
     observed = browser_resource_api_client.get(f"/api/v1/resources/{rid}")
     assert observed.status_code == 200, observed.text
@@ -131,7 +125,7 @@ def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
 
 @pytest.mark.parametrize("field, value", [
     (None, None), ("resource_id", "browser_other"), ("owner_revision", 0),
-    ("owner_revision", True), ("grant_token", ""), ("grant_token", None), ("expires_at", ""),
+    ("owner_revision", True), ("grant_token", ""), ("grant_token", None), ("expires_at", ""), ("headers", None),
 ])
 def test_malformed_successful_grant_marks_unknown_before_api_serialization(
     browser_resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
@@ -149,14 +143,17 @@ def test_malformed_successful_grant_marks_unknown_before_api_serialization(
     }
     if field is None:
         grant.clear()
-    else:
+    elif field != "headers":
         grant[field] = value
+    headers = {} if field == "headers" else {
+        "X-BoxTeam-Plugin-Instance-Id": "browser-instance", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
+    }
     attempts: list[tuple[str, str]] = []
 
     def malformed(request: httpx.Request) -> httpx.Response:
         assert request.extensions["timeout"]["read"] == 30
         attempts.append((request.method, str(request.url)))
-        return httpx.Response(200, json={"data": grant})
+        return httpx.Response(200, json={"data": grant}, headers=headers)
 
     resource_http(malformed)
     monkeypatch.setattr(browser_owner_bundle.transport, "issue_transport_grant", browser_manager_client.issue_transport_grant)
@@ -164,12 +161,16 @@ def test_malformed_successful_grant_marks_unknown_before_api_serialization(
     with caplog.at_level(logging.ERROR):
         failed = browser_resource_api_client.post(f"/api/v1/resources/{rid}/transport-grant", json=command)
     assert failed.status_code == 500, failed.text
-    expected = "TypeError: 浏览器管理器响应协议错误: stage=grant.receipt；请查看工作区浏览器服务日志"
-    assert failed.json()["message"] == "请求处理失败: stage=http_request, error=TypeError"
-    assert any(record.exc_info and record.exc_info[1] and
-               f"{type(record.exc_info[1]).__name__}: {record.exc_info[1]}" == expected for record in caplog.records)
+    expected = (
+        "TypeError: 浏览器管理器响应协议错误: stage=grant.service；请查看工作区浏览器服务日志"
+        if field == "headers" else f"TypeError: 外部资源传输授权回执无效: stage=grant.receipt, resource_id={rid}"
+    )
+    assert failed.json()["message"] == expected
+    assert "/private/secret-token" not in failed.text
     assert failed.json()["request_id"] == failed.headers["X-Request-ID"]
-    assert any(isinstance(record.args, tuple) and record.args[-1] == grant for record in caplog.records)
+    stage = "grant.service" if field == "headers" else "grant.receipt"
+    assert f"stage={stage}" in caplog.text
+    assert "/private/secret-token" not in caplog.text
     browser_owner_bundle.restart()
     current = browser_resource_api_client.get(f"/api/v1/resources/{rid}").json()["data"]
     assert current["error"] == expected

@@ -1,3 +1,4 @@
+import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import type {
   AttachmentRef,
@@ -13,16 +14,15 @@ function internalMessageLabel(
   metadata: Record<string, unknown> | undefined,
 ): string | null {
   switch (metadata?.internal_display_kind) {
-    case "delegated_task": return "委派任务";
-    case "generated_session_result": return "会话生成";
+    case "delegated_task": return t("chat.internal.delegation");
+    case "generated_session_result": return t("chat.generatedSession");
     default: return null;
   }
 }
 
 export interface ChatTurnActions {
+  canReplay: boolean;
   editing: boolean;
-  editContent: string;
-  editAttachments: AttachmentRef[];
   confirmAction: ReplayConfirmation;
   actionRunning: boolean;
   actionError: string | null;
@@ -30,15 +30,11 @@ export interface ChatTurnActions {
   isInternalDisplayMessage: boolean;
   startEditing: () => void;
   cancelEditing: () => void;
-  setEditContent: (content: string) => void;
-  setEditAttachments: React.Dispatch<React.SetStateAction<AttachmentRef[]>>;
   setConfirmAction: (action: ReplayConfirmation) => void;
   executeReplay: (
     action: MessageReplayRequest["action"],
-    content?: string,
+    edit?: { content: string; attachments: AttachmentRef[]; skillRefs?: string[] },
   ) => Promise<void>;
-  executePendingAction: (action: () => Promise<void>) => Promise<void>;
-  reportActionError: (error: unknown) => void;
 }
 
 export function useChatTurnActions({
@@ -50,8 +46,6 @@ export function useChatTurnActions({
   sessionBusy: boolean;
 }): ChatTurnActions {
   const [editing, setEditing] = React.useState(false);
-  const [editContent, setEditContent] = React.useState("");
-  const [editAttachments, setEditAttachments] = React.useState<AttachmentRef[]>([]);
   const [confirmAction, setConfirmAction] = React.useState<ReplayConfirmation>(null);
   const [actionRunning, setActionRunning] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
@@ -59,36 +53,35 @@ export function useChatTurnActions({
   const summaryOnly = conversation.turnItemsView === "summary";
   const internalLabel = internalMessageLabel(userMessage?.metadata);
   const isInternalDisplayMessage = internalLabel !== null;
-  const userAttachments = userMessage?.attachments ?? [];
 
   const startEditing = React.useCallback(() => {
     if (
-      !userMessage
+      !onReplayTurn
+      || !userMessage
       || summaryOnly
       || isInternalDisplayMessage
       || sessionBusy
       || conversation.pending
     ) return;
-    setEditContent(userMessage.content);
-    setEditAttachments(userAttachments);
     setActionError(null);
     setConfirmAction(null);
     setEditing(true);
   }, [
     conversation.pending,
     isInternalDisplayMessage,
+    onReplayTurn,
     sessionBusy,
     summaryOnly,
-    userAttachments,
     userMessage,
   ]);
 
   const executeReplay = React.useCallback(async (
     action: MessageReplayRequest["action"],
-    content?: string,
+    edit?: { content: string; attachments: AttachmentRef[]; skillRefs?: string[] },
   ) => {
     if (
-      !userMessage
+      !onReplayTurn
+      || !userMessage
       || summaryOnly
       || actionRunning
       || (sessionBusy && action !== "retry_failed")
@@ -100,8 +93,9 @@ export function useChatTurnActions({
         userMessage.message_id,
         action,
         userMessage.content,
-        content,
-        userAttachments,
+        edit?.content,
+        edit?.attachments ?? userMessage.attachments,
+        edit?.skillRefs,
       );
       setEditing(false);
       setConfirmAction(null);
@@ -110,28 +104,12 @@ export function useChatTurnActions({
     } finally {
       setActionRunning(false);
     }
-  }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, userAttachments, userMessage]);
-
-  const executePendingAction = React.useCallback(async (
-    action: () => Promise<void>,
-  ) => {
-    if (actionRunning) return;
-    setActionRunning(true);
-    setActionError(null);
-    try {
-      await action();
-    } catch (error) {
-      setActionError(errorMessage(error));
-    } finally {
-      setActionRunning(false);
-    }
-  }, [actionRunning]);
+  }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, userMessage]);
 
   return {
-    editing,
-    editContent,
-    editAttachments,
-    confirmAction,
+    canReplay: Boolean(onReplayTurn),
+    editing: Boolean(onReplayTurn) && editing,
+    confirmAction: onReplayTurn ? confirmAction : null,
     actionRunning,
     actionError,
     internalLabel,
@@ -141,13 +119,7 @@ export function useChatTurnActions({
       setEditing(false);
       setActionError(null);
     }, []),
-    setEditContent,
-    setEditAttachments,
     setConfirmAction,
     executeReplay,
-    executePendingAction,
-    reportActionError: React.useCallback((error: unknown) => {
-      setActionError(errorMessage(error));
-    }, []),
   };
 }

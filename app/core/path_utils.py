@@ -7,18 +7,19 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail
-from app.core.session_catalog_resolver import SessionCatalogPathResolver
-from app.core.session_catalog_store import SessionCatalogStore
-from app.core.session_creation import SessionCreationService
-from app.core.session_subtree_delete import SessionSubtreeDeleteService
 from app.core.workspace_identity import (
     load_or_create_workspace_id,
     validate_workspace_id,
 )
+
+if TYPE_CHECKING:
+    from app.core.session_catalog_resolver import SessionCatalogPathResolver
+    from app.core.session_creation import SessionCreationService
+
 
 _WORKSPACE_CONTEXT: ContextVar[tuple[str, Path] | None] = ContextVar(
     "boxteam_workspace_context",
@@ -168,13 +169,10 @@ def get_user_env_path() -> Path:
     return get_user_config_root() / ".env"
 
 
-def get_user_workspace_root() -> Path:
-    """获取用户级持久工作区根目录。优先使用显式配置，未配置时回退到用户主目录下的隐藏目录。"""
-    configured_root = os.environ.get("BOXTEAM_USER_WORKSPACE_ROOT")
-    if configured_root:
-        return Path(configured_root).expanduser().resolve()
-
-    return get_boxteam_home() / "boxteam_workspace"
+def resolve_default_workspace_root(boxteam_home: Path) -> Path:
+    """仅在没有首次安装选址时，从 Launcher 参数解析初始工作区根。"""
+    configured = os.environ.get("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT") or os.environ.get("BOXTEAM_USER_WORKSPACE_ROOT")
+    return Path(configured).expanduser().resolve() if configured else boxteam_home / "boxteam_workspace"
 
 
 def get_gateway_root() -> Path:
@@ -209,93 +207,6 @@ def get_boxteam_root() -> Path:
 
 def get_sessions_dir() -> Path:
     return get_boxteam_root() / "sessions"
-
-
-def build_session_catalog_components(
-    sessions_root: Path,
-    workspace_id: str,
-) -> SessionCatalogComponents:
-    """构造 SQLite catalog 的 resolver 与原子创建服务（共享同一 store）。
-
-    探测逻辑（同一工作区单数据源，不做双读）：
-
-    - ``navigation/session-catalog.sqlite`` 存在 → 构造 store（打开时
-      fail-closed 校验 ``user_version``）→ creation/delete service → 新
-      resolver；
-    - SQLite catalog 不存在且旧 ``navigation/session-catalog-index.json``
-      存在 → ``RuntimeError``（拒绝忽略旧权威索引并初始化空 catalog；此版本
-      不提供旧 Session Catalog 迁移，也不双读旧 JSON）；
-    - 两者都不存在（全新工作区）→ store 初始化建空 catalog → services →
-      新 resolver。
-
-    workspace_id 取自 ``app/core/workspace_identity.py`` 的
-    ``load_or_create_workspace_id``（与 container 装配使用同一份
-    ``.boxteam/workspace-identity.json``，保证同一工作区后端 UUID 一致）。
-    返回的组件必须由显式 owner 持有并关闭；路径 helper 只委派 owner。
-    """
-    sessions_root = sessions_root.expanduser().resolve()
-    if sessions_root.name == "sessions":
-        navigation_root = sessions_root.parent / "navigation"
-        if sessions_root.parent.name == ".boxteam":
-            workspace_root = sessions_root.parent.parent
-        else:
-            # 非标准布局（如测试把 sessions 根直接放在临时目录下）：
-            # 会话数据根的父目录即视作工作区根。
-            workspace_root = sessions_root.parent
-    else:
-        # TODO: 测试与嵌入式调用仍允许传入任意 sessions 根目录；统一工作区
-        # 根目录约定后删除该分支。
-        navigation_root = (
-            sessions_root.parent / f".{sessions_root.name}-session-navigation"
-        )
-        workspace_root = sessions_root.parent
-
-    database_path = navigation_root / "session-catalog.sqlite"
-    legacy_index_path = navigation_root / "session-catalog-index.json"
-    if not database_path.is_file() and legacy_index_path.is_file():
-        raise RuntimeError(
-            "检测到旧形态会话目录权威索引但 SQLite session catalog 缺失，"
-            "拒绝忽略旧数据并初始化空 catalog；此版本不提供旧 Session Catalog "
-            "迁移，请从当前格式工作区恢复或人工处理旧数据: "
-            f"legacy_index={legacy_index_path}, "
-            f"catalog={database_path}"
-        )
-    # catalog 已存在时打开并 fail-closed 校验 user_version；全新工作区则
-    # 建表初始化空 catalog（store 构造即完成建表与版本检查）。
-    workspace_id = validate_workspace_id(workspace_id)
-    actual_workspace_id = load_or_create_workspace_id(workspace_root)
-    if actual_workspace_id != workspace_id:
-        raise RuntimeError(
-            "会话 catalog workspace UUID 与工作区身份文件不一致: "
-            f"expected={workspace_id}, actual={actual_workspace_id}"
-        )
-    store = SessionCatalogStore(database_path, sessions_root)
-    try:
-        creation_service = SessionCreationService(
-            store=store,
-            sessions_root=sessions_root,
-            workspace_id=workspace_id,
-        )
-        delete_service = SessionSubtreeDeleteService(
-            store=store,
-            sessions_root=sessions_root,
-            workspace_id=workspace_id,
-        )
-        resolver = SessionCatalogPathResolver(
-            store=store,
-            sessions_root=sessions_root,
-            workspace_id=workspace_id,
-            delete_service=delete_service,
-        )
-        return SessionCatalogComponents(sessions_root, resolver, creation_service)
-    except BaseException as error:
-        try:
-            store.close()
-        except Exception as close_error:  # noqa: BLE001 - 关闭失败须与原始失败一起暴露。
-            raise BaseExceptionGroup(
-                "Session catalog 构造失败且关闭失败", [error, close_error]
-            ) from None
-        raise
 
 
 def _resolve_session_scope(
@@ -407,7 +318,7 @@ def _resolve_native_path(path: Path) -> Path:
         return path.resolve()
     except RuntimeError as error:
         raise RuntimeError(failure_detail(
-            error, stage="native-path-resolution", label="文件路径解析失败",
+            error, stage="native-path-resolution", label="文件路径解析失败", include_reason=False,
         )) from error
 
 
@@ -435,28 +346,22 @@ def resolve_native_file_path(
     return resolved_path
 
 
+class SafePathRoot:
+    """单次受保护操作内固定的真实根；逐个目标仍解析链接并检查边界。"""
+
+    def __init__(self, base_path: Path) -> None:
+        self.path = _resolve_native_path(base_path)
+
+    def join(self, *paths: str) -> Path:
+        joined = _resolve_native_path(self.path.joinpath(*paths))
+        if not joined.is_relative_to(self.path):
+            raise ForbiddenError("Path traversal detected")
+        return joined
+
+
 def safe_join(base_path: Path, *paths: str) -> Path:
-    """
-    Safely join paths and prevent directory traversal attacks.
-
-    Args:
-        base_path: Base directory to restrict access to
-        *paths: Path components to join
-
-    Returns:
-        Resolved absolute path
-
-    Raises:
-        ForbiddenError: If path traversal is detected
-    """
-    base = _resolve_native_path(base_path)
-    joined = _resolve_native_path(base.joinpath(*paths))
-
-    # 确保生成的路径仍然在基础目录范围内
-    if not joined.is_relative_to(base):
-        raise ForbiddenError("Path traversal detected")
-
-    return joined
+    """单次拼接沿同一个真实根解析与边界检查实现。"""
+    return SafePathRoot(base_path).join(*paths)
 
 
 def get_session_path(session_id: str) -> Path:

@@ -3,29 +3,71 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.internal_v2.pending_request import (
-    PendingRequestControl,
-    PendingRequestSummaryDTO,
+from app.domain.itemized.execution_admission import (
+    ExecutionBinding,
+    InternalExecutionIntent,
 )
 
 _PENDING_HEADER_VERSION = 5
 _PENDING_HEADER_MAX_BYTES = 64 * 1024
 _PENDING_SUMMARY_LIMIT = 8
 
+class _V5Summary(BaseModel):
+    job_id: str
+    message_id: str
+    thread_id: str
+    enqueue_sequence: int = Field(ge=1)
+    delivery_policy: Literal["after_turn", "after_tool_result", "after_interrupt"]
+    status: Literal["queued"]
+    updated_at: datetime
+
+
 class _PendingRequestHeader(BaseModel):
     version: int = _PENDING_HEADER_VERSION
     request_count: int = Field(ge=0)
     snapshot_version: int = Field(default=0, ge=0)
-    summaries: list[PendingRequestSummaryDTO] = Field(default_factory=list)
+    summaries: list[_V5Summary] = Field(default_factory=list)
 
 
-class _StoredPendingRequest(PendingRequestControl):
-    # Provider 选择属于调度，不属于不可变用户正文。
+class _StoredPendingRequest(BaseModel):
+    """来源5的冻结字段；不得继承当前运行协议改变旧数据含义。"""
+
+    model_config = ConfigDict(extra="forbid")
+    job_id: str
+    execution_binding: ExecutionBinding
+    message_id: str
+    session_id: str
+    thread_id: str
+    turn_id: str | None
+    delivery_policy: Literal["after_turn", "after_tool_result", "after_interrupt"]
+    enqueue_sequence: int = Field(ge=1)
+    position: int = Field(ge=0)
+    status: Literal["queued"] = "queued"
+    waiting_reason: str | None = None
+    last_boundary: Literal["idle", "after_turn", "after_tool_result", "after_interrupt"] | None = None
+    agent_id: str
+    created_at: datetime
+    updated_at: datetime
+    snapshot_version: int = Field(ge=0)
+    gateway_id: str | None
+    request_id: str | None
     provider_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_binding(self) -> _StoredPendingRequest:
+        binding = self.execution_binding
+        if isinstance(binding, InternalExecutionIntent):
+            if binding.message_id != self.message_id or self.turn_id is not None:
+                raise ValueError("v5 internal 输入引用与执行身份不一致")
+        elif binding.job_id != self.job_id or binding.turn_id != self.turn_id:
+            raise ValueError("v5 user 输入引用与执行身份不一致")
+        return self
 
 
 class _PendingControlError(RuntimeError):
@@ -38,9 +80,18 @@ class _PendingControlError(RuntimeError):
 
 class PendingQueueV5Migration:
     @staticmethod
+    def require_target(*, target_version: int) -> None:
+        # TODO：取得发布基线后，在本 owner 登记来源5到确切目标的离线转换。
+        # 原导入依赖旧 delivery policy，不能让当前队列写入方猜测其语义。
+        raise RuntimeError(
+            f"pending-migration-unsupported: source=5/json, target={target_version}/sqlite; "
+            "未登记此转换，原件保持不变"
+        )
+
+    @staticmethod
     def _validate_records(
         session_id: str,
-        requests: Sequence[PendingRequestControl],
+        requests: Sequence[_StoredPendingRequest],
     ) -> None:
         if any(request.session_id != session_id for request in requests):
             raise RuntimeError(f"待处理队列引用不属于当前 Session: {session_id}")

@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "bun:test";
 import type { ConversationView } from "../../types/frontend";
-import type { InternalExecutionHistory } from "../../types/backend";
+import type { InternalExecutionHistory, TurnResponseItem } from "../../types/backend";
 import InternalExecutionTranscriptItem from "./InternalExecutionTranscriptItem";
 import { chatTranscriptItems } from "./transcriptItems";
 
@@ -47,8 +47,8 @@ const internalExecution: InternalExecutionHistory = {
   status: "completed",
   created_at: "2026-10-03T00:00:00Z",
   updated_at: "2026-10-03T00:00:01Z",
-  response_parts: [],
-  display_parts: [
+  response_items: [],
+  display_items: [
     {
       kind: "generated_session_result",
       text: "生成分支已结束，主会话正在处理返回结果。",
@@ -65,9 +65,40 @@ const internalExecution: InternalExecutionHistory = {
 };
 
 describe("standalone internal execution display", () => {
+  test("输出前后的上下文补页仍是同一节点，并按真实输出位置插入", () => {
+    const placeholder: TurnResponseItem = {
+      kind: "context_notice", id: "notice-before-output", projection: "summary",
+      source: { message_sequence: 0, execution_id: internalExecution.execution_id },
+      context_model_call_id: "model-call", context_anchor: "before_model_call",
+      context_anchor_ordinal: 2, context_plan_ordinal: 1,
+    };
+    const positioned: TurnResponseItem = {
+      ...placeholder, id: "notice-later-page", context_plan_ordinal: 129,
+      context_before_item_id: "answer", context_anchor_ordinal: 10,
+    };
+    const answer: TurnResponseItem = {
+      kind: "text", id: "answer", projection: "detail", text: "输出",
+      source: { message_sequence: 1, item_id: "answer", logical_item_ordinal: 10, model_call_id: "model-call", execution_id: internalExecution.execution_id },
+    };
+    const initial = chatTranscriptItems([], [{ ...internalExecution,
+      display_items: [], response_items: [placeholder] }], true)
+      .find(item => item.kind === "context_event");
+    expect(initial).toBeDefined();
+    const sharedBoundary = chatTranscriptItems([turn("next-turn", 1, 2, 2, 2)], [{ ...internalExecution,
+      display_items: [], response_items: [placeholder] }], true);
+    expect(sharedBoundary.map(item => item.kind)).toEqual(["execution_header", "context_event", "turn"]);
+    for (const notices of [[placeholder, positioned], [positioned, placeholder]]) {
+      const items = chatTranscriptItems([turn("other-turn", 1, 5, 5, 5)], [{ ...internalExecution,
+        display_items: [], response_items: [...notices, answer] }], true);
+      expect(items.map(item => item.kind)).toEqual(["turn", "context_event", "execution_response"]);
+      expect(items[1].key).toBe(initial!.key);
+      expect(items[1].kind === "context_event" && items[1].notices).toHaveLength(2);
+    }
+  });
+
   test("没有 internal display 时也按 root membership 排列逆序到达的 Turn", () => {
     const conversations = [turn("turn-after", 2, 17, 17, 20), turn("turn-before", 1, 1, 1, 4)];
-    for (const executions of [[], [{ ...internalExecution, display_parts: [] }]]) {
+    for (const executions of [[], [{ ...internalExecution, display_items: [] }]]) {
       expect(chatTranscriptItems(conversations, executions).map((item) => item.key))
         .toEqual(["turn-before", "turn-after"]);
     }
@@ -77,13 +108,13 @@ describe("standalone internal execution display", () => {
     const executions: InternalExecutionHistory[] = [
       {
         ...internalExecution,
-        display_parts: [
-          { ...internalExecution.display_parts[0], item_id: "item-20", item_sequence: 20, logical_item_ordinal: 20 },
-          { ...internalExecution.display_parts[0], item_id: "item-30", item_sequence: 30, logical_item_ordinal: 30 },
-          { ...internalExecution.display_parts[0], item_id: "item-50", item_sequence: 50, logical_item_ordinal: 50 },
-          { ...internalExecution.display_parts[0], item_id: "item-60", item_sequence: 60, logical_item_ordinal: 60 },
-          { ...internalExecution.display_parts[0], item_id: "item-70", item_sequence: 70, logical_item_ordinal: 70 },
-          { ...internalExecution.display_parts[0], item_id: "item-90", item_sequence: 90, logical_item_ordinal: 90 },
+        display_items: [
+          { ...internalExecution.display_items[0], item_id: "item-20", item_sequence: 20, logical_item_ordinal: 20 },
+          { ...internalExecution.display_items[0], item_id: "item-30", item_sequence: 30, logical_item_ordinal: 30 },
+          { ...internalExecution.display_items[0], item_id: "item-50", item_sequence: 50, logical_item_ordinal: 50 },
+          { ...internalExecution.display_items[0], item_id: "item-60", item_sequence: 60, logical_item_ordinal: 60 },
+          { ...internalExecution.display_items[0], item_id: "item-70", item_sequence: 70, logical_item_ordinal: 70 },
+          { ...internalExecution.display_items[0], item_id: "item-90", item_sequence: 90, logical_item_ordinal: 90 },
         ],
       },
     ];
@@ -132,8 +163,8 @@ describe("standalone internal execution display", () => {
     const items = chatTranscriptItems([emptyTurn, turn("turn-later", 2, 9, 1, 1)], [
       {
         ...internalExecution,
-        display_parts: [
-          { ...internalExecution.display_parts[0], logical_item_ordinal: 5 },
+        display_items: [
+          { ...internalExecution.display_items[0], logical_item_ordinal: 5 },
         ],
       },
     ]);
@@ -164,9 +195,9 @@ describe("standalone internal execution display", () => {
 
     const duplicateDisplays: InternalExecutionHistory = {
       ...internalExecution,
-      display_parts: [
-        { ...internalExecution.display_parts[0], item_id: "item-a", item_sequence: 1, logical_item_ordinal: 6 },
-        { ...internalExecution.display_parts[0], item_id: "item-b", item_sequence: 2, logical_item_ordinal: 6 },
+      display_items: [
+        { ...internalExecution.display_items[0], item_id: "item-a", item_sequence: 1, logical_item_ordinal: 6 },
+        { ...internalExecution.display_items[0], item_id: "item-b", item_sequence: 2, logical_item_ordinal: 6 },
       ],
     };
     expect(() => chatTranscriptItems([], [duplicateDisplays]))
@@ -176,7 +207,7 @@ describe("standalone internal execution display", () => {
   test("renders only registry-safe text and a kind label", () => {
     const html = renderToStaticMarkup(
       <InternalExecutionTranscriptItem
-        displayPart={internalExecution.display_parts[0]}
+        displayPart={internalExecution.display_items[0]}
       />,
     );
 

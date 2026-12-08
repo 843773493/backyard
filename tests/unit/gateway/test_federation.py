@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
+from ssl import SSLContext
 from types import SimpleNamespace
 from typing import ClassVar, Self, cast
 
@@ -14,7 +15,7 @@ import pytest
 from starlette.requests import Request
 
 import app.gateway.remote_gateway as remote_gateway_module
-from app.gateway.auth import get_gateway_local_token
+from app.core.gateway_credentials import get_gateway_local_token
 from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -26,7 +27,6 @@ from app.gateway.federation import (
     obtain_pairing_credential_over_ssh,
     start_remote_gateway_tunnel,
 )
-from app.gateway.federation.errors import FederationError
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.registry.core import _REGISTRY_SCHEMA_VERSION
 from app.gateway.remote_gateway import reconcile_configured_remote_gateways
@@ -35,6 +35,7 @@ from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyErr
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import _proxy_headers
+from app.protocol.federation import FederationError
 from app.schemas.gateway.lifecycle import GatewayRuntimeGroupRequest
 from app.services.infrastructure.config.state import ConfigConflictError
 
@@ -66,8 +67,10 @@ def federation_client_state(
     state = _FederationClientState(manifest={}, workspaces={}, requests=[])
 
     class FederationClient:
-        def __init__(self, *, timeout: float) -> None:
+        def __init__(self, *, timeout: float, trust_env: bool, verify: object) -> None:
             assert timeout == 10
+            assert trust_env is False
+            assert verify is not None
 
         async def __aenter__(self) -> Self:
             return self
@@ -568,7 +571,7 @@ def test_remote_projection_rejects_stale_cursor_and_accepts_full_snapshot_jump(
         == _WORKSPACE_ID
     )
     assert registry.remote_gateway_connection("rgw_cursor").remote_config_event_cursor == 9
-    registry.release_route_reference(workspace_key, streaming=True)
+    registry.release_route_reference(lease, streaming=True)
     registry.apply_remote_projection_snapshot(
         connection=connection(10), projections=(replacement,)
     )
@@ -675,6 +678,7 @@ async def test_remote_gateway_registration_closes_staged_runtime_before_commit(
             ssh_config_host=connection.ssh_config_host,
             remote_gateway_port=connection.remote_gateway_port,
             connection_id=connection.connection_id,
+            expected_revision=registry.remote_connection_revision(connection.connection_id),
         )
 
     assert raised.value is failure
@@ -778,6 +782,7 @@ async def test_remote_gateway_registration_keeps_published_runtime_after_observe
                 ssh_config_host=connection.ssh_config_host,
                 remote_gateway_port=connection.remote_gateway_port,
                 connection_id=connection.connection_id,
+                expected_revision=registry.remote_connection_revision(connection.connection_id),
             )
         assert raised.value is failure
         assert registry.registry_revision == previous_revision + 1
@@ -1265,12 +1270,11 @@ async def test_workspace_dto_exposes_safe_remote_connection_summary(
     if expected_status == "offline":
         assert workspace.services["workspace_api"].error == (
             f"工作区健康检查失败: workspace_id={_WORKSPACE_ID}: stage=workspace_health, error=RuntimeError"
+            f", reason=Workspace 健康响应 backend UUID 不匹配: expected={_WORKSPACE_ID}"
         )
-        assert any(
-            record.exc_info and type(record.exc_info[1]) is RuntimeError
-            and "backend UUID 不匹配: expected=00000000-0000-4000-8000-000000000002" in str(record.exc_info[1])
-            for record in caplog.records
-        )
+        failure_record, = [record for record in caplog.records if record.name == "app.core.failures"]
+        assert f"RuntimeError: Workspace 健康响应 backend UUID 不匹配: expected={_WORKSPACE_ID}" in failure_record.getMessage()
+        assert "validate_workspace_health_identity" in failure_record.getMessage()
         assert f"actual='{health_workspace_id}'" in caplog.text
     [remote_summary] = workspace.remote_gateways
     assert remote_summary.gateway_id == _REMOTE_GATEWAY_ID
@@ -1583,11 +1587,12 @@ async def test_remote_restart_is_delegated_with_request_id(
         projections=tuple(projections), activate=True,
     )
     captured: dict[str, object] = {}
-    client_options: list[tuple[int, bool | None]] = []
+    client_options: list[tuple[int, bool]] = []
 
     class RemoteRestartClient:
-        def __init__(self, *, timeout: int, trust_env: bool | None = None) -> None:
-            assert timeout in {2, 40}
+        def __init__(self, *, timeout: int, trust_env: bool, verify: SSLContext) -> None:
+            assert timeout == 40
+            assert isinstance(verify, SSLContext)
             client_options.append((timeout, trust_env))
 
         async def __aenter__(self) -> Self:
@@ -1644,7 +1649,7 @@ async def test_remote_restart_is_delegated_with_request_id(
                 expected_workspace_ids=workspace_ids, desired_workspace_ids=workspace_ids,
             ),
         )
-        assert (2, False) in client_options
+        assert client_options == [(40, False)]
         assert (result.gateway_id, result.workspace_id) == (_REMOTE_GATEWAY_ID, _WORKSPACE_ID)
         assert result.status == status
         assert result.backend_generation == generation

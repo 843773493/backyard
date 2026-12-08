@@ -1,3 +1,4 @@
+import gzip
 import json
 import logging
 from collections.abc import Iterator
@@ -6,7 +7,9 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from app.gateway.auxiliary_proxy import router as attach_router
 from app.gateway.server.static_ui import install_static_web_ui
 
 
@@ -41,6 +44,50 @@ def test_static_ui_serves_assets_and_spa_fallback(
     assert static_ui_client.get("/sessions/ses_test").text == "<main>BoxTeam UI</main>"
 
 
+@pytest.mark.parametrize("kind", ["terminal", "browser"])
+@pytest.mark.parametrize("split_frontend", [False, True])
+def test_attach_assets_follow_selected_frontend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, split_frontend: bool,
+) -> None:
+    backend = tmp_path / "backend"
+    frontend = tmp_path / "frontend" if split_frontend else backend
+    for root in {backend, frontend}:
+        root.mkdir()
+        (root / "pyproject.toml").touch()
+    monkeypatch.setenv("BOXTEAM_PROJECT_ROOT", str(backend))
+    if split_frontend:
+        monkeypatch.setenv("BOXTEAM_FRONTEND_ROOT", str(frontend))
+    else:
+        monkeypatch.delenv("BOXTEAM_FRONTEND_ROOT", raising=False)
+    files = {
+        "index.html": frontend / f"src/clients/shared/web-ui/attach/{kind}/index.html",
+        "vendor/codicon/codicon.css": frontend / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",
+        "vendor/codicon/codicon.ttf": frontend / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf",
+    }
+    sdk = frontend / "node_modules/@boxteam/plugin-sdk"
+    for relative in (f"boxteam/{kind}/v1/{kind}_input_pb.js", "boxteam/common/v1/error_pb.js"):
+        files[f"protocol/generated/{relative}"] = sdk / "dist/generated" / relative
+    if kind == "terminal":
+        files["terminalConnection.js"] = frontend / "src/clients/shared/web-ui/attach/terminal/terminalConnection.js"
+        files["vendor/xterm/addon-unicode11.js"] = frontend / "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"
+    for asset, file in files.items():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"selected frontend {asset}", encoding="utf-8")
+    # 发行 SDK 只有 dist，不能依赖 workspace 链接中恰好存在的源码。
+    assert not (sdk / "src").exists()
+    app = FastAPI()
+    app.include_router(attach_router)
+    with TestClient(app) as client:
+        for asset in files:
+            response = client.get(f"/api/gateway/attach/{kind}/{asset}")
+            assert response.status_code == 200
+            assert response.text == f"selected frontend {asset}"
+            if asset.startswith("protocol/generated/"):
+                shared = client.get(f"/api/gateway/attach/{asset}")
+                assert shared.status_code == 200
+                assert shared.content == response.content
+
+
 def test_static_ui_normalizes_backslash_mount_paths(
     static_ui_client: TestClient,
 ) -> None:
@@ -56,6 +103,11 @@ def test_static_ui_does_not_turn_unknown_api_into_spa(
 
     assert response.status_code == 404
     assert "BoxTeam UI" not in response.text
+
+
+def test_static_ui_rejects_unmatched_websocket(static_ui_client: TestClient) -> None:
+    with pytest.raises(WebSocketDisconnect), static_ui_client.websocket_connect("/api/unknown"):
+        pytest.fail("静态页面不能建立业务 WebSocket")
 
 
 def test_static_ui_requires_index(tmp_path: Path) -> None:
@@ -122,6 +174,34 @@ def test_oauth_callback_is_not_cached_and_access_log_omits_private_query(
     with caplog.at_level(logging.INFO, logger="uvicorn.access"):
         for target in ("/mcp-oauth-callback.html?code=private-code&state=private-state", "/api/gateway/workspaces?view=details"):
             logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", target, "1.1", 200)
-    assert '"GET /mcp-oauth-callback.html HTTP/1.1" 200' in caplog.text
-    assert "private-code" not in caplog.text and "private-state" not in caplog.text
-    assert "/api/gateway/workspaces?view=details" in caplog.text
+    access_log = "\n".join(record.getMessage() for record in caplog.records if record.name == "uvicorn.access")
+    assert '"GET /mcp-oauth-callback.html HTTP/1.1" 200' in access_log
+    assert "private-code" not in access_log and "private-state" not in access_log
+    assert "/api/gateway/workspaces?view=details" in access_log
+
+
+@pytest.mark.parametrize("encoding,compressed", [("gzip, deflate, br", True), ("identity", False), ("gzip;q=0, *;q=1", False)])
+def test_precompressed_asset_preserves_body_and_cache_variants(tmp_path: Path, encoding: str, compressed: bool) -> None:
+    write_assets(tmp_path)
+    name = "assets/chunk-ABC12345.js"
+    body = b"globalThis.boxteam=true;" * 100
+    (tmp_path / name).write_bytes(body)
+    packed = gzip.compress(body)
+    (tmp_path / f"{name}.gz").write_bytes(packed)
+    (tmp_path / "immutable-assets.json").write_text(json.dumps([name, f"{name}.gz"]))
+    app = FastAPI()
+    install_static_web_ui(app, assets_root=tmp_path)
+    with TestClient(app) as client:
+        response = client.get(f"/{name}", headers={"Accept-Encoding": encoding})
+        assert response.content == body
+        assert response.headers.get("content-encoding") == ("gzip" if compressed else None)
+        assert response.headers["content-type"].startswith(("text/javascript", "application/javascript"))
+        assert response.headers["content-length"] == str(len(packed) if compressed else len(body))
+        assert response.headers["vary"] == "Accept-Encoding"
+        assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+        assert client.head(f"/{name}", headers={"Accept-Encoding": encoding}).headers["content-length"] == response.headers["content-length"]
+        unchanged = client.get(f"/{name}", headers={"Accept-Encoding": encoding, "If-None-Match": response.headers["etag"]})
+        assert unchanged.status_code == 304 and unchanged.content == b""
+        assert unchanged.headers["vary"] == "Accept-Encoding"
+        other = client.get(f"/{name}", headers={"Accept-Encoding": "identity" if compressed else "gzip", "If-None-Match": response.headers["etag"]})
+        assert other.status_code == 200 and other.content == body

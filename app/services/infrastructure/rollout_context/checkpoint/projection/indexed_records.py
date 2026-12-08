@@ -117,6 +117,13 @@ class IndexedRecordQueryMixin:
                     connection=owned_connection,
                 )
         predicates = ["m.turn_id IN (" + ",".join("?" for _ in ids) + ")"]
+        # 任务根由已派发的 ContextNotice 投影；消息分页只返回真实用户正文。
+        predicates.append(
+            "(m.role<>'user' OR NOT EXISTS (SELECT 1 FROM turn_records owner "
+            "JOIN item_catalog root ON root.item_id=owner.root_input_item_id "
+            "WHERE owner.turn_id=m.turn_id AND root.semantic_kind='task_input' "
+            "AND root.jsonl_offset=m.jsonl_offset AND root.jsonl_length=m.jsonl_length))"
+        )
         params: list[object] = list(ids)
         roles = tuple(
             dict.fromkeys(
@@ -349,6 +356,7 @@ class IndexedRecordQueryMixin:
         tool_kinds: Iterable[str] | None = None,
         tool_call_ids: Iterable[str] | None = None,
         required_sequences: Mapping[str, Iterable[int]] | None = None,
+        queued_roots: Mapping[str, int] | None = None,
     ) -> dict[str, list[dict[str, object]]]:
         branch_id = strict_optional_text(
             branch_id, field="read_indexed_records_batch.branch_id"
@@ -414,6 +422,11 @@ class IndexedRecordQueryMixin:
                     connection=connection,
                 )
             )
+        if queued_roots and (message_roles is None or "user" in message_roles):
+            rows.extend(self._records_for_turns(
+                session_id, thread_id, checkpoint_ns, queued_roots,
+                message_roles=("user",), sequences=queued_roots.values(), connection=connection,
+            ))
         records = self._read_record_envelopes(
             session_id,
             thread_id,
@@ -481,7 +494,7 @@ class IndexedRecordQueryMixin:
         ).open("rb") as stream:
             # 只在本次有界只读批次复用提交与历史授权，不能跨请求或写入复用。
             read_item = partial(
-                self._storage._read_v2_item_at,
+                self._storage._read_item_at,
                 validated_commits=set(), validated_scopes=set(),
             )
             for sequence, turn_id_value, offset, length in indexed_rows:

@@ -48,7 +48,7 @@ def plugin_uninstall_race_case(request: pytest.FixtureRequest, unused_tcp_port: 
     for root in (gateway_workspace, workspace):
         config_path = root / ".boxteam/workspace.jsonc"
         payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        payload.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
+        payload["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     gateway = start_gateway_process(
@@ -100,7 +100,7 @@ def _package(path: Path) -> Path:
     return path
 
 
-def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall_race_case) -> None:
+def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race_case) -> None:
     client, context, workspace, evidence = plugin_uninstall_race_case
     request_counter = itertools.count(1)
 
@@ -156,7 +156,7 @@ def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall
     workspace_headers = {"X-BoxTeam-Workspace-Id": workspace_id}
     source = request("GET", source_path, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
     config = commentjson.loads(source["jsonc"])
-    config.setdefault("plugins", {})["runtime"] = {"entries": []}
+    config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": []}
     empty_config = json.dumps(config, ensure_ascii=False, indent=2)
     empty_cas = {
         "gateway_id": gateway_id,
@@ -172,7 +172,8 @@ def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall
     }
     request("PUT", source_path, empty_cas, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status()
     baseline = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
-    baseline_active_revision = baseline["active_revision"]
+    source_file = workspace / ".boxteam/workspace.jsonc"
+    saved_bytes = source_file.read_bytes()
 
     request("POST", "/__test/service-plugin-race/arm").raise_for_status()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -185,7 +186,7 @@ def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall
 
         source = request("GET", source_path, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
         config = commentjson.loads(source["jsonc"])
-        config.setdefault("plugins", {})["runtime"] = {"entries": [{
+        config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": [{
             "package_id": "race.probe",
             "package_version": "1.0.0",
             "plugin_id": "probe",
@@ -220,14 +221,15 @@ def test_uninstall_serializes_after_pending_binding_publication(plugin_uninstall
 
     assert uninstall_response.status_code == 200, uninstall_response.text
     assert update_response.status_code == 409, update_response.text
-    active = request("GET", source_path, headers=workspace_headers,
-        timeout=30).raise_for_status().json()["data"]
-    candidate_document = request("GET", source_path + "?idempotency_key=race-probe-enable-after-uninstall-read",
+    assert "插件包版本不存在" in update_response.json()["detail"]
+    assert "race.probe@1.0.0" in update_response.json()["detail"]
+    # 精确版本准入发生在接受候选和写入来源之前，故拒绝结果只有原 HTTP 冲突。
+    document = request("GET", source_path + "?idempotency_key=" + str(candidate["idempotency_key"]),
         headers=workspace_headers).raise_for_status().json()["data"]
-    assert active["active_revision"] == baseline_active_revision
-    assert candidate_document["edit"]["state"] == "conflict"
-    rejected_source = commentjson.loads(candidate_document["jsonc"])
-    assert rejected_source["plugins"]["runtime"]["entries"][0]["package_id"] == "race.probe"
+    assert document["edit"] is None
+    for key in ("jsonc", "file_digest", "layer_revision", "layer_digest", "active_revision", "active_digest"):
+        assert document[key] == baseline[key], key
+    assert source_file.read_bytes() == saved_bytes
     inventory = request("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id})
     inventory.raise_for_status()
     assert not any(
@@ -277,7 +279,7 @@ def test_uninstall_waits_for_real_skill_read_after_version_switch(
         path = "/api/gateway/config/sources/gateway_mutable_override"
         document = exchange("GET", path).raise_for_status().json()["data"]
         source = commentjson.loads(document["jsonc"])
-        source.setdefault("plugins", {})["runtime"] = {"entries": [] if version is None else [{
+        source.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["runtime"] = {"entries": [] if version is None else [{
             "package_id": package_id, "package_version": version, "plugin_id": "guide", "enabled": True,
         }]}
         saved = exchange("PUT", path, {"gateway_id": gateway_id, "source_key": "gateway_mutable_override",

@@ -1,10 +1,13 @@
+import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import {
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type DragEvent,
 } from "react";
+import { t } from "../../../../../shared/core/i18n/index.js";
 import { Virtuoso } from "react-virtuoso";
 import {
   decodeFileTreePath,
@@ -21,7 +24,7 @@ import {
   type WorkspaceFileChangesEventDetail,
 } from "../../../state/workspaceFileTreeEvents";
 import { useWorkspaceFileWatch } from "../../../hooks/workspace/useWorkspaceFileWatch";
-import { errorDisplayMessage } from "../../../utils/errorMessage";
+import { errorMessage } from "../../../utils/errorMessage";
 import { formatByteSize } from "../../../utils/format";
 import {
   restoreDirectoriesInOrder,
@@ -63,12 +66,11 @@ interface WorkspaceFileTreeProps {
   onCloseSearch: () => void;
   onOpenFile: (node: WorkspaceFileNode) => void;
   onFileOpenMenu?: import("./WorkspaceFileTreeContextMenu").FileOpenMenuHandler;
+  registerFileDropTarget?: (element: HTMLElement) => () => void;
   onStatusChange: (text: string) => void;
 }
 
 type WorkspaceFileTreeNotificationKind =
-  | "roots_loading"
-  | "workspace_loading"
   | "roots"
   | "action"
   | "settings";
@@ -105,14 +107,21 @@ export default function WorkspaceFileTree({
   onCloseSearch,
   onOpenFile,
   onFileOpenMenu,
+  registerFileDropTarget,
   onStatusChange,
 }: WorkspaceFileTreeProps) {
   const port = apiPort ?? DEFAULT_BACKEND_PORT;
   const [roots, setRoots] = useState<Awaited<ReturnType<typeof getWorkspaceFileRoots>> | null>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const acceptsFileDrop = active && roots !== null;
+  useEffect(() => {
+    if (acceptsFileDrop && treeRef.current) return registerFileDropTarget?.(treeRef.current);
+  }, [acceptsFileDrop, registerFileDropTarget]);
   const [rootsError, setRootsError] = useState<string | null>(null);
   const [rootsReloadNonce, setRootsReloadNonce] = useState(0);
   const ROOT_PATH = roots?.workspace_uri ?? "";
   const FILESYSTEM_ROOT_PATH = roots?.filesystem_uri ?? "";
+  const filesystemLabel = roots?.filesystem_label ?? t("fileTree.filesystem");
   useEffect(() => {
     let cancelled = false;
     setRoots(null);
@@ -120,7 +129,7 @@ export default function WorkspaceFileTree({
     void getWorkspaceFileRoots(port, workspaceId).then((result) => {
       if (!cancelled) setRoots(result);
     }).catch((error: unknown) => {
-      if (!cancelled) setRootsError(errorDisplayMessage(error));
+      if (!cancelled) setRootsError(errorMessage(error));
     });
     return () => { cancelled = true; };
   }, [port, workspaceId, rootsReloadNonce]);
@@ -272,7 +281,7 @@ export default function WorkspaceFileTree({
       for (const change of changes) {
         const treePath = changedPathToTreePath(change.path);
         if (treePath === null) {
-          onStatusChange(`忽略无法定位的文件变更路径: ${change.path}`);
+          onStatusChange(t("fileTree.status.unlocatableChangeIgnored", change.path));
           continue;
         }
         if (change.kind === "delete") {
@@ -324,7 +333,7 @@ export default function WorkspaceFileTree({
       if (detail.directories.length > 0) {
         acceptSnapshots(detail.snapshots);
         void reconcileDirectories(detail.directories).catch((error: unknown) => {
-          onStatusChange(`文件目录版本同步失败: ${errorDisplayMessage(error)}`);
+          onStatusChange(t("fileTree.status.directorySyncFailed", errorMessage(error)));
         });
       }
       for (const change of detail.changes) {
@@ -391,9 +400,9 @@ export default function WorkspaceFileTree({
         })
         .catch((error: unknown) => {
           if (!cancelled) {
-            const message = errorDisplayMessage(error);
+            const message = errorMessage(error);
             setSettingsError(message);
-            onStatusChange(`快捷路径加载失败: ${message}`);
+            onStatusChange(t("fileTree.status.shortcutLoadFailed", message));
           }
         });
     }, SESSION_AUXILIARY_LOAD_DELAY_MS);
@@ -470,7 +479,7 @@ export default function WorkspaceFileTree({
     const collapsedPaths = [ROOT_PATH];
     commitExpandedPaths(new Set(collapsedPaths));
     scheduleExpandedPathsPersistence(collapsedPaths);
-    onStatusChange("文件树已全部折叠");
+    onStatusChange(t("fileTree.status.collapsedAll"));
   }, [collapseVersion, onStatusChange, scheduleExpandedPathsPersistence, ROOT_PATH]);
 
   useEffect(() => {
@@ -552,17 +561,17 @@ export default function WorkspaceFileTree({
       return (
         <div className="files-tree-item files-tree-loading" style={{ paddingLeft: `${22 + depth * 14}px` }}>
           <span className="file-icon">◇</span>
-          <span className="file-label">正在读取...</span>
+          <span className="file-label">{t("fileTree.row.loading")}</span>
         </div>
       );
     }
 
     if (directory.error) {
       return (
-        <div className="files-tree-error" style={{ marginLeft: `${22 + depth * 14}px` }}>
-          <span>{directory.error}</span>
-          <button type="button" onClick={() => void loadDirectory(path)}>
-            重试
+        <div className="files-tree-error bt-error-notice" role="alert" style={{ marginLeft: `${22 + depth * 14}px` }}>
+          <span className="failure-summary">{failureSummary(directory.error)}</span>
+          <button type="button" className="button-with-icon bt-error-action" onClick={() => void loadDirectory(path)}>
+            {t("fileTree.retry")}
           </button>
         </div>
       );
@@ -576,7 +585,7 @@ export default function WorkspaceFileTree({
       return (
         <div className="files-tree-item muted" style={{ paddingLeft: `${22 + depth * 14}px` }}>
           <span className="file-icon">◇</span>
-          <span className="file-label">空目录</span>
+          <span className="file-label">{t("fileTree.row.empty")}</span>
         </div>
       );
     }
@@ -585,7 +594,7 @@ export default function WorkspaceFileTree({
       return (
         <div className="files-tree-item muted" style={{ paddingLeft: `${22 + depth * 14}px` }}>
           <span className="file-icon">◇</span>
-          <span className="file-label">无匹配文件</span>
+          <span className="file-label">{t("fileTree.row.noMatches")}</span>
         </div>
       );
     }
@@ -602,12 +611,12 @@ export default function WorkspaceFileTree({
             onClick={() => void loadDirectory(path, false, true)}
           >
             {directory.loading
-              ? "正在加载下一页..."
-              : `加载更多（当前 ${directory.items.length} 项）`}
+              ? t("fileTree.row.loadingNextPage")
+              : t("fileTree.row.loadMore", directory.items.length)}
           </button>
         ) : directory.truncated ? (
           <div className="files-tree-note" style={{ marginLeft: `${22 + depth * 14}px` }}>
-            目录仍有未加载项目，请刷新后重试
+            {t("fileTree.row.truncated")}
           </div>
         ) : null}
       </>
@@ -616,6 +625,20 @@ export default function WorkspaceFileTree({
 
   // 文件树节点行的唯一渲染实现：树形递归路径与虚拟滚动扁平行共用，
   // 避免两处逐字重复维护出偏移。
+  const allowFileDrop = (event: DragEvent) => {
+    if (event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
+  };
+  const dropFiles = (event: DragEvent, directory: string) => {
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    menu.dropFiles(directory, files);
+  };
+
   const renderNodeButton = (
     node: WorkspaceFileNode,
     depth: number,
@@ -629,6 +652,7 @@ export default function WorkspaceFileTree({
         title={displayPathForTreePath(node.path)}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
         onClick={() => handleNodeClick(node)}
+        onDrop={(event) => dropFiles(event, isDirectory ? node.path : parentFileTreePath(node.path))}
         onContextMenu={(event) => openContextMenu(
           event,
           node.path,
@@ -676,7 +700,7 @@ export default function WorkspaceFileTree({
     workspaceLabel: rootLabel,
     workspaceTitle: workspaceRoot || rootLabel,
     workspaceRootPath: ROOT_PATH,
-    filesystemRootPath: FILESYSTEM_ROOT_PATH, filesystemLabel: roots?.filesystem_label ?? "文件系统",
+    filesystemRootPath: FILESYSTEM_ROOT_PATH, filesystemLabel,
   }) : [], [
     directories,
     expandedPaths,
@@ -684,7 +708,7 @@ export default function WorkspaceFileTree({
     searchQuery,
     nodeMatchesSearch,
     shortcuts,
-    workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, roots?.filesystem_label,
+    workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, filesystemLabel,
   ]);
 
   const searchStatus = useMemo(() => {
@@ -696,7 +720,7 @@ export default function WorkspaceFileTree({
       (directory) => !directory.loading && !directory.error,
     );
     if (loadedDirectories.length === 0) {
-      return "正在筛选已加载文件...";
+      return t("fileTree.search.filteringLoaded");
     }
     const normalizedQuery = query.toLowerCase();
     let hasDirectMatch = false;
@@ -716,11 +740,11 @@ export default function WorkspaceFileTree({
       }
     }
     if (hasDirectMatch) {
-      return `正在筛选：${query}`;
+      return t("fileTree.search.filtering", query);
     }
     return hasUnloadedDirectory
-      ? `未找到已加载文件“${query}”（展开目录后可继续搜索）`
-      : `未找到“${query}”`;
+      ? t("fileTree.search.noLoadedMatches", query)
+      : t("fileTree.search.noMatches", query);
   }, [directories, searchQuery]);
 
   const directoryLoading = useMemo(
@@ -743,12 +767,6 @@ export default function WorkspaceFileTree({
   if (showSettingsError && settingsError !== null) {
     notifications.push({ kind: "settings", message: settingsError });
   }
-  if (!roots && rootsError === null) {
-    // 错误优先显示；加载态仍保留在队列中，可通过同一个轮播按钮查看。
-    notifications.push({ kind: "roots_loading", message: "正在读取文件根…" });
-  } else if (roots && fileTreeLoading) {
-    notifications.push({ kind: "workspace_loading", message: "正在加载工作区文件…" });
-  }
   const activeNotificationIndex = Math.max(
     0,
     notifications.findIndex((notification) => notification.kind === activeNotificationKind),
@@ -764,6 +782,7 @@ export default function WorkspaceFileTree({
           title={row.title}
           aria-expanded={row.expanded}
           onClick={() => toggleDirectory(row.treePath, row.title)}
+          onDrop={(event) => dropFiles(event, row.treePath)}
           onContextMenu={(event) => openContextMenu(
             event,
             row.treePath,
@@ -785,7 +804,7 @@ export default function WorkspaceFileTree({
           )}
           <span className="file-label">{row.label}</span>
           {row.icon === "shortcut" ? (
-            <span className="files-tree-shortcut-kind">快捷路径</span>
+            <span className="files-tree-shortcut-kind">{t("fileTree.shortcut.label")}</span>
           ) : null}
         </button>
       );
@@ -795,10 +814,10 @@ export default function WorkspaceFileTree({
     }
     if (row.status === "error") {
       return (
-        <div className="files-tree-error" style={{ marginLeft: `${22 + row.depth * 14}px` }}>
+        <div className="files-tree-error bt-error-notice" role="alert" style={{ marginLeft: `${22 + row.depth * 14}px` }}>
           <span>{row.text}</span>
-          <button type="button" onClick={() => void loadDirectory(row.directoryPath)}>
-            重试
+          <button type="button" className="button-with-icon bt-error-action" onClick={() => void loadDirectory(row.directoryPath)}>
+            {t("fileTree.retry")}
           </button>
         </div>
       );
@@ -835,23 +854,18 @@ export default function WorkspaceFileTree({
   };
 
   return (
-    <div className="workspace-file-tree">
+    <div className="workspace-file-tree" aria-busy={fileTreeLoading}>
       <div className="files-tree-notifications">
         {activeNotification ? (
           <div className="files-tree-notification-row">
-            {activeNotification.kind === "roots_loading"
-              || activeNotification.kind === "workspace_loading" ? (
-              <div className="files-tree-notification-loading" role="status">
-                <span className="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" />
-                <span>{activeNotification.message}</span>
-              </div>
-            ) : activeNotification.kind === "action" ? (
-              <div className="files-tree-action-error" role="alert">
+            {activeNotification.kind === "action" ? (
+              <div className="files-tree-action-error bt-error-notice" role="alert">
                 <span className="codicon codicon-error" aria-hidden="true" />
                 <span title={activeNotification.message}>{activeNotification.message}</span>
                 <button
                   type="button"
-                  aria-label="关闭文件操作错误"
+                  className="bt-error-action"
+                  aria-label={t("fileTree.status.closeActionError")}
                   onClick={menu.clearActionError}
                 >
                   <span className="codicon codicon-close" aria-hidden="true" />
@@ -859,25 +873,23 @@ export default function WorkspaceFileTree({
               </div>
             ) : (
               <div
-                className={`files-tree-error${activeNotification.kind === "settings"
+                className={`files-tree-error bt-error-notice${activeNotification.kind === "settings"
                   ? " files-tree-settings-error"
                   : ""}`}
                 role="alert"
               >
                 <span
                   title={activeNotification.kind === "settings"
-                    ? `快捷路径加载失败：${activeNotification.message}`
+                    ? t("fileTree.status.shortcutLoadFailed", activeNotification.message)
                     : activeNotification.message}
                 >
                   {activeNotification.kind === "settings"
-                    ? `快捷路径加载失败：${activeNotification.message}`
+                    ? t("fileTree.status.shortcutLoadFailed", activeNotification.message)
                     : activeNotification.message}
                 </span>
                 <button
                   type="button"
-                  className={activeNotification.kind === "settings"
-                    ? "files-tree-settings-retry"
-                    : undefined}
+                  className={`button-with-icon bt-error-action${activeNotification.kind === "settings" ? " files-tree-settings-retry" : ""}`}
                   onClick={() => {
                     if (activeNotification.kind === "settings") {
                       setSettingsReloadNonce((nonce) => nonce + 1);
@@ -886,16 +898,16 @@ export default function WorkspaceFileTree({
                     }
                   }}
                 >
-                  重试
+                  {t("fileTree.retry")}
                 </button>
               </div>
             )}
             {notifications.length > 1 ? (
               <button
                 type="button"
-                className="files-tree-notification-next"
-                title={`下一条提示 ${activeNotificationIndex + 1}/${notifications.length}`}
-                aria-label={`下一条提示 ${activeNotificationIndex + 1}/${notifications.length}`}
+                className="files-tree-notification-next button-with-icon bt-error-action"
+                title={t("fileTree.status.nextNotification", activeNotificationIndex + 1, notifications.length)}
+                aria-label={t("fileTree.status.nextNotification", activeNotificationIndex + 1, notifications.length)}
                 onClick={() => {
                   const nextIndex = (activeNotificationIndex + 1) % notifications.length;
                   setActiveNotificationKind(notifications[nextIndex].kind);
@@ -913,8 +925,8 @@ export default function WorkspaceFileTree({
           <input
             type="search"
             value={searchQuery}
-            placeholder="筛选文件"
-            aria-label="筛选文件"
+            placeholder={t("fileTree.search.placeholder")}
+            aria-label={t("fileTree.search.placeholder")}
             autoFocus
             onChange={(event) => setSearchQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -928,8 +940,8 @@ export default function WorkspaceFileTree({
             <button
               type="button"
               className="files-tree-search-clear"
-              aria-label="清除文件搜索"
-              title="清除搜索"
+              aria-label={t("fileTree.search.clear")}
+              title={t("fileTree.search.clearTitle")}
               onClick={() => setSearchQuery("")}
             >
               <span className="codicon codicon-close" aria-hidden="true" />
@@ -942,7 +954,7 @@ export default function WorkspaceFileTree({
           >
             <span title={searchStatus ?? undefined}>{searchStatus}</span>
             {searchQuery ? (
-              <button type="button" onClick={() => setSearchQuery("")}>清除</button>
+              <button type="button" onClick={() => setSearchQuery("")}>{t("fileTree.search.clear")}</button>
             ) : null}
           </div>
         </div>
@@ -954,10 +966,11 @@ export default function WorkspaceFileTree({
             `${entry.directoryPath}${entry.directoryPath.endsWith("/") || !entry.directoryPath ? "" : "/"}${entry.name}`,
             entry.name, "directory", null, entry.operationId)}>
           <span className="file-label">{entry.name}</span>
-          <span className="files-tree-meta">{entry.state === "pending_local" ? "等待受理" : "已受理，等待完成"}</span>
+          <span className="files-tree-meta">{entry.state === "pending_local" ? t("fileTree.operation.waitingAcceptance") : t("fileTree.operation.acceptedWaitingCompletion")}</span>
         </button>
       ))}
-      <div className="files-tree-root" role="tree" aria-label="工作区文件树" aria-busy={fileTreeLoading}>
+      <div ref={treeRef} className="files-tree-root" role="tree" aria-label={t("fileTree.ariaLabel")} aria-busy={fileTreeLoading}
+        onDragOver={allowFileDrop} onDrop={(event) => { if (roots) dropFiles(event, ROOT_PATH); }}>
         {visibleRows.length > FILE_TREE_VIRTUALIZATION_THRESHOLD ? (
           <Virtuoso
             className="files-tree-virtualized"
@@ -980,6 +993,7 @@ export default function WorkspaceFileTree({
                   title={shortcut.path}
                   aria-expanded={expanded}
                   onClick={() => toggleDirectory(treePath, shortcut.path)}
+                  onDrop={(event) => dropFiles(event, treePath)}
                   onContextMenu={(event) => openContextMenu(
                     event,
                     treePath,
@@ -994,7 +1008,7 @@ export default function WorkspaceFileTree({
                   />
                   <span className="codicon codicon-bookmark file-icon" aria-hidden="true" />
                   <span className="file-label">{shortcut.label}</span>
-                  <span className="files-tree-shortcut-kind">快捷路径</span>
+                  <span className="files-tree-shortcut-kind">{t("fileTree.shortcut.label")}</span>
                 </button>
               </div>
               {expanded ? renderDirectory(treePath, 0) : null}
@@ -1029,14 +1043,15 @@ export default function WorkspaceFileTree({
         <button
           type="button"
           className="files-tree-item root files-tree-row"
-          title={roots?.filesystem_label ?? "文件系统"}
+          title={filesystemLabel}
           disabled={!roots}
           aria-expanded={filesystemRootExpanded}
-          onClick={() => toggleDirectory(FILESYSTEM_ROOT_PATH, roots?.filesystem_label ?? "文件系统")}
+          onClick={() => toggleDirectory(FILESYSTEM_ROOT_PATH, filesystemLabel)}
+          onDrop={(event) => { if (roots) dropFiles(event, FILESYSTEM_ROOT_PATH); }}
           onContextMenu={(event) => openContextMenu(
             event,
             FILESYSTEM_ROOT_PATH,
-            roots?.filesystem_label ?? "文件系统",
+            filesystemLabel,
             "directory",
           )}
         >
@@ -1045,7 +1060,7 @@ export default function WorkspaceFileTree({
             aria-hidden="true"
           />
           <span className="codicon codicon-file-directory file-icon directory" aria-hidden="true" />
-          <span className="file-label">{roots?.filesystem_label ?? "文件系统"}</span>
+          <span className="file-label">{filesystemLabel}</span>
         </button>
         {filesystemRootExpanded ? renderDirectory(FILESYSTEM_ROOT_PATH, 0) : null}
           </>
@@ -1056,7 +1071,7 @@ export default function WorkspaceFileTree({
         type="file"
         multiple
         hidden
-        aria-label="上传本地文件"
+        aria-label={t("fileTree.menu.uploadLocal")}
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? []);
           event.currentTarget.value = "";

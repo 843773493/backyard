@@ -1,11 +1,23 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import ClassVar, Final
 
 from app.core.path_utils import get_workspace_id
 
 _UNSET: Final = object()
+
+
+@dataclass(slots=True)
+class JobInterrupt:
+    """原 Job 与其运行任务共享的已接受中断。"""
+
+    request_id: str | None = None
+    reminder_persisted: bool = False
+
+
+current_job_interrupt: ContextVar[JobInterrupt | None] = ContextVar("current_job_interrupt", default=None)
 
 
 @dataclass
@@ -15,9 +27,6 @@ class InterruptibleState:
     phase: str | None = None
     tool_name: str | None = None
     current_text: str = ""
-    user_interrupt_reminder_injected: bool = False
-    cancellation_reason: str | None = None
-    interrupt_request_id: str | None = None
     active_tools_by_run_id: dict[str, str] = field(default_factory=dict)
     _pending_text_parts: list[str] = field(default_factory=list, repr=False)
 
@@ -36,9 +45,6 @@ class InterruptibleState:
             and self.tool_name is None
             and self.current_text == ""
             and not self._pending_text_parts
-            and not self.user_interrupt_reminder_injected
-            and self.cancellation_reason is None
-            and self.interrupt_request_id is None
             and not self.active_tools_by_run_id
         )
 
@@ -90,9 +96,6 @@ class SessionInterruptState:
         phase: str | None | object = _UNSET,
         tool_name: str | None | object = _UNSET,
         current_text: str | None | object = _UNSET,
-        user_interrupt_reminder_injected: bool | object = _UNSET,
-        cancellation_reason: str | None | object = _UNSET,
-        interrupt_request_id: str | None | object = _UNSET,
         clear_active_tools: bool = False,
     ) -> None:
         state = cls._get_for_update(session_id, thread_id)
@@ -111,12 +114,6 @@ class SessionInterruptState:
         if current_text is not _UNSET:
             state.current_text = "" if current_text is None else current_text
             state._pending_text_parts.clear()
-        if user_interrupt_reminder_injected is not _UNSET:
-            state.user_interrupt_reminder_injected = bool(user_interrupt_reminder_injected)
-        if cancellation_reason is not _UNSET:
-            state.cancellation_reason = cancellation_reason
-        if interrupt_request_id is not _UNSET:
-            state.interrupt_request_id = interrupt_request_id
         cls._store(session_id, thread_id, state)
 
     @classmethod

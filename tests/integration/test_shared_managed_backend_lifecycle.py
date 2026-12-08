@@ -12,38 +12,34 @@ from collections.abc import AsyncIterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 import commentjson
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 
-from app.core.mounted_workspaces import (
-    MountedWorkspace,
-    mounted_workspace_manifest_digest,
-)
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.credentials import (
     FederationCredential,
     FederationCredentialStore,
     load_or_create_gateway_id,
 )
-from app.gateway.federation import RemoteGatewayConnection
+from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes.workspaces_managed import router as managed_workspaces_router
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
-from app.gateway.runtime.port_forwarding import SshPortForwardManager
+from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.runtime.workspace import WorkspaceRuntime
-from app.services.infrastructure.trace_event_store import TraceEventStore
+from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.support.e2e_control.harness import E2EProcessLease
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     GatewayProcess,
@@ -76,7 +72,7 @@ class SharedBackendCase:
     async def plan(self, workspace_id: str, session_id: str, text: str) -> str:
         main = await self.data("GET", f"/api/v1/sessions/{session_id}/main-thread", headers={"X-BoxTeam-Workspace-Id": workspace_id})
         thread_id = main["thread_id"]
-        port = integration_port_block_for_file(self.context.test_file).port(80)
+        port = integration_ports_for_file(self.context.test_file).port(48)
         interaction = build_cassette(
             asset_id="shared-managed-backend", model="e2e-stub-model",
             url=f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -96,32 +92,42 @@ class SharedBackendCase:
         return artifact["request"]
 
     async def complete_turn(self, workspace_id: str, session_id: str, message: str, answer: str) -> str:
-        headers = {"X-BoxTeam-Workspace-Id": workspace_id}
         call = await self.plan(workspace_id, session_id, answer)
-        accepted = await self.data("POST", f"/api/v1/sessions/{session_id}/messages", headers=headers, json={
-            "message": {"content": message}, "run": {"mode": "single_agent", "agent_id": "default"},
-        })
-        async with asyncio.timeout(60):
-            while True:
-                job = await self.data("GET", f"/api/v1/jobs/{accepted['job_id']}", headers=headers)
-                if job["status"] in {"completed", "failed", "interrupted", "cancelled"}:
-                    assert job["status"] == "completed", job
-                    assert job["session_id"] == session_id
-                    break
-                await asyncio.sleep(0.1)
+        job_id = await self.submit_turn(workspace_id, session_id, message)
+        await self.wait_for_completed_turn(workspace_id, session_id, job_id)
         wire = self.request(call)
         messages = wire["messages"]
         assert isinstance(messages, list)
         assert any(item["role"] == "user" and item["content"] == message for item in messages)
         return call
 
-    async def restart_gateway(self) -> None:
+    async def submit_turn(self, workspace_id: str, session_id: str, message: str) -> str:
+        headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+        accepted = await self.data("POST", f"/api/v1/sessions/{session_id}/messages", headers=headers, json={
+            "operation_id": f"op_{uuid4().hex}",
+            "message": {"content": message}, "run": {"mode": "single_agent", "agent_id": "default"},
+        })
+        return accepted["job_id"]
+
+    async def wait_for_completed_turn(self, workspace_id: str, session_id: str, job_id: str) -> None:
+        headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+        async with asyncio.timeout(60):
+            while True:
+                job = await self.data("GET", f"/api/v1/jobs/{job_id}", headers=headers)
+                if job["status"] in {"completed", "failed", "interrupted", "cancelled"}:
+                    assert job["status"] == "completed", job
+                    assert job["session_id"] == session_id
+                    return
+                await asyncio.sleep(0.1)
+
+    async def restart_gateway(self, *, bootstrap_workspace: bool = True, force: bool = False) -> None:
         previous = self.gateway
-        await asyncio.to_thread(close_gateway_process, previous)
+        await asyncio.to_thread(close_gateway_process, previous, force=force)
         self.gateway = await asyncio.to_thread(
             start_gateway_process, workspace_root=self.roots[0], default_backend_url=None, port=previous.port,
             boxteam_home=self.boxteam_home, artifacts_dir=self.context.artifacts_dir / "gateway-restarted",
             asgi_app="tests.support.e2e_control.gateway_app:app",
+            bootstrap_workspace=bootstrap_workspace,
             extra_env={**self.replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
         )
         assert self.gateway.process.pid != previous.process.pid
@@ -130,8 +136,8 @@ class SharedBackendCase:
 @pytest.fixture
 async def shared_backend_case(request: pytest.FixtureRequest) -> AsyncIterator[SharedBackendCase]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    ports = integration_port_block_for_file(Path(request.node.path))
-    roots = (context.workspace_root / "primary", context.workspace_root / "secondary")
+    ports = integration_ports_for_file(Path(request.node.path))
+    roots = (context.workspace_root / getattr(request, "param", "primary"), context.workspace_root / "secondary")
     for root in roots:
         prepare_default_test_workspace(
             workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
@@ -142,28 +148,25 @@ async def shared_backend_case(request: pytest.FixtureRequest) -> AsyncIterator[S
             schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
         )
         config = commentjson.loads(config_path.read_text())
-        for provider in config["llm"]["providers"]:
-            provider.update({
-                "endpoint": f"http://127.0.0.1:{ports.port(80)}/v1", "model": "e2e-stub-model",
-                "api_key": "e2e-local-model-key", "custom_llm_provider": "openai",
-                "api_mode": {
-                    "protocol": "chat_completions", "model_info": {"supports_function_calling": True, "supports_reasoning": False},
-                    "supports_reasoning": {"reasoning_content": False},
-                },
-            })
-            provider.pop("auth", None)
-            provider.pop("request_options", None)
-        for agent in config["agents"].values():
-            agent["model"]["fallback_providers"] = []
+        workspace_settings = config["settings"]["workspace"]
+        provider = workspace_settings["llm"]["providers"]["primary"]
+        config["profiles"]["provider.primary"]["settings"]["model_options"] = {
+            "endpoint": f"http://127.0.0.1:{ports.port(48)}/v1",
+            "api_key": "", "custom_llm_provider": "openai",
+            "api_mode": {
+                "protocol": "chat_completions", "model_info": {"supports_function_calling": True, "supports_reasoning": False},
+                "supports_reasoning": {"reasoning_content": False},
+            },
+        }
+        provider["models"]["default"]["model"] = "e2e-stub-model"
+        workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
     boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
-    with ExitStack() as resources, model_stream_replay(
+    with model_stream_replay(
         context.artifacts_dir / request.node.name, runtime_root=context.runtime_root_for_node(request.node.nodeid),
         business_assertion="shared-backend-mount-isolation-and-controlled-exit",
     ) as replay:
-        gateway_lease = E2EProcessLease(context.runtime_root_for_node(request.node.nodeid) / "gateway-port.json", (ports.port(20),))
-        gateway_lease.acquire()
-        resources.callback(gateway_lease.release)
+        ports.port(20)
         gateway = await asyncio.to_thread(
             start_gateway_process, workspace_root=roots[0], default_backend_url=None, port=ports.port(20),
             boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir / "gateway",
@@ -189,23 +192,10 @@ async def _join_group(case: SharedBackendCase):
         "root_path": str(case.roots[1]), "name": "Secondary",
     })
     secondary = next(item for item in added["items"] if item["name"] == "Secondary")
-    assert secondary["status"] == "ready", "普通新增必须自动启动独立 singleton"
-    assert secondary["backend_generation"] != primary["backend_generation"]
-    await case.data("POST", f"/api/gateway/workspaces/{secondary['workspace_id']}/runtime/stop")
-    request = {
-        "expected_backend_generation": primary["backend_generation"],
-        "expected_workspace_ids": primary["affected_workspace_ids"],
-        "desired_workspace_ids": [primary["workspace_id"], secondary["workspace_id"]],
-    }
-    joined = await case.data(
-        "POST", f"/api/gateway/workspaces/{primary['workspace_id']}/runtime/restart-safe", json=request,
-    )
-    assert joined["status"] == "restarted"
-    members = joined["workspaces"]["items"]
-    assert all(item["status"] == "ready" for item in members)
-    assert {item["backend_generation"] for item in members} == {joined["backend_generation"]}
-    assert all(set(item["affected_workspace_ids"]) == set(request["desired_workspace_ids"]) for item in members)
-    return primary["workspace_id"], secondary["workspace_id"], joined
+    assert secondary["status"] == "ready"
+    assert secondary["backend_generation"] == primary["backend_generation"]
+    assert set(secondary["affected_workspace_ids"]) == {primary["workspace_id"], secondary["workspace_id"]}
+    return primary["workspace_id"], secondary["workspace_id"], secondary
 
 
 @pytest.fixture
@@ -231,14 +221,14 @@ async def root_binding_relay_client(
         username="integration", private_key_path=None, ssh_config_host=None,
         remote_gateway_port=case.client.base_url.port,
         remote_gateway_id=load_or_create_gateway_id(case.boxteam_home / "state/gateway/identity.json"),
-        protocol_version=1, source_owner="manual",
+        protocol_version=FEDERATION_PROTOCOL_VERSION, source_owner="manual",
     ), runtime=WorkspaceRuntime(service_urls={"workspace_api": str(case.client.base_url)}))
     FederationCredentialStore(storage_path=source_root / "credentials/federation.json").put(root_binding_peer_credential)
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.add_exception_handler(HTTPException, gateway_http_exception_handler)
     app.state.registry = registry
-    app.state.port_forward_manager = SshPortForwardManager(
+    app.state.port_forward_manager = PortForwardManager(
         registry=registry, storage_path=source_root / "port-forwards.json", log_dir=source_root / "logs",
     )
     app.state.workspace_runtime_controller = GatewayWorkspaceRuntimeController(
@@ -291,9 +281,15 @@ async def test_workspace_startup_log_keeps_owner_without_native_roots_in_diagnos
         assert log["workspace_id"] == workspace_id
         assert f"Workspace 挂载 ready: workspace_id={workspace_id}" in log["tail"]
         assert f"Workspace 启动阶段 end: workspace_id={workspace_id}" in log["tail"]
-        # 核实真实启动 producer 与两个诊断 consumer，不用伪造日志代替产品启动。
+        # 管理诊断有两个明确的原生目录展示字段；其余数据仍不得借用这些路径。
+        assert Path(data["control_directory"]) == case.boxteam_home / "state/gateway"
+        assert Path(data["log_directory"]) == case.boxteam_home / "state/logs"
+        other_data = json.dumps(
+            {key: value for key, value in data.items() if key not in {"control_directory", "log_directory"}},
+            ensure_ascii=False,
+        )
         for native_root in (*case.roots, case.boxteam_home, Path.cwd()):
-            assert str(native_root) not in response.text
+            assert str(native_root) not in other_data
         receipts.append({"route": route, "request_id": payload["request_id"], "log": log})
     assert not case.planned_calls
     (case.context.artifacts_dir / "startup-log-uri-boundary.json").write_text(
@@ -399,7 +395,7 @@ async def test_real_peer_admin_root_binding_survives_restart_and_revocation(
 
     async def publish_policy(value: list[dict[str, str]]) -> None:
         before = await case.data("GET", "/api/gateway/config/reload-status")
-        config.setdefault("permissions", {})["federation"] = {"rules": value}
+        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"rules": value}
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
         async with asyncio.timeout(30):
             while True:
@@ -486,7 +482,7 @@ async def test_real_gateway_one_backend_two_mounts_and_isolated_session_jobs(sha
                 })
                 assert response.status_code == 400, response.text
                 assert response.headers["X-Request-ID"] == response.json()["request_id"] == "shared-backend-header-rejected"
-                assert "X-BoxTeam-Backend-Workspace-Id" in response.json()["detail"]
+                assert response.json()["detail"] == "旧 Backend 工作区身份头已失效，请使用同一工作区 UUID"
                 assert "backend-header-marker" not in response.text
         recovered = await case.data("GET", "/api/v1/workspace", headers={
             "X-BoxTeam-Workspace-Id": identity,
@@ -635,7 +631,7 @@ async def test_real_group_restart_restores_each_mount_history_and_execution(
 async def test_shared_member_requests_block_and_stale_contract_preserves_whole_group(shared_backend_case: SharedBackendCase) -> None:
     case = shared_backend_case
     primary, secondary, joined = await _join_group(case)
-    for action in ("start", "stop", "restart-safe", "restart-force"):
+    for action in ("restart-safe", "restart-force"):
         blocked = await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/{action}")
         assert blocked["status"] == "blocked"
         assert set(blocked["affected_workspace_ids"]) == {primary, secondary}
@@ -702,7 +698,7 @@ async def test_candidate_process_failure_recovers_complete_previous_group(shared
     }, ensure_ascii=False, indent=2) + "\n")
 
 
-async def _add_nondefault_singleton(case: SharedBackendCase):
+async def _add_nondefault_member(case: SharedBackendCase):
     added = await case.data("POST", "/api/gateway/workspaces/local", json={
         "root_path": str(case.roots[1]), "name": "Exit Secondary",
     })
@@ -718,36 +714,47 @@ def _managed_owner_snapshot(case: SharedBackendCase):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.name != "posix", reason="真实退出进程证明需要 POSIX pid")
-async def test_real_delete_last_member_blocks_job_then_force_commits_durable_interrupted(shared_backend_case: SharedBackendCase) -> None:
+async def test_real_delete_member_blocks_job_then_force_commits_durable_interrupted(shared_backend_case: SharedBackendCase) -> None:
     case = shared_backend_case
-    secondary = await _add_nondefault_singleton(case)
-    identity = secondary["workspace_id"]
-    headers = {"X-BoxTeam-Workspace-Id": identity}
-    health = (await case.client.get("/api/v1/health", headers=headers)).json()
-    owner_before = _managed_owner_snapshot(case)
-    log_path = case.context.artifacts_dir / "gateway/gateway.stderr.log"
-    starts_before = re.findall(r"启动工作区后端: pid=(\d+)", log_path.read_text())
-    assert starts_before[-1] == str(health["process_id"])
-    request = {
-        "expected_backend_generation": secondary["backend_generation"],
-        "expected_workspace_ids": secondary["affected_workspace_ids"],
-        "desired_workspace_ids": [],
-    }
-    session = await case.data("POST", "/api/v1/sessions", headers=headers, json={"title": "last-member-job"})
-    call = await case.plan(identity, session["session_id"], "退出探针完成")
-    case.replay.control.arm(call, "model.response_ready")
-    try:
-        accepted = await case.data("POST", f"/api/v1/sessions/{session['session_id']}/messages", headers=headers, json={
-            "message": {"content": "保持运行直到受控退出"}, "run": {"mode": "single_agent", "agent_id": "default"},
-        })
-        await asyncio.to_thread(case.replay.control.acknowledged, call, "model.response_ready", 20)
+    listing = await case.data("GET", "/api/gateway/workspaces")
+    primary = next(item for item in listing["items"] if item["system_default"])["workspace_id"]
+    primary_headers = {"X-BoxTeam-Workspace-Id": primary}
+    primary_health = (await case.client.get("/api/v1/health", headers=primary_headers)).json()
+    primary_session = await case.data("POST", "/api/v1/sessions", headers=primary_headers, json={"title": "保留成员工作"})
+    primary_call = await case.plan(primary, primary_session["session_id"], "原工作区继续完成")
+    with ExitStack() as release:
+        case.replay.control.arm(primary_call, "model.response_ready")
+        release.callback(case.replay.control.release, primary_call, "model.response_ready")
+        primary_job = await case.submit_turn(primary, primary_session["session_id"], "跨成员挂载和关闭保持运行")
+        await asyncio.to_thread(case.replay.control.acknowledged, primary_call, "model.response_ready", 60)
+
+        secondary = await _add_nondefault_member(case)
+        identity = secondary["workspace_id"]
+        headers = {"X-BoxTeam-Workspace-Id": identity}
+        health = (await case.client.get("/api/v1/health", headers=headers)).json()
+        assert health["process_id"] == primary_health["process_id"]
+        assert health["backend_generation"] == primary_health["backend_generation"]
+        owner_before = _managed_owner_snapshot(case)
+        log_path = case.context.artifacts_dir / "gateway/gateway.stderr.log"
+        starts_before = re.findall(r"启动工作区后端: pid=(\d+)", log_path.read_text())
+        assert starts_before[-1] == str(health["process_id"])
+        request = {
+            "expected_backend_generation": secondary["backend_generation"],
+            "expected_workspace_ids": secondary["affected_workspace_ids"],
+        }
+        session = await case.data("POST", "/api/v1/sessions", headers=headers, json={"title": "待移除成员工作"})
+        call = await case.plan(identity, session["session_id"], "退出探针完成")
+        case.replay.control.arm(call, "model.response_ready")
+        release.callback(case.replay.control.release, call, "model.response_ready")
+        job_id = await case.submit_turn(identity, session["session_id"], "保持运行直到受控退出")
+        await asyncio.to_thread(case.replay.control.acknowledged, call, "model.response_ready", 60)
         assert any(message["role"] == "user" and message["content"] == "保持运行直到受控退出" for message in case.request(call)["messages"])
         blocked = await case.client.request("DELETE", f"/api/gateway/workspaces/{identity}", json=request)
         assert blocked.status_code == 409, blocked.text
         detail = blocked.json()["detail"]
         assert detail["status"] == "blocked" and detail["backend_generation"] == secondary["backend_generation"]
-        assert any(item["workspace_id"] == identity and item["kind"] == "job" and item["resource_id"] == accepted["job_id"] for item in detail["blockers"])
+        assert any(item["workspace_id"] == identity and item["kind"] == "job" and item["resource_id"] == job_id for item in detail["blockers"])
+        assert all(item["workspace_id"] == identity for item in detail["blockers"])
         after = await case.data("GET", "/api/gateway/workspaces")
         preserved = next(item for item in after["items"] if item["workspace_id"] == identity)
         assert preserved["status"] == "ready"
@@ -765,149 +772,77 @@ async def test_real_delete_last_member_blocks_job_then_force_commits_durable_int
         assert len(_managed_owner_snapshot(case)[0]["members"]) == 1
         interrupted = [
             event for event in TraceEventStore(case.roots[1] / ".boxteam/sessions").read_events(session["session_id"])
-            if event.job_id == accepted["job_id"] and event.type == "session_interrupted"
+            if event.job_id == job_id and event.type == "session_interrupted"
         ]
         assert len(interrupted) == 1 and interrupted[0].payload.session_id == session["session_id"]
-        async with asyncio.timeout(10):
-            while True:
-                try:
-                    os.kill(health["process_id"], 0)
-                except ProcessLookupError:
-                    break
-                await asyncio.sleep(0.05)
+        sibling = next(item for item in forced["items"] if item["system_default"])
+        sibling_response = await case.client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": sibling["workspace_id"]})
+        sibling_response.raise_for_status()
+        assert sibling_response.json()["process_id"] == health["process_id"]
         starts = re.findall(r"启动工作区后端: pid=(\d+)", log_path.read_text())
-        assert starts == starts_before, "最后成员退出不得启动空 Backend"
-        (case.context.artifacts_dir / "controlled-last-member-delete.json").write_text(json.dumps({
-            "safe_blocked": detail, "forced_workspaces": forced,
-            "durable_interrupted": interrupted[0].model_dump(mode="json"),
-            "old_process_id": health["process_id"], "backend_starts": starts,
-            "remaining_owners": _managed_owner_snapshot(case),
-        }, ensure_ascii=False, indent=2) + "\n")
-    finally:
-        case.replay.control.release(call, "model.response_ready")
-
-
-@pytest.mark.asyncio
-async def test_real_initiator_exit_then_explicit_empty_target_releases_owner(shared_backend_case: SharedBackendCase) -> None:
-    case = shared_backend_case
-    primary, secondary, joined = await _join_group(case)
-    request = {
-        "expected_backend_generation": joined["backend_generation"],
-        "expected_workspace_ids": joined["affected_workspace_ids"],
-        "desired_workspace_ids": [primary],
-    }
-    exited = await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/restart-safe", json=request)
-    assert exited["status"] == "restarted"
-    assert set(exited["affected_workspace_ids"]) == {primary, secondary}
-    offline = next(item for item in exited["workspaces"]["items"] if item["workspace_id"] == secondary)
-    assert offline["status"] == "offline" and offline["backend_generation"] is None
-    started = await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/start")
-    stopped = await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/restart-safe", json={
-        "expected_backend_generation": started["backend_generation"],
-        "expected_workspace_ids": started["affected_workspace_ids"],
-        "desired_workspace_ids": [],
-    })
-    assert stopped["status"] == "stopped" and stopped["affected_workspace_ids"] == [secondary]
-    owners = _managed_owner_snapshot(case)
-    assert len(owners) == 1 and [member["workspace_id"] for member in owners[0]["members"]] == [primary]
-    final = await case.data("GET", "/api/gateway/workspaces")
-    target = next(item for item in final["items"] if item["workspace_id"] == secondary)
-    assert target["status"] == "offline"
-    assert target["backend_generation"] is None and target["affected_workspace_ids"] == [secondary]
-    (case.context.artifacts_dir / "controlled-last-member-empty-target.json").write_text(json.dumps({
-        "initiator_exit": exited, "explicit_empty_exit": stopped, "remaining_owners": owners,
+        assert starts == starts_before, "移除单个成员不得重启共享 Backend"
+    await case.wait_for_completed_turn(primary, primary_session["session_id"], primary_job)
+    (case.context.artifacts_dir / "controlled-last-member-delete.json").write_text(json.dumps({
+        "safe_blocked": detail, "forced_workspaces": forced,
+        "durable_interrupted": interrupted[0].model_dump(mode="json"),
+        "old_process_id": health["process_id"], "backend_starts": starts,
+        "remaining_owners": _managed_owner_snapshot(case), "retained_job": primary_job,
     }, ensure_ascii=False, indent=2) + "\n")
 
 
-@pytest.fixture
-def nondefault_third_root(shared_backend_case: SharedBackendCase) -> Path:
-    case = shared_backend_case
-    root = case.context.workspace_root / "stopped-member-exit-third"
-    prepare_default_test_workspace(
-        workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-    )
-    (root / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
-    (root / ".boxteam/workspace.jsonc").write_bytes((case.roots[1] / ".boxteam/workspace.jsonc").read_bytes())
-    return root
-
-
 @pytest.mark.asyncio
-async def test_real_stopped_shared_delete_persists_remaining_contract_then_starts_one_mount(
-    shared_backend_case: SharedBackendCase, nondefault_third_root: Path,
+async def test_stopped_member_keeps_registration_but_is_not_restored_after_gateway_restart(
+    shared_backend_case: SharedBackendCase,
 ) -> None:
     case = shared_backend_case
-    secondary = await _add_nondefault_singleton(case)
-    added = await case.data("POST", "/api/gateway/workspaces/local", json={
-        "root_path": str(nondefault_third_root), "name": "Stopped Exit Third",
-    })
-    third = next(item for item in added["items"] if item["name"] == "Stopped Exit Third")
-    first_id, remaining_id = secondary["workspace_id"], third["workspace_id"]
-    await case.data("POST", f"/api/gateway/workspaces/{remaining_id}/runtime/stop")
-    joined = await case.data("POST", f"/api/gateway/workspaces/{first_id}/runtime/restart-safe", json={
-        "expected_backend_generation": secondary["backend_generation"],
-        "expected_workspace_ids": [first_id], "desired_workspace_ids": [first_id, remaining_id],
-    })
-    assert joined["status"] == "restarted" and set(joined["affected_workspace_ids"]) == {first_id, remaining_id}
-    old_owner = next(owner for owner in _managed_owner_snapshot(case) if {member["workspace_id"] for member in owner["members"]} == {first_id, remaining_id})
-    old_member = next(member for member in old_owner["members"] if member["workspace_id"] == remaining_id)
-    previous_healths = []
-    for identity in (first_id, remaining_id):
-        response = await case.client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": identity})
-        response.raise_for_status()
-        previous_healths.append(response.json())
-    assert len({health["process_id"] for health in previous_healths}) == 1
-    log_path = case.context.artifacts_dir / "gateway/gateway.stderr.log"
-    starts_before = re.findall(r"启动工作区后端: pid=(\d+)", log_path.read_text())
-    previous_request = {"expected_backend_generation": joined["backend_generation"], "expected_workspace_ids": [first_id, remaining_id]}
-    stopped = await case.data("POST", f"/api/gateway/workspaces/{first_id}/runtime/stop", json=previous_request)
-    assert stopped["status"] == "stopped" and stopped["backend_generation"] == joined["backend_generation"]
-    deleted = await case.data("DELETE", f"/api/gateway/workspaces/{first_id}", json={**previous_request, "desired_workspace_ids": [remaining_id]})
-    assert first_id not in {item["workspace_id"] for item in deleted["items"]}
-    remaining = next(item for item in deleted["items"] if item["workspace_id"] == remaining_id)
-    assert remaining["status"] == "offline" and remaining["affected_workspace_ids"] == [remaining_id]
-    assert all(service["local_url"] is None for service in remaining["services"].values())
-    new_owner = next(owner for owner in _managed_owner_snapshot(case) if any(member["workspace_id"] == remaining_id for member in owner["members"]))
-    assert new_owner["owner_id"] == old_owner["owner_id"] and new_owner["generation"] != old_owner["generation"]
-    assert new_owner["members"] == [old_member] and remaining["backend_generation"] == new_owner["generation"]
-    path = case.boxteam_home / "state/gateway/gateway.sqlite"
-    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
-        assert connection.execute("SELECT count(*) FROM gateway_workspace_registry WHERE workspace_id=?", (first_id,)).fetchone()[0] == 0
-        persisted = json.loads(connection.execute("SELECT payload_json FROM gateway_workspace_registry WHERE workspace_id=?", (remaining_id,)).fetchone()[0])
-    assert not persisted["desired_running"] and persisted["runtime_lease_id"] is None
-    starts_after_exit = re.findall(r"启动工作区后端: pid=(\d+)", log_path.read_text())
-    assert starts_after_exit == starts_before, "停机成员删除不能启动旧组或剩余 Backend"
-    stale = await case.client.post(f"/api/gateway/workspaces/{remaining_id}/runtime/start", json=previous_request)
-    assert stale.status_code == 409 and "陈旧" in stale.json()["detail"]
-    started = await case.data("POST", f"/api/gateway/workspaces/{remaining_id}/runtime/start", json={
-        "expected_backend_generation": new_owner["generation"], "expected_workspace_ids": [remaining_id],
-    })
-    assert started["status"] == "started" and started["affected_workspace_ids"] == [remaining_id]
-    response = await case.client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": remaining_id})
-    response.raise_for_status()
-    health = response.json()
-    published_owner = next(owner for owner in _managed_owner_snapshot(case) if any(member["workspace_id"] == remaining_id for member in owner["members"]))
-    assert [member["workspace_id"] for member in published_owner["members"]] == [remaining_id]
-    assert published_owner["members"] == [{
-        "workspace_id": remaining_id,
-    }]
-    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
-        binding = json.loads(connection.execute(
-            "SELECT payload_json FROM gateway_workspace_registry WHERE workspace_id=?", (remaining_id,),
-        ).fetchone()[0])
-    assert binding["workspace_id"] == third["workspace_id"]
-    assert Path(binding["root_path"]) == nondefault_third_root.resolve()
-    assert str(nondefault_third_root.resolve()) not in json.dumps(published_owner)
-    mount = MountedWorkspace(binding["workspace_id"], Path(binding["root_path"]))
-    assert health["workspace_id"] == third["workspace_id"] == mount.workspace_id
-    assert mount.workspace_root == nondefault_third_root.resolve()
-    assert health["backend_generation"] == published_owner["generation"] == started["backend_generation"]
-    assert health["mount_manifest_digest"] == mounted_workspace_manifest_digest((mount,))
-    assert health["process_id"] != previous_healths[0]["process_id"]
-    starts_final = re.findall(r"启动工作区后端: pid=(\d+)", log_path.read_text())
-    assert starts_final[:-1] == starts_before and starts_final[-1] == str(health["process_id"])
-    (case.context.artifacts_dir / "stopped-shared-member-delete.json").write_text(json.dumps({
-        "old_owner": old_owner, "stopped": stopped, "deleted": deleted, "remaining_owner": new_owner,
-        "remaining_target": persisted, "stale_status": stale.status_code, "started": started,
-        "health": health, "published_owner": published_owner,
-        "starts_before": starts_before, "starts_after_exit": starts_after_exit, "starts_final": starts_final,
-    }, ensure_ascii=False, indent=2) + "\n")
+    primary, secondary, _ = await _join_group(case)
+    stopped = await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/stop")
+    assert stopped["status"] == "stopped"
+    assert stopped["affected_workspace_ids"] == [secondary]
+    await asyncio.to_thread(close_gateway_process, case.gateway)
+    case.gateway = await asyncio.to_thread(
+        start_gateway_process, workspace_root=case.roots[0], default_backend_url=None,
+        port=case.client.base_url.port, boxteam_home=case.boxteam_home,
+        artifacts_dir=case.context.artifacts_dir / "restart-gateway",
+        extra_env={**case.replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+    )
+    async with asyncio.timeout(60):
+        while (await case.client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": primary})).status_code == 503:
+            await asyncio.sleep(0.25)
+    listing = await case.data("GET", "/api/gateway/workspaces")
+    offline = next(item for item in listing["items"] if item["workspace_id"] == secondary)
+    assert offline["status"] == "offline" and offline["backend_generation"] is None
+    assert [member["workspace_id"] for member in _managed_owner_snapshot(case)[0]["members"]] == [primary]
+    removed = await case.data("DELETE", f"/api/gateway/workspaces/{secondary}")
+    assert [item["workspace_id"] for item in removed["items"]] == [primary]
+    assert case.roots[1].is_dir()
+
+
+@pytest.mark.asyncio
+async def test_missing_member_root_does_not_prevent_sibling_cold_restore(shared_backend_case: SharedBackendCase) -> None:
+    case = shared_backend_case
+    primary, secondary, _ = await _join_group(case)
+    await asyncio.to_thread(close_gateway_process, case.gateway)
+    original = case.roots[1]
+    parked = original.with_name("secondary-offline")
+    original.rename(parked)
+    try:
+        await case.restart_gateway()
+        async with asyncio.timeout(60):
+            while True:
+                primary_health = await case.client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": primary})
+                if primary_health.status_code == 200:
+                    break
+                assert primary_health.status_code == 503, primary_health.text
+                await asyncio.sleep(0.25)
+        listing = await case.data("GET", "/api/gateway/workspaces", params={"check_health": "false"})
+        offline = next(item for item in listing["items"] if item["workspace_id"] == secondary)
+        assert offline["status"] == "offline" and "根目录不存在" in offline["connection_error"]
+        assert [member["workspace_id"] for member in _managed_owner_snapshot(case)[0]["members"]] == [primary]
+    finally:
+        parked.rename(original)
+    started = await case.data("POST", f"/api/gateway/workspaces/{secondary}/runtime/start")
+    assert started["affected_workspace_ids"] == [secondary]
+    secondary_health = await case.client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": secondary})
+    secondary_health.raise_for_status()
+    assert secondary_health.json()["process_id"] == primary_health.json()["process_id"]

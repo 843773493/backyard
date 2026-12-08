@@ -37,6 +37,7 @@ class ProviderModelInfo:
     supports_function_calling: bool = False
     supports_reasoning: bool = False
     max_input_tokens: int | None = None
+    context_window: int | None = None
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ class ProviderRequestFeatures:
 
 @dataclass(frozen=True)
 class ProviderReplayPolicy:
-    """历史思考块回放策略。当前密文只允许同一 provider 实例回放。"""
+    """历史私有思考块只允许在完整模型及连接／认证来源相同时回放。"""
 
     encrypted_content: EncryptedContentReplayPolicy = "same_source"
 
@@ -75,6 +76,7 @@ class ProviderApiMode:
     supports_reasoning: ProviderReasoningSupport
     request_features: ProviderRequestFeatures
     replay_policy: ProviderReplayPolicy
+    streaming: bool = True
 
 
 def _require_object(value: object, field_name: str) -> Mapping[str, object]:
@@ -104,7 +106,7 @@ def _reject_unknown_fields(
 def _parse_model_info(raw: object) -> ProviderModelInfo:
     value = _require_object(raw, "provider.api_mode.model_info")
     _reject_unknown_fields(
-        value, _MODEL_INFO_FIELDS | {"max_input_tokens"}, "provider.api_mode.model_info"
+        value, _MODEL_INFO_FIELDS | {"max_input_tokens", "context_window"}, "provider.api_mode.model_info"
     )
     defaults = {
         field_name: False
@@ -117,16 +119,19 @@ def _parse_model_info(raw: object) -> ProviderModelInfo:
         )
         for field_name, default in defaults.items()
     }
-    max_input_tokens = None
-    if "max_input_tokens" in value:
-        max_input_tokens = value["max_input_tokens"]
+    capacities: dict[str, int] = {}
+    for field_name in ("max_input_tokens", "context_window"):
+        if field_name not in value:
+            continue
+        capacity = value[field_name]
         if (
-            isinstance(max_input_tokens, bool)
-            or not isinstance(max_input_tokens, int)
-            or max_input_tokens <= 0
+            isinstance(capacity, bool)
+            or not isinstance(capacity, int)
+            or capacity <= 0
         ):
-            raise ValueError("provider.api_mode.model_info.max_input_tokens 必须是正整数")
-    return ProviderModelInfo(**parsed, max_input_tokens=max_input_tokens)
+            raise ValueError(f"provider.api_mode.model_info.{field_name} 必须是正整数")
+        capacities[field_name] = capacity
+    return ProviderModelInfo(**parsed, **capacities)
 
 
 def _parse_reasoning_support(
@@ -192,16 +197,18 @@ def _parse_reasoning_support(
         frozenset({"thinking", "redacted_thinking"}),
         "provider.api_mode.supports_reasoning.thinking_blocks",
     )
+    thinking = _require_bool(
+        blocks.get("thinking", False),
+        "provider.api_mode.supports_reasoning.thinking_blocks.thinking",
+    )
+    redacted = _require_bool(
+        blocks.get("redacted_thinking", False),
+        "provider.api_mode.supports_reasoning.thinking_blocks.redacted_thinking",
+    )
     return ProviderReasoningSupport(
-        thinking_blocks=True,
-        thinking_blocks_thinking=_require_bool(
-            blocks.get("thinking", False),
-            "provider.api_mode.supports_reasoning.thinking_blocks.thinking",
-        ),
-        thinking_blocks_redacted_thinking=_require_bool(
-            blocks.get("redacted_thinking", False),
-            "provider.api_mode.supports_reasoning.thinking_blocks.redacted_thinking",
-        ),
+        thinking_blocks=thinking or redacted,
+        thinking_blocks_thinking=thinking,
+        thinking_blocks_redacted_thinking=redacted,
     )
 
 
@@ -271,6 +278,7 @@ def parse_provider_api_mode(provider: Mapping[str, object]) -> ProviderApiMode:
                 "supports_reasoning",
                 "request_features",
                 "replay_policy",
+                "streaming",
             }
         ),
         "provider.api_mode",
@@ -281,4 +289,5 @@ def parse_provider_api_mode(provider: Mapping[str, object]) -> ProviderApiMode:
         supports_reasoning=reasoning,
         request_features=_parse_request_features(raw.get("request_features", {})),
         replay_policy=_parse_replay_policy(raw.get("replay_policy", {})),
+        streaming=_require_bool(raw.get("streaming", True), "provider.api_mode.streaming"),
     )

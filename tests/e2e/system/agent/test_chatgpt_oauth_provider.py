@@ -10,6 +10,12 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import (
+    patch_main_thread_selection,
+    read_llm_request_logs,
+    with_message_run_operation_id,
+)
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.paths import output_root_for_test
 from tests.support.processes.workspace import (
@@ -38,7 +44,7 @@ async def _send_agent_message(
 ) -> str:
     response = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
-        json={
+        json=with_message_run_operation_id({
             "message": {"content": content},
             "run": {
                 "mode": "single_agent",
@@ -46,7 +52,7 @@ async def _send_agent_message(
                 "max_steps": 4,
                 "timeout_seconds": 180,
             },
-        },
+        }),
     )
     assert response.status_code == 200, response.text
     job_id = response.json()["data"]["job_id"]
@@ -118,11 +124,8 @@ def e2e_backend_process(
     if not litellm_auth.is_file() and not codex_auth.is_file():
         pytest.skip("需要 BoxTeam ChatGPT OAuth 或 Codex OAuth 凭据")
 
-    output_root = output_root_for_test(
-        Path(request.node.fspath),
-        test_layer="e2e",
-    )
-    isolated_home = output_root / "artifacts" / "boxteam-home"
+    context = TestRunContext.from_test_file(Path(request.node.path))
+    isolated_home = context.boxteam_home_for_node("chatgpt-oauth")
     token_dir = isolated_home / "auth" / "chatgpt"
     if isolated_home.exists():
         shutil.rmtree(isolated_home)
@@ -154,8 +157,8 @@ def e2e_backend_process(
         port=e2e_backend_port,
         log_name="chatgpt-oauth-provider-e2e",
         debugpy_port=debugpy_port,
+        boxteam_home=isolated_home,
         env_overrides={
-            "BOXTEAM_HOME": str(isolated_home),
             "CHATGPT_TOKEN_DIR": str(token_dir),
             "CHATGPT_AUTH_FILE": "auth.json",
         },
@@ -179,12 +182,9 @@ async def test_backup_4_chatgpt_oauth_hits_prompt_cache_with_stable_session(
     assert create_response.status_code == 200, create_response.text
     session_id = create_response.json()["data"]["session_id"]
 
-    provider_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"provider_id": "backup_4"},
-    )
+    provider_response = await patch_main_thread_selection(client, session_id, model_plan_id="backup-4")
     assert provider_response.status_code == 200, provider_response.text
-    assert provider_response.json()["data"]["current_provider_id"] == "backup_4"
+    assert provider_response.json()["data"]["model_plan_id"] == "backup-4"
 
     stable_material = "\n".join(
         f"ChatGPT OAuth 缓存固定资料-{index:04d}：这一行必须保持原样。"
@@ -225,11 +225,7 @@ async def test_backup_4_chatgpt_oauth_hits_prompt_cache_with_stable_session(
     assert assistant_message["metadata"]["provider_id"] == "backup_4"
     assert assistant_message["metadata"]["custom_llm_provider"] == "chatgpt"
 
-    logs_response = await client.get(
-        f"/api/v1/sessions/{session_id}/llm-request-logs"
-    )
-    assert logs_response.status_code == 200, logs_response.text
-    logs = logs_response.json()["data"]
+    logs = await read_llm_request_logs(client, session_id)
     logs_by_job = {
         job_id: [log for log in logs if log.get("job_id") == job_id]
         for job_id in (first_job_id, second_job_id, third_job_id)

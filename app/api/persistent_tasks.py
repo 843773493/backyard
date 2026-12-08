@@ -5,23 +5,31 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Annotated, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException
+from boxteam_plugin_sdk.http import get_request_id
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 
 from app.abstractions.state_conflict import ClientStateConflictError
-from app.api.deps import get_persistent_task_service, get_request_id, verify_local_token
-from app.api.errors import not_found_http_error, state_conflict_http_error
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.deps import get_persistent_task_service, verify_local_token
+from app.api.errors import (
+    client_error_message,
+    not_found_http_error,
+    state_conflict_http_error,
 )
 from app.core.exceptions import NotFoundError
+from app.core.shielded_cleanup import run_sync_shielded
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.generator_import import SessionGeneratorImportRequest
 from app.schemas.internal_v2.persistent_task import (
+    PersistentTaskChangedDTO,
     PersistentTaskCheckRequest,
     PersistentTaskControlRequest,
     PersistentTaskCreateRequest,
@@ -33,7 +41,7 @@ from app.schemas.internal_v2.persistent_task import (
     PersistentTaskRunListDTO,
     PersistentTaskUpdateRequest,
 )
-from app.schemas.internal_v2.sse import sse_responses
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.orchestration.persistent_tasks.generator_import import (
     import_generator,
@@ -59,8 +67,11 @@ async def _apply(operation: Callable[[], Awaitable[Result]]) -> Result:
 
 
 @router.get("", response_model=APIResponse[PersistentTaskListDTO])
-async def list_tasks(request_id: RequestId, service: TaskService, session_id: str | None = None):
-    return APIResponse(data=service.snapshot(session_id), request_id=request_id)
+def list_tasks(request_id: RequestId, service: TaskService, session_id: str | None = None):
+    try:
+        return APIResponse(data=service.snapshot(session_id), request_id=request_id)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
 
 
 @router.post("", response_model=APIResponse[PersistentTaskDTO])
@@ -70,23 +81,44 @@ async def create_task(payload: PersistentTaskCreateRequest, request_id: RequestI
 
 
 @router.get("/events", response_class=StreamingResponse,
-            responses=sse_responses("当前工作区持久任务完整快照", {"snapshot": PersistentTaskListDTO}))
+            responses=event_responses("持久任务初始快照与精确更新", {
+                "snapshot": PersistentTaskListDTO, "changed": PersistentTaskChangedDTO, "error": SseErrorDTO,
+            }))
 async def task_events(service: TaskService, session_id: str | None = None):
-    channel = service.runtime.events
+    return StreamingResponse(stream_events_with_heartbeat(
+        open_persistent_task_events(service, session_id), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
+        close_source_on_exit=True), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
-    async def stream():
-        subscription = channel.subscribe(label="persistent-task-management")
+
+async def open_persistent_task_events(service: PersistentTaskService, session_id: str | None = None):
+    """独立接口与工作区聚合流共享同一任务订阅及错误语义。"""
+    with service.runtime.events.subscribe(session_id) as (scope, subscription):
         try:
-            yield "event: snapshot\ndata: " + service.snapshot(session_id).model_dump_json() + "\n\n"
-            while True:
-                await subscription.next()
-                # gap 直接推送权威完整列表，不能用丢失通知猜测任务状态。
-                yield "event: snapshot\ndata: " + service.snapshot(session_id).model_dump_json() + "\n\n"
-        finally:
-            channel.unsubscribe(subscription)
-
-    return StreamingResponse(stream_sse_with_heartbeat(stream(), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
-                                                       close_source_on_exit=True), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
+            failures = scope.failures
+            snapshot = await scope.read(
+                ("snapshot", scope.channel.last_sequence, failures),
+                lambda: run_sync_shielded(service.snapshot, session_id),
+            )
+            yield encode_event("snapshot", snapshot)
+            async for delivery in scope.deliveries(subscription, failures):
+                event = delivery.event if delivery is not None else None
+                if delivery is None or delivery.gap or event.task_id is None:
+                    snapshot = await scope.read(
+                        ("snapshot", scope.channel.last_sequence, scope.failures),
+                        lambda: run_sync_shielded(service.snapshot, session_id),
+                    )
+                    invalidate = delivery is None or delivery.gap or event.history_invalidated
+                    yield encode_event("snapshot", snapshot.model_copy(update={"history_invalidated": invalidate}))
+                else:
+                    changed = await scope.read(
+                        ("changed", delivery.sequence, scope.failures),
+                        lambda event=event: run_sync_shielded(service.changed, event.task_id, event.run_id, session_id),
+                    )
+                    yield encode_event("changed", changed)
+        except (KeyError, NotFoundError) as error:
+            # 会话已删除时显式结束订阅。
+            failure = SseErrorDTO(message=client_error_message(error))
+            yield encode_event("error", failure)
 
 
 @router.post("/imports/session-generators", response_model=APIResponse[dict[str, str]])
@@ -96,8 +128,8 @@ async def import_session_generator(payload: SessionGeneratorImportRequest, reque
 
 
 @router.get("/{task_id}", response_model=APIResponse[PersistentTaskDTO])
-async def get_task(task_id: str, request_id: RequestId,
-                   service: TaskService):
+def get_task(task_id: str, request_id: RequestId,
+             service: TaskService):
     try:
         return APIResponse(data=service.get(task_id), request_id=request_id)
     except KeyError as error:
@@ -123,10 +155,10 @@ async def check_task(task_id: str, payload: PersistentTaskCheckRequest, request_
 
 
 @router.get("/{task_id}/runs", response_model=APIResponse[PersistentTaskRunListDTO])
-async def task_runs(task_id: str, request_id: RequestId,
-                    service: TaskService):
+def task_runs(task_id: str, request_id: RequestId,
+              service: TaskService, before: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 50):
     try:
-        return APIResponse(data=PersistentTaskRunListDTO(items=service.runs(task_id)), request_id=request_id)
+        return APIResponse(data=service.runs(task_id, before=before, limit=limit), request_id=request_id)
     except KeyError as error:
         raise not_found_http_error(error) from error
     except (ValidationError, PydanticSerializationError):

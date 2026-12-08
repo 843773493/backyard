@@ -36,12 +36,13 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.services.infrastructure.mcp import McpCatalogOwner
 from app.services.infrastructure.workspace_files.store import WorkspaceFileStore
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import new_message_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
 
@@ -119,9 +120,9 @@ async def test_backend_shutdown_preserves_dependencies_and_retries_original_owne
                 session = await container.session_service.create(SessionCreateRequest(title="关闭依赖验收"))
                 tid = container.session_catalog.resolver.main_thread_id(session.session_id)
                 _plan_model_call(replay, container, session.session_id, tid)
-                accepted = await container.session_orchestrator.create_message(session.session_id, MessageRunRequest(
+                accepted = await container.session_orchestrator.submit_user_message(session.session_id, MessageRunRequest(
                     message=MessageCreateRequest(content="使用上传文件", attachments=[upload(b"shutdown original")]),
-                    run=RunOptions(),
+                    run=RunOptions(), operation_id=new_message_operation_id(),
                 ))
                 job = container.job_service._jobs[accepted.job_id]
                 await asyncio.wait_for(asyncio.shield(job.task), 30)
@@ -346,7 +347,9 @@ async def test_backend_close_retains_cancelled_file_stop_writer_and_retries_orig
             record = cold.get(receipt.operation_id, "local")
             assert record.state == "committed" and record.receipt.effect == "complete"
             assert cold.pending() == () and cold.cleanup_pending() == ()
-            assert cold.events(0)[-1]["operation_id"] == receipt.operation_id
+            snapshot, = record.receipt.snapshots
+            assert snapshot.directory_key == listing.directory_key and snapshot.directory_revision > listing.directory_revision
+            assert any(entry.name == "shutdown.txt" for entry in snapshot.items)
         finally:
             cold.close()
     finally:
@@ -418,7 +421,7 @@ async def test_catalog_transaction_wait_keeps_diagnostics_and_original_close_own
             while not entered.is_set():
                 await asyncio.sleep(0.001)
         assert not settled.is_set(), "catalog锁竞争不得阻塞事件循环直到事务自行超时"
-        assert all(workspace.closed for workspace in backend.workspaces)
+        assert all(workspace.closed for workspace in backend.workspaces.values())
         owner = backend._close_owner
         assert owner is not None and not owner.done()
         assert len(deadlines) == 1

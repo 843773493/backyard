@@ -1,17 +1,19 @@
 import react from '@vitejs/plugin-react-swc';
-import { workbenchDependencies } from './devDependencies.mjs';
+import { buildWorkbenchDependencies } from './devDependencies.mjs';
 import compression from 'compression';
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve, join, basename, dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { sourceTransform } from './sourceTransform.mjs';
-import { createWorkbenchServer } from './server.mjs';
+import { createWorkbenchServer, gatewayProxyFailureHeaders } from './server.mjs';
+import { injectStartupFailure } from './startupFailure.mjs';
 
 export default async function () {
   const root = resolve(import.meta.dirname, '..');
+  const brandingRoot = resolve(root, '../../../resources/branding');
+  const codiconsAssets = await realpath(join(root, 'node_modules/@vscode/codicons/dist'));
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: process.env.BOXTEAM_DEV_FRONTEND_PORT ?? '8411' },
     host: { type: 'string', default: process.env.BOXTEAM_DEV_LISTEN_HOST ?? '127.0.0.1' },
@@ -20,20 +22,27 @@ export default async function () {
     cache: { type: 'string' },
   } });
   const assetsRoot = resolve(values.outdir);
+  if (assetsRoot === root || basename(assetsRoot) !== 'dist') throw new Error('开发资源输出必须是独立的 dist 目录');
+  const assetsStage = join(assetsRoot, '..', '.dev-next', 'dist');
+  const assetsPrevious = join(assetsRoot, '..', '.dev-previous', 'dist');
+  await rm(join(assetsRoot, '..', '.dev-next'), { recursive: true, force: true });
+  await mkdir(join(assetsStage, '..'), { recursive: true });
 
-  // 扩展、Worker 和 FileAccess 资源仍来自唯一的发布构建；业务源码直接交给 Vite。
+  // 新代完整就绪后再替换发布静态树，配置重启期间旧页面仍能读取旧 NLS manifest。
   await new Promise((fulfill, reject) => {
-    const build = spawn('bun', ['scripts/build.mjs', '--assets-only', '--outdir', assetsRoot], { cwd: root, stdio: 'inherit' });
+    const build = spawn('bun', ['scripts/build.mjs', '--assets-only', '--outdir', assetsStage], { cwd: root, stdio: 'inherit' });
     build.on('error', reject);
     build.on('exit', code => code === 0 ? fulfill() : reject(new Error(`Workbench 开发资源构建失败 (${code})`)));
   });
   const loadJSON = async path => JSON.parse(await readFile(path, 'utf8'));
-  const version = await loadJSON(join(assetsRoot, 'version.json'));
+  const version = await loadJSON(join(assetsStage, 'version.json'));
   const product = await loadJSON(join(root, 'upstream/product.json'));
-  const extensions = await loadJSON(join(assetsRoot, 'builtin-extensions.json'));
-  const transformSource = sourceTransform(root, { ...product, ...version, quality: 'stable' }, extensions);
-  const dependencies = await workbenchDependencies(root, transformSource);
-  const assets = createWorkbenchServer({ root: assetsRoot });
+  const extensions = await loadJSON(join(assetsStage, 'builtin-extensions.json'));
+  const localizationAssets = await loadJSON(join(assetsStage, 'localization-assets.json'));
+  const transformSource = sourceTransform(root, { ...product, ...version, quality: 'stable' }, extensions, new Map(), localizationAssets);
+  const dependencies = await buildWorkbenchDependencies(root, transformSource, join(assetsStage, 'out'), version.product);
+  const webPackages = ['react-markdown', 'react-virtuoso', 'rehype-sanitize', 'remark-gfm'];
+  let assets;
   const { promise: ready, resolve: markReady, reject: markFailed } = Promise.withResolvers();
   const startedAt = performance.now();
 
@@ -46,20 +55,50 @@ export default async function () {
         name: 'boxteam-workbench-source',
         enforce: 'pre',
         async configResolved(config) {
-          // Vite 只把 optimizer 插件名计入缓存；转换实现和内置元数据变化必须使旧预构建失效。
-          const hash = createHash('sha256').update(JSON.stringify({ version, product, extensions }));
-          for (const file of [...config.configFileDependencies].sort()) hash.update(await readFile(file));
-          dependencies.plugin.name = 'workbench-optimized-source-' + hash.digest('hex').slice(0, 16);
+          // 翻译输入和转换配置一样沿 Vite 原重启链生效，不能只更新 JSON 模块留下旧 NLS。
+          const localizationRoot = join(root, 'resources/localization');
+          config.configFileDependencies.push(...[
+            join(root, 'scripts/build.mjs'),
+            join(root, 'scripts/buildEnvironment.mjs'),
+            join(root, 'scripts/extensions.mjs'),
+            join(root, 'scripts/dependencies.mjs'),
+            join(root, 'scripts/actionTitles.mjs'),
+            join(root, '../../../package.json'),
+            ...['icon.png', 'favicon.png', 'icon.ico', 'icon.icns'].map(name => join(brandingRoot, name)),
+            join(root, 'upstream/product.json'),
+            join(root, '../shared/core/i18n/messages/en.json'),
+            join(root, '../shared/core/i18n/messages/zh-cn.json'),
+            join(localizationRoot, 'zh-cn-upstream-main.json'),
+            join(localizationRoot, 'zh-cn-project.json'),
+            ...(await readdir(join(localizationRoot, 'extensions'))).filter(name => name.endsWith('.i18n.json'))
+              .map(name => join(localizationRoot, 'extensions', name)),
+          ].map(file => file.replaceAll('\\', '/')));
         },
         configureServer(vite) {
+          // 页面源码在完整静态代发布并预热前不能开始导入旧配置指向的新资源。
+          vite.middlewares.use((request, response, next) => {
+            const pathname = new URL(request.url, 'http://localhost').pathname;
+            if (pathname === '/health' || pathname.startsWith('/api/')) { next(); return; }
+            void ready.then(() => next(), next);
+          });
           vite.httpServer.once('listening', () => {
             const warmup = async () => {
+              await rm(join(assetsPrevious, '..'), { recursive: true, force: true });
+              if (existsSync(assetsRoot)) {
+                await mkdir(dirname(assetsPrevious), { recursive: true });
+                await rename(assetsRoot, assetsPrevious);
+              }
+              try {
+                await rename(assetsStage, assetsRoot);
+              } catch (error) {
+                if (existsSync(assetsPrevious)) await rename(assetsPrevious, assetsRoot);
+                throw error;
+              }
+              await rm(join(assetsPrevious, '..'), { recursive: true, force: true });
+              assets = createWorkbenchServer({ root: assetsRoot });
               const client = vite.environments.client;
-              await Promise.all(['/src/main.ts', '/src/agent.contribution.ts'].map(id => client.transformRequest(id)));
+              await Promise.all(['/src/bootstrap.ts', '/src/agent.contribution.ts'].map(id => client.transformRequest(id)));
               await client.waitForRequestsIdle();
-              const optimizer = client.depsOptimizer;
-              await optimizer.scanProcessing;
-              await Promise.all(Object.values(optimizer.metadata.discovered).map(dependency => dependency.processing));
               markReady();
               console.log('Workbench 开发入口预热完成：' + Math.round(performance.now() - startedAt) + 'ms');
             };
@@ -82,32 +121,42 @@ export default async function () {
               return;
             }
             if (url.pathname === '/mcp-oauth-callback.html'
-              || url.pathname.startsWith('/out/') || url.pathname.startsWith('/extensions/')
+              || (url.pathname.startsWith('/out/') && !url.pathname.startsWith('/out/dev-upstream/'))
+              || url.pathname.startsWith('/extensions/')
               || (url.pathname.startsWith('/node_modules/') && !url.search
                 && existsSync(join(assetsRoot, url.pathname)))) {
               assets.emit('request', request, response);
             } else next();
           });
-          vite.httpServer.on('close', () => assets.close());
+          vite.httpServer.on('close', () => assets?.close());
         },
         transformIndexHtml: {
           order: 'pre',
-          handler(html) {
-            return html.replace('<link rel="stylesheet" href="/out/main.css">', '')
-              .replace('src="/out/main.js"', 'src="/src/main.ts"');
+          async handler(html) {
+            return (await injectStartupFailure(root, html)).replace('<link rel="stylesheet" href="/out/main.css">', '')
+              .replace('src="/out/main.js"', 'src="/src/bootstrap.ts"');
           },
         },
         async resolveId(id, importer) {
+          // split bundle 也经过 Vite 的导入分析，反向引用业务源码时沿同一模块身份和 HMR 代际。
+          if (id.startsWith('/out/dev-upstream/')) return join(assetsRoot, id);
           if (id.endsWith('.css?text')) {
             return this.resolve(id.replace(/\?text$/, '?inline'), importer, { skipSelf: true });
           }
-          if (importer?.includes('/upstream/') && id.includes('node_modules/')) {
-            return this.resolve(join(root, 'node_modules', id.split('node_modules/').at(-1)), importer, { skipSelf: true });
+        },
+        async handleHotUpdate({ file, read, server }) {
+          if (!file.startsWith(join(root, 'src').replaceAll('\\', '/') + '/') || !/\.tsx?$/.test(file)) return;
+          // 新增上游入口需要重建 split bundle，不能把不存在的产物 URL 发给浏览器。
+          if (dependencies.needsRebuild(await read(), file)) {
+            await server.restart();
+            return [];
           }
         },
         transform(code, id) {
-          if (id.startsWith(join(root, 'src'))) return dependencies.transform(code, id);
-          if (id.endsWith('.ts')) return transformSource(id, code);
+          const sourcePath = id.split('?', 1)[0];
+          // 预构建产物没有源码映射；避免导入分析给大型 bundle 追加整份正文的内联映射。
+          if (sourcePath.startsWith(join(assetsRoot, 'out/dev-upstream').replaceAll('\\', '/') + '/')) return { code, map: { mappings: '' } };
+          if (sourcePath.startsWith(join(root, 'src'))) return dependencies.transform(code, sourcePath);
         },
       },
       react({
@@ -120,22 +169,33 @@ export default async function () {
     resolve: {
       dedupe: ['react', 'react-dom'],
       // CSS 的 url() 使用 Vite 资源解析器，字体路径必须在这里参与解析。
-      alias: [dependencies.alias, { find: './codicon.ttf', replacement: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') }],
+      alias: [
+        { find: /^(?:.*\/)?(?:code-icon|letterpress-(?:light|dark|hcLight|hcDark))\.svg$/, replacement: join(brandingRoot, 'icon.png') },
+        ...webPackages.map(name => ({ find: name, replacement: join(root, '../web/node_modules', name) })),
+        { find: './codicon.ttf', replacement: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') },
+      ],
     },
-    // 固定上游压缩预构建；业务模块仍由 SWC 按需转换，保留源码热更新。
+    define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BOXTEAM_PRODUCT__: JSON.stringify(version.product) },
+    // 业务源码直接依赖的 CommonJS 包由 Vite 转为浏览器可用的 ESM。
     optimizeDeps: {
-      entries: ['src/main.ts', 'src/agent.contribution.ts'],
-      include: ['react', 'react-dom/client', 'react/jsx-dev-runtime', ...dependencies.include],
-      rolldownOptions: {
-        transform: { target: 'es2024', decorator: { legacy: true }, assumptions: { setPublicClassFields: true }, typescript: { removeClassFieldsWithoutInitializer: true } },
-        output: { minify: true, sourcemapExcludeSources: true },
-        plugins: [dependencies.plugin],
-      },
+      include: [
+        'react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client',
+        'oss-semver-7.5.2',
+        ...webPackages,
+      ],
+      noDiscovery: true,
     },
     server: {
       host: values.host, port: Number(values.port), strictPort: true,
-      fs: { allow: [resolve(root, '..')] },
-      proxy: { '/api': { target: values.gateway, changeOrigin: true, xfwd: true, ws: true, timeout: 0 } },
+      fs: { allow: [resolve(root, '..'), assetsRoot, codiconsAssets, brandingRoot, resolve(root, "../../../packages/ui")] },
+      proxy: { '/api': { target: values.gateway, changeOrigin: true, xfwd: true, ws: true, timeout: 0,
+        configure(proxy) {
+          proxy.prependListener('error', (cause, request, response) => {
+            if (!response || !('setHeader' in response) || response.headersSent) return;
+            for (const [name, value] of Object.entries(gatewayProxyFailureHeaders(cause, request, 'vite'))) response.setHeader(name, value);
+          });
+        },
+      } },
     },
   };
 }

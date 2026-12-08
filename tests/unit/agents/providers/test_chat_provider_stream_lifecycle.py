@@ -5,7 +5,6 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessageChunk, HumanMessage
-from langchain_litellm import ChatLiteLLM
 
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 from app.core.failures import is_provider_failure
@@ -19,6 +18,9 @@ from app.core.turn_execution_scope import (
     reset_current_turn_execution_scope,
     set_current_turn_execution_scope,
 )
+from app.runtime.network_proxy import ProxyRoutes
+
+DIRECT_PROXY_ROUTES = ProxyRoutes(())
 
 
 class _ChatCompletionChunkStream:
@@ -103,6 +105,32 @@ def _chat_tool_call_chunk(arguments: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_tokens", [None, 12])
+async def test_real_invocation_keeps_terminal_reason_and_known_reasoning_usage(monkeypatch, reasoning_tokens):
+    usage = {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
+    if reasoning_tokens is not None:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
+
+    async def complete(self, **kwargs):
+        return _ChatCompletionChunkStream([
+            _chat_text_chunk("部分正文"),
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
+            {"choices": [], "usage": usage},
+        ], received_finish_reason="length")
+
+    monkeypatch.setattr(BoxteamLiteLLMChatModel, "acompletion_with_retry", complete)
+    model = BoxteamLiteLLMChatModel(
+        model="test-model", api_key="test-key", custom_llm_provider="openai",
+        streaming=True, invocation_purpose="tool_test", proxy_routes=DIRECT_PROXY_ROUTES,
+    )
+    output = await model.ainvoke([HumanMessage(content="hi")])
+    assert output.text == "部分正文"
+    assert output.response_metadata["finish_reason"] == "length"
+    assert output.usage_metadata["output_tokens"] == 20
+    assert output.usage_metadata.get("output_token_details", {}).get("reasoning") == reasoning_tokens
+
+
+@pytest.mark.asyncio
 async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -113,6 +141,7 @@ async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
         custom_llm_provider="openai",
         streaming=True,
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
     observed: list[str] = []
 
@@ -140,7 +169,8 @@ async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
     try:
         chunks = []
         async for chunk in model._astream([HumanMessage(content="hi")]):
-            observed.append(f"yield:{chunk.message.content[0]['type']}")
+            if chunk.message.content:
+                observed.append(f"yield:{chunk.message.content[0]['type']}")
             chunks.append(chunk)
     finally:
         reset_current_model_delta_sink(token)
@@ -151,7 +181,9 @@ async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
         "hook:text",
         "yield:text",
     ]
-    assert len(chunks) == 2
+    assert len(chunks) == 3
+    assert chunks[-1].message.content == ""
+    assert chunks[-1].generation_info == {"finish_reason": "stop"}
 
 
 @pytest.mark.asyncio
@@ -165,6 +197,7 @@ async def test_async_delta_hook_cancellation_stops_upstream_iteration(
         custom_llm_provider="openai",
         streaming=True,
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
     stream = _ChatCompletionChunkStream(
         [_chat_text_chunk("不会继续"), _chat_synthetic_finish_chunk()],
@@ -204,6 +237,7 @@ async def test_async_reader_cancels_pending_litellm_anext_and_closes_stream(
         custom_llm_provider="openai",
         streaming=True,
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
 
     class BlockingStream:
@@ -293,6 +327,7 @@ async def test_incomplete_stream_is_not_retried_after_semantic_delta(
         max_retries=1,
         streaming=True,
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
 
     published_chunks = []
@@ -322,16 +357,16 @@ async def test_chat_provider_call_marks_and_preserves_original_exception(
     error = UpstreamError("upstream unavailable")
     error.__cause__ = cause
 
-    async def fail_upstream(self, **_kwargs):
-        del self
+    async def fail_upstream(**_kwargs):
         raise error
 
-    monkeypatch.setattr(ChatLiteLLM, "acompletion_with_retry", fail_upstream)
+    monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", fail_upstream)
     model = BoxteamLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
 
     with pytest.raises(UpstreamError) as raised:
@@ -375,6 +410,7 @@ async def test_chat_stream_iteration_marks_original_upstream_exception(
         api_key="test-key",
         custom_llm_provider="openai",
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
 
     with pytest.raises(UpstreamError) as raised:
@@ -411,6 +447,7 @@ async def test_chat_stream_iterator_acquisition_marks_original_error(
         api_key="test-key",
         custom_llm_provider="openai",
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
 
     with pytest.raises(RuntimeError) as raised:
@@ -449,6 +486,7 @@ def test_sync_chat_stream_iterator_acquisition_marks_original_error(
         api_key="test-key",
         custom_llm_provider="openai",
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
 
     with pytest.raises(RuntimeError) as raised:
@@ -489,6 +527,7 @@ async def test_synthetic_finish_reason_exposes_partial_tool_call_then_fails(
         max_retries=2,
         streaming=True,
         invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
     )
     published_chunks = []
 
@@ -500,4 +539,6 @@ async def test_synthetic_finish_reason_exposes_partial_tool_call_then_fails(
             published_chunks.append(chunk)
 
     assert request_count == 1
-    assert len(published_chunks) == 1
+    assert len(published_chunks) == 2
+    assert published_chunks[-1].message.content == ""
+    assert published_chunks[-1].generation_info == {"finish_reason": "stop"}

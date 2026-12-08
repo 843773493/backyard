@@ -14,20 +14,21 @@ import pytest
 
 from app import backend_lifecycle, main
 from app.core.sqlite_state import sqlite_file_uri
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import MessageDTO
 from app.services.business.job.service import JobService
 from app.testing.model_stream import transport as model_transport
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
     assert_closed,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 工作区按当前测试文件隔离。
 )
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 @pytest.mark.parametrize("stage", ["message", "acceptance", "job"])
@@ -39,7 +40,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
     entered, release_async = asyncio.Event(), asyncio.Event()
     release_sync = threading.Event()
     loop = asyncio.get_running_loop()
-    committed: list[tuple[MessageDTO, UserExecutionIdentity]] = []
+    committed: list[tuple[MessageDTO, TurnExecutionIdentity]] = []
     body = b"shutdown must retain the original attachment and accepted input\n"
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
@@ -99,15 +100,15 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
             monkeypatch.setattr(owner.message_service, "create", prepare)
             monkeypatch.setattr(owner.message_service, "accept_user_message", commit)
             monkeypatch.setattr(owner.message_service, "accept_job_input", commit_job)
-            request = asyncio.create_task(client.post(base + f"/sessions/{session_id}/messages", json={
+            request = asyncio.create_task(client.post(base + f"/sessions/{session_id}/messages", json=with_message_run_operation_id({
                 "message": {"content": "关闭不能抢先关闭本次提交的存储", "attachments": [{
                     "file_id": "inline:shutdown", "name": "shutdown.txt", "content_type": "text/plain",
                     "data_url": "data:text/plain;base64," + base64.b64encode(body).decode(),
                 }]}, "run": {},
-            }))
+            })))
             try:
                 await asyncio.wait_for(entered.wait(), 5)
-                assert jobs._session_preparations == {session_id: 2 if stage == "job" else 1}
+                assert sum(jobs._preparations.values()) == (2 if stage == "job" else 1)
                 assert jobs._jobs == {}
                 # 只缩短本次观察预算，不推进全局时钟或取消原关闭执行。
                 monkeypatch.setattr(backend_lifecycle, "timeout", lambda seconds: asyncio.timeout(0.1))
@@ -130,10 +131,10 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
                 assert owner.session_catalog.resolver.catalog_store.connection is not None
                 assert owner.attachment_blob_store._catalog.connection is not None
                 assert not request.done()
-                assert jobs._session_preparations == {session_id: 2 if stage == "job" else 1}
-                rejected = await client.post(base + f"/sessions/{session_id}/messages", json={
+                assert sum(jobs._preparations.values()) == (2 if stage == "job" else 1)
+                rejected = await client.post(base + f"/sessions/{session_id}/messages", json=with_message_run_operation_id({
                     "message": {"content": "关闭后拒绝的新输入"}, "run": {},
-                })
+                }))
                 assert rejected.status_code == 503, rejected.text
                 assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"]
             finally:
@@ -146,7 +147,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
             assert result.status_code == (200 if stage == "job" else 503), result.text
             assert result.headers["X-Request-ID"] == result.json()["request_id"]
             assert backend._close_owner is close_owner and close_owner.done()
-            assert jobs._session_preparations == {}
+            assert jobs._preparations == {}
             if stage == "job":
                 job, = jobs._jobs.values()
                 assert job.status == JobStatus.cancelled

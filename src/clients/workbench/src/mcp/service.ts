@@ -1,3 +1,4 @@
+import { t } from '../../../shared/core/i18n/index.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { Emitter, type Event } from '../../upstream/src/vs/base/common/event.js';
 import { observableValue } from '../../upstream/src/vs/base/common/observable.js';
@@ -7,6 +8,8 @@ import { CancellationTokenSource } from '../../upstream/src/vs/base/common/cance
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
+import { errorDiagnostic, errorMessage, errorSummary, isErrorReported, ReportedError } from '../../../web/src/utils/errorMessage.js';
 import { ContributionEnablementState, type IEnablementModel } from '../../upstream/src/vs/workbench/contrib/chat/common/enablement.js';
 import {
   IMcpService, IMcpWorkbenchService, IWorkbenchMcpServer,
@@ -17,14 +20,15 @@ import { IWorkbenchLocalMcpServer } from '../../upstream/src/vs/workbench/servic
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { GatewayManagementDirectoryDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
-import { gateway } from '../agentApi.js';
-import { workspaceContext } from '../workspaceContext.js';
-import { managementGateway, onDidChangeMcpManagementTarget } from '../managementTarget.js';
+import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { WorkspaceMcpCatalog, mcpCatalogKey, pendingMcpOperation, type McpWorkspaceRequestTarget } from './catalog.js';
 import { WorkspaceMcpServer } from './server.js';
+import { watchPluginRuntimeStatus } from '../../../web/src/api/pluginRuntimeStatus.js';
+import './mcp.css';
 
-export const unavailableWorkspaceMcpWrite = () => new Error('此目标的 MCP 工作区配置与凭据写入、Node host 尚未接入；已有动态命令不表示已安装制品');
+export const unavailableWorkspaceMcpWrite = () => new Error(t('workbench.mcp.writeUnavailable'));
 const unavailable = unavailableWorkspaceMcpWrite;
 
 /** 原 IMcpService 的唯一实现：查询／操作 Gateway 后的项目 owner，不启动浏览器 MCP client。 */
@@ -45,7 +49,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   private readonly authorizationController = new AbortController();
   private visibleLists = 0;
   private readonly visibleDetails = new Map<WorkspaceMcpCatalog, number>();
-  private readonly reportedErrors = new WeakMap<WorkspaceMcpCatalog, string>();
+  private readonly pluginRuntimes = new Map<string, NonNullable<WorkspaceMcpCatalog['pluginRuntime']> & { controller: AbortController }>();
   readonly enablementModel: IEnablementModel = {
     readEnabled: (key, reader) => this.servers.read(reader).find(server => server.id === key)?.enablement.read(reader) ?? ContributionEnablementState.DisabledWorkspace,
     readProfileEnabled: (key, reader) => Boolean(this.servers.read(reader).find(server => server.id === key)?.data?.enabled),
@@ -58,27 +62,19 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     @IEditorService private readonly editors: IEditorService,
     @INotificationService private readonly notifications: INotificationService,
     @IQuickInputService private readonly quickInput: IQuickInputService,
+    @ILogService private readonly log: ILogService,
   ) {
     super();
     this._register(toDisposable(workspaceContext.subscribe(() => this.synchronizeTargets())));
-    this._register(onDidChangeMcpManagementTarget(() => this.synchronizeTargets()));
+    this._register(onDidChangePanelManagementTarget(() => this.synchronizeTargets()));
     this._register(toDisposable(onGatewayTokenInvalidated(0, () => {
       for (const { catalog } of this.scopes.values()) catalog.dispose();
-      this.authorizationController.abort(new Error('原 MCP 授权入口的访问凭据已失效，请重新打开原对象'));
+      this.authorizationController.abort(new Error(t('workbench.mcp.authorizationCredentialsExpired')));
       this.authorizationCatalog = undefined;
+      this.clearPluginRuntimes();
       this.scopes.clear(); this.selected.clear(); this.publish(); this.resets.fire();
     })));
-    const timer = window.setInterval(() => {
-      for (const { catalog } of this.scopes.values()) {
-        if (!catalog.isBusy && ((this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog) || catalog.pending || catalog === this.authorizationCatalog)) {
-          void catalog.refresh().then(async () => {
-            this.reportedErrors.delete(catalog);
-            if (catalog === this.authorizationCatalog) await this.openAuthorizationCatalog(catalog);
-          }).catch(error => this.report(catalog, error));
-        }
-      }
-    }, 2000);
-    this._register(toDisposable(() => { window.clearInterval(timer); this.authorizationController.abort(); for (const { catalog } of this.scopes.values()) catalog.dispose(); }));
+    this._register(toDisposable(() => { this.authorizationController.abort(); this.clearPluginRuntimes(); for (const { catalog } of this.scopes.values()) catalog.dispose(); }));
     this.synchronizeTargets();
     const authorizationWorkspace = new URLSearchParams(location.search).get('mcp_workspace');
     if (authorizationWorkspace) void this.openAuthorizationTarget(authorizationWorkspace).catch(error => this.notifications.error(error));
@@ -91,29 +87,60 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
       && this.selected.size > 0
       && [...this.selected].every(catalog => Boolean(catalog.snapshot.catalog) && !catalog.snapshot.error);
   }
+  get catalogError(): string | undefined {
+    const error = workspaceContext.getSnapshot().error ?? this.selectionError
+      ?? [...this.selected].map(catalog => catalog.snapshot.error).find(Boolean);
+    return error === undefined ? undefined : errorSummary(error);
+  }
+
+  private clearPluginRuntimes(): void {
+    for (const runtime of this.pluginRuntimes.values()) runtime.controller.abort();
+    this.pluginRuntimes.clear();
+  }
+
+  /** 同一 Gateway 的可见目录共用原状态流；隐藏后释放，不为每个服务增加轮询。 */
+  private synchronizePluginRuntimes(): void {
+    const wanted = new Map<string, WorkspaceMcpCatalog>();
+    const keyOf = (catalog: WorkspaceMcpCatalog) => JSON.stringify([catalog.target.gateway_id, catalog.target.gateway_connection_id]);
+    for (const { catalog } of this.scopes.values()) {
+      if (((this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog))
+        && catalog.snapshot.catalog?.data.some(server => server.service)) wanted.set(keyOf(catalog), catalog);
+    }
+    for (const [key, runtime] of this.pluginRuntimes) if (!wanted.has(key)) { runtime.controller.abort(); this.pluginRuntimes.delete(key); }
+    for (const [key, catalog] of wanted) {
+      if (this.pluginRuntimes.has(key)) continue;
+      const runtime: NonNullable<WorkspaceMcpCatalog['pluginRuntime']> & { controller: AbortController } = { controller: new AbortController() };
+      this.pluginRuntimes.set(key, runtime);
+      void watchPluginRuntimeStatus({ gateway_id: catalog.target.gateway_id, gateway_connection_id: catalog.target.gateway_connection_id }, runtime.controller.signal,
+        snapshot => { if (!runtime.controller.signal.aborted) { runtime.snapshot = snapshot; runtime.error = undefined; this.publish(); } })
+        .catch(error => { if (!runtime.controller.signal.aborted) { runtime.error = error; this.publish(); } });
+    }
+    for (const { catalog } of this.scopes.values()) catalog.pluginRuntime = this.pluginRuntimes.get(keyOf(catalog));
+  }
 
   private synchronizeTargets(): void {
     const snapshot = workspaceContext.getSnapshot();
     if (snapshot.loading || snapshot.error || !snapshot.gatewayId) return;
     if (this.entryGatewayId !== snapshot.gatewayId) {
       if (this.entryGatewayId) {
-        this.authorizationController.abort(new Error('页面 Gateway 已改变，请重新打开原 MCP 授权对象'));
+        this.authorizationController.abort(new Error(t('workbench.mcp.authorizationGatewayChanged')));
         this.authorizationCatalog = undefined;
       }
       for (const { catalog } of this.scopes.values()) catalog.dispose();
+      this.clearPluginRuntimes();
       this.scopes.clear(); this.selected.clear(); this.entryGatewayId = snapshot.gatewayId;
     }
     for (const [key, scope] of this.scopes) {
       if (!snapshot.workspaces.some(workspace => workspace.gateway_id === scope.catalog.target.gateway_id
         && workspace.workspace_id === scope.catalog.target.workspace_id && workspace.backend_id === scope.catalog.target.backend_id)) {
         scope.catalog.dispose();
-        scope.catalog.snapshot = { ...scope.catalog.snapshot, error: '此工作区已从 Gateway 移除' };
+        scope.catalog.snapshot = { ...scope.catalog.snapshot, error: t('workbench.mcp.gatewayWorkspaceRemoved') };
         for (const model of scope.models.values()) if (model.changed()) this.updates.fire(model);
         this.scopes.delete(key);
       }
     }
-    let target;
-    try { target = managementGateway('mcp'); }
+    let target, selectedWorkspace;
+    try { target = managementGateway('panel'); selectedWorkspace = managementWorkspace('panel', target); }
     catch (error) {
       this.selectionError = error instanceof Error ? error : new Error(String(error));
       this.selected.clear();
@@ -123,7 +150,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     }
     this.selectionError = undefined;
     const selected = new Set<WorkspaceMcpCatalog>();
-    for (const workspace of snapshot.workspaces.filter(workspace => workspace.gateway_id === target.gateway_id)) {
+    for (const workspace of [selectedWorkspace]) {
       const route = { gateway_id: workspace.gateway_id, workspace_id: workspace.workspace_id,
         backend_id: workspace.backend_id, gateway_connection_id: target.gateway_connection_id };
       const key = mcpCatalogKey(route);
@@ -138,7 +165,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
       this.selected = selected;
       this.publish();
       this.resets.fire();
-      if (this.visibleLists > 0) for (const catalog of selected) void catalog.refresh().catch(error => this.report(catalog, error));
+
     }
     this.publish();
   }
@@ -154,14 +181,14 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     const explicit = new URLSearchParams(location.search).get('gateway_connection_id') ?? undefined;
     let connection: string | undefined;
     if (workspace.gateway_id !== snapshot.gatewayId) {
-      const directory = await gateway.request<GatewayManagementDirectoryDTO>('/api/gateway/management/gateways', { signal });
+      const directory = await listGatewayManagementTargets(0, signal);
       signal.throwIfAborted();
-      if (directory.local_gateway_id !== snapshot.gatewayId || workspaceContext.getSnapshot().gatewayId !== snapshot.gatewayId) throw new Error('MCP 授权入口不再属于原页面 Gateway');
+      if (directory.local_gateway_id !== snapshot.gatewayId || workspaceContext.getSnapshot().gatewayId !== snapshot.gatewayId) throw new Error(t('workbench.mcp.authorizationOwnerChanged'));
       const matches = directory.items.filter(item => item.gateway_id === workspace.gateway_id
         && item.connection_kind === 'remote_gateway' && (!explicit || item.gateway_connection_id === explicit));
-      if (matches.length !== 1 || !matches[0].gateway_connection_id) throw new Error('MCP 授权工作区存在多个或缺失的 Gateway 连接，请使用精确连接重新打开原对象');
+      if (matches.length !== 1 || !matches[0].gateway_connection_id) throw new Error(t('workbench.mcp.authorizationConnectionAmbiguous'));
       connection = matches[0].gateway_connection_id;
-    } else if (explicit) throw new Error('本地 MCP 授权对象不能携带远端 Gateway 连接');
+    } else if (explicit) throw new Error(t('workbench.mcp.localAuthorizationConnection'));
     const target = { gateway_id: workspace.gateway_id, workspace_id: workspace.workspace_id,
       backend_id: workspace.backend_id, gateway_connection_id: connection };
     const key = mcpCatalogKey(target);
@@ -188,11 +215,11 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
         .filter(item => item.server !== undefined);
       if (!candidates.length) {
         this.authorizationCatalog = undefined;
-        throw new Error('原工作区没有待继续的 MCP 连接操作，请查看实际工作区状态');
+        throw new Error(t('workbench.mcp.authorizationNoPending'));
       }
       const selected = candidates.length === 1 ? candidates[0] : (await this.quickInput.pick(candidates.map(item => ({
         label: item.server!.name, description: item.operation.operation_id, item,
-      })), { title: '选择原工作区的 MCP 连接操作', placeHolder: `${catalog.label} · ${catalog.target.gateway_id}` }, cancellation.token))?.item;
+      })), { title: t('workbench.mcp.chooseOperation'), placeHolder: `${catalog.label} · ${catalog.target.gateway_id}` }, cancellation.token))?.item;
       this.authorizationController.signal.throwIfAborted();
       if (selected?.server) await this.open(selected.server);
       this.authorizationCatalog = undefined;
@@ -202,13 +229,22 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   }
 
   private publish(): void {
+    for (const { catalog } of this.scopes.values()) catalog.observe(
+      (this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog) || catalog.pending || catalog === this.authorizationCatalog,
+    );
+    this.synchronizePluginRuntimes();
     const models: WorkspaceMcpServer[] = [];
     const changed: WorkspaceMcpServer[] = [];
     for (const scope of this.scopes.values()) {
       for (const data of scope.catalog.snapshot.catalog?.data ?? []) {
         let model = scope.models.get(data.server_id);
         if (!model) {
-          model = new WorkspaceMcpServer(scope.catalog, data.server_id, server => this.open(server), () => this.observe(scope.catalog));
+          model = new WorkspaceMcpServer(scope.catalog, data.server_id, server => this.open(server), () => this.observe(scope.catalog), error => {
+            if (this.scopes.get(scope.catalog.key)?.catalog !== scope.catalog) return new CancellationError();
+            if (!(this.selected.has(scope.catalog) && this.visibleLists > 0) && !this.visibleDetails.has(scope.catalog)) this.notifications.error(error instanceof Error ? error : errorMessage(error));
+            else this.report(scope.catalog, error);
+            return new ReportedError(errorMessage(error), error);
+          });
           scope.models.set(data.server_id, model);
         }
         models.push(model);
@@ -229,9 +265,19 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     const snapshot = workspaceContext.getSnapshot();
     if (snapshot.error) throw new Error(snapshot.error);
     if (this.selectionError) throw this.selectionError;
-    if (!snapshot.gatewayId) throw new Error('Gateway 身份尚未完成初始化，无法读取 MCP 服务');
+    if (!snapshot.gatewayId) throw new Error(t('workbench.mcp.gatewayNotReady'));
+    if (options?.refresh) {
+      for (const [key, runtime] of this.pluginRuntimes) if (runtime.error) { runtime.controller.abort(); this.pluginRuntimes.delete(key); }
+      this.synchronizePluginRuntimes();
+    }
     const catalogs = [...this.selected];
-    await Promise.all(catalogs.map(catalog => catalog.refresh(options)));
+    try { await Promise.all(catalogs.map(catalog => catalog.refresh(options))); }
+    catch (error) {
+      const visible = catalogs.find(catalog => catalog.snapshot.error === error
+        && ((this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog)));
+      if (visible) { this.report(visible, error); throw new ReportedError(errorMessage(error), error); }
+      throw error;
+    }
     if (catalogs.length !== this.selected.size || catalogs.some(catalog => !this.selected.has(catalog))) throw new CancellationError();
     return this.servers.get().filter(server => catalogs.includes(server.catalog));
   }
@@ -240,10 +286,10 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   async queryWorkspace(target: McpWorkspaceRequestTarget): Promise<WorkspaceMcpServer[]> {
     this.synchronizeTargets();
     const snapshot = workspaceContext.getSnapshot();
-    if (snapshot.loading || snapshot.error || !snapshot.gatewayId) throw new Error(snapshot.error ?? 'Gateway 归属尚未完成初始化，请重新查找 MCP 服务');
+    if (snapshot.loading || snapshot.error || !snapshot.gatewayId) throw new Error(snapshot.error ?? t('workbench.mcp.gatewayOwnerNotReady'));
     const workspace = requireGatewayWorkspaceRequestTarget(snapshot.workspaces,
       { gatewayId: target.gateway_id, workspaceId: target.workspace_id });
-    if (workspace.status !== 'ready' || workspace.backend_id !== target.backend_id) throw new Error('原 MCP 工作区已停止或 Backend 身份已改变，请重新查找');
+    if (workspace.status !== 'ready' || workspace.backend_id !== target.backend_id) throw new Error(t('workbench.mcp.backendChanged'));
     const key = mcpCatalogKey(target);
     let scope = this.scopes.get(key);
     if (!scope) {
@@ -256,33 +302,37 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   }
 
   private report(catalog: WorkspaceMcpCatalog, error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error);
-    if (this.reportedErrors.get(catalog) !== message) this.notifications.error(message);
-    this.reportedErrors.set(catalog, message);
+    this.log.error(`MCP Gateway=${catalog.target.gateway_id} workspace=${catalog.target.workspace_id}\n${errorDiagnostic(error)}`);
   }
 
   observe(catalog?: WorkspaceMcpCatalog): IDisposable {
     if (catalog) this.visibleDetails.set(catalog, (this.visibleDetails.get(catalog) ?? 0) + 1);
     else ++this.visibleLists;
+    this.publish();
     return toDisposable(() => {
       if (!catalog) --this.visibleLists;
       else {
         const count = this.visibleDetails.get(catalog)! - 1;
         if (count) this.visibleDetails.set(catalog, count); else this.visibleDetails.delete(catalog);
       }
+      this.publish();
     });
   }
 
   async open(server: IWorkbenchMcpServer | string, options?: IMcpServerEditorOptions): Promise<void> {
     const model = typeof server === 'string' ? this.servers.get().find(item => item.id === server) : server;
-    if (!(model instanceof WorkspaceMcpServer)) throw new Error('MCP 详情必须属于精确 Gateway／工作区的项目目录');
+    if (!(model instanceof WorkspaceMcpServer)) throw new Error(t('workbench.mcp.detailsOwnerRequired'));
     await this.editors.openEditor(new McpServerEditorInput(model), options);
   }
   async activateCollections(): Promise<void> { await this.queryLocal(); }
-  resetCaches(): void { void this.queryLocal({ refresh: true }).catch(error => this.notifications.error(error)); }
-  resetTrust(): void { throw new Error('MCP 授权归目标工作区 owner，Workbench 不维护第二套 trust 状态'); }
-  autostart(): ReturnType<IMcpService['autostart']> { throw new Error('Workbench 不自动启动项目 MCP 服务，请对明确目标发起连接'); }
-  cancelAutostart(): void { throw new Error('Workbench 没有自动启动的 MCP 操作，请取消原目标连接操作'); }
+  resetCaches(): void {
+    void this.queryLocal({ refresh: true }).catch(error => {
+      if (!(error instanceof CancellationError) && !isErrorReported(error)) this.notifications.error(error);
+    });
+  }
+  resetTrust(): void { throw new Error(t('workbench.mcp.trustOwnedByWorkspace')); }
+  autostart(): ReturnType<IMcpService['autostart']> { throw new Error(t('workbench.mcp.noAutostart')); }
+  cancelAutostart(): void { throw new Error(t('workbench.mcp.noAutostartToCancel')); }
 }
 
 /** 管理服务只提供原 UI 的查询／打开 seam，业务镜像仍全部归同一个 IMcpService 实例。 */
@@ -292,20 +342,28 @@ export class WorkspaceMcpWorkbenchService implements IMcpWorkbenchService {
   readonly whenInitialLocalMcpServersLoaded: Promise<void>;
   constructor(
     @IMcpService service: IMcpService,
-    @INotificationService notifications: INotificationService,
+    @ILogService log: ILogService,
   ) {
-    if (!(service instanceof WorkspaceMcpService)) throw new Error('Workbench MCP 管理与连接服务必须使用同一个项目 owner');
+    if (!(service instanceof WorkspaceMcpService)) throw new Error(t('workbench.mcp.sharedOwnerRequired'));
     this.owner = service;
-    this.whenInitialLocalMcpServersLoaded = this.owner.queryLocal().then(() => {}, error => { notifications.error(error); });
+    this.whenInitialLocalMcpServersLoaded = this.owner.queryLocal().then(() => {}, error => { log.error(errorDiagnostic(error)); });
   }
   get onChange() { return this.owner.onChange; }
   get onReset() { return this.owner.onReset; }
   get local(): readonly WorkspaceMcpServer[] { return this.owner.local; }
   get isLocalCatalogAvailable(): boolean { return this.owner.hasCurrentCatalog; }
+  get localCatalogError(): string | undefined { return this.owner.catalogError; }
   observe(): IDisposable { return this.owner.observe(); }
-  queryLocal(): Promise<WorkspaceMcpServer[]> { return this.owner.queryLocal(); }
+  async queryLocal(): Promise<WorkspaceMcpServer[]> {
+    try { return await this.owner.queryLocal(); }
+    catch (error) {
+      // 目录错误保留原文并由原列表展示；已有快照仍可查看、配置，不能伪装为空目录。
+      if (!this.owner.catalogError) throw error;
+      return this.owner.local;
+    }
+  }
   getEnabledLocalMcpServers(): IWorkbenchLocalMcpServer[] { throw unavailable(); }
-  canInstall(_server: IWorkbenchMcpServer): MarkdownString { return new MarkdownString().appendText('MCP 服务由目标插件包管理器安装和启用'); }
+  canInstall(_server: IWorkbenchMcpServer): MarkdownString { return new MarkdownString().appendText(t('workbench.mcp.installManagedByPlugins')); }
   async install(_server: IWorkbenchMcpServer): Promise<never> { throw unavailable(); }
   async uninstall(): Promise<never> { throw unavailable(); }
   async resolveEditableMcpServerConfiguration(): Promise<never> { throw unavailable(); }
@@ -317,7 +375,7 @@ export class WorkspaceMcpWorkbenchService implements IMcpWorkbenchService {
 
 /** 原视图只在可见期间观察当前工作区；隐藏列表不维持永久轮询。 */
 export function observeWorkspaceMcpView(view: { readonly onDidChangeBodyVisibility: Event<boolean>; isBodyVisible(): boolean }, service: IMcpWorkbenchService): IDisposable {
-  if (!(service instanceof WorkspaceMcpWorkbenchService)) throw new Error('MCP 视图未接入项目管理服务');
+  if (!(service instanceof WorkspaceMcpWorkbenchService)) throw new Error(t('workbench.mcp.viewOwnerMissing'));
   const store = new DisposableStore();
   const observation = store.add(new MutableDisposable());
   const update = (visible: boolean) => { observation.value = visible ? service.observe() : undefined; };

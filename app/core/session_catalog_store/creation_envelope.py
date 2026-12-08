@@ -19,12 +19,12 @@ _METADATA_CALLER_KEYS = frozenset(
         "delegation",
         "generation_origin",
         "current_agent_id",
-        "current_provider_id",
+        "current_model_plan_id",
         "context_source_session_id",
     }
 )
 
-def validate_session_metadata_keys(session_metadata: dict[str, object]) -> None:
+def validate_session_metadata_keys(session_metadata: dict[str, object], *, model_field: str = "current_model_plan_id") -> None:
     """校验调用方 session_metadata 字段闭集（缺/多一律 fail closed）。
 
     剥离 manifest 的字段集是封闭的：调用方恰好提供六个非派生字段；禁止
@@ -34,14 +34,15 @@ def validate_session_metadata_keys(session_metadata: dict[str, object]) -> None:
         raise TypeError(
             f"session_metadata 必须是 dict: {type(session_metadata).__name__}"
         )
+    expected = (_METADATA_CALLER_KEYS - {"current_model_plan_id"}) | {model_field}
     keys = set(session_metadata)
-    missing = sorted(_METADATA_CALLER_KEYS - keys)
-    unexpected = sorted(keys - _METADATA_CALLER_KEYS)
+    missing = sorted(expected - keys)
+    unexpected = sorted(keys - expected)
     if missing or unexpected:
         raise ValueError(
             "session_metadata 字段集非法（剥离 manifest 字段闭集）: "
             f"missing={missing}, unexpected={unexpected}, "
-            f"allowed={sorted(_METADATA_CALLER_KEYS)}"
+            f"allowed={sorted(expected)}"
         )
 
 
@@ -52,7 +53,7 @@ def validate_creation_purpose_metadata(
     """校验创建 purpose 与 session kind/source 的唯一对应合同。"""
     kind = session_metadata["kind"]
     context_source_session_id = session_metadata["context_source_session_id"]
-    if purpose == "normal":
+    if purpose in ("normal", "workspace_copy"):
         valid = kind == "normal" and context_source_session_id is None
     elif purpose == "context_fork":
         valid = (
@@ -114,10 +115,10 @@ def compute_session_creation_preimage_hash(
 
 
 def serialize_session_creation_metadata(
-    session_metadata: dict[str, object],
+    session_metadata: dict[str, object], *, model_field: str = "current_model_plan_id",
 ) -> str:
     """将已校验 metadata 以稳定 canonical JSON 冻结到 creation journal。"""
-    validate_session_metadata_keys(session_metadata)
+    validate_session_metadata_keys(session_metadata, model_field=model_field)
     return json.dumps(
         session_metadata,
         ensure_ascii=False,
@@ -127,7 +128,7 @@ def serialize_session_creation_metadata(
 
 
 def validate_session_creation_envelope(
-    record: SessionCreationRecord,
+    record: SessionCreationRecord, *, model_field: str = "current_model_plan_id",
 ) -> dict[str, object]:
     """只从冻结记录核验 metadata、请求意图和 preimage，返回同一份原 metadata。"""
     try:
@@ -142,7 +143,7 @@ def validate_session_creation_envelope(
             "durable creation metadata 必须是 JSON 对象（fail closed）: "
             f"key={record.session_creation_idempotency_key!r}"
         )
-    validate_session_metadata_keys(metadata)
+    validate_session_metadata_keys(metadata, model_field=model_field)
     try:
         validate_creation_purpose_metadata(record.purpose, metadata)
     except ValueError as error:
@@ -151,7 +152,7 @@ def validate_session_creation_envelope(
             "（fail closed）: "
             f"key={record.session_creation_idempotency_key!r}"
         ) from error
-    if serialize_session_creation_metadata(metadata) != record.session_metadata_json:
+    if serialize_session_creation_metadata(metadata, model_field=model_field) != record.session_metadata_json:
         raise RuntimeError(
             "durable creation metadata 不是 canonical JSON（fail closed）: "
             f"key={record.session_creation_idempotency_key!r}"

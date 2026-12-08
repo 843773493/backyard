@@ -1,17 +1,4 @@
 
-        CREATE TABLE IF NOT EXISTS database_meta (
-            singleton_id INTEGER PRIMARY KEY CHECK(singleton_id = 1), rollout_id TEXT NOT NULL UNIQUE,
-            session_id TEXT NOT NULL, thread_id TEXT NOT NULL, schema_version INTEGER NOT NULL,
-            message_format_version INTEGER NOT NULL, database_state TEXT NOT NULL,
-            last_commit_id INTEGER, last_message_sequence INTEGER NOT NULL,
-            last_control_sequence INTEGER NOT NULL, committed_jsonl_offset INTEGER NOT NULL,
-            active_branch_id TEXT, projection_epoch INTEGER NOT NULL,
-            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-            rollout_format_version INTEGER NOT NULL DEFAULT 2,
-            last_item_sequence INTEGER NOT NULL DEFAULT 0,
-            history_view_revision INTEGER NOT NULL DEFAULT 0,
-            source_overlay_epoch INTEGER NOT NULL DEFAULT 0
-        );
         CREATE TABLE IF NOT EXISTS schema_migrations (
             migration_id INTEGER PRIMARY KEY AUTOINCREMENT, from_version INTEGER NOT NULL,
             to_version INTEGER NOT NULL, migration_name TEXT NOT NULL,
@@ -72,13 +59,6 @@
             ancestor_view_id TEXT NOT NULL, ancestor_depth INTEGER NOT NULL,
             PRIMARY KEY(view_id, jump_level)
         );
-        CREATE TABLE IF NOT EXISTS message_projections (
-            message_sequence INTEGER PRIMARY KEY, text_preview TEXT, visible_text TEXT,
-            visible_text_length INTEGER NOT NULL, visible_text_truncated INTEGER NOT NULL DEFAULT 0,
-            has_reasoning INTEGER NOT NULL, has_encrypted_reasoning INTEGER NOT NULL,
-            has_tool_calls INTEGER NOT NULL, phase TEXT, projection_version INTEGER NOT NULL,
-            updated_at TEXT NOT NULL
-        );
         CREATE TABLE IF NOT EXISTS turns (
             turn_id TEXT PRIMARY KEY, turn_ordinal INTEGER NOT NULL UNIQUE,
             turn_kind TEXT NOT NULL, branch_id TEXT NOT NULL,
@@ -101,19 +81,17 @@
             , PRIMARY KEY(tool_call_id, assistant_message_sequence)
         );
         CREATE TABLE IF NOT EXISTS reasoning_blocks (
-            message_sequence INTEGER NOT NULL,
-            content_block_index INTEGER NOT NULL,
-            item_index INTEGER NOT NULL DEFAULT 0,
+            item_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
             carrier_type TEXT NOT NULL,
-            item_id TEXT,
             reasoning_text TEXT,
             summary_text TEXT,
+            reasoning_truncated INTEGER NOT NULL DEFAULT 0,
+            summary_truncated INTEGER NOT NULL DEFAULT 0,
             signature_present INTEGER NOT NULL DEFAULT 0,
             encrypted_length INTEGER,
             encrypted_hash TEXT,
-            provider_id TEXT,
-            projection_version INTEGER NOT NULL,
-            PRIMARY KEY(message_sequence, content_block_index, item_index)
+            projection_version INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS checkpoints (
             checkpoint_id TEXT PRIMARY KEY, checkpoint_ns TEXT NOT NULL, commit_id INTEGER NOT NULL,
@@ -176,7 +154,6 @@
             jsonl_offset INTEGER NOT NULL,
             jsonl_length INTEGER NOT NULL,
             commit_id INTEGER,
-            operation_anchor_capable INTEGER NOT NULL DEFAULT 0,
             searchable INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             tool_call_id TEXT,
@@ -234,51 +211,6 @@
             UNIQUE(canonical_item_id, canonical_relation_ordinal),
             UNIQUE(relation, source_ref, target_ref, attempt)
         );
-        CREATE TABLE IF NOT EXISTS item_parts (
-            item_id TEXT NOT NULL,
-            part_id TEXT NOT NULL,
-            part_ordinal INTEGER NOT NULL,
-            part_semantic_kind TEXT NOT NULL,
-            content_prefix_hash TEXT,
-            content_hash TEXT NOT NULL,
-            locator_json TEXT NOT NULL,
-            line_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            PRIMARY KEY(item_id, part_id),
-            UNIQUE(item_id, part_ordinal)
-        );
-        CREATE TABLE IF NOT EXISTS operation_anchors (
-            anchor_id TEXT PRIMARY KEY,
-            anchor_kind TEXT NOT NULL,
-            item_id TEXT NOT NULL,
-            part_id TEXT,
-            mode TEXT NOT NULL CHECK(mode IN ('before','inclusive')),
-            view_id TEXT,
-            branch_id TEXT,
-            recovery_capability TEXT NOT NULL,
-            fragment_identity TEXT,
-            fragment_length INTEGER,
-            fragment_hash TEXT,
-            fragment_layout_json TEXT,
-            created_at TEXT NOT NULL,
-            UNIQUE(item_id, part_id, mode, view_id, branch_id)
-        );
-        CREATE TABLE IF NOT EXISTS turn_acceptances (
-            accepted_ingress_id TEXT PRIMARY KEY,
-            acceptance_idempotency_key TEXT NOT NULL UNIQUE,
-            session_id TEXT NOT NULL,
-            thread_id TEXT NOT NULL,
-            turn_id TEXT NOT NULL UNIQUE,
-            payload_hash TEXT NOT NULL,
-            source_session_id TEXT,
-            source_accepted_ingress_id TEXT,
-            source_acceptance_idempotency_key TEXT,
-            identity_origin TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            UNIQUE(session_id, thread_id, accepted_ingress_id),
-            UNIQUE(session_id, thread_id, acceptance_idempotency_key),
-            UNIQUE(session_id, thread_id, turn_id)
-        );
 
         CREATE TABLE IF NOT EXISTS fork_debug_snapshots (
             materialization_id TEXT PRIMARY KEY REFERENCES fork_materializations(materialization_id),
@@ -292,56 +224,6 @@
             CHECK((state='prepared' AND ready_at IS NULL AND published_at IS NULL)
                 OR (state='ready' AND ready_at IS NOT NULL AND published_at IS NULL)
                 OR (state='published' AND ready_at IS NOT NULL AND published_at IS NOT NULL))
-        );
-        CREATE TABLE IF NOT EXISTS turn_records (
-            turn_id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            thread_id TEXT NOT NULL,
-            turn_ordinal INTEGER NOT NULL UNIQUE,
-            source_branch_id TEXT NOT NULL,
-            root_input_item_id TEXT NOT NULL UNIQUE,
-            root_input_item_sequence INTEGER,
-            accepted_ingress_id TEXT NOT NULL UNIQUE,
-            acceptance_idempotency_key TEXT NOT NULL UNIQUE,
-            initial_execution_id TEXT NOT NULL UNIQUE,
-            last_execution_id TEXT,
-            status TEXT NOT NULL,
-            final_item_id TEXT,
-            replay_of_turn_id TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(session_id, thread_id, turn_id)
-        );
-        CREATE TABLE IF NOT EXISTS executions (
-            execution_id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            thread_id TEXT NOT NULL,
-            turn_id TEXT,
-            execution_origin TEXT NOT NULL CHECK(execution_origin IN ('user_turn','internal')),
-            job_id TEXT NOT NULL CHECK(length(job_id) > 0),
-            admission_idempotency_key TEXT NOT NULL CHECK(length(admission_idempotency_key) > 0),
-            admission_payload_hash TEXT NOT NULL CHECK(
-                length(admission_payload_hash) = 78
-                AND substr(admission_payload_hash, 1, 14) = 'sha256:jcs:v1:'
-            ),
-            attempt INTEGER NOT NULL,
-            execution_ordinal INTEGER NOT NULL DEFAULT 1,
-            accepted_ingress_id TEXT,
-            outcome TEXT NOT NULL,
-            resumed_from_execution_id TEXT,
-            replay_of_execution_id TEXT,
-            first_model_call_id TEXT,
-            last_model_call_id TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            CHECK (
-                (execution_origin = 'user_turn' AND turn_id IS NOT NULL AND accepted_ingress_id IS NOT NULL)
-                OR
-                (execution_origin = 'internal' AND turn_id IS NULL AND accepted_ingress_id IS NULL)
-            ),
-            UNIQUE(session_id, thread_id, turn_id, attempt),
-            UNIQUE(session_id, thread_id, execution_id),
-            UNIQUE(session_id, thread_id, admission_idempotency_key)
         );
         CREATE TABLE IF NOT EXISTS model_calls (
             model_call_id TEXT PRIMARY KEY,
@@ -500,18 +382,6 @@
                 AND json_extract(detail_ref, '$.assembly_id') = assembly_id
                 AND json_extract(detail_ref, '$.detail_id') = detail_id)
         );
-        CREATE TABLE IF NOT EXISTS legacy_migration_reports (
-            migration_id TEXT PRIMARY KEY,
-            source_session_id TEXT NOT NULL,
-            target_session_id TEXT,
-            source_format_version INTEGER NOT NULL,
-            target_format_version INTEGER NOT NULL,
-            status TEXT NOT NULL,
-            report_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            completed_at TEXT,
-            error_message TEXT
-        );
         CREATE INDEX IF NOT EXISTS turns_ordinal_index ON turns(turn_ordinal);
         CREATE INDEX IF NOT EXISTS context_view_turns_ordinal_index ON context_view_turns(view_id, logical_turn_ordinal);
         CREATE INDEX IF NOT EXISTS context_view_turns_turn_index ON context_view_turns(turn_id, view_id);
@@ -526,23 +396,13 @@
         CREATE INDEX IF NOT EXISTS item_catalog_semantic_index ON item_catalog(semantic_kind, item_sequence);
         CREATE INDEX IF NOT EXISTS item_catalog_status_index ON item_catalog(status, item_sequence);
         CREATE INDEX IF NOT EXISTS item_catalog_commit_index ON item_catalog(commit_id, item_sequence);
-        CREATE INDEX IF NOT EXISTS item_catalog_operation_index ON item_catalog(operation_anchor_capable, item_sequence);
         CREATE INDEX IF NOT EXISTS item_projections_turn_index ON item_projections(turn_id, item_sequence);
         CREATE INDEX IF NOT EXISTS item_projections_semantic_index ON item_projections(semantic_kind, item_sequence);
         CREATE INDEX IF NOT EXISTS item_projections_status_index ON item_projections(status, item_sequence);
-        CREATE INDEX IF NOT EXISTS item_parts_hash_index ON item_parts(content_hash);
-        CREATE INDEX IF NOT EXISTS executions_turn_index ON executions(turn_id, attempt);
         CREATE INDEX IF NOT EXISTS model_calls_execution_index ON model_calls(execution_id, attempt);
-        CREATE INDEX IF NOT EXISTS executions_owner_index ON executions(session_id, thread_id, turn_id, attempt);
-        CREATE INDEX IF NOT EXISTS executions_internal_history_index
-            ON executions(session_id, thread_id, execution_origin, created_at);
         CREATE INDEX IF NOT EXISTS item_catalog_execution_index ON item_catalog(execution_id, item_sequence);
         CREATE INDEX IF NOT EXISTS model_calls_owner_index ON model_calls(session_id, thread_id, execution_id, attempt);
         CREATE INDEX IF NOT EXISTS turn_execution_links_owner_index ON turn_execution_links(session_id, thread_id, turn_id, execution_id);
-        CREATE INDEX IF NOT EXISTS turn_records_owner_index ON turn_records(session_id, thread_id, turn_ordinal);
-        CREATE INDEX IF NOT EXISTS turn_acceptances_owner_index ON turn_acceptances(session_id, thread_id, accepted_ingress_id);
-        CREATE INDEX IF NOT EXISTS turn_records_ordinal_index ON turn_records(turn_ordinal);
-        CREATE INDEX IF NOT EXISTS turn_records_ingress_index ON turn_records(accepted_ingress_id);
         CREATE INDEX IF NOT EXISTS context_assemblies_turn_index ON context_assemblies(turn_id, created_at);
         CREATE INDEX IF NOT EXISTS context_assemblies_owner_index ON context_assemblies(session_id, thread_id, turn_id, execution_id);
         CREATE INDEX IF NOT EXISTS context_plan_details_owner_index ON context_plan_details(session_id, thread_id, assembly_id);

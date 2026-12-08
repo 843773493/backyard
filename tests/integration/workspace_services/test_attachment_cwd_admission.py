@@ -9,20 +9,21 @@ from pathlib import Path
 
 import psutil
 import pytest
+from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.resource_uri import parse_resource_uri
-from app.core.trace_middleware import get_current_gateway_id, get_current_request_id
+from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
@@ -30,11 +31,11 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("stage", ["lookup", "available"])
 async def test_attachment_cwd_admission_keeps_peer_http_and_publishes_real_process_lease(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, stage: str,
 ) -> None:
-    _client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    _client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner, store = container.terminal_resource_owner, container.attachment_blob_store
         message = await container.message_service.create(sid, MessageCreateRequest(
             content="附件目录作为 Terminal 工作目录", attachments=[AttachmentRef(

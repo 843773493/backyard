@@ -25,12 +25,18 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     InternalExecutionHistoryEntry,
     InternalExecutionHistoryPage,
 )
-from app.services.infrastructure.rollout_history.paging import HistoryPageReadMixin
-from app.services.infrastructure.rollout_history.snapshot import IndexedHistory
-from app.services.infrastructure.rollout_history_reader import RolloutHistoryReader
-from app.services.infrastructure.turn_history.models import (
+from app.services.infrastructure.rollout_history.errors import (
     InvalidTurnCursorError,
     StaleTurnCursorError,
+)
+from app.services.infrastructure.rollout_history.paging import HistoryPageReadMixin
+from app.services.infrastructure.rollout_history.snapshot import IndexedHistory
+from app.services.mapping.itemized.history_turns.internal_execution import (
+    build_internal_execution_history,
+)
+from app.services.mapping.itemized.history_turns.projection import (
+    HistoryProjectionBudget,
+    HistoryProjectionLimits,
 )
 
 
@@ -75,6 +81,7 @@ class _FakeContextReader:
         snapshot_upper_logical_item_ordinal: int | None,
         limit: int,
         execution_id: str | None = None,
+        outline: bool = False,
     ) -> InternalExecutionHistoryPage:
         self.internal_queries.append(
             (
@@ -290,13 +297,14 @@ def test_internal_only_tail_returns_safe_typed_display_and_composite_cursor(
     )
     assert cursor.turn_ordinal is None
     assert cursor.logical_item_ordinal == 20
-    projected = RolloutHistoryReader._project_internal_entries(
+    projected = build_internal_execution_history(
         (entry,),
         include=DEFAULT_INITIAL_INCLUDE,
+        budget=HistoryProjectionBudget(),
     )
     assert projected[0].status == "completed"
-    assert projected[0].display_parts[0].logical_item_ordinal == 20
-    assert projected[0].display_parts[0].text == "子会话已生成并返回结果。"
+    assert projected[0].display_items[0].logical_item_ordinal == 20
+    assert projected[0].display_items[0].text == "子会话已生成并返回结果。"
     assert "prompt" not in str(projected[0].model_dump(mode="json"))
 
 
@@ -306,8 +314,8 @@ def test_internal_projection_keeps_original_historical_owner() -> None:
         session_id="source-session",
         thread_id="source-thread",
     )
-    projected = RolloutHistoryReader._project_internal_entries(
-        (entry,), include=DEFAULT_INITIAL_INCLUDE,
+    projected = build_internal_execution_history(
+        (entry,), include=DEFAULT_INITIAL_INCLUDE, budget=HistoryProjectionBudget(),
     )
     serialized = projected[0].model_dump(mode="json")
     assert (serialized["session_id"], serialized["thread_id"]) == (
@@ -318,15 +326,57 @@ def test_internal_projection_keeps_original_historical_owner() -> None:
     )
 
 
+def test_internal_tool_history_keeps_real_attempt_duration_without_a_turn() -> None:
+    from app.domain.itemized.identity.item_projection import ToolExecutionEvidence
+
+    entry = replace(_entry(80, logical_item_ordinal=20),
+        session_id="ses_019bef80066f7038ae8e88ccb2e5e2ea",
+        thread_id="thr_019bef80066f7038ae8e88ccb2e5e2ea",
+        elapsed_ms=21,
+        item=CanonicalItemRecord.create(item_sequence=80, item_id="internal-tool",
+            semantic_kind=SemanticKind.TOOL_CALL, payload_kind=PayloadKind.TOOL_CALL,
+            status=CanonicalItemStatus.COMPLETED,
+            producer_ref={"producer_kind":"runtime", "producer_id":"execution-1"},
+            payload={"tool_calls":[{"id":"call-1", "name":"read_file", "args":{}}]}))
+    evidence = ToolExecutionEvidence(session_id=entry.session_id, thread_id=entry.thread_id,
+        turn_stream_id="original-stream", tool_invocation_id="invocation", tool_attempt_id="attempt",
+        tool_execution_id="attempt", started_seq=1, started_at="2026-11-26T00:00:00Z",
+        execution_completed_at="2026-11-26T00:00:05Z", status="completed")
+    execution, = build_internal_execution_history((replace(entry, tool_execution=evidence),),
+        include=("internal", "tool_call"), budget=HistoryProjectionBudget())
+    part, = execution.response_items
+    assert execution.execution_id == entry.execution_id
+    assert part.source.elapsed_ms == 21
+    assert part.activity_timing.elapsed_ms == 5000
+    assert part.tool_execution.tool_attempt_id == "attempt"
+    assert part.source.turn_id is None
+
+
 def test_internal_projection_rejects_conflicting_execution_owners() -> None:
     entry = _entry(80, logical_item_ordinal=20)
     conflicting = replace(
         _entry(81, logical_item_ordinal=21), thread_id="another-thread",
     )
     with pytest.raises(RuntimeError, match="durable metadata 不一致"):
-        RolloutHistoryReader._project_internal_entries(
-            (entry, conflicting), include=DEFAULT_INITIAL_INCLUDE,
+        build_internal_execution_history(
+            (entry, conflicting), include=DEFAULT_INITIAL_INCLUDE, budget=HistoryProjectionBudget(),
         )
+
+
+def test_internal_body_uses_remaining_page_budget_and_keeps_member_identity() -> None:
+    budget = HistoryProjectionBudget(HistoryProjectionLimits(chars=40, item_chars=40))
+    budget.add(byte_count=10, char_count=10)
+    entries = tuple(replace(_entry(index, logical_item_ordinal=index),
+        item=CanonicalItemRecord.create(item_sequence=index, item_id=f"reasoning-{index}",
+            semantic_kind=SemanticKind.REASONING, payload_kind=PayloadKind.TEXT,
+            status=CanonicalItemStatus.COMPLETED, payload="r" * 20,
+            producer_ref={"producer_kind": "runtime", "producer_id": "fixture"}))
+        for index in range(1, 4))
+    execution, = build_internal_execution_history(entries, include=("internal", "reasoning_detail"), budget=budget)
+    assert [part.source.item_id for part in execution.response_items] == [f"reasoning-{index}" for index in range(1, 4)]
+    assert sum(len(part.text) for part in execution.response_items) <= 30
+    assert execution.response_items[0].text == "r" * 20
+    assert all(part.truncated for part in execution.response_items[1:])
 
 
 @pytest.mark.parametrize(
@@ -599,7 +649,7 @@ def test_stale_history_revision_requires_both_revision_values() -> None:
         )
 
 
-def test_cursor_rejects_physical_item_sequence_v2_shape(
+def test_cursor_rejects_physical_item_sequence_shape(
     history_setup: _HistorySetup,
 ) -> None:
     reader = history_setup.reader
@@ -627,6 +677,50 @@ def test_cursor_rejects_physical_item_sequence_v2_shape(
             indexed,
             policy=None,
         )
+
+
+@pytest.mark.parametrize("version", [1, 2, 3.0, True])
+def test_cursor_rejects_previous_or_non_integer_version_before_reading(
+    history_setup: _HistorySetup, version: object,
+) -> None:
+    reader = history_setup.reader
+    payload = reader._decode_cursor_payload(_cursor(
+        reader, history_setup.snapshot, direction="before",
+        turn_ordinal=4, logical_item_ordinal=80,
+    ))
+    assert payload["version"] == 3
+    payload["version"] = version
+    cursor = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    with pytest.raises(InvalidTurnCursorError, match="版本不受支持"):
+        reader._load_indexed_history(
+            "session-1", TurnHistoryLoadRequest(direction="before", cursor=cursor),
+            history_setup.indexed_history, policy=None,
+        )
+    assert reader._context_reader.turn_queries == []
+    assert reader._context_reader.internal_queries == []
+
+
+def test_cursor_rejects_part_coordinate_in_current_version(
+    history_setup: _HistorySetup,
+) -> None:
+    reader = history_setup.reader
+    payload = reader._decode_cursor_payload(_cursor(
+        reader, history_setup.snapshot, direction="before",
+        turn_ordinal=4, logical_item_ordinal=80,
+    ))
+    payload["part_ordinal"] = 1
+    cursor = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    with pytest.raises(InvalidTurnCursorError, match="字段非法"):
+        reader._load_indexed_history(
+            "session-1", TurnHistoryLoadRequest(direction="before", cursor=cursor),
+            history_setup.indexed_history, policy=None,
+        )
+    assert reader._context_reader.turn_queries == []
+    assert reader._context_reader.internal_queries == []
 
 
 def test_cursor_accepts_zero_logical_item_ordinal(

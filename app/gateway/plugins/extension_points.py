@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from app.agents.builtin_tool_registry import browser_tool_ids
-from app.agents.policy.tool_groups import DEBUGGING_TOOL_NAMES
+from app.domain.tool_ids import (
+    DEBUGGING_TOOL_NAMES,
+    SEND_CHANNEL_MESSAGE_TOOL_ID,
+    BrowserToolId,
+)
 from app.schemas.gateway.service_plugin import (
     ExtensionPoint,
-    PluginExtensionRequirement,
+    ServicePluginManifest,
 )
 
 InfrastructureStatus = Literal["present", "partial"]
@@ -31,6 +33,10 @@ class ExtensionPointSupport:
 
 
 EXTENSION_POINTS: dict[str, ExtensionPointSupport] = {
+    "themes": ExtensionPointSupport(
+        "themes", 1, "present", "connected", "open", "pending",
+        "Workbench ColorThemeOverlay / AppearanceContribution",
+    ),
     "commands": ExtensionPointSupport(
         "commands", 1, "present", "connected", "open", "pending",
         "Workbench Commands / Action2",
@@ -59,15 +65,19 @@ EXTENSION_POINTS: dict[str, ExtensionPointSupport] = {
         "skills", 1, "present", "connected", "open", "pending",
         "Backend SkillCatalog and Gateway Skill sources",
     ),
+    "channels": ExtensionPointSupport(
+        "channels", 1, "present", "partial", "open", "pending",
+        "Gateway channel owner and registered plugin service",
+    ),
 }
 
 # 原 Backend 业务工具只关联说明，执行仍由资源／调试 owner 通过插件服务受理。
-PRODUCT_APPROVED_SKILL_TOOL_IDS = frozenset(browser_tool_ids()) | DEBUGGING_TOOL_NAMES
+_PRODUCT_APPROVED_SKILL_TOOL_IDS = frozenset(tool.value for tool in BrowserToolId) | DEBUGGING_TOOL_NAMES | {SEND_CHANNEL_MESSAGE_TOOL_ID}
 
 
-def validate_extension_requirements(requirements: Iterable[PluginExtensionRequirement]) -> None:
-    """拒绝未开放扩展点和版本；具体贡献仍归其原业务 owner 校验。"""
-    for requirement in requirements:
+def validate_plugin_admission(plugin: ServicePluginManifest) -> None:
+    """Gateway 安装域核对当前支持范围；清单 DTO 不决定可安装性。"""
+    for requirement in plugin.requires:
         extension_point = requirement.extension_point
         version = requirement.version
         support = EXTENSION_POINTS.get(extension_point)
@@ -77,11 +87,14 @@ def validate_extension_requirements(requirements: Iterable[PluginExtensionRequir
             raise ValueError(
                 f"扩展点合同版本不兼容: {extension_point} required={version}, supported={support.version}"
             )
+    for skill in plugin.contributes.skills:
+        for binding in skill.tool_bindings:
+            if binding.service_id is None and binding.tool_id not in _PRODUCT_APPROVED_SKILL_TOOL_IDS:
+                raise ValueError(f"Skill 工具没有服务来源，也未列入产品批准集合: {binding.tool_id}")
 
 
 __all__ = [
     "EXTENSION_POINTS",
-    "PRODUCT_APPROVED_SKILL_TOOL_IDS",
     "ExtensionPointSupport",
-    "validate_extension_requirements",
+    "validate_plugin_admission",
 ]

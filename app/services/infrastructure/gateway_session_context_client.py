@@ -5,22 +5,22 @@ from collections.abc import Callable
 from typing import TypeVar
 
 import httpx
+from boxteam_plugin_sdk.request_context import require_current_request_id
 from pydantic import BaseModel
 
 from app.abstractions.session_context import (
+    ForkTargetAgentUnavailableError,
     SessionContextCursorError,
+    SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
     WorkspaceSessionContextAccessError,
 )
-from app.core.trace_middleware import (
-    require_current_gateway_id,
-    require_current_request_id,
-)
-from app.gateway.federation.errors import (
+from app.core.trace_middleware import require_current_gateway_id
+from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_TARGET_OWNER_REJECTED,
 )
-from app.gateway.federation.grants import ContextGrantTarget
+from app.schemas.gateway.federation_targets import ContextGrantTarget
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.internal_v2.session_context import (
@@ -30,6 +30,7 @@ from app.schemas.internal_v2.session_context import (
     SessionContextSearchResultDTO,
 )
 from app.schemas.internal_v2.session_fork_transfer import (
+    FORK_OWNER_RESPONSE_TIMEOUT_SECONDS,
     ForkSourceCaptureDTO,
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
@@ -38,7 +39,9 @@ from app.schemas.search_federation import (
     GatewayContextSearchRequest,
     GatewayContextSearchResultDTO,
 )
-from app.services.business.session_context_resource import parse_session_context_ref
+from app.services.business.session_context_query.resources import (
+    parse_session_context_ref,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_client_common import (
     MODEL_RECOVERABLE_HTTP_STATUSES,
@@ -79,7 +82,7 @@ class GatewaySessionContextClient:
             config_service=config_service,
         )
         self._local_token_supplier = local_token_supplier
-        self._http_client = httpx.AsyncClient()
+        self._http_client = httpx.AsyncClient(trust_env=False, verify=httpx.create_ssl_context(trust_env=True))
         self.resource_search = GatewayResourceSearchClient(
             http_client=self._http_client, connection=self._connection,
             local_token_supplier=local_token_supplier,
@@ -156,10 +159,14 @@ class GatewaySessionContextClient:
             "POST", path,
             json_body={"operation": "fork_" + request.fork_target.fork_role,
                        "fork_target": request.fork_target.to_payload(), "body": request.model_dump(mode="json")},
+            read_timeout=FORK_OWNER_RESPONSE_TIMEOUT_SECONDS if request.waits_for_owner else None,
         )
         if not response.is_success:
             self._raise_incomplete_capture(response, request=request, request_id=request_id)
-            self._raise_http_error(response, method="POST", path=path, request_id=request_id)
+            self._raise_http_error(
+                response, method="POST", path=path, request_id=request_id,
+                response_type=SessionForkTransferResultDTO if request.action == "create" else None,
+            )
         try:
             reply = self._decode_response(response, path=path, request_id=request_id, response_type=SessionForkTransferResultDTO)
             return reply.validate_for_request(request)
@@ -232,6 +239,7 @@ class GatewaySessionContextClient:
     async def _send_request(
         self, method: str, path: str, *,
         json_body: dict[str, object] | None = None,
+        read_timeout: float | None = None,
     ) -> tuple[httpx.Response, str | None]:
         headers = {"X-Local-Token": self._local_token_supplier()}
         request_id = None
@@ -239,10 +247,11 @@ class GatewaySessionContextClient:
             request_id = require_current_request_id("上下文资源 relay")
             headers["X-Request-ID"] = request_id
         try:
+            timeout = self._connection.resolve_timeout_seconds()
             response = await self._http_client.request(
                 method, self._connection.resolve_gateway_url() + path,
                 json=json_body, headers=headers,
-                timeout=self._connection.resolve_timeout_seconds(),
+                timeout=timeout if read_timeout is None else httpx.Timeout(timeout, read=read_timeout),
             )
         except httpx.RequestError as error:
             detail = (
@@ -279,14 +288,20 @@ class GatewaySessionContextClient:
             federation = payload.get("detail") if isinstance(payload, dict) else None
             detail = federation.get("detail") if isinstance(federation, dict) else None
             original_message = detail.get("message") if isinstance(detail, dict) else None
+            if (response_type is SessionForkTransferResultDTO and response.status_code == 409 and identity_valid
+                    and isinstance(federation, dict) and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED
+                    and isinstance(detail, dict) and detail.get("owner") == ForkTargetAgentUnavailableError.owner
+                    and detail.get("code") == ForkTargetAgentUnavailableError.code and isinstance(original_message, str)):
+                raise ForkTargetAgentUnavailableError(original_message)
             if (response_type is SessionContextSearchResultDTO and response.status_code == 409 and identity_valid
                     and isinstance(federation, dict) and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED
-                    and isinstance(detail, dict) and detail.get("owner") == SessionContextSearchPatternError.owner
-                    and detail.get("code") == SessionContextSearchPatternError.code
-                    and detail.get("reason") == SessionContextSearchPatternError.reason and isinstance(original_message, str)):
-                error = SessionContextSearchPatternError(original_message)
-                error.add_note(message)
-                raise error
+                    and isinstance(detail, dict) and isinstance(original_message, str)):
+                for error_type in (SessionContextSearchPatternError, SessionContextSearchBudgetError):
+                    if (detail.get("owner") == error_type.owner and detail.get("code") == error_type.code
+                            and detail.get("reason") == error_type.reason):
+                        error = error_type(original_message)
+                        error.add_note(message)
+                        raise error
             if (response_type in {SessionContextReadResultDTO, SessionContextSearchResultDTO}
                     and response.status_code == 409 and identity_valid
                     and isinstance(federation, dict) and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED
@@ -297,7 +312,10 @@ class GatewaySessionContextClient:
                 cursor_error.add_note(message)
                 raise cursor_error
             if response.status_code in MODEL_RECOVERABLE_HTTP_STATUSES:
-                raise WorkspaceSessionContextAccessError(message)
+                raise WorkspaceSessionContextAccessError(
+                    message, owner_rejected=identity_valid and isinstance(federation, dict)
+                    and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED,
+                )
             raise RuntimeError(message)
 
     @staticmethod

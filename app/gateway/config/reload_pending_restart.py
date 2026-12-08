@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.services.infrastructure.config import ConfigReloadStatus
+from app.services.infrastructure.config.apply_settlement import ConfigApplySettlement
 from app.services.infrastructure.config.policy import gateway_config_policy
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
@@ -41,7 +43,7 @@ class ReloadPendingRestartMixin:
         )
         if intent is None:
             raise ConfigConflictError(f"Gateway candidate_ref 不存在: {candidate_ref}")
-        if intent.expires_at is None or intent.expires_at <= datetime.now(timezone.utc):
+        if intent.expires_at is None or intent.expires_at <= datetime.now(UTC):
             raise ConfigConflictError(
                 "Gateway pending intent 已过期，必须显式重试"
             )
@@ -77,7 +79,7 @@ class ReloadPendingRestartMixin:
             raise ConfigConflictError(
                 "Gateway restart intent 已 applying，但缺少匹配 apply claim"
             )
-        if claim.lease_expires_at <= datetime.now(timezone.utc):
+        if claim.lease_expires_at <= datetime.now(UTC):
             raise ConfigConflictError(
                 "Gateway restart intent 的 apply claim 已过期，必须先进入 recovery_required"
             )
@@ -269,120 +271,147 @@ class ReloadPendingRestartMixin:
             if old_generation_id is not None
             else intent.old_generation
         )
+        # 固定来源定义用于恢复；发布仍核验真实文件，不能拿历史定义充当磁盘 CAS。
+        candidate = self._source_config()
+        current_baseline, _, _, _ = self._source_baseline(candidate)
+        prepared = self._state_store.get_pending_config_candidate(
+            config_domain=self._CONFIG_DOMAIN, candidate_id=intent.candidate_id,
+        )
+        if prepared is None:
+            raise ConfigConflictError("Gateway pending candidate 已消失")
+        if candidate.revision != prepared.effective_digest or current_baseline != prepared.source_baseline:
+            raise ConfigConflictError("Gateway pending 的父依赖已改变，禁止发布旧候选")
         pending = self.begin_pending_restart(candidate_ref=candidate_ref)
         claim = self._state_store.get_config_apply_claim(
             config_domain=self._CONFIG_DOMAIN
         )
         if claim is None or claim.candidate_id != pending.candidate_id:
             raise ConfigConflictError("Gateway pending promotion 缺少匹配 apply claim")
-        journal = self._state_store.get_config_apply_journal(apply_id=claim.apply_id)
-        if journal is None:
-            raise ConfigConflictError("Gateway pending promotion 缺少 apply journal")
-        baseline = pending.source_baseline
-        if not isinstance(baseline, dict):
-            raise TypeError("Gateway pending source baseline 必须是对象")
-        layer_revisions: dict[str, int] = {}
-        layer_digests: dict[str, str | None] = {}
-        source_generation = 0
-        for key, raw_detail in baseline.items():
-            if not isinstance(key, str) or not isinstance(raw_detail, dict):
-                raise TypeError("Gateway pending source baseline 结构无效")
-            raw_revision = raw_detail.get("layer_revision")
-            if raw_revision is not None:
-                layer_revisions[key] = int(raw_revision)
-            raw_digest = raw_detail.get("layer_digest")
-            layer_digests[key] = str(raw_digest) if raw_digest is not None else None
-            raw_generation = raw_detail.get("source_generation")
-            if raw_generation is not None:
-                source_generation = max(source_generation, int(raw_generation))
-        active = self._state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
-        changed_paths = (
-            changed_json_paths(active.payload, pending.payload)
-            if active is not None
-            else ()
-        )
-        promoted = self._state_store.promote_active_config_snapshot(
-            config_domain=self._CONFIG_DOMAIN,
-            candidate_id=pending.candidate_id,
-            payload=prepare_config_for_persistence(pending.payload),
-            source_baseline=baseline,
-            source_generation=source_generation,
-            layer_revisions=layer_revisions,
-            layer_digests=layer_digests,
-            effective_digest=pending.effective_digest,
-            schema_version=3,
-            expected_active_revision=(
-                active.active_revision if active is not None else None
-            ),
-            expected_pending_revision=pending.pending_revision,
-            expected_source_baseline=baseline,
-            expected_source_generation=(
-                pending.source_generation
-                if pending.source_generation is not None
-                else source_generation
-            ),
-            expected_layer_revisions=layer_revisions,
-            expected_layer_digests=layer_digests,
-            expected_registry_revision=journal.registry_revision,
-            expected_pending_state="applying",
-            expected_fencing_token=claim.fencing_token,
-            promoted_apply_id=claim.apply_id,
-            secret_bindings=build_secret_binding_summary(
-                pending.payload,
-                resolve_environment=True,
-            ),
-            promoted_generation=intent.target_generation,
-            gateway_candidate_ref=candidate_ref,
-            gateway_health_proof=health_proof,
-            gateway_runtime_generation_id=runtime_generation_id,
-            gateway_old_generation_id=old_generation_id,
-            event=ConfigEventInput(
-                event_id=f"config:{pending.candidate_id}:active",
-                config_domain=self._CONFIG_DOMAIN,
-                candidate_id=pending.candidate_id,
-                attempt_id=pending.last_attempt_id,
-                apply_id=claim.apply_id,
-                idempotency_key=pending.idempotency_key,
-                commit_revision=None,
-                active_revision=None,
-                pending_revision=pending.pending_revision,
-                source="gateway-restart-supervisor",
-                result="applied",
-                activation_scope=gateway_config_policy().activation_scope_for(
-                    changed_paths
-                ),
-                changed_paths=changed_paths,
-                applied_paths=changed_paths,
-            ),
-        )
-        self._status = replace(
-            self._status,
-            healthy=True,
-            revision=pending.effective_digest,
-            last_success_at=datetime.now(timezone.utc),
-            last_error=None,
-            restart_required=False,
-            reason=None,
-            state="active",
-            active_revision=promoted.active_revision,
-            pending_revision=None,
-            candidate_id=None,
-            candidate_ref=None,
-            attempt_id=None,
-            apply_id=None,
-            applied_paths=(),
-            deferred_paths=(),
-        )
+        settlement = ConfigApplySettlement.adopt(self._state_store, claim)
         try:
-            if self._remove_released_plugin_private_inputs is not None and active is not None:
-                self._remove_released_plugin_private_inputs(active.payload)
-        finally:
-            self._state_store.release_config_apply_claim(
-                config_domain=self._CONFIG_DOMAIN,
-                apply_id=claim.apply_id,
-                fencing_token=claim.fencing_token,
+            journal = self._state_store.get_config_apply_journal(
+                apply_id=claim.apply_id
             )
-        return promoted
+            if journal is None:
+                raise ConfigConflictError(
+                    "Gateway pending promotion 缺少 apply journal"
+                )
+            baseline = pending.source_baseline
+            if not isinstance(baseline, dict):
+                raise TypeError("Gateway pending source baseline 必须是对象")
+            layer_revisions: dict[str, int] = {}
+            layer_digests: dict[str, str | None] = {}
+            source_generation = 0
+            for key, raw_detail in baseline.items():
+                if not isinstance(key, str) or not isinstance(raw_detail, dict):
+                    raise TypeError("Gateway pending source baseline 结构无效")
+                raw_revision = raw_detail.get("layer_revision")
+                if raw_revision is not None:
+                    layer_revisions[key] = int(raw_revision)
+                raw_digest = raw_detail.get("layer_digest")
+                layer_digests[key] = (
+                    str(raw_digest) if raw_digest is not None else None
+                )
+                raw_generation = raw_detail.get("source_generation")
+                if raw_generation is not None:
+                    source_generation = max(
+                        source_generation, int(raw_generation)
+                    )
+            active = self._state_store.get_active_config_snapshot(
+                self._CONFIG_DOMAIN
+            )
+            changed_paths = (
+                changed_json_paths(active.payload, pending.payload)
+                if active is not None
+                else ()
+            )
+
+            def promote_pending():
+                self._verify_source_dependencies(candidate)
+                return self._state_store.promote_active_config_snapshot(
+                    config_domain=self._CONFIG_DOMAIN,
+                    candidate_id=pending.candidate_id,
+                    payload=prepare_config_for_persistence(pending.payload),
+                    source_baseline=baseline,
+                    source_generation=source_generation,
+                    layer_revisions=layer_revisions,
+                    layer_digests=layer_digests,
+                    effective_digest=pending.effective_digest,
+                    schema_version=int(pending.payload["config_version"]),
+                    expected_active_revision=(
+                        active.active_revision if active is not None else None
+                    ),
+                    expected_pending_revision=pending.pending_revision,
+                    expected_source_baseline=baseline,
+                    expected_source_generation=(
+                        pending.source_generation
+                        if pending.source_generation is not None
+                        else source_generation
+                    ),
+                    expected_layer_revisions=layer_revisions,
+                    expected_layer_digests=layer_digests,
+                    expected_registry_revision=journal.registry_revision,
+                    expected_pending_state="applying",
+                    expected_fencing_token=claim.fencing_token,
+                    promoted_apply_id=claim.apply_id,
+                    secret_bindings=build_secret_binding_summary(
+                        pending.payload,
+                        resolve_environment=True,
+                    ),
+                    promoted_generation=intent.target_generation,
+                    gateway_candidate_ref=candidate_ref,
+                    gateway_health_proof=health_proof,
+                    gateway_runtime_generation_id=runtime_generation_id,
+                    gateway_old_generation_id=old_generation_id,
+                    event=ConfigEventInput(
+                        event_id=f"config:{pending.candidate_id}:active",
+                        config_domain=self._CONFIG_DOMAIN,
+                        candidate_id=pending.candidate_id,
+                        attempt_id=pending.last_attempt_id,
+                        apply_id=claim.apply_id,
+                        idempotency_key=pending.idempotency_key,
+                        commit_revision=None,
+                        active_revision=None,
+                        pending_revision=pending.pending_revision,
+                        source="gateway-restart-supervisor",
+                        result="applied",
+                        activation_scope=(
+                            gateway_config_policy().activation_scope_for(
+                                changed_paths
+                            )
+                        ),
+                        changed_paths=changed_paths,
+                        applied_paths=changed_paths,
+                    ),
+                )
+
+            promoted = settlement.commit(promote_pending)
+            self._status = replace(
+                self._status,
+                healthy=True,
+                revision=pending.effective_digest,
+                last_success_at=datetime.now(UTC),
+                last_error=None,
+                restart_required=False,
+                reason=None,
+                state="active",
+                active_revision=promoted.active_revision,
+                pending_revision=None,
+                candidate_id=None,
+                candidate_ref=None,
+                attempt_id=None,
+                apply_id=None,
+                applied_paths=(),
+                deferred_paths=(),
+            )
+            if (
+                self._remove_released_plugin_private_inputs is not None
+                and active is not None
+            ):
+                self._remove_released_plugin_private_inputs(active.payload)
+            return promoted
+        finally:
+            settlement.close_sync(sys.exception())
     def build_pending_restart_health_proof(
         self,
         *,
@@ -403,7 +432,7 @@ class ReloadPendingRestartMixin:
         if intent is None:
             raise ConfigConflictError(f"Gateway candidate_ref 不存在: {candidate_ref}")
         self._assert_gateway_restart_intent_owner(intent)
-        if intent.expires_at is None or intent.expires_at <= datetime.now(timezone.utc):
+        if intent.expires_at is None or intent.expires_at <= datetime.now(UTC):
             raise ConfigConflictError(
                 "Gateway pending intent 已过期，必须显式重试"
             )

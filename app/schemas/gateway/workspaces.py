@@ -25,6 +25,24 @@ GatewayRuntimeAction = Literal[
 ]
 
 
+class WorkspaceIdentityMappingDTO(BaseModel):
+    legacy_workspace_id: str
+    gateway_id: str
+    workspace_id: str
+
+
+class WorkspaceIdentityRecoveryDTO(BaseModel):
+    format_version: Literal[1]
+    migration_id: str
+    registry_gateway_id: str
+    mappings: list[WorkspaceIdentityMappingDTO]
+
+
+class GatewayClientRecoveryDTO(BaseModel):
+    gateway_id: str
+    workspace_identity: WorkspaceIdentityRecoveryDTO | None = None
+
+
 class GatewayServiceStatusDTO(BaseModel):
     status: GatewayServiceStatus
     health_path: str
@@ -108,6 +126,23 @@ class CreateGatewayManagedWorkspaceRequest(CreateFederationManagedWorkspaceReque
         default=None,
         description="为空时管理本机 Gateway；否则管理指定远程 Gateway",
     )
+
+
+class GatewayWorkspaceCopyConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_catalog_revision: int = Field(ge=0)
+    source_backend_generation: str = Field(min_length=1)
+    target_backend_generation: str = Field(min_length=1)
+
+
+class GatewayWorkspaceCopyPreviewDTO(GatewayWorkspaceCopyConfirmation):
+    source_workspace_id: str
+    target_workspace_id: str
+    session_count: int
+    archived_session_count: int
+    unavailable_session_count: int
+    folder_count: int
 
 
 class GatewayWorkspaceListDTO(BaseModel):

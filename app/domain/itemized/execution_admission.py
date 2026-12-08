@@ -9,12 +9,13 @@ from typing import Literal, TypeAlias
 
 from app.domain.itemized.hashing import sha256_jcs
 
-ExecutionOrigin = Literal["user_turn", "internal"]
+ExecutionOrigin = Literal["turn", "internal"]
+TaskTrigger = Literal["goal", "automation", "seed", "delegation", "communication", "follow_up"]
 
 
 @dataclass(frozen=True, slots=True)
-class UserExecutionIdentity:
-    """普通用户 Job 在 admission 前冻结的独立 Job、Turn 与准入身份。"""
+class TurnExecutionIdentity:
+    """独立 Thread 任务的 Job、Turn 与执行准入身份。"""
 
     job_id: str
     turn_id: str
@@ -24,19 +25,34 @@ class UserExecutionIdentity:
         for name in ("job_id", "turn_id", "admission_idempotency_key"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"UserExecutionIdentity.{name} 必须是非空字符串")
+                raise ValueError(f"TurnExecutionIdentity.{name} 必须是非空字符串")
         if len({self.job_id, self.turn_id, self.admission_idempotency_key}) != 3:
             raise ValueError("Job、Turn 与 admission identity 必须彼此独立")
 
 
 @dataclass(frozen=True, slots=True)
+class DerivedExecutionReference:
+    """原后台 task 中一次执行计划的引用；业务分块坐标归各自计划。"""
+
+    task_id: str
+    plan_id: str
+
+    def __post_init__(self) -> None:
+        for name in ("task_id", "plan_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"DerivedExecutionReference.{name} 必须是非空字符串")
+
+
+@dataclass(frozen=True, slots=True)
 class InternalExecutionIntent:
-    """Turn-less 请求身份；初始输入只引用 creation owner 冻结的 seed/reference。"""
+    """Turn-less 请求身份；通知、初始 seed 与摘要派生输入明确区分。"""
 
     message_id: str
     execution_id: str
     admission_idempotency_key: str
     input_reference_json: str | None = None
+    derived_reference: DerivedExecutionReference | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -54,6 +70,11 @@ class InternalExecutionIntent:
             != 3
         ):
             raise ValueError("message、execution 与 admission identity 必须彼此独立")
+        if self.derived_reference is not None:
+            if not isinstance(self.derived_reference, DerivedExecutionReference):
+                raise TypeError("派生输入必须是 DerivedExecutionReference")
+            if self.input_reference_json is not None:
+                raise ValueError("派生输入不得同时绑定 seed/reference")
         if self.input_reference_json is not None:
             reference = json.loads(self.input_reference_json)
             if not isinstance(reference, dict) or set(reference) != {
@@ -68,7 +89,7 @@ class InternalExecutionIntent:
         return f"item-{self.message_id}"
 
 
-ExecutionBinding: TypeAlias = UserExecutionIdentity | InternalExecutionIntent
+ExecutionBinding: TypeAlias = TurnExecutionIdentity | InternalExecutionIntent
 
 
 def internal_execution_request_preimage(
@@ -80,16 +101,22 @@ def internal_execution_request_preimage(
     admission_idempotency_key: str,
     request_input: Mapping[str, object],
 ) -> dict[str, object]:
-    """notice 与 seed/reference 共用的唯一 canonical request preimage。"""
+    """所有 internal 输入共用的唯一 canonical request preimage。"""
     kind = request_input.get("kind")
     if kind == "runtime_notice":
         expected = {"kind", "payload"}
-    elif kind == "seed_reference":
+    elif kind in {"seed_reference", "derived_reference"}:
         expected = {"kind", "reference"}
     else:
         raise ValueError(f"未知 internal execution input kind: {kind!r}")
     if set(request_input) != expected:
         raise ValueError("internal execution input 缺失字段或包含未知字段")
+    if kind == "derived_reference":
+        reference = request_input["reference"]
+        if not isinstance(reference, Mapping):
+            raise TypeError("派生输入 reference 必须是结构化引用")
+        # 冷恢复与写入沿同一类型检查，不从当前任务或文件补造历史输入。
+        DerivedExecutionReference(**reference)
     preimage = {
         "session_id": session_id,
         "thread_id": thread_id,
@@ -102,18 +129,18 @@ def internal_execution_request_preimage(
     return preimage
 
 
-def user_turn_admission_payload_hash(
+def turn_admission_payload_hash(
     *,
     session_id: str,
     thread_id: str,
     turn_id: str,
     execution_id: str,
     job_id: str,
-    accepted_ingress_id: str,
+    accepted_ingress_id: str | None,
     admission_idempotency_key: str,
     payload_hash: str,
 ) -> str:
-    """计算绑定 acceptance 与 owner 的 user-turn admission preimage hash。"""
+    """计算绑定任务接收与 Thread owner 的执行 preimage hash。"""
     return sha256_jcs(
         {
             "session_id": session_id,
@@ -151,7 +178,7 @@ class ExecutionAdmission:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"ExecutionAdmission.{name} 必须是非空字符串")
-        if self.execution_origin == "user_turn":
+        if self.execution_origin == "turn":
             if not isinstance(self.turn_id, str) or not self.turn_id.strip():
                 raise ValueError("user_turn execution admission 必须绑定真实 turn_id")
         elif self.execution_origin == "internal":
@@ -176,8 +203,7 @@ class ExecutionAdmissionCursor:
             raise TypeError("准入游标必须绑定完整 ExecutionAdmission")
         if not isinstance(self.commit_id, int) or isinstance(self.commit_id, bool) or self.commit_id < 1:
             raise ValueError("准入游标必须引用真实 storage commit")
-        expected = "acceptance" if self.admission.execution_origin == "user_turn" else "execution_admission"
-        if self.commit_kind != expected:
+        if self.commit_kind == "acceptance" and self.admission.execution_origin != "turn":
             raise ValueError("准入游标 commit kind 与 execution origin 不一致")
 
 
@@ -188,7 +214,7 @@ class InternalExecutionInterrupt:
     admission: ExecutionAdmission
     interrupt_request_id: str
     reminder_item_id: str
-    reason: Literal["user_requested"] = "user_requested"
+    reason: Literal["user_requested", "collaboration_requested"] = "user_requested"
 
     def __post_init__(self) -> None:
         if not isinstance(self.admission, ExecutionAdmission) or self.admission.execution_origin != "internal":
@@ -196,18 +222,30 @@ class InternalExecutionInterrupt:
         for name in ("interrupt_request_id", "reminder_item_id"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 raise ValueError(f"InternalExecutionInterrupt.{name} 必须是非空身份")
-        if self.reason != "user_requested":
-            raise ValueError("内部 execution 中断必须保留明确的用户请求原因")
+        if self.reason not in {"user_requested", "collaboration_requested"}:
+            raise ValueError("内部 execution 中断必须保留明确的请求原因")
 
 
 __all__ = [
+    "DerivedExecutionReference",
     "ExecutionAdmission",
     "ExecutionAdmissionCursor",
     "ExecutionBinding",
     "ExecutionOrigin",
     "InternalExecutionIntent",
     "InternalExecutionInterrupt",
-    "UserExecutionIdentity",
+    "TurnExecutionIdentity",
     "internal_execution_request_preimage",
-    "user_turn_admission_payload_hash",
+    "turn_admission_payload_hash",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionTerminalResult:
+    """原 convergence 提交的只读结果；commit_id 也是消息镜像的稳定身份。"""
+
+    commit_id: int
+    outcome: str
+    failure: dict[str, object] | None = None
+    after_interrupt_requested: bool = False
+    interrupt_request_id: str | None = None

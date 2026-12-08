@@ -26,8 +26,8 @@ folder 无物理目录；Gateway 只消费受控 catalog export）。
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,17 +41,19 @@ from app.core.session_catalog_store import (
     SessionCreationRecord,
     SubtreeDeleteRecord,
 )
-from app.core.session_catalog_store.contracts import (
-    CatalogTransactionHook,
-    SessionGenerationOriginDTO,
-    SessionKind,
-)
+from app.core.session_catalog_store.contracts import CatalogTransactionHook
+from app.core.session_catalog_store.queries import CatalogReadRange
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
+)
+from app.domain.session_catalog import (
+    SessionGenerationOriginDTO,
+    SessionKind,
 )
 
 __all__ = [
@@ -105,10 +107,9 @@ class SessionCatalogSessionProjection:
     workspace_id: str
     main_thread_id: str
     session_kind: SessionKind
-    current_agent_id: str
-    current_provider_id: str | None
     context_source_session_id: str | None
     generation_origin: SessionGenerationOriginDTO | None
+    archived_at: str | None = None
     parent_session_id: str | None = None
     state: Literal["active", "deleting"] = "active"
 
@@ -255,7 +256,7 @@ class SessionCatalogPathResolver:
             )
         self._store.resolve_session_locator(node.storage_relative_locator)
         created_at = datetime.fromisoformat(node.created_at)
-        if node.updated_at is None or not node.current_agent_id or node.main_thread_id is None:
+        if node.updated_at is None or node.main_thread_id is None:
             raise RuntimeError(f"session 节点缺少权威业务字段: node_id={node.node_id}")
         if node.session_kind not in ("normal", "context_fork"):
             raise RuntimeError(f"session 节点业务 kind 非法: node_id={node.node_id}, kind={node.session_kind!r}")
@@ -276,10 +277,9 @@ class SessionCatalogPathResolver:
             workspace_id=node.workspace_id,
             main_thread_id=node.main_thread_id,
             session_kind=node.session_kind,
-            current_agent_id=node.current_agent_id,
-            current_provider_id=node.current_provider_id,
             context_source_session_id=node.context_source_session_id,
             generation_origin=generation_origin,
+            archived_at=node.archived_at,
             parent_session_id=parent_session_id,
             state=node.state,
         )
@@ -299,6 +299,7 @@ class SessionCatalogPathResolver:
         self,
         *,
         include_deleting: bool = False,
+        kind: Literal["session", "folder"] | None = None,
     ) -> list[SessionCatalogNode]:
         """按 node_id 稳定序返回 catalog 根可达节点。
 
@@ -307,7 +308,7 @@ class SessionCatalogPathResolver:
         整棵目录的读取。删除恢复链路如需完整视图显式传 ``True``。
         """
         self._ensure_consistency_verified()
-        return self._store.read_reachable_nodes(include_deleting=include_deleting)
+        return self._store.read_reachable_nodes(include_deleting=include_deleting, kind=kind)
 
     @staticmethod
     def _nearest_session_ancestor_from_map(
@@ -366,11 +367,13 @@ class SessionCatalogPathResolver:
                 )
         self._consistency_verified = True
 
-    def list_nodes(self) -> list[SessionCatalogNodeProjection]:
-        """返回 SQLite catalog 全量节点投影（按 node_id 稳定排序）。"""
+    def list_nodes(
+        self, *, kind: Literal["session", "folder"] | None = None,
+    ) -> list[SessionCatalogNodeProjection]:
+        """返回 SQLite catalog 指定类型节点投影（按 node_id 稳定排序）。"""
         return [
             self._project_node(node)
-            for node in self._list_all_catalog_nodes()
+            for node in self._list_all_catalog_nodes(kind=kind)
         ]
 
     def catalog_snapshot(
@@ -392,6 +395,11 @@ class SessionCatalogPathResolver:
                 node, self._nearest_session_ancestor_from_map(node.parent_node_id, by_id, ancestors)
             ))
         return navigation_revision, projected
+
+    def project_catalog_range(self, scope: CatalogReadRange) -> list[SessionCatalogNodeProjection]:
+        """有界读取沿用同一 catalog 行投影和冻结 locator 校验。"""
+        self._ensure_consistency_verified()
+        return [self._project_node(node, scope.parent_session_ids[node.node_id]) for node in scope.nodes]
 
     def session_list_page(
         self, *, skip: int, limit: int, cursor: str | None
@@ -422,7 +430,10 @@ class SessionCatalogPathResolver:
     def resolve_session_node(self, session_id: str) -> Path:
         """按稳定会话 ID 返回日期桶中的绝对会话目录（含存在性校验）。"""
         self._ensure_consistency_verified()
-        node = self._store.get_node(session_id)
+        return self._session_directory(self._store.get_node(session_id))
+
+    def _session_directory(self, node: SessionCatalogNode) -> Path:
+        session_id = node.node_id
         if node.kind != "session":
             raise RuntimeError(f"节点不是会话: node_id={session_id}")
         if node.storage_relative_locator is None:
@@ -466,7 +477,7 @@ class SessionCatalogPathResolver:
                 "prepared Session 解析要求 state=preparing: "
                 f"session_id={record.session_id}, state={record.state}"
             )
-        if record.purpose not in ("normal", "context_fork"):
+        if record.purpose not in ("normal", "context_fork", "workspace_copy"):
             raise RuntimeError(
                 "prepared record purpose 非法（fail closed）: "
                 f"purpose={record.purpose!r}"
@@ -496,15 +507,16 @@ class SessionCatalogPathResolver:
         record: SessionCreationRecord,
         thread_id: str,
     ) -> Path:
-        """prepared target 只含 main thread，拒绝解析任何尚未发布的 child。"""
+        """导入可按私有控制库已发布的 child locator 解析；不开放公共读入口。"""
         path = self.resolve_prepared_session_node(record)
         validate_thread_id(thread_id)
-        if thread_id != record.main_thread_id:
-            raise KeyError(
-                "prepared Session 尚无目标 child thread: "
-                f"session_id={record.session_id}, thread_id={thread_id!r}"
-            )
-        thread_path = path / "threads" / record.main_thread_id
+        if thread_id == record.main_thread_id:
+            thread_path = path / "threads" / thread_id
+        elif record.purpose == "workspace_copy":
+            with closing(SessionControlStore(path / CONTROL_DATABASE_NAME, read_only=True)) as control:
+                thread_path = path / control.get_published_child_thread_locator(thread_id)
+        else:
+            raise KeyError(f"prepared Session 尚无目标 child thread: {record.session_id}, {thread_id}")
         if (path / "threads").is_symlink() or thread_path.is_symlink() or not thread_path.is_dir():
             raise RuntimeError(
                 "prepared main thread 物理目录缺失或不是普通目录: "
@@ -525,49 +537,63 @@ class SessionCatalogPathResolver:
             self._resolved_thread_nodes.reset(token)
 
     def resolve_thread_node(self, session_id: str, thread_id: str) -> Path:
-        """按受检 SessionThread 解析线程资源目录。
+        """按受检 SessionThread 解析线程资源目录。"""
+        return self.resolve_thread_nodes(session_id, [thread_id])[thread_id]
 
-        - main thread 使用 workspace catalog 冻结的 ``main_thread_id``，
-          物理节点为 ``threads/{main_thread_id}``，不接受线程别名；
-        - 非 main thread 的可见性和物理 locator 由 owner Session 的
-          ``session-control.sqlite`` 共同校验：先读取已发布
-          ``thread_catalog`` child row，再读取同一发布事务冻结的
-          ``thread_creation_records.final_relative_locator``；不扫描
-          ``threads/``，也不从日期桶猜测路径。
-        """
+    def thread_selection(self, session_id: str, thread_id: str) -> ThreadSelection:
         validate_thread_id(thread_id)
+        with self._open_published_threads(session_id, [thread_id]) as (control, _):
+            return control.get_thread_selection(thread_id)
+
+    def resolve_thread_nodes(self, session_id: str, thread_ids: Sequence[str]) -> dict[str, Path]:
+        """同批定位只打开一次父控制库；逐线程仍校验发布事实、冻结 locator 和目录。"""
         nodes = self._resolved_thread_nodes.get()
-        key = (session_id, thread_id)
-        if nodes is not None and key in nodes:
-            return nodes[key]
-        session_dir = self.resolve_session_node(session_id)
+        resolved: dict[str, Path] = {}
+        for thread_id in thread_ids:
+            validate_thread_id(thread_id)
+            key = (session_id, thread_id)
+            if nodes is not None and key in nodes:
+                resolved[thread_id] = nodes[key]
+        pending = [thread_id for thread_id in thread_ids if thread_id not in resolved]
+        if not pending:
+            return resolved
+        with self._open_published_threads(session_id, pending) as (_, paths):
+            resolved.update(paths)
+            if nodes is not None:
+                nodes.update(((session_id, thread_id), path) for thread_id, path in paths.items())
+        return resolved
+
+    @contextmanager
+    def _open_published_threads(
+        self, session_id: str, thread_ids: list[str],
+    ) -> Iterator[tuple[SessionControlStore, dict[str, Path]]]:
+        self._ensure_consistency_verified()
         node = self._store.get_node(session_id)
+        session_dir = self._session_directory(node)
         control_path = session_dir / CONTROL_DATABASE_NAME
         if not control_path.is_file() or control_path.is_symlink():
             raise RuntimeError(
                 "Session control 数据库缺失或不是普通文件，拒绝解析 "
                 f"thread（fail closed）: session_id={session_id}, "
-                f"thread_id={thread_id}"
+                f"thread_id={thread_ids[0]}"
             )
-        control_store = SessionControlStore(control_path, read_only=True)
-        try:
-            if thread_id == node.main_thread_id:
-                control_store.verify_matches_catalog_main_thread(thread_id)
-                locator = f"threads/{thread_id}"
-            else:
-                locator = control_store.get_published_child_thread_locator(thread_id)
-        finally:
-            control_store.close()
-        thread_path = session_dir / locator
-        if (session_dir / "threads").is_symlink() or not thread_path.is_dir() or thread_path.is_symlink():
-            raise RuntimeError(
-                "已发布 thread 的冻结 locator 缺失或不是普通目录，"
-                f"拒绝解析（fail closed）: session_id={session_id}, "
-                f"thread_id={thread_id}"
-            )
-        if nodes is not None:
-            nodes[key] = thread_path
-        return thread_path
+        with closing(SessionControlStore(control_path, read_only=True)) as control:
+            paths = {}
+            for thread_id in thread_ids:
+                if thread_id == node.main_thread_id:
+                    control.verify_matches_catalog_main_thread(thread_id)
+                    locator = f"threads/{thread_id}"
+                else:
+                    locator = control.get_published_child_thread_locator(thread_id)
+                thread_path = session_dir / locator
+                if (session_dir / "threads").is_symlink() or not thread_path.is_dir() or thread_path.is_symlink():
+                    raise RuntimeError(
+                        "已发布 thread 的冻结 locator 缺失或不是普通目录，"
+                        f"拒绝解析（fail closed）: session_id={session_id}, "
+                        f"thread_id={thread_id}"
+                    )
+                paths[thread_id] = thread_path
+            yield control, paths
 
     def resolve_session_node_for_runtime(self, session_id: str) -> Path:
         """运行时解析会话目录，统一走 SQLite catalog 路径校验。"""
@@ -682,7 +708,7 @@ class SessionCatalogPathResolver:
             if candidate.kind != "session":
                 continue
             # deleting 是已逻辑删除的 pending 状态，不能作为「可见子会话」计数。
-            if candidate.state != "active":
+            if candidate.state != "active" or candidate.archived_at is not None:
                 continue
             if (
                 self._nearest_session_ancestor_from_map(

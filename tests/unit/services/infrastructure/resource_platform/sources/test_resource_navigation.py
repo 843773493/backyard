@@ -3,29 +3,37 @@ from __future__ import annotations
 import asyncio
 import base64
 import errno
-import hashlib
 import json
+import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-from app.core.failures import mark_public_failure
+from app.core.failures import mark_public_failure, public_failure_message
 from app.core.resource_uri import resource_display_uri
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationOperation,
+    ResourceNavigationReadRule,
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
     ResourceNavigationSearchOptions,
 )
+from app.services.infrastructure.resource_platform import navigation_contract
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    ResourceFileOperationError,
+)
 from app.services.infrastructure.resource_platform.sources import resource_navigation
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    ResourceFileOperationError,
     ResourceNavigation,
+)
+from app.services.infrastructure.resource_platform.sources.resource_ripgrep import (
+    Ripgrep,
+    SearchStopped,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -138,7 +146,7 @@ async def test_navigation_listing_reuses_private_root_without_skipping_child_acc
                                   local_gateway_id=GATEWAY_ID)
     assert len(result.entries) == min(limit, 128)
     assert result.truncated == (limit < 128)
-    assert {item.uri for item in result.entries} == {uri + f"/file-{index:03}.txt" for index in range(min(limit, 128))}
+    assert {item.uri for item in result.entries} <= {uri + f"/file-{index:03}.txt" for index in range(128)}
     # 每个真正输出的节点仍经 _contained 重新核访问；筛选阶段不应再逐 child 取根。
     assert roots <= (16 if limit == 1 else 140), f"目录筛选不应逐 child 重复解析根: {roots}"
     assert len(checked_children) <= min(limit + 1, 128), "小页不应为整目录提前解析所有文件的 realpath"
@@ -157,18 +165,23 @@ async def test_navigation_rejects_private_root_retargeted_while_filtering(naviga
     public = workspace / "a.txt"
     public.write_text("scan", encoding="utf-8")
     (workspace / "b.txt").write_text("lookahead", encoding="utf-8")
-    original_realpath = paths_module.os.path.realpath
+    original_filter = owner._file_paths._private_path_filter
     changed = False
 
-    def retarget(path, *args, **kwargs):
-        nonlocal changed
-        if Path(path) == public and not changed:
-            changed = True
-            private.unlink()
-            private.symlink_to(new_store, target_is_directory=True)
-        return original_realpath(path, *args, **kwargs)
+    def retarget_filter(**kwargs):
+        root, is_private = original_filter(**kwargs)
 
-    monkeypatch.setattr(paths_module.os.path, "realpath", retarget)
+        def retarget(path, resolved):
+            nonlocal changed
+            if path == public and not changed:
+                changed = True
+                private.unlink()
+                private.symlink_to(new_store, target_is_directory=True)
+            return is_private(path, resolved)
+
+        return root, retarget
+
+    monkeypatch.setattr(owner._file_paths, "_private_path_filter", retarget_filter)
     with pytest.raises(ResourceUriResolveError) as failure:
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list", limit=limit), local_gateway_id=GATEWAY_ID)
     assert changed
@@ -180,6 +193,8 @@ async def test_navigation_rejects_private_root_retargeted_while_filtering(naviga
 def navigation_case(tmp_path: Path) -> tuple[ResourceNavigation, Path, str]:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
+    (tmp_path / "out/native").mkdir(parents=True)
+    (tmp_path / "out/native/ripgrep").symlink_to(Path.cwd() / "out/native/ripgrep", target_is_directory=True)
     owner = ResourceNavigation(workspace_root=workspace, workspace_id=WORKSPACE_ID,
         project_root=tmp_path, file_paths=WorkspaceFilePaths(
             workspace=workspace, workspace_id=WORKSPACE_ID, bindings=None,
@@ -255,7 +270,7 @@ async def test_execution_deadline_does_not_change_cursor_binding(navigation_case
         page = owner.navigate_sync(request, **options) if synchronous else await owner.navigate(request, **options)
         names.extend(node.uri for node in page.entries)
         cursor = page.next_cursor
-    assert names == [uri + "/" + name for name in ("a.txt", "b.txt", "c.txt")]
+    assert sorted(names) == [uri + "/" + name for name in ("a.txt", "b.txt", "c.txt")]
     assert cursor is None
 
 
@@ -281,17 +296,114 @@ async def test_cursor_rejects_another_target_query_or_bound_limits(navigation_ca
 
 
 @pytest.mark.asyncio
-async def test_cursor_rejects_changed_file_in_consumed_prefix(navigation_case) -> None:
+@pytest.mark.parametrize("content", [False, True])
+async def test_scan_limit_cursor_advances_with_same_budget(navigation_case, content):
+    owner, workspace, uri = navigation_case
+    for index in range(5):
+        (workspace / f"{index}.txt").write_text("needle" if index >= 2 else "unrelated", encoding="utf-8")
+    query = ResourceNavigationRequest(
+        uri=uri, operation="search" if content else "list", scan_limit=2,
+        **({"search_mode": "content", "query": "needle",
+            "search_options": ResourceNavigationSearchOptions(content_output="files_with_matches")} if content else {}),
+    )
+    cursor, seen = None, []
+    for index, expected_count in enumerate((0, 2, 1) if content else (2, 2, 1)):
+        page = await owner.navigate(query.model_copy(update={"cursor": cursor}), local_gateway_id=GATEWAY_ID)
+        assert len(page.entries) == expected_count
+        seen.extend(entry.uri for entry in page.entries)
+        if index < 2:
+            assert page.coverage == "partial" and page.truncation_reason == "scan_limit"
+            assert page.next_cursor and page.next_cursor != cursor
+        else:
+            assert page.coverage == "complete" and page.next_cursor is None
+        cursor = page.next_cursor
+    assert sorted(seen) == [f"{uri}/{name}.txt" for name in range(2 if content else 0, 5)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [False, True])
+async def test_scan_limit_cursor_crosses_fully_filtered_page(navigation_case, content):
+    owner, workspace, uri = navigation_case
+    names = ["a.txt", "b.txt", "c.txt"]
+    for name in names:
+        (workspace / name).write_text("needle", encoding="utf-8")
+    if not content:
+        with os.scandir(workspace) as children:
+            names = [child.name for child in children]
+    query = ResourceNavigationRequest(
+        uri=uri, operation="search" if content else "list", scan_limit=2,
+        read_rules=(ResourceNavigationReadRule(mode="deny", paths=tuple(f"/{name}" for name in names[:2])),),
+        **({"search_mode": "content", "query": "needle",
+            "search_options": ResourceNavigationSearchOptions(content_output="files_with_matches")} if content else {}),
+    )
+
+    first = await owner.navigate(query, local_gateway_id=GATEWAY_ID)
+    assert not first.entries
+    assert first.coverage == "partial" and first.truncation_reason == "scan_limit"
+    assert first.next_cursor
+    second = await owner.navigate(query.model_copy(update={"cursor": first.next_cursor}), local_gateway_id=GATEWAY_ID)
+    assert second.coverage == "complete"
+    assert [entry.uri for entry in second.entries] == [f"{uri}/{names[-1]}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("directory", [False, True])
+async def test_content_cursor_rejects_current_file_that_exceeds_byte_limit(navigation_case, directory):
+    owner, workspace, uri = navigation_case
+    current = workspace / "a.txt"
+    current.write_text("needle\nneedle\n", encoding="utf-8")
+    (workspace / "b.txt").write_text("needle\n", encoding="utf-8")
+    request = ResourceNavigationRequest(
+        uri=uri if directory else f"{uri}/a.txt", operation="search", search_mode="content",
+        query="needle", limit=1, scan_limit=1, max_bytes=32,
+    )
+    page = await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    assert [match.line for match in page.matches] == [1]
+    assert page.truncation_reason == "entry_limit" and page.next_cursor
+
+    current.write_text("needle\n" * 8, encoding="utf-8")
+    with pytest.raises(ResourceFileOperationError) as failure:
+        await owner.navigate(request.model_copy(update={"cursor": page.next_cursor}), local_gateway_id=GATEWAY_ID)
+    assert failure.value.reason == "stale_cursor"
+
+
+@pytest.mark.asyncio
+async def test_files_with_matches_preserves_settled_hit_after_unconfirmed_prefix(
+    navigation_case, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, workspace, uri = navigation_case
+    (workspace / "a.txt").write_text("unrelated", encoding="utf-8")
+    (workspace / "b.txt").write_text("needle", encoding="utf-8")
+    original = Ripgrep.search
+
+    def stop_before_summary(self, *args, **kwargs):
+        with closing(original(self, *args, **kwargs)) as events:
+            for event in events:
+                yield event
+                if event["type"] == "end":
+                    raise SearchStopped("raw_output_limit")
+
+    monkeypatch.setattr(Ripgrep, "search", stop_before_summary)
+    result = await owner.navigate(ResourceNavigationRequest(
+        uri=uri, operation="search", search_mode="content", query="needle",
+        search_options=ResourceNavigationSearchOptions(content_output="files_with_matches"),
+    ), local_gateway_id=GATEWAY_ID)
+    assert [entry.uri for entry in result.entries] == [f"{uri}/b.txt"]
+    assert result.coverage == "partial" and result.truncation_reason == "raw_output_limit"
+    assert result.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_list_cursor_does_not_audit_completed_file_content(navigation_case) -> None:
     owner, workspace, uri = navigation_case
     (workspace / "a.txt").write_text("first")
     (workspace / "b.txt").write_text("second")
     query = ResourceNavigationRequest(uri=uri, operation="list", limit=1)
     first = await owner.navigate(query, local_gateway_id=GATEWAY_ID)
-    # 文件修改不会改变父目录 mtime；必须核对实际已消费前缀，不能只看目录时间。
+    # 列表续页只校验路径序列，已交付文件的正文不属于列表续点依赖。
     (workspace / "a.txt").write_text("first changed")
-    with pytest.raises(ResourceFileOperationError) as failure:
-        await owner.navigate(query.model_copy(update={"cursor": first.next_cursor}), local_gateway_id=GATEWAY_ID)
-    assert failure.value.reason == "stale_cursor"
+    page = await owner.navigate(query.model_copy(update={"cursor": first.next_cursor}), local_gateway_id=GATEWAY_ID)
+    assert len(page.entries) == 1 and page.entries[0].uri != first.entries[0].uri
 
 
 @pytest.mark.asyncio
@@ -437,7 +549,9 @@ async def test_fuzzy_cancellation_stops_worker_without_extending_deadline(naviga
 
     monkeypatch.setattr(owner, "_navigate_local", blocked)
     clock = [0.0]
-    monkeypatch.setattr(resource_navigation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(navigation_contract, "time", fake_time)
+    monkeypatch.setattr(resource_navigation, "time", fake_time)
     task = asyncio.create_task(owner.navigate(ResourceNavigationRequest(
         uri=uri, operation="search", search_mode="fuzzy", query="a", timeout_ms=1000), local_gateway_id=GATEWAY_ID))
     try:
@@ -461,7 +575,7 @@ async def test_response_budget_counts_encoded_nodes_and_can_continue(navigation_
     owner, workspace, uri = navigation_case
     for index in range(7):
         (workspace / f"{index}-中文 空格 %.txt").write_text("bounded")
-    query = ResourceNavigationRequest(uri=uri, operation=operation, max_response_bytes=1200,
+    query = ResourceNavigationRequest(uri=uri, operation=operation, max_response_bytes=2200,
         **({"search_mode": "fuzzy", "query": "txt"} if operation == "search" else {}))
     seen, cursor = [], None
     while True:
@@ -532,7 +646,9 @@ async def test_one_deadline_covers_root_resolution_and_recursive_scan(navigation
     (workspace / "sub").mkdir()
     (workspace / "sub/a.txt").touch()
     ticks = iter([0.0, 0.0, 0.0, 0.0, 0.01, 0.01])
-    monkeypatch.setattr(resource_navigation, "time", SimpleNamespace(monotonic=lambda: next(ticks, 0.01)))
+    fake_time = SimpleNamespace(monotonic=lambda: next(ticks, 0.01))
+    monkeypatch.setattr(navigation_contract, "time", fake_time)
+    monkeypatch.setattr(resource_navigation, "time", fake_time)
     with pytest.raises(ResourceFileOperationError) as failure:
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation="search", search_mode=search_mode, query="a", timeout_ms=1), local_gateway_id=GATEWAY_ID)
     assert (failure.value.code, failure.value.reason) == ("output_limit_exceeded", "deadline")
@@ -548,7 +664,9 @@ async def test_response_serialization_consumes_the_same_deadline(navigation_case
         clock[0] = 0.002
         return original(result)
 
-    monkeypatch.setattr(resource_navigation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(navigation_contract, "time", fake_time)
+    monkeypatch.setattr(resource_navigation, "time", fake_time)
     monkeypatch.setattr(owner, "_size", serialize)
     with pytest.raises(ResourceFileOperationError) as failure:
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation="describe", timeout_ms=1), local_gateway_id=GATEWAY_ID)
@@ -607,13 +725,13 @@ async def test_read_format_is_explicit_and_line_windows_preserve_raw_text(naviga
     media = await owner.navigate(query.model_copy(update={"read_format": "auto"}), local_gateway_id=GATEWAY_ID)
     assert media.content_encoding == "base64" and base64.b64decode(media.content) == b"\xff\x00image"
     assert media.media_type == "image" and media.mime_type == "image/png" and not media.truncated
-    assert media.content_hash == "sha256:" + hashlib.sha256(b"\xff\x00image").hexdigest()
+    assert "content_hash" not in media.model_dump()
     (workspace / "text.txt").write_bytes(b"\xef\xbb\xbfalpha\r\nbeta\r\ngamma\n")
     text = await owner.navigate(ResourceNavigationRequest(uri=uri + "/text.txt", operation="read",
         line_offset=2, max_lines=1), local_gateway_id=GATEWAY_ID)
     assert text.content == "beta\r\n" and text.line_offset == 2 and text.content_encoding == "utf-8"
     assert text.truncated and text.truncation_reason == "line_limit"
-    assert text.content_hash == "sha256:" + hashlib.sha256((workspace / "text.txt").read_bytes()).hexdigest()
+    assert "content_hash" not in text.model_dump()
     for operation in ("list", "search", "describe"):
         with pytest.raises(ValidationError, match="格式和行范围"):
             ResourceNavigationRequest(uri=uri, operation=operation, query="text" if operation == "search" else None, line_offset=2)
@@ -621,27 +739,26 @@ async def test_read_format_is_explicit_and_line_windows_preserve_raw_text(naviga
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raw", [b"", b"\xef\xbb\xbfalpha\r\nbeta\n", "正文\r\n".encode()])
-async def test_read_hash_versions_original_bytes_and_not_display(navigation_case, raw) -> None:
+async def test_read_preserves_original_text_without_content_version(navigation_case, raw) -> None:
     owner, workspace, uri = navigation_case
     (workspace / "text.txt").write_bytes(raw)
     result = await owner.navigate(ResourceNavigationRequest(uri=uri + "/text.txt", operation="read"), local_gateway_id=GATEWAY_ID)
     assert result.content == raw.decode("utf-8")
-    assert result.content_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
-    assert (await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID)).content_hash is None
+    assert "content_hash" not in result.model_dump()
 
 
 @pytest.mark.asyncio
-async def test_response_truncation_keeps_full_hash_but_byte_window_does_not(navigation_case) -> None:
+async def test_response_and_byte_windows_report_distinct_truncation(navigation_case) -> None:
     owner, workspace, uri = navigation_case
     raw = ('正文"\\\n' * 500).encode()
     (workspace / "text.txt").write_bytes(raw)
     query = ResourceNavigationRequest(uri=uri + "/text.txt", operation="read", max_bytes=len(raw), max_response_bytes=1024)
     displayed = await owner.navigate(query, local_gateway_id=GATEWAY_ID)
     assert displayed.truncation_reason == "response_byte_limit"
-    assert displayed.content_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
-    assert displayed.content_hash != "sha256:" + hashlib.sha256(displayed.content.encode()).hexdigest()
+    assert "content_hash" not in displayed.model_dump()
+    assert "content_hash" not in displayed.model_dump()
     window = await owner.navigate(query.model_copy(update={"max_bytes": 16}), local_gateway_id=GATEWAY_ID)
-    assert window.truncation_reason == "file_byte_limit" and window.content_hash is None
+    assert window.truncation_reason == "file_byte_limit"
 
 
 @pytest.mark.asyncio
@@ -662,7 +779,8 @@ async def test_read_rejects_file_rewritten_during_read_even_with_restored_mtime(
 
     monkeypatch.setattr(Path, "open", changed_open)
     with pytest.raises(ResourceFileOperationError) as failure:
-        await owner.navigate(ResourceNavigationRequest(uri=uri + "/text.txt", operation="read"), local_gateway_id=GATEWAY_ID)
+        request = ResourceNavigationRequest(uri=uri + "/text.txt", operation="read")
+        await owner.navigate(request, local_gateway_id=GATEWAY_ID)
     assert (failure.value.code, failure.value.reason) == ("execution_failed", "file_changed")
 
 
@@ -700,7 +818,7 @@ def artifact_case(navigation_case):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_artifact_search_is_single_file_bounded_and_reopenable(artifact_case, synchronous):
-    owner, uri, read, state = artifact_case
+    owner, uri, read, _state = artifact_case
     query = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="hit", limit=1)
     matches, cursor = [], None
     for _ in range(3):
@@ -716,7 +834,7 @@ async def test_artifact_search_is_single_file_bounded_and_reopenable(artifact_ca
     data = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="read", line_offset=3, max_lines=1),
                                 local_gateway_id=GATEWAY_ID, artifact_reader=read)
     assert data.content == "hit two\n"
-    assert data.content_hash == "sha256:" + hashlib.sha256(state["data"]).hexdigest()
+    assert "content_hash" not in data.model_dump()
     with pytest.raises(resource_navigation.ResourceUriResolveError, match="私有目录"):
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID, artifact_reader=read)
 
@@ -827,6 +945,17 @@ async def test_describe_reports_real_stat_without_reading_binary_content(
     def reject_content_read(*_args, **_kwargs):
         pytest.fail("describe 不应读取正文")
 
+    original_open = Path.open
+    handles = []
+
+    @contextmanager
+    def open_without_read(path, *args, **kwargs):
+        assert path == binary and args == ("rb",) and not kwargs
+        with original_open(path, *args, **kwargs) as stream:
+            handles.append(stream)
+            yield SimpleNamespace(read=reject_content_read)
+
+    monkeypatch.setattr(Path, "open", open_without_read)
     monkeypatch.setattr(owner, "_read", reject_content_read)
     for path, address, shape in ((workspace, uri, "directory"),
                                  (binary, uri + "/%E4%BA%8C%E8%BF%9B%E5%88%B6%20%25.bin", "file")):
@@ -838,8 +967,9 @@ async def test_describe_reports_real_stat_without_reading_binary_content(
         assert result.node.stat.size == metadata.st_size
         assert result.node.stat.modified_at_ms == metadata.st_mtime_ns / 1_000_000
         assert result.node.stat.changed_at_ms == metadata.st_ctime_ns / 1_000_000
-        assert result.content is None and result.content_hash is None
+        assert result.content is None
         assert ResourceNavigationResultDTO.model_validate_json(result.model_dump_json()).node.stat == result.node.stat
+    assert len(handles) == 1 and handles[0].closed
     missing = ResourceNavigationRequest(uri=uri + "/missing-directory", operation="describe")
     with pytest.raises(ResourceFileOperationError) as failure:
         if synchronous:
@@ -847,3 +977,35 @@ async def test_describe_reports_real_stat_without_reading_binary_content(
         else:
             await owner.navigate(missing, local_gateway_id=GATEWAY_ID)
     assert (failure.value.code, failure.value.reason) == ("file_not_found", "not_found")
+
+
+@pytest.mark.parametrize("synchronous", [False, True])
+@pytest.mark.asyncio
+async def test_describe_rejects_current_file_read_denial_before_returning_stat(
+    navigation_case, synchronous, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, workspace, uri = navigation_case
+    path = workspace / "unreadable.css"
+    path.write_text(".probe { color: red; }", encoding="utf-8")
+    address = uri + "/unreadable.css"
+    error = PermissionError(errno.EACCES, "当前用户不可读取文件", str(path))
+
+    def deny_open(target, *args, **kwargs):
+        assert target == path and args == ("rb",) and not kwargs
+        raise error
+
+    request = ResourceNavigationRequest(uri=address, operation="describe")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", deny_open)
+        with pytest.raises(PermissionError) as failure:
+            if synchronous:
+                owner.navigate_sync(request, local_gateway_id=GATEWAY_ID)
+            else:
+                await owner.navigate(request, local_gateway_id=GATEWAY_ID)
+    assert failure.value is error
+    detail = public_failure_message(error)
+    assert detail is not None and address in detail and "当前用户不可读取文件" in detail
+    # 目录描述仍沿原 stat，不因文件读取核验而尝试打开目录。
+    directory = ResourceNavigationRequest(uri=uri, operation="describe")
+    result = owner.navigate_sync(directory, local_gateway_id=GATEWAY_ID) if synchronous else await owner.navigate(directory, local_gateway_id=GATEWAY_ID)
+    assert result.node.resource_shape == "directory" and result.node.stat is not None

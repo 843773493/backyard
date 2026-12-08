@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Protocol
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import require_current_session_thread_owner
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.records import CanonicalItemRecord
@@ -32,9 +34,6 @@ from app.services.infrastructure.rollout_context.storage.catalog.item_reader imp
 )
 from app.services.infrastructure.rollout_context.storage.catalog.items import (
     RolloutItemsMixin,
-)
-from app.services.infrastructure.rollout_context.storage.catalog.parts import (
-    RolloutPartsMixin,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.projections import (
     RolloutProjectionMixin,
@@ -55,6 +54,7 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     MessageCodec,
     RolloutCheckpointIndex,
     RolloutManifest,
+    RolloutNotMaterializedError,
     RolloutReadSnapshot,
     _RolloutFileLock,
     _RolloutOperationLock,
@@ -88,7 +88,6 @@ class RolloutStorage(
     RolloutItemsMixin,
     RolloutViewMembershipMixin,
     InternalExecutionHistoryMixin,
-    RolloutPartsMixin,
     RolloutSerializationMixin,
     RolloutTransactionProjectionMixin,
     RolloutProjectionMixin,
@@ -242,7 +241,7 @@ class RolloutStorage(
             if not index.exists() or index.stat().st_size == 0:
                 self.initialize(session_id, checkpoint_ns, thread_id=thread_id)
             with self._connect(thread_id, checkpoint_ns, session_id=session_id) as connection:
-                self._require_v2_runtime(connection)
+                self._require_current_rollout_format(connection)
                 self._validate_schema_state(connection)
                 self._validate_reasoning_projection_connection(connection)
                 meta = connection.execute(
@@ -291,7 +290,7 @@ class RolloutStorage(
                 raise ValueError("read snapshot 与目标 rollout 不一致")
             yield self._snapshot_connection(snapshot)
         elif connection is not None:
-            self._require_v2_runtime(connection)
+            self._require_current_rollout_format(connection)
             owner = connection.execute(
                 "SELECT session_id, thread_id FROM database_meta WHERE singleton_id = 1"
             ).fetchone()
@@ -344,14 +343,19 @@ class RolloutStorage(
     def _commit_connection(self, connection: sqlite3.Connection) -> None:
         return self._maintenance_owner._commit_connection(connection)
 
+    def notify_thread_task_changed(self, session_id: str, thread_id: str) -> None:
+        if thread_id != self.main_thread_id(session_id):
+            control_path = self.fork_paths.session_node(session_id) / CONTROL_DATABASE_NAME
+            SessionControlStore.notify_change(control_path)
+
     def _is_removed_rollout_layout(self, root: Path) -> bool:
         return self._maintenance_owner._is_removed_rollout_layout(root)
 
     def _validate_schema_state(self, connection: sqlite3.Connection) -> None:
         return self._maintenance_owner._validate_schema_state(connection)
 
-    def _validate_v2_commit_offsets(self, connection: sqlite3.Connection, jsonl_path: Path, *, validate_jsonl_items: bool=True) -> None:
-        return self._maintenance_owner._validate_v2_commit_offsets(connection, jsonl_path, validate_jsonl_items=validate_jsonl_items)
+    def _validate_commit_offsets(self, connection: sqlite3.Connection, jsonl_path: Path, *, validate_jsonl_items: bool=True) -> None:
+        return self._maintenance_owner._validate_commit_offsets(connection, jsonl_path, validate_jsonl_items=validate_jsonl_items, cache=self._catalog_body_validation_cache)
 
     def read_lock(self, session_id: str, thread_id: str, checkpoint_ns: str='') -> _RolloutFileLock:
         return self._maintenance_owner.read_lock(session_id, thread_id, checkpoint_ns)
@@ -397,6 +401,16 @@ class RolloutStorage(
 
     def initialize(self, session_id: str, checkpoint_ns: str='', *, thread_id: str | None=None, validate_jsonl_items: bool=True) -> RolloutManifest:
         return self._maintenance_owner.initialize(session_id, checkpoint_ns, thread_id=thread_id, validate_jsonl_items=validate_jsonl_items)
+
+    def initialize_empty_source(self, session_id: str, thread_id: str, checkpoint_ns: str) -> None:
+        """显式选择新 Thread 为来源时物化真实空视图。"""
+        try:
+            self.read_lock(session_id, thread_id, checkpoint_ns)
+        except RolloutNotMaterializedError:
+            with self._lock(thread_id, checkpoint_ns, session_id=session_id):
+                root = self.root(session_id, checkpoint_ns, thread_id=thread_id)
+                if not root.exists() and not root.is_symlink():
+                    self.initialize(session_id, checkpoint_ns, thread_id=thread_id)
 
     def _rollout_id(
         self, session_id: str, *, thread_id: str, checkpoint_ns: str

@@ -396,17 +396,20 @@ def test_update_source_generation_binds_layer_to_shared_owner(workspace_root: Pa
             config_key="workspace", source_generation=1,
             expected_layer_revision=current.layer_revision,
             expected_layer_digest=current.layer_digest,
+            expected_source_generation=current.source_generation,
         )
         assert updated.source_generation == 1
         with pytest.raises(ConfigConflictError, match="不存在"):
             store.update_source_generation(
                 config_key="missing", source_generation=1,
                 expected_layer_revision=1, expected_layer_digest="d",
+                expected_source_generation=1,
             )
         with pytest.raises(ValueError, match="必须为正数"):
             store.update_source_generation(
                 config_key="workspace", source_generation=0,
                 expected_layer_revision=1, expected_layer_digest="d",
+                expected_source_generation=1,
             )
     finally:
         store.close()

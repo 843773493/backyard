@@ -8,8 +8,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 import pytest
 import uvicorn
+from fastapi import FastAPI
 from mcp import types
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -21,6 +23,8 @@ from starlette.responses import Response
 from starlette.routing import Mount
 from starlette.types import ASGIApp
 
+from app.core.trace_middleware import TraceMiddleware
+from app.gateway.server.mcp_upstream_proxy import router as mcp_upstream_router
 from app.services.infrastructure.mcp.config import McpServerConfig
 from app.services.infrastructure.mcp.invocation import CancellableMcpClientSession
 from app.services.infrastructure.mcp.session_runtime import (
@@ -28,7 +32,7 @@ from app.services.infrastructure.mcp.session_runtime import (
     _McpServerSession,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.mcp.schema_server import build_server
+from tests.support.mcp.schema_server import build_server
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +83,18 @@ async def serve_http_app(app: ASGIApp) -> AsyncIterator[str]:
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, 5)
+
+
+@pytest.fixture
+async def mcp_gateway_url() -> AsyncIterator[str]:
+    """两跳均使用真实 HTTP，避免在进程内缓冲 MCP 的持续事件流。"""
+    gateway = FastAPI()
+    gateway.add_middleware(TraceMiddleware, component="gateway")
+    gateway.include_router(mcp_upstream_router)
+    async with httpx.AsyncClient(trust_env=False, timeout=None) as upstream:
+        gateway.state.external_http_client = upstream
+        async with serve_http_app(gateway) as url:
+            yield url
 
 
 @pytest.fixture

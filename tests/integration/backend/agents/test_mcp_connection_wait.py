@@ -6,7 +6,6 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
-from urllib.parse import parse_qs, urlparse
 from uuid import UUID
 
 import httpx
@@ -21,70 +20,34 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.integration.backend.agents.test_debug_prompt_flow import _tool_call
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 复用真实 OAuth
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - Gateway／Backend 产品装具
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 本文件正式隔离工作区
-)
-from tests.support.api_helpers import create_session
+from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.mcp.authorization import authorize, task_resource
+from tests.support.mcp.authorization import (
+    wait_mount as wait_mount,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.authorization import (
+    wait_plan as wait_plan,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用真实 MCP
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 复用真实 OAuth
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - Gateway／Backend 产品装具
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.processes.workspace import start_backend_process, terminate_process
 
 
 @pytest.fixture
-def wait_mount(recovery_case):
-    return recovery_case.mount
-
-
-@pytest.fixture
-def wait_plan():
-    def plan(replay, session, thread, continuation, operation_id=None, *, interleaved_user=False):
-        request = {"operation": "connect", "server_id": "secure", "continuation": continuation} if operation_id is None else {
-            "operation": "status", "operation_id": operation_id, "continuation": continuation,
-        }
-        operations = [
-            ("invoke_extension_tool", {"tool_name": "connections.manage", "arguments": {"request": request}}),
-            None,
-            ("search_tools", {"tool_ids": ["mcp__secure__probe"]}),
-            ("invoke_extension_tool", {"tool_name": "mcp__secure__probe", "arguments": {"proof": "authorized-continuation"}}),
-            None,
-        ]
-        if interleaved_user:
-            operations.insert(2, None)
-        interactions = []
-        for index, operation in enumerate(operations):
-            text = "已登记等待，结束本次执行。" if index == 1 else "已从授权后独立执行继续。"
-            if interleaved_user and index == 2:
-                text = "已处理交错的用户输入。"
-            delta = {"content": text}
-            if operation is not None:
-                delta = {"tool_calls": [_tool_call(call_index=index, name=operation[0], arguments=operation[1])]}
-            interaction = build_cassette(
-                asset_id=f"connection-wait-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
-                frames=chat_completion_frames(
-                    response_id=f"chatcmpl-connection-wait-{index}", model="control-replay-model",
-                    deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if operation else "stop",
-                ),
-            ).raw["interactions"]
-            assert isinstance(interaction, list) and isinstance(interaction[0], dict)
-            interactions.append(interaction[0])
-        return replay.control.plan_model_calls(session, thread, interactions)
-    return plan
-
-
-@pytest.fixture
-def idle_child(recovery_case):
+def idle_child(product_workspace):
     registry = None
 
     async def create(client: httpx.AsyncClient, replay: ModelStreamReplay, session: str, main_thread: str) -> str:
@@ -99,14 +62,14 @@ def idle_child(recovery_case):
         ).raw["interactions"]
         assert isinstance(seed, list) and isinstance(seed[0], dict)
         replay.control.plan_model_calls(session, main_thread, [seed[0]])
-        response = await client.post(f"/api/v1/sessions/{session}/messages", json={
+        response = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "准备独立 child 的历史来源。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert response.status_code == 200, response.text
         await wait_for_job_done(client, response.json()["data"]["job_id"], max_attempts=100)
         # 关键 child 和历史由公开 fork 入口创建，不预填 Thread／checkpoint。
-        registry = ForkDeadlineRegistry(recovery_case.context.artifacts_dir)
+        registry = ForkDeadlineRegistry(product_workspace.context.artifacts_dir)
         deadline = registry.for_operation(session, "mcp-cold-child")
         response = await deadline.wait(client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
             "thread_id": main_thread, "mode": "last_completed_turn_fork",
@@ -129,39 +92,6 @@ def idle_child(recovery_case):
     yield create
     if registry is not None:
         registry.close()
-
-
-async def task_resource(client, session, task_id, status):
-    async with asyncio.timeout(30):
-        while True:
-            response = await client.get(f"/api/v1/sessions/{session}/resources")
-            assert response.status_code == 200, response.text
-            resources = response.json()["data"]["items"]
-            item = next((item for item in resources if item["resource_id"] == task_id), None)
-            if item is not None and item["status"] == status:
-                return item
-            assert item is None or item["status"] not in {"failed", "cancelled", "deleted"}, item
-            await asyncio.sleep(0.05)
-
-
-async def authorize(client, secure, operation_id):
-    async with asyncio.timeout(12):
-        while True:
-            status = await client.get(f"/api/v1/mcp/connection-operations/{operation_id}", params={"wait_timeout_ms": 100})
-            assert status.status_code == 200, status.text
-            if status.json()["data"]["status"] == "waiting_user":
-                break
-    response = await client.get(f"/api/v1/mcp/connection-operations/{operation_id}/authorization")
-    assert response.status_code == 200, response.text
-    async with httpx.AsyncClient() as browser:
-        redirect = await browser.get(response.json()["data"]["authorization_url"])
-    assert redirect.status_code == 303
-    callback = {name: values[0] for name, values in parse_qs(urlparse(redirect.headers["location"]).query).items()}
-    response = await client.post(f"/api/v1/mcp/connection-operations/{operation_id}/callback", json=callback)
-    assert response.status_code == 200, response.text
-    duplicate = await client.post(f"/api/v1/mcp/connection-operations/{operation_id}/callback", json=callback)
-    assert duplicate.status_code in {400, 409}
-    return callback
 
 
 @pytest.mark.parametrize(("boundary", "fault", "child"), [
@@ -191,20 +121,35 @@ async def test_authorization_continues_without_new_user_turn(
         call_ids = wait_plan(replay, session, thread, "授权完成后检查 secure 的完整定义，再调用 probe 核实连接。")
         operation_id = software_tool_operation_id("mcp_connect", session, thread, str(UUID(call_ids[0])), "debug-e2e-call-0")
         task_id = mcp_wait_task_id(session, thread, operation_id)
-        response = await client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages", json={
+        response = await client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages", json=with_message_run_operation_id({
             "message": {"content": "为 secure 发起连接并登记授权后继续，结束本次执行。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert response.status_code == 200, response.text
         accepted = response.json()["data"]
         await wait_for_job_done(client, accepted["job_id"], max_attempts=140)
         waiting = await task_resource(client, session, task_id, "running")
         assert waiting["metadata"]["thread_id"] == thread and "cancel" in waiting["available_actions"]
+        if not child:
+            source = await create_session(client, "只读检查 MCP 唤醒")
+            source_thread = (await client.get(f"/api/v1/sessions/{source}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+            gateway = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]["gateway_id"]
+            workspace = (await client.get("/api/v1/workspace")).raise_for_status().json()["data"]["workspace_id"]
+            target = {"gateway_id": gateway, "workspace_id": workspace, "session_id": session, "thread_id": thread}
+            response = await client.post("/api/gateway/federation/relay", json={
+                "operation": "thread_activity", "target": target,
+                "body": {"source": {**target, "session_id": source, "thread_id": source_thread}, "target": target},
+            })
+            summary = response.raise_for_status().json()["data"]
+            assert summary["execution"] is None and summary["queue"] == []
+            wakeup, = summary["background_wakeups"]["tasks"]
+            assert wakeup == {"task_id": task_id, "status": "running", "phase": "observe",
+                              "kind": "mcp_connection_wait", "delivery": "conditional_wake_thread", "job_id": None}
         original = json.loads((replay.artifacts / f"{call_ids[1]}.json").read_text())["request"]
         result = next(message for message in original["messages"] if message["role"] == "tool")
         assert result["tool_call_id"] == "debug-e2e-call-0"
         wait = json.loads(result["content"])["wait"]
-        assert wait["task_id"] == task_id and wait["delivery_policy"] == "after_turn"
+        assert wait["task_id"] == task_id and wait["queue_dispatch_policy"] == "after_execution"
         if fault is not None:
             replay.control.arm(task_id, fault)
         callback = await authorize(client, secure, operation_id)
@@ -217,23 +162,29 @@ async def test_authorization_continues_without_new_user_turn(
                         await asyncio.sleep(0.05)
                 resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
                 with closing(sqlite3.connect(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite")) as database:
-                    internal = database.execute("SELECT job_id FROM executions WHERE execution_origin='internal'").fetchone()
-                assert internal is not None
-                await wait_for_job_done(client, internal[0], max_attempts=100)
+                    follow_up = database.execute(
+                        "SELECT e.job_id FROM executions e JOIN turn_acceptances a ON a.turn_id=e.turn_id "
+                        "WHERE a.task_trigger='follow_up' AND e.accepted_ingress_id IS NULL"
+                    ).fetchone()
+                assert follow_up is not None
+                await wait_for_job_done(client, follow_up[0], max_attempts=100)
             await asyncio.to_thread(terminate_process, backends[0].process, force=True)
             replay.control.release(task_id, fault)
             replacement = await asyncio.to_thread(
                 start_backend_process, workspace_root=str(case.mount.workspace_root), port=backends[0].port,
                 log_name="mcp-wait-restarted", asgi_app="tests.support.e2e_control.backend_app:app",
+                boxteam_home=case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
+                refresh_user_configuration=False,
                 startup_mount=wait_mount, env_overrides={
                     **replay.environment,
-                    "BOXTEAM_HOME": str(case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}")),
                     "BOXTEAM_GATEWAY_URL": str(client.base_url).rstrip("/"),
                 },
             )
             backends.append(replacement)
-        completed = await task_resource(client, session, task_id, "completed")
-        assert completed["metadata"]["result"]["delivery"] == "submitted"
+        await task_resource(client, session, task_id, "completed")
+        completed = await client.get(f"/api/v1/sessions/{session}/resources/background_task/{task_id}")
+        assert completed.status_code == 200, completed.text
+        assert completed.json()["data"]["metadata"]["result"]["delivery"] == "submitted"
         async with asyncio.timeout(45):
             while not (replay.artifacts / f"{call_ids[-1]}.json").exists():
                 await asyncio.sleep(0.05)
@@ -242,9 +193,10 @@ async def test_authorization_continues_without_new_user_turn(
                 "SELECT execution_id,execution_origin,turn_id,job_id FROM executions "
                 "WHERE session_id=? AND thread_id=? ORDER BY created_at", (session, thread),
             ).fetchall()
-            assert len(executions) == 2 and executions[0][1:3] == ("user_turn", accepted["turn_id"])
-            assert executions[1][1:3] == ("internal", None)
-            assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == inherited_turns + 1
+            assert len(executions) == 2 and executions[0][1:3] == ("turn", accepted["turn_id"])
+            follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
+            assert executions[1][1:3] == ("turn", follow_up[0])
+            assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == inherited_turns + 2
             assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
         if fault != "mcp.wait.dispatcher_accepted":
             await wait_for_job_done(client, executions[1][3], max_attempts=100)
@@ -299,10 +251,10 @@ async def test_cancelling_one_thread_wait_preserves_other_waiter_and_shared_conn
             if operation_id is None:
                 operation_id = software_tool_operation_id("mcp_connect", session, thread, str(UUID(calls[0])), "debug-e2e-call-0")
             task_id = mcp_wait_task_id(session, thread, operation_id)
-            response = await client.post(f"/api/v1/sessions/{session}/messages", json={
+            response = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
                 "message": {"content": "为 secure 登记等待，授权成功后继续。"},
                 "run": {"mode": "single_agent", "agent_id": "default"},
-            })
+            }))
             assert response.status_code == 200, response.text
             await wait_for_job_done(client, response.json()["data"]["job_id"], max_attempts=140)
             await task_resource(client, session, task_id, "running")
@@ -322,13 +274,16 @@ async def test_cancelling_one_thread_wait_preserves_other_waiter_and_shared_conn
             while not (replay.artifacts / f"{calls[-1]}.json").exists():
                 await asyncio.sleep(0.05)
         resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
-        internal = None
+        follow_up = None
         for selected_session, selected_thread, expected_count in [(cancelled_session, cancelled_thread, 1), (session, thread, 2)]:
             with closing(sqlite3.connect(resolver.resolve_thread_node(selected_session, selected_thread) / "rollout/index.sqlite")) as database:
                 assert database.execute("SELECT count(*) FROM executions").fetchone()[0] == expected_count
                 if selected_session == session:
-                    internal = database.execute("SELECT job_id FROM executions WHERE execution_origin='internal'").fetchone()
-        assert internal is not None
-        await wait_for_job_done(client, internal[0], max_attempts=100)
+                    follow_up = database.execute(
+                        "SELECT e.job_id FROM executions e JOIN turn_acceptances a ON a.turn_id=e.turn_id "
+                        "WHERE a.task_trigger='follow_up' AND e.accepted_ingress_id IS NULL"
+                    ).fetchone()
+        assert follow_up is not None
+        await wait_for_job_done(client, follow_up[0], max_attempts=100)
         assert not (replay.artifacts / f"{cancelled_calls[2]}.json").exists()
         assert secure.exchanges == secure.registrations == 1

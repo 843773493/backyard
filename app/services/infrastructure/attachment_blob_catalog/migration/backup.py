@@ -6,13 +6,14 @@ import json
 import os
 import sqlite3
 import stat
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from app.core.atomic_fs import atomic_write_bytes, fsync_directory, fsync_file
-from app.core.sqlite_state import sqlite_file_uri
+from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
 )
@@ -108,16 +109,36 @@ def verify_backup(directory: Path) -> dict[str, object]:
             "source_attachment_schema": SOURCE_ATTACHMENT_SCHEMA, "files": len(manifest["files"])}
 
 
-def prepare_backup(workspace: Path, directory: Path) -> dict[str, object]:
+@contextmanager
+def offline_attachment_workspace(workspace: Path) -> Iterator[None]:
+    """同步持有启动使用的附件锁和持续到 Backend 退出的 Workspace owner 锁。"""
+    root = workspace / ".boxteam"
+    attachments = checked_path(root, "attachments")
+    state = checked_path(root, "state/workspace.sqlite")
+    with AttachmentMaintenanceLock(attachments, exclusive=True):
+        ownership = SQLiteProcessOwnership(state)
+        ownership.acquire()
+        try:
+            yield
+        finally:
+            ownership.release()
+
+
+def prepare_backup(workspace: Path, directory: Path | None = None) -> dict[str, object]:
     """持独占锁完成只读预检和一致备份；失败保留已生成产物，绝不修改源库。"""
     workspace = workspace.expanduser().resolve(strict=True)
-    directory = directory.expanduser().resolve()
     root = workspace / ".boxteam"
+    if directory is None:
+        workspace_id, generation, sources = plan_backup(workspace)
+        return {"state": "migration_required", "workspace_id": workspace_id,
+                "source_attachment_schema": SOURCE_ATTACHMENT_SCHEMA, "catalog_generation": generation,
+                "files": len(sources)}
+    directory = directory.expanduser().resolve()
     if directory.exists():
         raise FileExistsError("离线备份目标已存在，拒绝覆盖；可使用 verify 核验已有备份")
     if workspace.is_relative_to(directory) or any(directory.is_relative_to(root / name) for name in ("attachments", "sessions", "navigation")):
         raise ValueError("离线备份目标与来源资源或历史目录重叠")
-    with AttachmentMaintenanceLock(root / "attachments", exclusive=True):
+    with offline_attachment_workspace(workspace):
         workspace_id, generation, sources = plan_backup(workspace)
         directory.mkdir(parents=True, mode=0o700)
         journal = {"format_version": 1, "backup_id": uuid4().hex, "workspace_id": workspace_id,

@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from app.abstractions.terminal.resources import (
     TerminalSnapshot,
+    TerminalTransport,
     TerminalWorkingDirectories,
 )
 from app.abstractions.workspace_resources import (
-    ResourceSessionReader,
+    ResourceChanges,
+    ResourceRequestNotDispatched,
+    ResourceSessionAccess,
     ResourceThreadResolver,
-    ResourceTransport,
     RetentionScope,
 )
-from app.core.failures import failure_detail
+from app.core.failures import mark_public_failure, report_failure
 from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.terminal_resources.operations import TerminalOperations
@@ -36,12 +38,13 @@ from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 class TerminalResourceOwner(WorkspaceResourceOwner):
     kind = "terminal"
     lease_kind = "terminal"
+    _transport: TerminalTransport
 
     def __init__(
         self, *, file_paths: WorkspaceFilePaths,
         working_directories: TerminalWorkingDirectories | None,
-        sessions: ResourceSessionReader, threads: ResourceThreadResolver,
-        transport: ResourceTransport, leases: ExternalResourceLeaseLedger,
+        sessions: ResourceSessionAccess, threads: ResourceThreadResolver,
+        transport: TerminalTransport, leases: ExternalResourceLeaseLedger,
         thread_release_fence: Callable[[str, str, int], bool],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -52,6 +55,29 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         )
         self._file_paths = file_paths
         self._working_directories = working_directories
+
+    async def _sync_owner_revision(
+        self, record: OwnedResourceRecord, *, for_stop: bool,
+        retained_associations: list[str | None] | None,
+    ) -> None:
+        # 只续准入变更前后都合法的现有连接；冷恢复仍撤销全部旧授权。
+        await self._transport.sync_owner_revision(
+            record.resource_id, record.owner_revision, for_stop=for_stop,
+            retained_associations=retained_associations,
+        )
+
+    async def runtime_changes(self) -> AsyncIterator[ResourceChanges]:
+        connected = False
+        try:
+            async with aclosing(self._transport.changes()) as changes:
+                async for resource_ids in changes:
+                    connected = True
+                    self.notify_changed(resource_ids)
+                    yield resource_ids
+        finally:
+            # 只使真正断开的观察失效；停用或尚未建连的重试不是资源变化。
+            if connected:
+                self.notify_changed()
 
     def _resolve_workdir(self, cwd: str | None) -> str:
         """目录 URI 复用固定文件 owner；原生 Shell 路径保持目标平台语义。"""
@@ -67,12 +93,11 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
             label = f"Terminal 目录 URI 解析失败: uri={uri_input}" if uri_input is not None else (
                 f"Terminal 工作目录解析失败: workspace_id={self.workspace_id}"
             )
-            detail = failure_detail(error, stage="terminal_workdir", label=label)
-            if uri_input is None and isinstance(error, OSError):
-                if (winerror := getattr(error, "winerror", None)) is not None:
-                    raise type(error)(error.errno, detail, None, winerror) from error
-                raise type(error)(error.errno, detail) from error
-            raise RuntimeError(detail) from error
+            detail = f"{label}: stage=terminal_workdir, error={type(error).__name__}"
+            if isinstance(error, OSError) and error.errno is not None:
+                detail += f", errno={error.errno}"
+            detail = report_failure(error, detail=detail)
+            raise mark_public_failure(ResourceRequestNotDispatched(detail), detail) from error
 
     async def create_terminal(
         self,
@@ -155,15 +180,16 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         attachment_id = parse_resource_uri(uri).tail_segments[0]
         return f"{terminal_id}:working-directory:{attachment_id}"
 
-    async def _sync_ledger(self, record: OwnedResourceRecord) -> None:
-        await super()._sync_ledger(record)
-        if (record.working_directory_uri is not None and record.reconciliation_status == "verified"
-                and record.status in STOPPED_STATUSES):
-            lease = self._leases.get_lease(self._directory_lease_id(record.resource_id, record.working_directory_uri))
-            if lease is not None and lease.status in {"active", "reconcile_required"}:
-                await self._leases.settle(lease.lease_id)
-            if self._working_directories is not None:
-                await self._working_directories.settle_working_directory(record.working_directory_uri)
+    async def _sync_ledger(self, *records: OwnedResourceRecord) -> None:
+        await super()._sync_ledger(*records)
+        for record in records:
+            if (record.working_directory_uri is not None and record.reconciliation_status == "verified"
+                    and record.status in STOPPED_STATUSES):
+                lease = self._leases.get_lease(self._directory_lease_id(record.resource_id, record.working_directory_uri))
+                if lease is not None and lease.status in {"active", "reconcile_required"}:
+                    await self._leases.settle(lease.lease_id)
+                if self._working_directories is not None:
+                    await self._working_directories.settle_working_directory(record.working_directory_uri)
 
     @asynccontextmanager
     async def operation(
@@ -175,9 +201,9 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         operation_id: str,
         created_by_turn_id: str | None = None,
     ) -> AsyncIterator[TerminalOperations]:
-        await self.recover(())
         async with AsyncExitStack() as admission:
             ref = await admission.enter_async_context(self.admit_thread(session_id, thread_id))
+            await self.recover(())
             async with TerminalOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,
             ) as operations:

@@ -8,17 +8,35 @@ from copy import copy
 from dataclasses import asdict
 
 import httpx
+from boxteam_plugin_sdk.request_context import require_current_request_id
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.abstractions.state_conflict import (
+    ARCHIVE_ADMISSION_CODES,
+    SessionArchiveConflictError,
+)
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.resource_uri import parse_resource_uri
-from app.core.trace_middleware import require_current_request_id
-from app.gateway.auth import get_gateway_local_token
-from app.gateway.federation.errors import FEDERATION_ERROR_CODES
+from app.domain.communication_observation import (
+    RemoteObservationError,
+    observation_error_code,
+)
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_ERROR_CODES,
+    FEDERATION_HARDENING_ACTIVE,
+    FEDERATION_TARGET_OWNER_REJECTED,
+)
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
     ResolvedMainTargetBinding,
 )
-from app.services.business.communication.errors import CommunicationContractError
+from app.services.business.communication.errors import (
+    DIRECTED_TARGET_INELIGIBLE,
+    CommunicationContractError,
+    CommunicationRelayRefused,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 
@@ -35,8 +53,11 @@ class GatewayCommunicationClient:
         deadline = loop.time() + self._connection.resolve_timeout_seconds()
         request_id = require_current_request_id("通信 startup Gateway ready")
         headers = {"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id}
+        workspace_health = f"/api/v1/workspaces/{workspace_id}/health"
         async with httpx.AsyncClient(base_url=self._connection.resolve_gateway_url(), trust_env=False, headers=headers) as client:
-            for path in ("/api/gateway/health", "/api/gateway/workspaces?check_health=true"):
+            for path in ("/api/gateway/health", workspace_health):
+                workspace_probe = path == workspace_health
+                target_headers = {"X-BoxTeam-Target-Gateway-Id": gateway_id} if workspace_probe else None
                 context = f"gateway_id={gateway_id}, workspace_id={workspace_id}, path={path}, request_id={request_id}"
                 last_detail = "stage=startup_readiness, status=not_received"
                 last_failure: httpx.RequestError | None = None
@@ -48,7 +69,7 @@ class GatewayCommunicationClient:
                         logger.error("%s；原始响应=%s", detail, last_response.text[:2000] if last_response is not None else None, exc_info=last_failure)
                         raise RuntimeError(detail) from last_failure
                     try:
-                        response = await client.get(path, timeout=remaining)
+                        response = await client.get(path, headers=target_headers, timeout=remaining)
                     except httpx.RequestError as error:
                         last_detail = f"stage=connection, error_type={type(error).__name__}"
                         if not isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
@@ -63,33 +84,32 @@ class GatewayCommunicationClient:
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as error:
+                        if (workspace_probe and response.status_code in {502, 503}
+                                and response.headers.get("X-Request-ID") == request_id):
+                            # 原代理可能尚未公布源路由，或后端还没监听；不读取全局诊断来推断。
+                            last_detail = f"stage=backend_readiness, status={response.status_code}"
+                            last_failure, last_response = error, response
+                            await asyncio.sleep(min(0.1, max(deadline - loop.time(), 0)))
+                            continue
                         detail = f"通信 startup HTTP 失败: {context}, stage=http_response, status={response.status_code}"
                         logger.error("%s；原始响应=%s", detail, response.text[:2000], exc_info=error)
                         raise httpx.HTTPStatusError(detail, request=error.request, response=response) from error
-                    last_failure, last_response = None, response
                     value = response.json()
-                    if not isinstance(value, dict) or value.get("request_id") != request_id or response.headers.get("X-Request-ID") != request_id or not isinstance(value.get("data"), dict):
-                        raise RuntimeError("通信 startup 恢复响应的 request_id/data 漂移")
-                    data = value["data"]
-                    if path == "/api/gateway/health":
+                    if not isinstance(value, dict) or response.headers.get("X-Request-ID") != request_id:
+                        raise RuntimeError("通信 startup 恢复响应的 request_id/正文漂移")
+                    if not workspace_probe:
+                        data = value.get("data")
+                        if value.get("request_id") != request_id or not isinstance(data, dict):
+                            raise RuntimeError("通信 startup Gateway 响应的 request_id/data 漂移")
                         if data.get("gateway_id") != gateway_id:
                             raise RuntimeError("通信 startup 恢复连接的 Gateway 身份漂移")
-                        break
-                    items = data.get("items")
-                    if not isinstance(items, list):
-                        raise TypeError("通信 startup 恢复缺少工作区就绪列表")
-                    matches = [item for item in items if isinstance(item, dict) and item.get("connection_kind") == "local" and item.get("workspace_id") == workspace_id and item.get("gateway_id") == gateway_id]
-                    if len(matches) != 1:
-                        raise RuntimeError("通信 startup 恢复的源 backend 身份未唯一注册")
-                    status = matches[0].get("status")
-                    if status == "ready":
-                        break
-                    if status != "offline":
+                    elif value.get("workspace_id") != workspace_id:
+                        raise RuntimeError("通信 startup 恢复的源 Workspace 身份漂移")
+                    elif (status := value.get("status")) != "ok":
                         detail = f"通信 startup 恢复的源 backend 状态非法: {context}, stage=backend_status_validation, status_type={type(status).__name__}"
                         logger.error("%s；原始响应=%s", detail, response.text[:2000])
                         raise RuntimeError(detail)
-                    last_detail = "stage=backend_readiness, status=offline"
-                    await asyncio.sleep(min(0.1, max(deadline - loop.time(), 0)))
+                    break
 
     async def _request(self, path: str, body: dict[str, object], *, timeout: float | None = None) -> dict[str, object]:
         request_id = require_current_request_id("GatewayCommunicationClient")
@@ -110,10 +130,6 @@ class GatewayCommunicationClient:
                 projected.args = (detail,)
                 raise projected from error
         if not response.is_success:
-            from app.core.session_control_communication_ledger.observations import (
-                RemoteObservationError,
-                observation_error_code,
-            )
             message = f"Gateway 通信失败: path={path}, request_id={request_id}, stage=http_response, status={response.status_code}"
             observation_code = None
             if response.headers.get("content-type", "").startswith("application/json"):
@@ -128,6 +144,24 @@ class GatewayCommunicationClient:
                     code = detail.get("code") if isinstance(detail, dict) else None
                     if isinstance(code, str) and code in FEDERATION_ERROR_CODES:
                         message += f", code={code}"
+                    proof = detail.get("detail") if isinstance(detail, dict) else None
+                    unconfirmed = isinstance(proof, dict) and proof.get("delivery") == "unconfirmed"
+                    if path.endswith("/relay") and isinstance(code, str) and (
+                        unconfirmed or code in {FEDERATION_AUTHORIZATION_REVOKED, FEDERATION_CAPABILITY_DENIED, FEDERATION_HARDENING_ACTIVE}
+                    ):
+                        raise CommunicationRelayRefused(
+                            code, message, unconfirmed=unconfirmed,
+                        )
+                    if (response.status_code == 409 and code == FEDERATION_TARGET_OWNER_REJECTED
+                            and body.get("operation") in ("send", "reply", "thread_steer", "thread_interrupt_then_send")):
+                        refusal = detail.get("detail")
+                        target = body["target"]
+                        if isinstance(refusal, dict) and isinstance(target, dict):
+                            business_code, reason = refusal.get("code"), refusal.get("reason")
+                            if isinstance(business_code, str) and business_code in ARCHIVE_ADMISSION_CODES and isinstance(reason, str):
+                                raise SessionArchiveConflictError(business_code, target["session_id"], target["thread_id"], reason)
+                            if business_code == DIRECTED_TARGET_INELIGIBLE and isinstance(reason, str):
+                                raise CommunicationRelayRefused(business_code, reason, unconfirmed=False)
             logger.error("%s；原始响应=%s", message, response.text[:2000])
             if observation_code is not None:
                 raise RemoteObservationError(observation_code)
@@ -174,6 +208,11 @@ class GatewayCommunicationClient:
         self, *, operation: str, target: GlobalThreadAddress,
         body: dict[str, object], timeout: float | None = None,
     ) -> dict[str, object]:
-        return await self._request("/api/gateway/federation/relay", {
-            "operation": operation, "target": asdict(target), "body": body,
-        }, timeout=timeout)
+        try:
+            return await self._request("/api/gateway/federation/relay", {
+                "operation": operation, "target": asdict(target), "body": body,
+            }, timeout=timeout)
+        except httpx.RequestError as error:
+            if operation not in {"send", "reply", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"}:
+                raise
+            raise CommunicationRelayRefused("gateway_transport_failure", str(error), unconfirmed=True) from error

@@ -4,22 +4,25 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import AsyncIterator
 from urllib.parse import quote
 
-from httpx import AsyncClient, HTTPStatusError, RequestError, TimeoutException
+from boxteam_plugin_sdk.request_context import get_current_request_id
+from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
 
 from app.abstractions.terminal.resources import (
     TerminalPluginDisabled,
     TerminalRequestError,
 )
+from app.abstractions.workspace_resources import ResourceChanges
 from app.core.failures import mark_public_failure
-from app.core.trace_middleware import get_current_request_id
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import validate_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.protocol.codecs.terminal import (
     terminal_session_to_json,
     terminal_session_to_proto,
 )
+from app.protocol.realtime import REALTIME_TERMINAL_EVENT
 from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 from app.services.infrastructure.config.workspace_plugins import (
@@ -99,9 +102,12 @@ class TerminalManagerClient:
         response = await self._json_request("GET", f"/api/terminals/{resource_id}")
         return self._require_normalized_terminal_record(response)
 
-    async def list_resources(self) -> list[dict[str, object]]:
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        if resource_ids == frozenset():
+            return []
         path = "/api/terminals"
-        response = await self._json_request("GET", path)
+        response = (await self._json_request("GET", path) if resource_ids is None else
+                    await self._json_request("GET", path, query=[("resource_id", value) for value in sorted(resource_ids)]))
         data = response.get("data")
         if not isinstance(data, list):
             raise self._protocol_error("list.data", response)
@@ -111,6 +117,56 @@ class TerminalManagerClient:
                 raise self._protocol_error("list.item", response)
             result.append(self._normalize_terminal_record(item))
         return result
+
+    async def changes(self) -> AsyncIterator[ResourceChanges]:
+        binding = self._current_binding()
+        path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
+                f"{quote(binding.plugin_id, safe='')}/services/http/api/terminals/events")
+        if self._http_client is None:
+            self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
+                trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
+        headers = {
+            "accept": "application/x-ndjson", "X-Local-Token": get_gateway_local_token(),
+            "X-BoxTeam-Workspace-Id": self._workspace_id, "X-BoxTeam-Resource-Owner": "workspace-terminal",
+        }
+        try:
+            async with self._http_client.stream("GET", self._connection.resolve_gateway_url() + path,
+                params={"package_version": binding.package_version, "workspace_id": self._workspace_id},
+                headers=headers, timeout=Timeout(45, connect=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS),
+            ) as response:
+                if response.is_error:
+                    await response.aread()
+                response.raise_for_status()
+                if not response.headers.get("content-type", "").startswith("application/x-ndjson"):
+                    raise self._protocol_error("changes.content_type", response.headers.get("content-type"))
+                async for line in response.aiter_lines():
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        raise self._protocol_error("changes.event", event)
+                    if event.get("type") == "heartbeat":
+                        continue
+                    if event.get("type") == "event" and event.get("event") == REALTIME_TERMINAL_EVENT:
+                        detail = event.get("data")
+                        if not isinstance(detail, dict) or not isinstance(detail.get("status"), int):
+                            raise self._protocol_error("changes.error", event)
+                        raise TerminalRequestError(method="GET", path=path, status=detail["status"],
+                            response_body=str(detail.get("message")))
+                    if event.get("type") != "event" or event.get("event") != "terminals_changed":
+                        raise self._protocol_error("changes.event", event)
+                    data = event.get("data")
+                    resource_ids = data.get("resource_ids", False) if isinstance(data, dict) else False
+                    if resource_ids is not None and (not isinstance(resource_ids, list)
+                        or not all(isinstance(value, str) and value for value in resource_ids)):
+                        raise self._protocol_error("changes.resource_ids", data)
+                    yield None if resource_ids is None else frozenset(resource_ids)
+        except HTTPStatusError as error:
+            raise TerminalRequestError(method="GET", path=path, status=error.response.status_code,
+                response_body=error.response.content.decode("utf-8", errors="replace")) from error
+        except TimeoutException as error:
+            raise TimeoutError("终端状态事件流超过心跳等待期限") from error
+        except RequestError as error:
+            raise ConnectionError("终端状态事件流断开；请查看工作区终端服务日志") from error
+        raise ConnectionError("终端状态事件流已结束")
 
     async def read_terminal(self, terminal_id: str) -> dict[str, object]:
         response = await self._json_request(
@@ -124,16 +180,16 @@ class TerminalManagerClient:
         )
         return self._require_normalized_terminal_record(response)
 
-    async def claim_terminal_steering(
+    async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> dict[str, object]:
         response = await self._json_request(
-            "POST", f"/api/terminals/{terminal_id}/claim-steering",
+            "POST", f"/api/terminals/{terminal_id}/claim-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence},
         )
         return self._require_terminal_envelope(response)
 
-    async def finish_terminal_steering(
+    async def finish_terminal_completion_notification(
         self,
         terminal_id: str,
         *,
@@ -143,7 +199,7 @@ class TerminalManagerClient:
     ) -> dict[str, object]:
         response = await self._json_request(
             "POST",
-            f"/api/terminals/{terminal_id}/finish-steering",
+            f"/api/terminals/{terminal_id}/finish-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence,
              "dispatched": dispatched},
         )
@@ -193,10 +249,13 @@ class TerminalManagerClient:
             raise self._protocol_error("cancel_creation.data", response)
         return data
 
-    async def sync_owner_revision(self, resource_id: str, owner_revision: int, *, for_stop: bool) -> None:
+    async def sync_owner_revision(
+        self, resource_id: str, owner_revision: int, *, for_stop: bool,
+        retained_associations: list[str | None] | None = None,
+    ) -> None:
         await self._json_request(
             "POST", f"/api/terminals/{resource_id}/owner-revision",
-            {"owner_revision": owner_revision, "for_stop": for_stop},
+            {"owner_revision": owner_revision, "for_stop": for_stop, "retained_associations": retained_associations},
         )
 
     async def issue_transport_grant(
@@ -209,9 +268,9 @@ class TerminalManagerClient:
         )
         data = result.get("data")
         if not isinstance(data, dict):
-            raise self._protocol_error("grant.data", result)
+            raise self._protocol_error("grant.data", None)
         if len(service) != 1:
-            raise self._protocol_error("grant.service", result)
+            raise self._protocol_error("grant.service", None)
         return {**data, "service": service[0].model_dump(mode="json")}
 
     def _require_normalized_terminal_record(
@@ -259,6 +318,7 @@ class TerminalManagerClient:
         path: str,
         payload: dict[str, object] | None = None,
         *, service: list[PluginServiceReference] | None = None,
+        query: list[tuple[str, str]] | None = None,
     ) -> dict[str, object]:
         binding = self._current_binding()
         base_path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
@@ -278,7 +338,7 @@ class TerminalManagerClient:
             async with asyncio.timeout(DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS):
                 response = await self._http_client.request(
                     method, self._connection.resolve_gateway_url() + base_path + path, content=body,
-                    params={"package_version": binding.package_version, "workspace_id": self._workspace_id},
+                    params=[("package_version", binding.package_version), ("workspace_id", self._workspace_id), *(query or [])],
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -291,6 +351,7 @@ class TerminalManagerClient:
             )
             error = TerminalRequestError(
                 method=method, path=path, status=exc.response.status_code, response_body=detail,
+                package_version=binding.package_version,
             )
             if method == "POST" and path == "/api/terminals":
                 try:
@@ -308,14 +369,14 @@ class TerminalManagerClient:
             instance_id = response.headers.get("X-BoxTeam-Plugin-Instance-Id")
             gateway_id = response.headers.get("X-BoxTeam-Plugin-Gateway-Id")
             if not instance_id or not gateway_id:
-                raise self._protocol_error("grant.service", response_body)
+                raise self._protocol_error("grant.service", None)
             service.append(PluginServiceReference(gateway_id=gateway_id, package_id=binding.package_id,
                 package_version=binding.package_version, plugin_id=binding.plugin_id,
                 instance_id=instance_id, service_id="socket", workspace_id=self._workspace_id))
         try:
             result = json.loads(response_body.decode("utf-8"))
         except ValueError as exc:
-            raise self._protocol_error("json", response_body, cause=exc) from exc
+            raise self._protocol_error("json", response_body if service is None else None, cause=exc) from exc
         if not isinstance(result, dict):
-            raise self._protocol_error("response", result)
+            raise self._protocol_error("response", result if service is None else None)
         return result

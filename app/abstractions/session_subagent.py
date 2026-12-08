@@ -17,10 +17,11 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
-from app.schemas.internal_v2.session import SessionDTO, SessionTaskContext
+if TYPE_CHECKING:
+    from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
+    from app.schemas.internal_v2.session import SessionTaskContext
 
 GENERAL_PURPOSE_SUBAGENT = "general-purpose"
 
@@ -47,17 +48,10 @@ class SessionSubagentAccepted:
 
 
 @runtime_checkable
-class SessionReaderProtocol(Protocol):
-    """按 ID 读取 Session DTO 的最小只读协议（委派/协作工具共用）。"""
-
-    async def get(self, session_id: str) -> SessionDTO: ...
-
-
-@runtime_checkable
 class OwnerThreadCreationFactoryProtocol(Protocol):
     """按 owner Session 提供绑定该 Session 的 ThreadCreationService。"""
 
-    def for_owner_session(self, session_id: str) -> AbstractContextManager[ThreadCreationService]: ...
+    def for_owner_session(self, session_id: str, *, read_only: bool = False) -> AbstractContextManager[ThreadCreationService]: ...
 
     def validate_owner_thread(self, session_id: str, thread_id: str) -> None: ...
 
@@ -89,4 +83,5 @@ class SessionSubagentProtocol(Protocol):
         untrusted_instructions: str | None = None,
         collaboration_member: dict[str, object] | None = None,
         context: SessionTaskContext | None = None,
+        agent_id: str | None = None,
     ) -> SessionSubagentAccepted: ...

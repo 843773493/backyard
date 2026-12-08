@@ -22,17 +22,18 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_attachment_directory_shell import (
+from tests.support.attachment_uploads import upload
+from tests.support.resource_owners.lease_storage import read_lease_snapshot
+from tests.support.terminal_runtime.attachment_shell import (
     process_running,
 )
-from tests.integration.backend.sessions.test_attachment_directory_shell import (
+from tests.support.terminal_runtime.attachment_shell import (
     shell_model_configuration as shell_model_configuration,  # noqa: PLC0414
 )
-from tests.integration.test_terminal_owner_tool_invocation import (
+from tests.support.terminal_runtime.gateway_owner import (
     terminal_runtime as terminal_runtime,  # noqa: PLC0414
 )
-from tests.integration.test_terminal_owner_tool_invocation import (
+from tests.support.terminal_runtime.gateway_owner import (
     terminal_workspace_root_path as terminal_workspace_root_path,  # noqa: PLC0414
 )
 from tests.support.workspace_tool_runtime import WorkspaceToolRuntime
@@ -180,7 +181,7 @@ async def _assert_workspace_completion(
     pid = int(external["os_pid"])
     assert pid == external["os_pid"] and pid > 0
     # 暂停独立轮询，确保本次完成查询是唯一提交终态的观察者。
-    await container.terminal_steering_service.shutdown()
+    await container.terminal_completion_notification_service.shutdown()
     store.release_thread_references(sid, tid)
     # 真实外部owner已停止；Python业务记录只能由本次完成查询核实并提交。
     stopped = await owner._transport.stop_resource(rid)
@@ -237,7 +238,7 @@ async def _assert_workspace_completion(
             assert any(str(sink_error) in note for note in failure.__notes__)
         else:
             assert "diagnostic_sink_error" not in detail
-    for text in (*leases.notification_errors, json.dumps(result), leases._state_path.read_text()):
+    for text in (*leases.notification_errors, json.dumps(result), json.dumps(read_lease_snapshot(leases._state_path))):
         assert "lease-event-secret" not in text and "ledger-log-secret" not in text
     assert await store.process_pending_directories() == ()
     assert not directory.exists()

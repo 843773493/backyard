@@ -26,6 +26,8 @@ def project_message_for_display(
     """按后端注册策略生成可发送给展示层的数据。"""
     structured_metadata = internal_prompt_metadata(metadata)
     if structured_metadata is None:
+        if metadata.get("internal") is True:
+            return MessageDisplayProjection(visible=False, content="", metadata={"internal": True})
         display_content = metadata.get(DISPLAY_CONTENT_METADATA_KEY)
         if display_content is None:
             display_content = content

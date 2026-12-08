@@ -107,6 +107,13 @@ export function normalizeWebUiSettings(
   const defaults = createDefaultWebUiSettings();
   const layout = value.layout ?? defaults.layout;
   normalizeContentView(layout.content_view);
+  if (Object.hasOwn(layout, "delivery_policy_default")) {
+    throw new Error("UI 设置 delivery_policy_default 已停用，请显式更新为 queue_dispatch_policy_default；原记录未修改");
+  }
+  const policy = layout.queue_dispatch_policy_default;
+  if (policy != null && policy !== "after_execution" && policy !== "after_execution_interrupt") {
+    throw new Error(`UI 设置 queue_dispatch_policy_default 非法：${JSON.stringify(policy)}`);
+  }
   return {
     layout,
     session_sidebar: {

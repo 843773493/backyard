@@ -18,11 +18,15 @@ Web 与 Electron 共用的唯一完整 Code OSS 工作台入口。复用同级 w
 
 `sourceTransform.mjs` 同时服务正式构建和 Vite。日志及设置共用的 IndexedDB 连接随浏览器文档释放，不能在同步 shutdown 开始时主动关闭并中止仍在提交的日志；不得屏蔽存储错误或替换持久日志。正式元数据页面回归同时验证真实刷新恢复与受控生命周期后的日志提交。
 
+根目录保留构建、启动、静态服务和转换总入口。领域转换与定向测试分布在 `extensions/`、`mcp/`、`panels/`、`plugins/`、`search/`、`settings/`、`shell/` 和 `workspace/`。领域转换声明覆盖的上游路径，由 `sourceTransform.mjs` 汇入构建、Vite 和类型检查共用的清单。
+
+`buildEnvironment.mjs` 为正式构建和局部源码测试提供 Workbench 声明的 esbuild 及统一产品元数据。产品版本取明确的 checkout；打包使用发布入口已核验的同一 checkout 的 Git 身份，独立构建才直接读取 Git。
+
 原 Layout 隐藏底部面板前先记录焦点是否属于该面板；仅此时交回编辑器，自动恢复不得抢走 Quick Input 等外部控件焦点。工作区面板的标签／尺寸恢复仍沿原 owner 和原生面板服务，不能另存选中状态或靠隐藏后重新 focus 补偿。
 
 `dev.mjs` 为统一开发栈提供 JSON `/health`；`--outdir` 沿用构建入口的静态资源输出语义，`--cache` 只指定 Vite 派生缓存目录。正常开发默认使用本目录 dist 和 Vite 默认缓存，正式测试必须显式传入自己 runtime 下的输出／缓存目录；两者都不能改变业务工作区或用户配置。
 
-`devConfig.mjs` 使用 Vite 原生源码服务：固定 Code OSS 及第三方依赖沿 Rolldown 预构建，业务源码沿 React SWC 按需转换和热更新；两者复用 sourceTransform，保留参数装饰器及类字段赋值语义。扫描仅从产品源码入口开始；上游反向引用的业务模块保留真实源码 URL，不能复制服务或类身份。转换脚本及内置元数据变化须使 Vite 预构建缓存失效，普通重启复用缓存。
+`devConfig.mjs` 使用 Vite 原生源码服务。`devDependencies.mjs` 从 Workbench 业务入口收集直接引用的上游模块，以单次 esbuild 多入口 split build 共享上游模块身份；业务源码继续由 Vite／React SWC 按需转换和热更新，上游反向引用业务模块时保留真实 `/src` 或 `/@fs` URL。esbuild 与 Vite 复用 `sourceTransform`，保留参数装饰器及类字段赋值语义。依赖预构建关闭自动发现，显式预构建业务源码使用的 React 与直接或间接依赖 CommonJS 的包；大型纯 ESM 依赖由 Vite 按需服务。开发输出位于显式 `--outdir` 下的 `out/dev-upstream/`，启动或配置重载时重建，普通模块热更新不触发重建。
 
 开发服务的 health 等待源码入口预热及依赖预构建完成后才返回 200／ok，错误保留原原因；源码和转换脚本仍由 Vite 监视、热更新或配置重载，不用发布 bundle 回退代替开发入口。
 
@@ -31,6 +35,10 @@ Web 与 Electron 共用的唯一完整 Code OSS 工作台入口。复用同级 w
 原 FileEditorInput 的并发 resolve 共用同一在途模型引用获取，失败后允许明确重试，取得的引用仍由原 input 关闭／迟到关闭分支释放；不另建模型或引用账本。
 
 原 TextEditorService 的输入创建点统一归一项目只读引用；旧更改 FileEditorInput、历史和新打开都收敛为相同资源身份及原只读输入。转换仍走同一精确锚点管线并纳入实际转换源码类型检查，不在各消费者保留旧投影解析。
+
+原 HistoryService 对已有稳定输入和 resolver 的 Thread／文件／来源／更改保存原 untyped resource input；只读 TextResourceEditorInput 只投影引用与标签，不保存模型正文。关闭、去重、移除与恢复继续用原历史存储和 URI identity，不为无文件系统 Provider 的业务资源伪造 Provider 或另建历史库；其它 scheme 保持原行为。
+
+业务文件 `boxteam-file` 沿原 WorkingCopyHistoryTracker、创建历史命令和 Timeline 保存与读取本地历史，保留 Gateway／Workspace 资源身份及原大小、启用和排除规则；不得投影为容器目录或另建文件快照库。
 
 ConfigurationCache 继续使用原 type／key、cacheHome 与单条目队列；目录准备和正文写入必须一起排队，防止迟到保存越过后发更新或删除。目录或写入失败保留原原因，不以返回成功掩盖；本地 workbench 设置仍不重复缓存，非本地配置由原消费者更新。FolderConfiguration 的默认值／scope／信任重解析只使用已加载正文，不重新读盘刷新原文缓存；首次 provider 就绪与真实文件变化仍由原 onDidFolderConfigurationChange 更新缓存。
 
@@ -44,5 +52,21 @@ Webview 允许根中的 HTTP 扩展资源沿原 `asWebviewUri`／隔离 Worker�
 
 `pluginCommandTransform.mjs` 将自有命令接入原 CommandService、菜单动作和 Quick Access 的冻结参数，并为原 KeybindingsRegistry 提供可释放的单条登记及 resolver 失效通知；保留键盘布局和用户覆盖。不得按目标调用全量 `setExtensionKeybindings` 或复制原解析器，不修改固定上游。新增接缝纳入实际转换源码类型检查。
 
+`harnessWelcomeTransform.mjs` 将 Getting Started 首页交给 `src/shell/welcomePage.ts`，保留原编辑器、启动设置和指南详情。只改构建／开发时转换结果，独立测试调用完整 sourceTransform 并确认固定上游文件未被修改。
+
 
 原用户 Node／Web Extension Host、VSIX／Gallery 安装与专用构建脚本已退役。浏览器 scanner 只保留产品内置贡献和派生缓存，原 Worker 与 Registry 继续运行；自有包管理沿原配置及 Gateway 插件 owner。
+
+产品内置 Worker 使用随产品交付的可信同源 iframe，其无效的同源 sandbox 不作为插件隔离边界；自有用户插件仍由 Gateway 独立进程托管。窗口容器 `workbench` 不参与内置扩展的 workspaceContains 激活，业务搜索沿 `boxteam-file` 的真实工作区。浏览器文档退出通过原宿主集合同步释放内置 Worker，不登记 Web 不支持的异步 shutdown join；原 Copilot 云端自动连接与使用统计贡献不启动。
+
+没有原版 Chat／编辑会话时不创建空的异步保存任务；真实会话继续沿原存储保存。语言检测库的 CPU 分块在构建时静态合并，保留实际模型推断，不在浏览器模拟 Node require 或关闭检测。设置布局先消费细分类再消费类别父项，诊断排除主动隐藏和有意多组展示的设置，真正遗漏的类别仍报告警告。
+
+`build.mjs` 不导出无消费者的 esbuild metafile；`immutable-assets.json` 只列实际存在内容地址名称的 chunks、media 与本地化资源。固定名 manifest 保持 revalidation 缓存，不假装 immutable。
+
+内容地址文本资源的 gzip 表示在构建时生成，并与原件一起登记在同一 immutable 清单。Gateway 与本地静态宿主按 Accept-Encoding 选择已有表示，保留原 MIME、独立 ETag、HEAD／304 和 Vary；普通请求不压缩正文，也不建立第二份缓存清单。
+
+`searchModelTransform.mjs` 接线原 FileMatch 与全部派生类的 worker 依赖；首次结果直接消费已有匹配，自动更新及替换后的单行重算沿同一快照 worker。变更／重新绑定／释放取消旧计算，模型关闭仍能完成最后一份快照；替换后的单行计算取消此前排队的全模型刷新，避免自己的结果刷新被抢先取消。
+
+`editorGroupTransform.mjs` 为原 IEditorOptions 增加可选 sourceGroup 和单次 sideBySideDirection，交原 finder 确定普通／侧开起点及方向；不复制锁定、复用和焦点算法。业务入口不自行查找相邻组。缺失发起组明确拒绝；未传选项的原生调用保持原行为。构建、Vite 和转换源码类型检查共用同一接缝。
+
+产品品牌在构建与 Vite 的资源解析阶段统一替换：标题栏／欢迎页的 code-icon 和四种主题的空编辑器 letterpress 均使用 `resources/branding/icon.png`；不修改固定 upstream 的 SVG 或 CSS 原件。

@@ -1,0 +1,83 @@
+import { encodeNode, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+
+/** DOM 只保存测量坐标；业务成员仍由原投影持有。 */
+export function findTranscriptNode(scroller: HTMLElement, key: TranscriptNodeKey): { element: HTMLElement; ancestor: boolean; pending?: string } | undefined {
+  const encoded = encodeNode(key);
+  const elements = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")];
+  const exact = elements.find(element => element.dataset.transcriptNode === encoded && element.getBoundingClientRect().height > 0);
+  if (exact) return { element: exact, ancestor: false, ...(exact.dataset.transcriptPending ? {pending:exact.dataset.transcriptPending} : {}) };
+  const ancestor = elements.reverse().find(element => element.getAttribute("aria-expanded") === "false" && element.dataset.transcriptMembers
+    && (JSON.parse(element.dataset.transcriptMembers) as TranscriptNodeKey[]).some(member => encodeNode(member) === encoded)
+    && element.getBoundingClientRect().height > 0);
+  return ancestor ? { element: ancestor, ancestor: true } : undefined;
+}
+
+const CONTENT_BLOCKS = "p, pre, li, blockquote, h1, h2, h3, h4, table, img";
+function contentBlocks(element: HTMLElement): HTMLElement[] {
+  return [...element.querySelectorAll<HTMLElement>(CONTENT_BLOCKS)].filter(block =>
+    block.closest("[data-transcript-node]") === element
+    && !block.parentElement?.closest(CONTENT_BLOCKS)?.closest("[data-transcript-node]")?.isSameNode(element));
+}
+export function anchorContentPoint(element: HTMLElement, position: ReadingAnchor["content_position"]): number {
+  const blocks = contentBlocks(element);
+  const block = blocks[position.block] ?? element;
+  return block.getBoundingClientRect().top + Math.min(Math.max(0, position.offset_px), block.getBoundingClientRect().height);
+}
+
+/** 工具详情可以嵌套在多个独立滚动的折叠区内；逐层露出目标，再由 transcript 对齐外层。 */
+export function revealNestedTranscriptNode(scroller: HTMLElement, element: HTMLElement): void {
+  for (let pane = element.parentElement; pane && pane !== scroller; pane = pane.parentElement) {
+    if (pane.scrollHeight <= pane.clientHeight || !/^(auto|scroll)$/.test(getComputedStyle(pane).overflowY)) continue;
+    const viewportTop = pane.getBoundingClientRect().top + pane.clientTop;
+    const { top, height } = element.getBoundingClientRect();
+    const lastVisibleTop = viewportTop + pane.clientHeight - Math.min(height, pane.clientHeight);
+    const delta = top - Math.min(lastVisibleTop, Math.max(top, viewportTop));
+    if (Math.abs(delta) > 0.5) pane.scrollTop += delta;
+  }
+}
+
+export function captureReadingAnchor(scroller: HTMLElement): ReadingAnchor | null {
+  const viewport = scroller.getBoundingClientRect();
+  const visible = [...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")].flatMap(element => {
+    if (element.dataset.transcriptPending) return [];
+    const rect = element.getBoundingClientRect();
+    return rect.height > 0 && rect.top + rect.height > viewport.top && rect.top < viewport.bottom ? [{element,rect}] : [];
+  });
+  // 先选基准线上的最内层节点，仅对候选量嵌套滚动裁剪。
+  const candidates = visible.filter(({rect}) => rect.top <= viewport.top + 1).reverse();
+  candidates.push(...visible.filter(({rect}) => rect.top > viewport.top + 1));
+  const element = candidates.find(({element,rect}) => intersectsTranscriptViewport(scroller,element,rect,viewport))?.element;
+  if (!element?.dataset.transcriptNode) return null;
+  const blocks = contentBlocks(element);
+  const blockIndex = Math.max(0, blocks.findIndex(block => block.getBoundingClientRect().bottom > viewport.top));
+  const block = blocks[blockIndex] ?? element;
+  const offset = Math.min(Math.max(0, viewport.top - block.getBoundingClientRect().top), block.getBoundingClientRect().height);
+  return { node_key: JSON.parse(element.dataset.transcriptNode) as TranscriptNodeKey,
+    content_position: { block: blockIndex, offset_px: offset },
+    viewport_offset_px: block.getBoundingClientRect().top + offset - viewport.top };
+}
+
+/** DOM 只交回实际渲染中声明的祖先链，不判断祖先能否持久化。 */
+export function transcriptNodeAncestors(scroller: HTMLElement, key: TranscriptNodeKey): TranscriptNodeKey[] {
+  const parents = new Map([...scroller.querySelectorAll<HTMLElement>("[data-transcript-node]")]
+    .filter(node => node.dataset.transcriptParent).map(node => [node.dataset.transcriptNode, node.dataset.transcriptParent!]));
+  const ancestors: TranscriptNodeKey[] = [];
+  let parent = parents.get(encodeNode(key));
+  while (parent) {
+    ancestors.push(JSON.parse(parent) as TranscriptNodeKey);
+    parent = parents.get(parent);
+  }
+  return ancestors;
+}
+
+export function intersectsTranscriptViewport(scroller: HTMLElement, element: HTMLElement,
+  rect = element.getBoundingClientRect(), viewport = scroller.getBoundingClientRect()): boolean {
+  let top = viewport.top, bottom = viewport.bottom;
+  for (let parent = element.parentElement; parent && parent !== scroller; parent = parent.parentElement) {
+    if (parent.scrollHeight <= parent.clientHeight || !/^(auto|scroll|hidden|clip)$/.test(getComputedStyle(parent).overflowY)) continue;
+    const clip = parent.getBoundingClientRect();
+    top = Math.max(top, clip.top + parent.clientTop);
+    bottom = Math.min(bottom, clip.top + parent.clientTop + parent.clientHeight);
+  }
+  return rect.height > 0 && bottom > top && rect.top + rect.height > top && rect.top < bottom;
+}

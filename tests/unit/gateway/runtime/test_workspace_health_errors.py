@@ -111,11 +111,10 @@ async def test_invalid_health_identity_is_rejected_before_followup_publication(
         assert item.services["workspace_api"].status == "offline"
         assert item.services["workspace_api"].error == (
             "工作区健康检查失败: workspace_id=00000000-0000-4000-8000-000000000001: stage=workspace_health, error=RuntimeError"
+            f", reason={expected}"
         )
         record, = [record for record in caplog.records if record.name == "app.core.failures"]
-        assert record.exc_info is not None
-        assert type(record.exc_info[1]) is RuntimeError
-        assert str(record.exc_info[1]) == expected
+        assert f"RuntimeError: {expected}" in record.getMessage()
         assert "private-health-marker" not in item.model_dump_json()
     else:
         with pytest.raises(RuntimeError) as failure:

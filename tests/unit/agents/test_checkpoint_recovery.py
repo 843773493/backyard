@@ -1,15 +1,21 @@
 """原工具 checkpoint 的完整 carrier 与公开 scheduler 恢复边界。"""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.agents.checkpoint_recovery import (
+    GRAPH_EXECUTION_METADATA,
+    GRAPH_RECOVERY_SHAPE_METADATA,
+    CheckpointRecoveryRejectedError,
+    graph_execution_metadata,
     pending_tool_assistant,
     pending_tool_checkpoint,
     persisted_pending_tool_candidate,
 )
+from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.runtime import ModelCallRecord
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
@@ -19,7 +25,7 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 
 @pytest.fixture
 def recovery_case():
-    admission = ExecutionAdmission("session", "thread", "execution", "job", "admission", "user_turn", "turn")
+    admission = ExecutionAdmission("session", "thread", "execution", "job", "admission", "turn", "turn")
     codec = LangChainMessageCodec()
     raw = AIMessage(content="执行冻结通信。", id="carrier", response_metadata={"model_call_id": "model"}, tool_calls=[
         {"id": f"call-{index}", "name": name, "args": {}, "type": "tool_call"}
@@ -31,6 +37,12 @@ def recovery_case():
     model = ModelCallRecord("session", "thread", "model", "execution", 1, "fixture")
     config = {"configurable": {"thread_id": "thread", "checkpoint_id": "checkpoint"}}
     reads = []
+    approval_edits = {}
+    metadata = {
+        "source": "loop",
+        GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, DEEP_AGENT_GRAPH_BINDING),
+        GRAPH_RECOVERY_SHAPE_METADATA: "sha256:" + "1" * 64,
+    }
 
     class Checkpointer:
         registered = (model, "assembly")
@@ -41,20 +53,55 @@ def recovery_case():
 
         async def aget_tuple(self, query):
             messages = [assistant] if query["configurable"].get("checkpoint_id") else [assistant, HumanMessage("队列中的新输入")]
-            return SimpleNamespace(config=config, checkpoint={"channel_values": {"messages": messages}, "channel_versions": {"messages": "1"}})
+            return SimpleNamespace(config=config, metadata=metadata, checkpoint={
+                "channel_values": {"messages": messages, "tool_approval_edits": approval_edits},
+                "channel_versions": {"messages": "1"},
+            })
 
     class Agent:
+        config = None
         snapshot = SimpleNamespace(next=("tools",), tasks=(), values={"messages": [assistant]}, config=config)
 
         async def aget_state(self, _config):
             return self.snapshot
 
-    return SimpleNamespace(admission=admission, assistant=assistant, items=items, checkpointer=Checkpointer(), agent=Agent(), reads=reads)
+    return SimpleNamespace(admission=admission, assistant=assistant, items=items, checkpointer=Checkpointer(),
+                           agent=Agent(), reads=reads, metadata=metadata, approval_edits=approval_edits)
 
 
 @pytest.mark.asyncio
-async def test_candidate_excludes_queued_root_and_preserves_complete_group(recovery_case):
+@pytest.mark.parametrize("mode,reason", [
+    ("missing", "缺少可验证"),
+    ("synthetic", "缺少可验证"),
+    ("different_execution", "identity 不一致"),
+    ("unavailable_revision", "graph revision 不匹配"),
+    ("approval_edit", "经过审批编辑"),
+])
+async def test_pending_tool_requires_original_execution_graph(recovery_case, mode, reason):
     case = recovery_case
+    if mode == "missing":
+        case.metadata.pop(GRAPH_EXECUTION_METADATA)
+    elif mode == "synthetic":
+        case.metadata["source"] = "user_message_checkpoint"
+    elif mode == "different_execution":
+        case.metadata[GRAPH_EXECUTION_METADATA] = graph_execution_metadata(
+            replace(case.admission, execution_id="other-execution"), DEEP_AGENT_GRAPH_BINDING,
+        )
+    elif mode == "unavailable_revision":
+        case.metadata[GRAPH_EXECUTION_METADATA] = graph_execution_metadata(
+            case.admission, replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision + 1),
+        )
+    else:
+        case.approval_edits["call-1"] = {"id": "call-1", "name": "exec_command", "args": {}}
+    with pytest.raises(CheckpointRecoveryRejectedError, match=reason):
+        await persisted_pending_tool_candidate(case.checkpointer, case.admission)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["loop", "fork"])
+async def test_candidate_excludes_queued_root_and_preserves_complete_group(recovery_case, source):
+    case = recovery_case
+    case.metadata["source"] = source
     pending = await persisted_pending_tool_candidate(case.checkpointer, case.admission)
     assert pending.checkpoint_id == "checkpoint"
     assert pending.assistant == case.assistant
@@ -83,7 +130,12 @@ async def test_scheduler_failure_or_interrupt_is_not_auto_resume(recovery_case, 
     assert not case.reads
 
 
-@pytest.mark.parametrize("name,args", [("run_command", {}), ("invoke_extension_tool", {"tool_name": "write_file", "arguments": {}})])
+@pytest.mark.parametrize("name,args", [
+    ("run_command", {}),
+    ("read_context", {}),
+    ("invoke_extension_tool", {"tool_name": "write_file", "arguments": {}}),
+    ("invoke_extension_tool", {"tool_name": ["read_context"], "arguments": {}}),
+])
 def test_one_unknown_effect_rejects_the_whole_batch(recovery_case, name, args):
     assistant = recovery_case.assistant.model_copy(deep=True)
     assistant.tool_calls.append({"id": "unsafe", "name": name, "args": args, "type": "tool_call"})
@@ -91,7 +143,24 @@ def test_one_unknown_effect_rejects_the_whole_batch(recovery_case, name, args):
 
 
 @pytest.mark.asyncio
+async def test_compiled_graph_cannot_resume_same_named_custom_extension(recovery_case):
+    case = recovery_case
+    case.assistant.tool_calls.append({"id": "read", "name": "invoke_extension_tool",
+        "args": {"tool_name": "read_context", "arguments": {}}, "type": "tool_call"})
+    assert pending_tool_assistant([case.assistant]) is case.assistant
+    assert await pending_tool_checkpoint(case.agent, case.checkpointer, case.admission) is None
+    assert not case.reads
+
+
+@pytest.mark.asyncio
 async def test_terminal_or_uncommitted_carrier_is_not_recovered(recovery_case):
     case = recovery_case
     case.checkpointer.registered = None
     assert await pending_tool_checkpoint(case.agent, case.checkpointer, case.admission) is None
+
+
+def test_channel_send_uses_the_original_idempotent_tool_recovery(recovery_case):
+    assistant = recovery_case.assistant.model_copy(deep=True)
+    assistant.tool_calls.append({"id": "channel", "name": "invoke_extension_tool",
+        "args": {"tool_name": "send_channel_message", "arguments": {"text": "进展"}}, "type": "tool_call"})
+    assert pending_tool_assistant([assistant]) is assistant

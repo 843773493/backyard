@@ -1,30 +1,31 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessageChunk, ToolMessage
 
 from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.job_event_bus import EventType
+from app.domain.message_stream.projection import apply_event
 from app.protocol.codecs.message_stream import (
     message_stream_to_json,
     message_stream_to_proto,
 )
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
-from app.services.orchestration.message_stream_runtime import (
+from app.services.orchestration.message_stream.runtime import (
     MessageStreamRuntime,
 )
-from app.services.orchestration.trace_observer import MessageStreamTraceObserver
+from app.services.orchestration.message_stream.trace_observer import (
+    MessageStreamTraceObserver,
+)
 
 
 @pytest.fixture
-def tool_failure_runtime_case():
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+def tool_failure_runtime_case(stream_writer, tool_result_sink):
+    writer = stream_writer()
     sink = AsyncMock()
-    tool_result_sink = AsyncMock()
     runtime = MessageStreamRuntime(
         writer,
         canonical_item_sink=sink,
@@ -58,9 +59,10 @@ async def test_mcp_unknown_is_preserved_by_both_result_carriers(tool_failure_run
     await case.runtime.start_tool(tool_execution_id="native-target", tool_call_id=call_id, tool_name="read_context")
     receipt = McpInvocationReceipt(tool_name="mcp__server__write", error_type="McpError")
     message = ToolMessage(content=receipt.model_dump_json(), artifact=receipt.as_artifact(), status="error", tool_call_id="target")
-    case.tool_result_sink.side_effect = lambda completion: SimpleNamespace(payload={
-        "content": completion.content, "tool_outcome": completion.tool_outcome,
-    })
+    case.tool_result_sink.side_effect = lambda completion: SimpleNamespace(
+        tool_execution=completion.tool_execution,
+        payload={"content": completion.content, "tool_outcome": completion.tool_outcome},
+    )
 
     async def stream():
         await case.runtime.complete_tool(tool_execution_id="native-target", tool_call_id=call_id, tool_name="read_context",
@@ -124,7 +126,8 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
     async def commit(_completion: ToolResultCompletion):
         commit_started.set()
         await release_commit.wait()
-        return SimpleNamespace(payload={"content": _completion.content, "tool_outcome": _completion.tool_outcome})
+        return SimpleNamespace(tool_execution=_completion.tool_execution,
+                               payload={"content": _completion.content, "tool_outcome": _completion.tool_outcome})
 
     case.tool_result_sink.side_effect = commit
     sibling = case.runtime.claim_tool_call_id("original-model", "sibling")
@@ -219,7 +222,8 @@ async def test_failure_without_active_attempt_does_not_wait_or_create_result(
     ), timeout=1)
 
     assert case.runtime._pending_tool_starts == {}
-    assert case.runtime._active_tool_executions == {
+    assert {key: (value.tool_call_id, value.tool_name)
+            for key, value in case.runtime._active_tool_executions.items()} == {
         "native-sibling": (sibling, "wait_for_session"),
     }
     case.tool_result_sink.assert_not_awaited()
@@ -280,9 +284,8 @@ async def test_canonical_commit_failure_leaves_completion_unpublished(tool_failu
 
 
 @pytest.mark.asyncio
-async def test_model_registration_failure_does_not_publish_unregistered_lifecycle() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_model_registration_failure_does_not_publish_unregistered_lifecycle(stream_writer) -> None:
+    writer = stream_writer()
     registrar = AsyncMock(side_effect=RuntimeError("登记失败"))
     runtime = MessageStreamRuntime(writer, model_call_registrar=registrar)
     preparation = asyncio.create_task(runtime.prepare_tool_execution("model_unregistered"))
@@ -331,9 +334,43 @@ async def test_tool_execution_waits_for_emitting_model_and_commits_exact_calls()
 
 
 @pytest.mark.asyncio
-async def test_next_model_attempt_does_not_duplicate_completed_model_call() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_complete_call_can_start_while_sibling_arguments_are_incomplete(stream_writer) -> None:
+    writer = stream_writer()
+    sink = AsyncMock()
+    runtime = MessageStreamRuntime(
+        writer, canonical_item_sink=sink,
+        model_call_registrar=AsyncMock(return_value="execution-interleaved"),
+    )
+    await runtime.start_model("model-interleaved", "primary")
+    # B先到、A参数未完成：声明顺序仍是A/B，B沿原执行入口即可启动。
+    for chunk in (
+        {"index": 1, "id": "b", "name": "read", "args": '{"paths":["B"]}'},
+        {"index": 0, "id": "a", "name": "read", "args": '{"paths":['},
+    ):
+        await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[chunk]))
+
+    await asyncio.wait_for(runtime.prepare_tool_execution("model-interleaved"), 1)
+    sink.assert_awaited_once()
+    a, b = sink.await_args.args[0]
+    assert [item.tool_call_id for item in (a, b)] == [
+        "model-interleaved:tool-call:a", "model-interleaved:tool-call:b",
+    ]
+    assert (a.status, b.status) == ("incomplete", "completed")
+    assert a.payload["args"] == '{"paths":['
+    assert b.payload["args"] == {"paths": ["B"]}
+    assert [(item.projection_group.ordinal, item.projection_group.size) for item in (a, b)] == [(0, 2), (1, 2)]
+    call = runtime.claim_tool_call_id("model-interleaved", "b")
+    await asyncio.wait_for(runtime.start_tool(
+        tool_execution_id="attempt-b", tool_call_id=call, tool_name="read",
+    ), 1)
+    started = [event.args[1] for event in writer.commit.await_args_list if event.args[0] == "tool.started"]
+    assert len(started) == 1 and started[0]["tool_call_id"] == b.tool_call_id
+    assert runtime.pending_tool_calls() == ((a.tool_call_id, "read", False),)
+
+
+@pytest.mark.asyncio
+async def test_next_model_attempt_does_not_duplicate_completed_model_call(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "primary")
@@ -359,9 +396,8 @@ async def test_next_model_attempt_does_not_duplicate_completed_model_call() -> N
 
 
 @pytest.mark.asyncio
-async def test_provider_fallback_marks_previous_model_attempt_failed() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_provider_fallback_marks_previous_model_attempt_failed(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "backup_3")
@@ -449,7 +485,9 @@ async def test_internal_provider_stream_persists_turnless_items_without_writer()
     (tool_call_item,) = [
         item for item in model_items if item.semantic_kind == "tool_call"
     ]
-    assert assistant_item.payload == "internal output"
+    assert assistant_item.payload == [{
+        "type": "text", "id": "model_internal:text:0", "index": 0, "text": "internal output",
+    }]
     assert tool_call_item.payload["tool_call_id"] == tool_call_id
     assert tool_call_item.payload["name"] == "read_file"
     tool_result_sink.assert_awaited_once()
@@ -467,9 +505,8 @@ async def test_internal_provider_stream_persists_turnless_items_without_writer()
 
 
 @pytest.mark.asyncio
-async def test_tool_call_delta_keeps_identity_and_can_be_claimed_by_tool_execution() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_tool_call_delta_keeps_identity_and_can_be_claimed_by_tool_execution(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "primary")
@@ -521,6 +558,9 @@ async def test_tool_call_delta_keeps_identity_and_can_be_claimed_by_tool_executi
     ("raw_args", "include_args", "expected_arguments", "expected_complete"),
     [
         pytest.param("{}", True, {}, True, id="empty-object-json"),
+        pytest.param(' {"nested": {"text": "}"}} \r\n', True, {"nested": {"text": "}"}}, True, id="nested-object-trailing-space"),
+        pytest.param('{"path":}', True, {"raw": '{"path":}'}, False, id="invalid-object-ending"),
+        pytest.param('"text}"', True, {"raw": '"text}"'}, False, id="non-object-brace-string"),
         pytest.param({}, True, {}, True, id="empty-object-mapping"),
         pytest.param(
             '{"raw":"value"}', True, {"raw": "value"}, True, id="raw-field-json"
@@ -539,13 +579,13 @@ async def test_tool_call_delta_keeps_identity_and_can_be_claimed_by_tool_executi
     ],
 )
 async def test_tool_call_argument_completeness_requires_a_received_object(
+    stream_writer,
     raw_args: object,
     include_args: bool,
     expected_arguments: dict[str, object],
     expected_complete: bool,
 ) -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
     await runtime.start_model("model_arguments", "primary")
 
@@ -566,7 +606,8 @@ async def test_tool_call_argument_completeness_requires_a_received_object(
         for call in writer.commit.await_args_list
         if call.args[0] == "tool_call.delta"
     )
-    assert delta["arguments"] == expected_arguments
+    projected = apply_event({}, {"type": "tool_call.delta", "event_seq": 1, "payload": delta})
+    assert projected["tool_calls"][0]["arguments"] == expected_arguments
     assert delta["arguments_complete"] is expected_complete
     assert runtime.pending_tool_calls() == (
         (call_id, "read_file", expected_complete),
@@ -577,9 +618,8 @@ async def test_tool_call_argument_completeness_requires_a_received_object(
 
 
 @pytest.mark.asyncio
-async def test_parallel_tool_calls_with_reused_provider_index_get_distinct_identities() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_parallel_tool_calls_with_reused_provider_index_get_distinct_identities(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "primary")
@@ -629,9 +669,8 @@ async def test_parallel_tool_calls_with_reused_provider_index_get_distinct_ident
 
 
 @pytest.mark.asyncio
-async def test_same_name_and_argument_tool_calls_are_claimed_by_exact_provider_id() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_same_name_and_argument_tool_calls_are_claimed_by_exact_provider_id(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "primary")
@@ -659,9 +698,8 @@ async def test_same_name_and_argument_tool_calls_are_claimed_by_exact_provider_i
 
 
 @pytest.mark.asyncio
-async def test_next_model_start_preserves_late_tool_start_correlation() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_next_model_start_preserves_late_tool_start_correlation(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "primary")
@@ -710,9 +748,8 @@ async def test_next_model_start_preserves_late_tool_start_correlation() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_failure_keeps_emitting_owner_after_next_model() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_pending_failure_keeps_emitting_owner_after_next_model(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "primary")
@@ -746,9 +783,8 @@ async def test_pending_failure_keeps_emitting_owner_after_next_model() -> None:
 
 
 @pytest.mark.asyncio
-async def test_registered_missing_tool_owner_is_not_replaced_by_current_model() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_registered_missing_tool_owner_is_not_replaced_by_current_model(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.accept_message_chunk(AIMessageChunk(
@@ -796,9 +832,8 @@ async def test_registered_missing_tool_owner_is_not_replaced_by_current_model() 
 
 
 @pytest.mark.asyncio
-async def test_interrupt_closes_calls_under_emitting_model_owner() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_interrupt_closes_calls_under_emitting_model_owner(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     for model_call_id, provider_call_id in (
@@ -839,9 +874,8 @@ async def test_interrupt_closes_calls_under_emitting_model_owner() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reused_provider_tool_call_id_is_scoped_per_model_call() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_reused_provider_tool_call_id_is_scoped_per_model_call(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     for model_call_id in ("model_1", "model_2"):
@@ -882,10 +916,10 @@ async def test_reused_provider_tool_call_id_is_scoped_per_model_call() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_completed", [False, True])
 async def test_historical_tool_message_does_not_complete_reused_call_in_next_model(
+    stream_writer,
     first_completed: bool,
 ) -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
     for ordinal in (1, 2):
         model_call_id = f"model_{ordinal}"
@@ -913,7 +947,8 @@ async def test_historical_tool_message_does_not_complete_reused_call_in_next_mod
         response_metadata={"model_call_id": "model_1"},
     )
     await runtime.complete_tool_from_message(old, model_call_id="model_1")
-    assert runtime._active_tool_executions == {
+    assert {key: (value.tool_call_id, value.tool_name)
+            for key, value in runtime._active_tool_executions.items()} == {
         "execution_2": ("model_2:tool-call:call_reused", "read_file"),
     }
     completed = [call.args[1] for call in writer.commit.await_args_list if call.args[0] == "tool.completed"]
@@ -1051,9 +1086,8 @@ async def test_tool_message_waits_for_real_start_before_persisting_terminal_even
 
 
 @pytest.mark.asyncio
-async def test_cancelled_tool_message_waiter_preserves_shared_start_for_remaining_waiter() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_cancelled_tool_message_waiter_preserves_shared_start_for_remaining_waiter(stream_writer) -> None:
+    writer = stream_writer()
     canonical_item_sink = AsyncMock()
     tool_result_sink = AsyncMock()
     runtime = MessageStreamRuntime(
@@ -1146,9 +1180,8 @@ async def test_cancelled_tool_message_waiter_preserves_shared_start_for_remainin
 
 
 @pytest.mark.asyncio
-async def test_tool_message_closes_call_without_inventing_complete_arguments() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_tool_message_closes_call_without_inventing_complete_arguments(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_incomplete_call", "primary")
@@ -1201,9 +1234,8 @@ async def test_tool_message_closes_call_without_inventing_complete_arguments() -
 
 
 @pytest.mark.asyncio
-async def test_tool_message_waits_for_its_start_before_claiming_same_argument_calls() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_tool_message_waits_for_its_start_before_claiming_same_argument_calls(stream_writer) -> None:
+    writer = stream_writer()
     canonical_item_sink = AsyncMock()
     tool_result_sink = AsyncMock()
     runtime = MessageStreamRuntime(
@@ -1339,9 +1371,45 @@ async def test_tool_message_waits_for_its_start_before_claiming_same_argument_ca
 
 
 @pytest.mark.asyncio
-async def test_late_provider_delta_after_model_sealed_does_not_reappend_canonical_item() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_steer_closes_only_original_call_and_rejects_late_output(stream_writer) -> None:
+    writer = stream_writer()
+    items = AsyncMock()
+    outcomes = AsyncMock()
+    runtime = MessageStreamRuntime(writer, canonical_item_sink=items, canonical_turn_id="turn_1",
+                                   model_call_outcome_sink=outcomes)
+    await runtime.start_model("old", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="半截回答"), model_call_id="old")
+    await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
+        {"index": 0, "id": "call", "name": "shell", "args": '{"command":'},
+    ]), model_call_id="old")
+    await runtime.steer_model("old")
+    await runtime.start_model("new", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="旧调用迟到内容"), model_call_id="old")
+    await runtime.accept_message_chunk(AIMessageChunk(content="新的回答"), model_call_id="new")
+    await runtime.finish_model()
+
+    canonical = [item for call in items.await_args_list for item in call.args[0]]
+    assert [item.status for item in canonical if item.semantic_kind == "assistant_output"] == ["partial", "completed"]
+    assert "迟到" not in str([item.payload for item in canonical])
+    outcomes.assert_awaited_once_with("old", "interrupted", completion_reason="steer")
+    state = {"stream_status": "open"}
+    for sequence, call in enumerate(writer.commit.await_args_list, 1):
+        event_type, payload = call.args
+        raw = {"type": event_type, "payload": payload, "event_seq": sequence, **call.kwargs}
+        state = apply_event(state, raw)
+    assert state.get("failure") is None
+    assert state["current_model_call_id"] == "new"
+    assert state["stream_status"] == "open"
+    old = next(call for call in state["model_calls"] if call["model_call_id"] == "old")
+    assert (old["outcome"], old["completion_reason"]) == ("interrupted", "steer")
+    assert state.get("tool_executions", []) == []
+    calls = state["tool_calls"]
+    assert len(calls) == 1 and calls[0]["status"] == "incomplete" and calls[0]["completion_reason"] == "steer"
+
+
+@pytest.mark.asyncio
+async def test_late_provider_delta_after_model_sealed_does_not_reappend_canonical_item(stream_writer) -> None:
+    writer = stream_writer()
     canonical_sink = AsyncMock()
     runtime = MessageStreamRuntime(
         writer,
@@ -1385,9 +1453,8 @@ async def test_late_provider_delta_after_model_sealed_does_not_reappend_canonica
 
 
 @pytest.mark.asyncio
-async def test_normalized_blocks_drive_message_stream_and_trace_projection_once() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_normalized_blocks_drive_message_stream_and_trace_projection_once(stream_writer) -> None:
+    writer = stream_writer()
     trace_events: list[tuple[str, dict[str, object]]] = []
 
     async def publish(event_type: str, payload: dict[str, object]) -> None:
@@ -1469,9 +1536,8 @@ async def test_normalized_blocks_drive_message_stream_and_trace_projection_once(
 
 
 @pytest.mark.asyncio
-async def test_nested_reasoning_content_is_projected_to_message_stream_and_trace() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_nested_reasoning_content_is_projected_to_message_stream_and_trace(stream_writer) -> None:
+    writer = stream_writer()
     trace_events: list[tuple[str, dict[str, object]]] = []
 
     async def publish(event_type: str, payload: dict[str, object]) -> None:
@@ -1510,9 +1576,8 @@ async def test_nested_reasoning_content_is_projected_to_message_stream_and_trace
 
 
 @pytest.mark.asyncio
-async def test_interruption_finalizes_partial_blocks_calls_and_unknown_tool_results() -> None:
-    writer = MagicMock()
-    writer.commit = AsyncMock()
+async def test_interruption_finalizes_partial_blocks_calls_and_unknown_tool_results(stream_writer) -> None:
+    writer = stream_writer()
     runtime = MessageStreamRuntime(writer)
 
     await runtime.start_model("model_1", "primary")
@@ -1560,8 +1625,7 @@ async def test_interruption_finalizes_partial_blocks_calls_and_unknown_tool_resu
     assert calls[8][1]["outcome"] == "user_interrupt"
     assert calls[8][1]["retryable"] is False
 
-    partial_writer = MagicMock()
-    partial_writer.commit = AsyncMock()
+    partial_writer = stream_writer()
     partial_runtime = MessageStreamRuntime(partial_writer)
     await partial_runtime.start_model("model_2", "primary")
     await partial_runtime.accept_message_chunk(
@@ -1600,3 +1664,102 @@ async def test_writerless_internal_failure_marks_model_call_failed() -> None:
     (items,) = canonical_sink.await_args.args
     assert items[0].status == "failed"
     assert items[0].turn_id is None
+
+
+async def test_callback_ui_and_real_start_flow_through_original_attempt(stream_writer):
+    from datetime import UTC, datetime
+
+    from boxteam_plugin_sdk.tool_ui import ToolUi
+
+    runtime = MessageStreamRuntime(stream_writer())
+    await runtime.start_model("activity-model", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
+        {"index": 0, "id": "activity-call", "name": "read_file", "args": "{}"},
+    ]))
+    ui = ToolUi.model_validate({"activity": {"running": {"en": "Reading files"}}})
+    runtime.register_tool_start("activity-model", "activity-call", "callback", ui)
+    binding = await runtime.tool_binding_for_callback("callback")
+    await runtime.start_tool(tool_execution_id="attempt", tool_call_id=binding.tool_call_id,
+                             tool_name="read_file", started_at=binding.started_at, ui=binding.ui)
+    event = runtime.writer.commit.call_args
+    assert event.args[0] == "tool.started"
+    assert event.args[1]["ui"] == ui.model_dump(mode="json", exclude_none=True)
+    assert datetime.fromisoformat(event.args[1]["started_at"]) <= datetime.now(UTC)
+    assert "activity_timing" not in event.args[1]  # 计时只在交付时派生，不写入日志。
+
+
+def test_activity_timing_uses_event_time_and_stays_stable_on_replay(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.protocol.codecs import message_stream as codec
+    from app.schemas.internal_v2.turn import (
+        ToolExecutionSummaryDTO,
+        TurnResponseItemDTO,
+        TurnResponseSourceDTO,
+    )
+    class ObservationTime(datetime):
+        observed = 6
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 26, 0, 0, cls.observed, tzinfo=UTC)
+    monkeypatch.setattr(codec, "datetime", ObservationTime)
+    start = "2026-11-26T00:00:00+00:00"
+    end = "2026-11-26T00:00:05+00:00"
+    event = {"session_id":"ses_019bef80066f7038ae8e88ccb2e5e2ea", "thread_id":"thr_019bef80066f7038ae8e88ccb2e5e2ea",
+        "turn_id":"turn", "turn_stream_id":"stream", "event_id":"event", "event_seq":1,
+        "emitted_at":end, "type":"tool.started", "payload":{
+            "tool_execution_id":"attempt", "tool_call_id":"call", "tool_name":"read", "started_at":start,
+        }}
+    wire = message_stream_to_json(message_stream_to_proto(event))
+    assert wire["payload"]["activity_timing"] == {"elapsed_ms": 5000}
+    assert "activity_timing" not in event["payload"]
+    block = {**event, "type":"block.started", "payload":{"block_id":"block", "carrier_type":"thinking"}}
+    block_wire = message_stream_to_json(message_stream_to_proto(block))
+    assert block_wire["payload"]["activity_timing"] == {"elapsed_ms": 0}
+    ObservationTime.observed = 30
+    assert message_stream_to_json(message_stream_to_proto(event)) == wire
+    assert message_stream_to_json(message_stream_to_proto(block)) == block_wire
+    snapshot = {**event, "type":"stream.snapshot", "payload":{"blocks":[
+        {**block["payload"], "status":"completed", "started_at":start, "completed_at":start},
+        {**block["payload"], "block_id":"running", "status":"running", "started_at":start},
+    ]}}
+    completed, running = message_stream_to_json(message_stream_to_proto(snapshot))["payload"]["blocks"]
+    assert completed["activity_timing"] == {"elapsed_ms": 0}
+    assert "activity_timing" not in running
+    event["payload"]["started_at"] = end
+    assert message_stream_to_json(message_stream_to_proto(event))["payload"]["activity_timing"] == {"elapsed_ms": 0}
+    part = TurnResponseItemDTO(id="draft", kind="tool_call", projection="streaming",
+        source=TurnResponseSourceDTO(message_sequence=0), tool_execution=ToolExecutionSummaryDTO(
+            session_id=event["session_id"], thread_id=event["thread_id"], turn_stream_id="stream",
+            tool_invocation_id="invocation", tool_attempt_id="attempt", tool_execution_id="attempt", started_seq=1,
+            started_at=datetime(2026,11,26,tzinfo=UTC), execution_completed_at=datetime(2026,11,26,0,0,5,tzinfo=UTC), status="completed",
+        ))
+    assert part.activity_timing.elapsed_ms == 5000
+
+
+@pytest.mark.parametrize("bind_before_start", [True, False])
+async def test_target_ui_uses_claimed_callback_without_another_attempt(stream_writer, bind_before_start):
+    from boxteam_plugin_sdk.tool_ui import ToolUi
+
+    runtime = MessageStreamRuntime(stream_writer())
+    await runtime.start_model("target-model", "primary")
+    await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
+        {"index": 0, "id": "target-call", "name": "invoke_extension_tool", "args": "{}"},
+    ]))
+    runtime.writer.bind_tool_ui = AsyncMock()
+    runtime.register_tool_start("target-model", "target-call", "target-attempt")
+    callback = await runtime.tool_binding_for_callback("target-attempt")
+    original_start = callback.started_at
+    ui = ToolUi.model_validate({"activity": {"running": {"zh-cn": "正在读取文件"}}})
+    if bind_before_start:
+        await runtime.bind_tool_ui("target-model", "target-call", ui)
+    await runtime.start_tool(tool_execution_id="target-attempt", tool_call_id=callback.tool_call_id,
+                             tool_name="invoke_extension_tool", started_at=callback.started_at, ui=callback.ui)
+    if not bind_before_start:
+        await runtime.bind_tool_ui("target-model", "target-call", ui)
+    active = runtime._active_tool_executions["target-attempt"]
+    assert active.ui == ui
+    assert active.evidence.started_at == original_start
+    assert len(runtime._claimed_tool_call_ids) == 1
+    assert [call.args[0] for call in runtime.writer.commit.call_args_list].count("tool.started") == 1

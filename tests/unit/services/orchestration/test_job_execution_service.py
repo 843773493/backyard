@@ -4,11 +4,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.core.execution_pause import current_execution_pause
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import (
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.runtime_state import JobRuntimeState
@@ -29,6 +30,7 @@ class _StepExecutor:
         message: str,
         **kwargs: object,
     ) -> str:
+        self.execution_pause = current_execution_pause()
         self.calls.append({"session_id": session_id, "message": message, **kwargs})
         return "已执行"
 
@@ -61,7 +63,7 @@ def execution_service() -> tuple[JobExecutionService, _StepExecutor]:
 @pytest.mark.parametrize(
     "execution_binding",
     [
-        UserExecutionIdentity(
+        TurnExecutionIdentity(
             job_id="job_runtime",
             turn_id="turn_runtime",
             admission_idempotency_key="adm_runtime",
@@ -97,6 +99,13 @@ async def test_run_forwards_full_execution_binding_and_message_identity(
     result = await service.run(job)
 
     assert result == "已执行"
+    assert step_executor.execution_pause is job.execution_pause
+    assert current_execution_pause() is None
+    assert service._bus.events[-1] == {
+        "job_id": "job_runtime", "event_type": EventType.JOB_COMPLETED,
+        "payload": {"session_id": "ses_runtime", "result": "已执行"},
+        "agent_id": "job_service",
+    }
     assert job.status == JobStatus.completed
     assert step_executor.calls == [
         {
@@ -135,7 +144,7 @@ async def test_auto_title_io_failure_preserves_execution_and_original_diagnostic
     job = JobRuntimeState(
         job_id="job_title", session_id="ses_title", thread_id="thr_title", message="消息",
         agent_id="default", message_id="msg_title", message_created_at="2026-10-25T00:00:00+00:00",
-        execution_binding=UserExecutionIdentity(job_id="job_title", turn_id="turn_title",
+        execution_binding=TurnExecutionIdentity(job_id="job_title", turn_id="turn_title",
                                                 admission_idempotency_key="adm_title"),
     )
     assert await service.run(job) == "已执行"
@@ -147,7 +156,12 @@ async def test_auto_title_io_failure_preserves_execution_and_original_diagnostic
         "phase": "session_auto_title",
     }
     assert str(missing) in caplog.text
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
+    diagnostic, = [record for record in caplog.records if record.name == "app.core.failures"]
+    assert diagnostic.exc_info is None
+    assert f"FileNotFoundError: {error}" in diagnostic.getMessage()
+    assert "job_execution_service.py" in diagnostic.getMessage()
+    assert "test_auto_title_io_failure_preserves_execution_and_original_diagnostic" in diagnostic.getMessage()
+    assert error is raised.value and str(error.filename) == str(missing)
     if sink_fails:
         assert len(diagnostic_sink.errors) == 1
         assert any(str(diagnostic_sink.errors[0]) in note for note in error.__notes__)

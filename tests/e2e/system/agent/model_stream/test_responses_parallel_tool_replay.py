@@ -8,11 +8,14 @@ import httpx
 import pytest
 
 from app.testing.model_stream import load_scenario
+from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import (
+    patch_main_thread_selection,
+    read_llm_request_logs,
+    with_message_run_operation_id,
+)
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.messages import last_assistant_message
-from tests.support.paths import output_root_for_test
-from tests.support.sse import read_sse_events_until
-from tests.support.trace import get_trace_payload
 
 FIXTURE_ROOT = Path.cwd() / "tests" / "fixtures" / "model_stream"
 SCENARIO_ID = "responses-reasoning-parallel-tool"
@@ -80,8 +83,7 @@ def _load_parallel_cassette_review() -> dict[str, object]:
 
 def _write_review_artifact(review: dict[str, object]) -> Path:
     output_path = (
-        output_root_for_test(Path(__file__), test_layer="e2e")
-        / "artifacts"
+        TestRunContext.from_test_file(Path(__file__)).artifacts_dir
         / "responses-reasoning-parallel-tool-e2e-review.json"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,9 +96,9 @@ def _write_review_artifact(review: dict[str, object]) -> Path:
 
 @pytest.mark.asyncio
 async def test_responses_replay_runs_interleaved_parallel_tool_loop(
-    client: httpx.AsyncClient,
-    is_debug: bool,
+    gateway_client: httpx.AsyncClient,
 ) -> None:
+    client = gateway_client
     review = _load_parallel_cassette_review()
 
     create_response = await client.post(
@@ -109,86 +111,48 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
     assert create_response.status_code == 200, create_response.text
     session_id = create_response.json()["data"]["session_id"]
 
-    provider_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"provider_id": "backup_3"},
-    )
+    provider_response = await patch_main_thread_selection(client, session_id, model_plan_id="backup-3")
     assert provider_response.status_code == 200, provider_response.text
-    assert provider_response.json()["data"]["current_provider_id"] == "backup_3"
+    assert provider_response.json()["data"]["model_plan_id"] == "backup-3"
 
-    async with client.stream(
-        "GET",
-        f"/api/v1/sessions/{session_id}/traces/stream",
-        timeout=None,
-    ) as stream_response:
-        assert stream_response.status_code == 200, await stream_response.aread()
-        message_response = await client.post(
-            f"/api/v1/sessions/{session_id}/messages",
-            json={
-                    "message": {
-                        "content": (
-                            "请并行读取当前工作区的 README.md 和 test.md，"
-                            "两个工具都完成后只回复两个工具都已完成，不要补充其它解释。"
-                        )
-                },
-                "run": {
-                    "mode": "single_agent",
-                    "agent_id": "default",
-                },
+    message_response = await client.post(
+        f"/api/v1/sessions/{session_id}/messages",
+        json=with_message_run_operation_id({
+            "message": {
+                "content": (
+                    "请并行读取当前工作区的 README.md 和 test.md，"
+                    "两个工具都完成后只回复两个工具都已完成，不要补充其它解释。"
+                )
             },
-        )
-        assert message_response.status_code == 200, message_response.text
-        job_id = message_response.json()["data"]["job_id"]
-        events = await read_sse_events_until(
-            stream_response,
-            lambda event: event.get("type") == "agent_end",
-            timeout_seconds=100000 if is_debug else 60,
-        )
-
+            "run": {"mode": "single_agent", "agent_id": "default"},
+        }),
+    )
+    assert message_response.status_code == 200, message_response.text
+    accepted = message_response.json()["data"]
+    job_id, turn_id = accepted["job_id"], accepted["turn_id"]
     job = await wait_for_job_done(client, job_id)
     assert job["status"] in {"completed", "succeeded"}
-    event_types = [event.get("type") for event in events]
-    start_events = [
-        event for event in events if event.get("type") == "tool_call_start"
-    ]
-    end_events = [event for event in events if event.get("type") == "tool_call_end"]
-    assert len(start_events) == 2
-    assert len(end_events) == 2
-    assert event_types[-1] == "agent_end"
-    start_positions = [event_types.index("tool_call_start")]
-    start_positions.append(
-        event_types.index("tool_call_start", start_positions[0] + 1)
+    stream_response = await client.get(
+        f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream/events",
     )
-    end_positions = [event_types.index("tool_call_end")]
-    end_positions.append(event_types.index("tool_call_end", end_positions[0] + 1))
-    assert max(start_positions) < min(end_positions)
-
-    starts_by_execution_id = {
-        str(get_trace_payload(event)["execution_id"]): get_trace_payload(event)
-        for event in start_events
-    }
-    starts_by_path = {
-        str(payload["args"]["path"]): payload
-        for payload in starts_by_execution_id.values()
-    }
-    ends_by_path: dict[str, dict[str, object]] = {}
-    for event in end_events:
-        payload = get_trace_payload(event)
-        start_payload = starts_by_execution_id[str(payload["execution_id"])]
-        ends_by_path[str(start_payload["args"]["path"])] = payload
-    assert set(starts_by_path) == set(EXPECTED_TOOL_RESULTS)
-    assert set(ends_by_path) == set(EXPECTED_TOOL_RESULTS)
-    for path, expected_marker in EXPECTED_TOOL_RESULTS.items():
-        assert starts_by_path[path]["tool_name"] == "read_file"
-        assert ends_by_path[path]["tool_name"] == "read_file"
-        assert ends_by_path[path]["status"] == "success"
-        assert expected_marker in str(ends_by_path[path]["result"])
+    assert stream_response.status_code == 200, stream_response.text
+    events = stream_response.json()["data"]
+    event_types = [event["type"] for event in events]
+    assert event_types[-1] == "stream.completed"
+    starts = [event for event in events if event["type"] == "tool.started"]
+    ends = [event for event in events if event["type"] == "tool.completed"]
+    assert len(starts) == len(ends) == 2
+    assert {event["tool_attempt_id"] for event in starts} == {event["tool_attempt_id"] for event in ends}
+    assert all(event["payload"]["tool_name"] == "read_file" for event in starts + ends)
+    assert all(event["payload"]["status"] == "completed" for event in ends)
+    assert max(event["event_seq"] for event in starts) < min(event["event_seq"] for event in ends)
 
     reasoning_text = "".join(
-        str(get_trace_payload(event).get("text", ""))
+        event["payload"]["text"]
         for event in events
-        if event.get("type") == "text_delta"
-        and get_trace_payload(event).get("kind") == "reasoning"
+        if event["type"] == "block.delta"
+        and event["payload"]["carrier_type"] == "reasoning"
+        and event["payload"]["operation"] == "append"
     )
     assert reasoning_text == "先并行读取两个文件，再根据结果作答。两个文件都已读取，正在汇总结果。"
 
@@ -197,11 +161,7 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
     messages = messages_response.json()["data"]["items"]
     assert last_assistant_message(messages) == "两个工具都已完成，文件内容已核对。"
 
-    logs_response = await client.get(
-        f"/api/v1/sessions/{session_id}/llm-request-logs"
-    )
-    assert logs_response.status_code == 200, logs_response.text
-    logs = logs_response.json()["data"]
+    logs = await read_llm_request_logs(client, session_id)
     assert len(logs) == 2
     attempts = [log["upstream"]["attempts"][0] for log in logs]
     assert all(attempt["call_type"] == "aresponses" for attempt in attempts)
@@ -212,7 +172,8 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
         "function_call",
     ]
     second_request_input = attempts[1]["request"]["input"]
-    assert [item["type"] for item in second_request_input] == [
+    assert [item.get("type", "message") for item in second_request_input] == [
+        "message",
         "message",
         "message",
         "reasoning",
@@ -224,11 +185,19 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
     tool_outputs = {
         item["call_id"]: item["output"]
         for item in second_request_input
-        if item["type"] == "function_call_output"
+        if item.get("type") == "function_call_output"
     }
-    assert set(tool_outputs) == {"call_parallel_one", "call_parallel_two"}
-    assert "# 统一测试工作区" in str(tool_outputs["call_parallel_one"])
-    assert "# test.md" in str(tool_outputs["call_parallel_two"])
+    paths = {
+        item["call_id"]: json.loads(item["arguments"])["path"]
+        for item in first_response_output
+        if item["type"] == "function_call"
+    }
+    assert paths == {"call_parallel_one": "README.md", "call_parallel_two": "test.md"}
+    assert tool_outputs.keys() == paths.keys()
+    for call_id, path in paths.items():
+        assert EXPECTED_TOOL_RESULTS[path] in str(tool_outputs[call_id])
+    replayed_reasoning = next(item for item in second_request_input if item.get("type") == "reasoning")
+    assert replayed_reasoning["summary"] == first_response_output[0]["summary"]
     assert attempts[1]["response"]["output"][0]["type"] == "reasoning"
     assert attempts[1]["response"]["output"][1]["type"] == "message"
 
@@ -237,8 +206,7 @@ async def test_responses_replay_runs_interleaved_parallel_tool_loop(
         "job_id": job_id,
         "job_status": job["status"],
         "trace_event_types": event_types,
-        "tool_start_paths": sorted(starts_by_path),
-        "tool_end_paths": sorted(ends_by_path),
+        "tool_paths": sorted(paths.values()),
         "trace_reasoning": reasoning_text,
         "assistant_text": last_assistant_message(messages),
         "upstream_tool_output_call_ids": sorted(tool_outputs),

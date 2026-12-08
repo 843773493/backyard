@@ -46,9 +46,6 @@ coverage/
 # Reference repositories：仅供检索和对照，不进入当前项目 Git 索引或测试发现。
 /reference_repo/
 
-# VS Code
-.vscode-test/
-
 # OS / editor junk
 .DS_Store
 Thumbs.db
@@ -68,7 +65,7 @@ yarn-error.log*
 playground/
 out/
 /.boxteam/
-/src/workspace-services/**/.boxteam/
+/plugins/**/.boxteam/
 *_local.jsonc
 
 # Windows VM 本地连接配置、私钥和 host key

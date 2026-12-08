@@ -4,6 +4,7 @@
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
+import type { PluginServiceUi } from "../../common/v1/tool_ui_pb.js";
 import type { Value } from "@bufbuild/protobuf/wkt";
 
 /**
@@ -53,6 +54,16 @@ export declare type PluginServiceContribution = Message<"boxteam.gateway.v2.Plug
    * @generated from field: string protocol = 3;
    */
   protocol: string;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.PluginServiceUi ui = 4;
+   */
+  ui?: PluginServiceUi | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginServiceObservation observations = 5;
+   */
+  observations: PluginServiceObservation[];
 };
 
 /**
@@ -60,6 +71,57 @@ export declare type PluginServiceContribution = Message<"boxteam.gateway.v2.Plug
  * Use `create(PluginServiceContributionSchema)` to create a new message.
  */
 export declare const PluginServiceContributionSchema: GenMessage<PluginServiceContribution>;
+
+/**
+ * 只读端点固定为 observations/{id}/events，首个业务事件交付现态。
+ *
+ * @generated from message boxteam.gateway.v2.PluginServiceObservation
+ */
+export declare type PluginServiceObservation = Message<"boxteam.gateway.v2.PluginServiceObservation"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: repeated string query = 2;
+   */
+  query: string[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginServiceObservation.
+ * Use `create(PluginServiceObservationSchema)` to create a new message.
+ */
+export declare const PluginServiceObservationSchema: GenMessage<PluginServiceObservation>;
+
+/**
+ * 运行握手只携带服务路由；展示声明由宿主从包中读取。
+ *
+ * @generated from message boxteam.gateway.v2.PluginServiceDescriptor
+ */
+export declare type PluginServiceDescriptor = Message<"boxteam.gateway.v2.PluginServiceDescriptor"> & {
+  /**
+   * @generated from field: string service_id = 1;
+   */
+  serviceId: string;
+
+  /**
+   * @generated from field: string service_type = 2;
+   */
+  serviceType: string;
+
+  /**
+   * @generated from field: string protocol = 3;
+   */
+  protocol: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginServiceDescriptor.
+ * Use `create(PluginServiceDescriptorSchema)` to create a new message.
+ */
+export declare const PluginServiceDescriptorSchema: GenMessage<PluginServiceDescriptor>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginToolBinding
@@ -168,6 +230,39 @@ export declare type PluginCommandContribution = Message<"boxteam.gateway.v2.Plug
  * Use `create(PluginCommandContributionSchema)` to create a new message.
  */
 export declare const PluginCommandContributionSchema: GenMessage<PluginCommandContribution>;
+
+/**
+ * 命令执行只消费路由和输入输出合同，展示与权限声明由宿主负责。
+ *
+ * @generated from message boxteam.gateway.v2.PluginCommandDescriptor
+ */
+export declare type PluginCommandDescriptor = Message<"boxteam.gateway.v2.PluginCommandDescriptor"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string handler = 2;
+   */
+  handler: string;
+
+  /**
+   * @generated from field: google.protobuf.Struct arguments_schema = 3;
+   */
+  argumentsSchema?: JsonObject | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Struct result_schema = 4;
+   */
+  resultSchema?: JsonObject | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginCommandDescriptor.
+ * Use `create(PluginCommandDescriptorSchema)` to create a new message.
+ */
+export declare const PluginCommandDescriptorSchema: GenMessage<PluginCommandDescriptor>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginMenuContribution
@@ -298,6 +393,341 @@ export declare type PluginDebuggerContribution = Message<"boxteam.gateway.v2.Plu
 export declare const PluginDebuggerContributionSchema: GenMessage<PluginDebuggerContribution>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PluginChannelContribution
+ */
+export declare type PluginChannelContribution = Message<"boxteam.gateway.v2.PluginChannelContribution"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string service_id = 3;
+   */
+  serviceId: string;
+
+  /**
+   * @generated from field: int32 contract_version = 4;
+   */
+  contractVersion: number;
+
+  /**
+   * @generated from field: repeated string registration_methods = 5;
+   */
+  registrationMethods: string[];
+
+  /**
+   * @generated from field: repeated string capabilities = 6;
+   */
+  capabilities: string[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginChannelContribution.
+ * Use `create(PluginChannelContributionSchema)` to create a new message.
+ */
+export declare const PluginChannelContributionSchema: GenMessage<PluginChannelContribution>;
+
+/**
+ * 通道启动合同不消费展示名称，仍保留服务路由与能力版本。
+ *
+ * @generated from message boxteam.gateway.v2.PluginChannelDescriptor
+ */
+export declare type PluginChannelDescriptor = Message<"boxteam.gateway.v2.PluginChannelDescriptor"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string service_id = 2;
+   */
+  serviceId: string;
+
+  /**
+   * @generated from field: int32 contract_version = 3;
+   */
+  contractVersion: number;
+
+  /**
+   * @generated from field: repeated string registration_methods = 4;
+   */
+  registrationMethods: string[];
+
+  /**
+   * @generated from field: repeated string capabilities = 5;
+   */
+  capabilities: string[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginChannelDescriptor.
+ * Use `create(PluginChannelDescriptorSchema)` to create a new message.
+ */
+export declare const PluginChannelDescriptorSchema: GenMessage<PluginChannelDescriptor>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeScene
+ */
+export declare type PluginThemeScene = Message<"boxteam.gateway.v2.PluginThemeScene"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeScene.
+ * Use `create(PluginThemeSceneSchema)` to create a new message.
+ */
+export declare const PluginThemeSceneSchema: GenMessage<PluginThemeScene>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeBackground
+ */
+export declare type PluginThemeBackground = Message<"boxteam.gateway.v2.PluginThemeBackground"> & {
+  /**
+   * @generated from field: string image = 1;
+   */
+  image: string;
+
+  /**
+   * @generated from field: optional string position = 2;
+   */
+  position?: string | undefined;
+
+  /**
+   * @generated from field: optional string size = 3;
+   */
+  size?: string | undefined;
+
+  /**
+   * @generated from field: optional string overlay = 4;
+   */
+  overlay?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PluginThemeScene scene = 5;
+   */
+  scene?: PluginThemeScene | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeBackground.
+ * Use `create(PluginThemeBackgroundSchema)` to create a new message.
+ */
+export declare const PluginThemeBackgroundSchema: GenMessage<PluginThemeBackground>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeTint
+ */
+export declare type PluginThemeTint = Message<"boxteam.gateway.v2.PluginThemeTint"> & {
+  /**
+   * @generated from field: optional string top = 1;
+   */
+  top?: string | undefined;
+
+  /**
+   * @generated from field: optional string middle = 2;
+   */
+  middle?: string | undefined;
+
+  /**
+   * @generated from field: optional string bottom = 3;
+   */
+  bottom?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeTint.
+ * Use `create(PluginThemeTintSchema)` to create a new message.
+ */
+export declare const PluginThemeTintSchema: GenMessage<PluginThemeTint>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeSurface
+ */
+export declare type PluginThemeSurface = Message<"boxteam.gateway.v2.PluginThemeSurface"> & {
+  /**
+   * @generated from field: optional int32 radius = 1;
+   */
+  radius?: number | undefined;
+
+  /**
+   * @generated from field: optional int32 blur = 2;
+   */
+  blur?: number | undefined;
+
+  /**
+   * @generated from field: optional int32 border_width = 3;
+   */
+  borderWidth?: number | undefined;
+
+  /**
+   * @generated from field: optional string border_color = 4;
+   */
+  borderColor?: string | undefined;
+
+  /**
+   * @generated from field: optional string shadow = 5;
+   */
+  shadow?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeTint tint = 6;
+   */
+  tint?: PluginThemeTint | undefined;
+
+  /**
+   * @generated from field: optional int32 saturation = 7;
+   */
+  saturation?: number | undefined;
+
+  /**
+   * @generated from field: optional string fade = 8;
+   */
+  fade?: string | undefined;
+
+  /**
+   * Composer 的五组包内图片；空对象撤销装饰，非空时整组替换。
+   *
+   * @generated from field: map<string, string> ornament = 9;
+   */
+  ornament: { [key: string]: string };
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeSurface.
+ * Use `create(PluginThemeSurfaceSchema)` to create a new message.
+ */
+export declare const PluginThemeSurfaceSchema: GenMessage<PluginThemeSurface>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeButtonTexture
+ */
+export declare type PluginThemeButtonTexture = Message<"boxteam.gateway.v2.PluginThemeButtonTexture"> & {
+  /**
+   * @generated from field: string mode = 1;
+   */
+  mode: string;
+
+  /**
+   * @generated from field: optional string path = 2;
+   */
+  path?: string | undefined;
+
+  /**
+   * @generated from field: optional int32 slice = 3;
+   */
+  slice?: number | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeButtonTexture.
+ * Use `create(PluginThemeButtonTextureSchema)` to create a new message.
+ */
+export declare const PluginThemeButtonTextureSchema: GenMessage<PluginThemeButtonTexture>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeButtonStyle
+ */
+export declare type PluginThemeButtonStyle = Message<"boxteam.gateway.v2.PluginThemeButtonStyle"> & {
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeButtonTexture border_texture = 1;
+   */
+  borderTexture?: PluginThemeButtonTexture | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeButtonStyle.
+ * Use `create(PluginThemeButtonStyleSchema)` to create a new message.
+ */
+export declare const PluginThemeButtonStyleSchema: GenMessage<PluginThemeButtonStyle>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeButton
+ */
+export declare type PluginThemeButton = Message<"boxteam.gateway.v2.PluginThemeButton"> & {
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeButtonStyle default = 1;
+   */
+  default?: PluginThemeButtonStyle | undefined;
+
+  /**
+   * @generated from field: map<string, boxteam.gateway.v2.PluginThemeButtonStyle> slots = 2;
+   */
+  slots: { [key: string]: PluginThemeButtonStyle };
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeButton.
+ * Use `create(PluginThemeButtonSchema)` to create a new message.
+ */
+export declare const PluginThemeButtonSchema: GenMessage<PluginThemeButton>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeControls
+ */
+export declare type PluginThemeControls = Message<"boxteam.gateway.v2.PluginThemeControls"> & {
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeButton button = 1;
+   */
+  button?: PluginThemeButton | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeControls.
+ * Use `create(PluginThemeControlsSchema)` to create a new message.
+ */
+export declare const PluginThemeControlsSchema: GenMessage<PluginThemeControls>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginThemeContribution
+ */
+export declare type PluginThemeContribution = Message<"boxteam.gateway.v2.PluginThemeContribution"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: map<string, string> colors = 3;
+   */
+  colors: { [key: string]: string };
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeBackground background = 4;
+   */
+  background?: PluginThemeBackground | undefined;
+
+  /**
+   * @generated from field: map<string, boxteam.gateway.v2.PluginThemeSurface> surfaces = 5;
+   */
+  surfaces: { [key: string]: PluginThemeSurface };
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.PluginThemeControls controls = 6;
+   */
+  controls?: PluginThemeControls | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginThemeContribution.
+ * Use `create(PluginThemeContributionSchema)` to create a new message.
+ */
+export declare const PluginThemeContributionSchema: GenMessage<PluginThemeContribution>;
+
+/**
  * @generated from message boxteam.gateway.v2.PluginContributions
  */
 export declare type PluginContributions = Message<"boxteam.gateway.v2.PluginContributions"> & {
@@ -335,6 +765,16 @@ export declare type PluginContributions = Message<"boxteam.gateway.v2.PluginCont
    * @generated from field: repeated boxteam.gateway.v2.PluginSkillContribution skills = 7;
    */
   skills: PluginSkillContribution[];
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginChannelContribution channels = 8;
+   */
+  channels: PluginChannelContribution[];
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginThemeContribution themes = 9;
+   */
+  themes: PluginThemeContribution[];
 };
 
 /**
@@ -530,6 +970,11 @@ export declare type PluginBinding = Message<"boxteam.gateway.v2.PluginBinding"> 
    * @generated from field: bool enabled = 5;
    */
   enabled: boolean;
+
+  /**
+   * @generated from field: optional bool pinned = 6;
+   */
+  pinned?: boolean | undefined;
 };
 
 /**
@@ -537,6 +982,69 @@ export declare type PluginBinding = Message<"boxteam.gateway.v2.PluginBinding"> 
  * Use `create(PluginBindingSchema)` to create a new message.
  */
 export declare const PluginBindingSchema: GenMessage<PluginBinding>;
+
+/**
+ * 启动身份独立于运行状态，不填充虚构的 PID 或 ready 状态。
+ *
+ * @generated from message boxteam.gateway.v2.PluginRuntimeIdentity
+ */
+export declare type PluginRuntimeIdentity = Message<"boxteam.gateway.v2.PluginRuntimeIdentity"> & {
+  /**
+   * @generated from field: string package_id = 1;
+   */
+  packageId: string;
+
+  /**
+   * @generated from field: string package_version = 2;
+   */
+  packageVersion: string;
+
+  /**
+   * @generated from field: string plugin_id = 3;
+   */
+  pluginId: string;
+
+  /**
+   * @generated from field: string instance_scope = 4;
+   */
+  instanceScope: string;
+
+  /**
+   * @generated from field: optional string workspace_id = 5;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string instance_id = 6;
+   */
+  instanceId: string;
+
+  /**
+   * @generated from field: int32 management_protocol_version = 7;
+   */
+  managementProtocolVersion: number;
+
+  /**
+   * @generated from field: int32 extension_contract_version = 8;
+   */
+  extensionContractVersion: number;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginServiceDescriptor services = 9;
+   */
+  services: PluginServiceDescriptor[];
+
+  /**
+   * @generated from field: string gateway_id = 10;
+   */
+  gatewayId: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginRuntimeIdentity.
+ * Use `create(PluginRuntimeIdentitySchema)` to create a new message.
+ */
+export declare const PluginRuntimeIdentitySchema: GenMessage<PluginRuntimeIdentity>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginInstanceStatus
@@ -603,6 +1111,8 @@ export declare type PluginInstanceStatus = Message<"boxteam.gateway.v2.PluginIns
   capabilities: string[];
 
   /**
+   * 保留既有 wire 类型；运行回执只发布路由字段，省略可选 ui。
+   *
    * @generated from field: repeated boxteam.gateway.v2.PluginServiceContribution services = 13;
    */
   services: PluginServiceContribution[];
@@ -710,6 +1220,8 @@ export declare type PluginInstanceView = Message<"boxteam.gateway.v2.PluginInsta
   capabilities: string[];
 
   /**
+   * 保留既有 wire 类型；运行视图只发布路由字段，省略可选 ui。
+   *
    * @generated from field: repeated boxteam.gateway.v2.PluginServiceContribution services = 13;
    */
   services: PluginServiceContribution[];
@@ -734,6 +1246,11 @@ export declare type InstalledPluginPackageDTO = Message<"boxteam.gateway.v2.Inst
    * @generated from field: string digest = 2;
    */
   digest: string;
+
+  /**
+   * @generated from field: optional string bundled_state = 3;
+   */
+  bundledState?: string | undefined;
 };
 
 /**
@@ -868,6 +1385,11 @@ export declare type PluginSourceCatalogRequest = Message<"boxteam.gateway.v2.Plu
    * @generated from field: optional string cursor = 5;
    */
   cursor?: string | undefined;
+
+  /**
+   * @generated from field: optional bool compatible_only = 6;
+   */
+  compatibleOnly?: boolean | undefined;
 };
 
 /**
@@ -875,6 +1397,32 @@ export declare type PluginSourceCatalogRequest = Message<"boxteam.gateway.v2.Plu
  * Use `create(PluginSourceCatalogRequestSchema)` to create a new message.
  */
 export declare const PluginSourceCatalogRequestSchema: GenMessage<PluginSourceCatalogRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginInventoryRequest
+ */
+export declare type PluginInventoryRequest = Message<"boxteam.gateway.v2.PluginInventoryRequest"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: optional string gateway_connection_id = 2;
+   */
+  gatewayConnectionId?: string | undefined;
+
+  /**
+   * @generated from field: optional bool compatible_only = 3;
+   */
+  compatibleOnly?: boolean | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginInventoryRequest.
+ * Use `create(PluginInventoryRequestSchema)` to create a new message.
+ */
+export declare const PluginInventoryRequestSchema: GenMessage<PluginInventoryRequest>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginSourceCatalogDTO
@@ -1166,6 +1714,11 @@ export declare type WorkspacePluginConfigurationDTO = Message<"boxteam.gateway.v
    * @generated from field: optional string error = 4;
    */
   error?: string | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginBindingUi service_ui = 5;
+   */
+  serviceUi: PluginBindingUi[];
 };
 
 /**
@@ -1173,6 +1726,43 @@ export declare type WorkspacePluginConfigurationDTO = Message<"boxteam.gateway.v
  * Use `create(WorkspacePluginConfigurationDTOSchema)` to create a new message.
  */
 export declare const WorkspacePluginConfigurationDTOSchema: GenMessage<WorkspacePluginConfigurationDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PluginBindingUi
+ */
+export declare type PluginBindingUi = Message<"boxteam.gateway.v2.PluginBindingUi"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.PluginBinding binding = 1;
+   */
+  binding?: PluginBinding | undefined;
+
+  /**
+   * @generated from field: map<string, boxteam.common.v1.PluginServiceUi> services = 2;
+   */
+  services: { [key: string]: PluginServiceUi };
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PluginBindingUi.
+ * Use `create(PluginBindingUiSchema)` to create a new message.
+ */
+export declare const PluginBindingUiSchema: GenMessage<PluginBindingUi>;
+
+/**
+ * @generated from message boxteam.gateway.v2.WorkspacePluginRefreshRequest
+ */
+export declare type WorkspacePluginRefreshRequest = Message<"boxteam.gateway.v2.WorkspacePluginRefreshRequest"> & {
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PluginBinding bindings = 1;
+   */
+  bindings: PluginBinding[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.WorkspacePluginRefreshRequest.
+ * Use `create(WorkspacePluginRefreshRequestSchema)` to create a new message.
+ */
+export declare const WorkspacePluginRefreshRequestSchema: GenMessage<WorkspacePluginRefreshRequest>;
 
 /**
  * @generated from message boxteam.gateway.v2.PluginUninstallResultDTO

@@ -21,10 +21,6 @@ from app.services.infrastructure.rollout_context.runtime.composer import (
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     DetailUnavailableError,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    _project,
-    register_projection_draft,
-)
 from tests.integration.backend.sessions.rollout_context.test_schema4_checkpoint_seal import (
     _no_allocation,
     _seal,
@@ -35,6 +31,10 @@ from tests.integration.backend.sessions.rollout_context.test_schema4_checkpoint_
 )
 from tests.integration.backend.sessions.rollout_context.test_schema4_checkpoint_seal import (
     registry_db as registry_db,  # noqa: PLC0414 - 不运行被导入文件的用例
+)
+from tests.support.rollout.itemized_projection import (
+    _project,
+    register_projection_draft,
 )
 
 EMPTY_TOOL_SET = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
@@ -88,13 +88,13 @@ def test_snapshot_retry_reads_assembly_and_detail_in_one_fresh_authority_snapsho
 
         monkeypatch.setattr(reader._storage.storage, "open_read_snapshot", observe_snapshot)
         maintenance = reader._storage.storage._maintenance_owner
-        validate = maintenance._validate_v2_commit_offsets
+        validate = maintenance._validate_commit_offsets
 
         def observe(*args, **kwargs):
             audits.append(kwargs.get("validate_jsonl_items", True))
             return validate(*args, **kwargs)
 
-        monkeypatch.setattr(maintenance, "_validate_v2_commit_offsets", observe)
+        monkeypatch.setattr(maintenance, "_validate_commit_offsets", observe)
         monkeypatch.setattr(reader._detail_store, "prepare", _no_allocation)
         for attempt in range(2):
             assert reader.seal_context_assembly(session, thread, snapshot, **options) == commit

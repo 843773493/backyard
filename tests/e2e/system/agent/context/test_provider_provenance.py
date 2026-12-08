@@ -35,7 +35,9 @@ from app.domain.itemized.hashing import (
 )
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
-from app.services.business.session_context_resource import context_assembly_identity
+from app.services.business.session_context_query.resources import (
+    context_assembly_identity,
+)
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
 )
@@ -52,7 +54,8 @@ from app.services.mapping.itemized.content_blocks import (
     reasoning_content_rows,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import e2e_port_block_for_file
+from tests.support.api_helpers import patch_main_thread_selection, with_message_run_operation_id
+from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     GatewayProcess,
@@ -88,7 +91,7 @@ def provenance_artifacts(request: pytest.FixtureRequest) -> Path:
 @pytest.fixture(scope="module")
 def e2e_backend_composition(request: pytest.FixtureRequest) -> tuple[str, dict[str, str]]:
     """真实工作区的 Skill 回查必须指向同一隔离 Gateway。"""
-    port = e2e_port_block_for_file(Path(request.node.fspath)).port(1)
+    port = e2e_ports_for_file(Path(request.node.fspath)).port(1)
     return "app.main:app", {"BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port}"}
 
 
@@ -127,7 +130,7 @@ def provenance_gateway(
 ) -> Generator[GatewayProcess, None, None]:
     gateway = start_gateway_process(
         workspace_root=Path(e2e_workspace_root_path), default_backend_url=client_base_url,
-        port=e2e_port_block_for_file(Path(request.node.fspath)).port(1),
+        port=e2e_ports_for_file(Path(request.node.fspath)).port(1),
         artifacts_dir=provenance_artifacts,
     )
     try:
@@ -183,7 +186,15 @@ async def _audit_log_api(
         artifacts / f"{phase}-llm-request-logs.json",
     )
     assert payload["request_id"] == request_id, "Gateway 与工作区后端必须透传同一个 request_id"
-    records = payload["data"]
+    records = []
+    for summary in payload["data"]:
+        detail = _response(
+            await client.get(f"/api/v1/sessions/{session_id}/llm-request-logs/{summary['file_name']}",
+                             headers={"X-Request-ID": request_id}),
+            artifacts / f"{phase}-llm-request-{summary['file_name']}",
+        )
+        assert detail["request_id"] == request_id
+        records.append(detail["data"])
     paths = sorted((session_node / "logs" / "llm_requests").glob("*.json"), key=lambda path: int(path.stem))
     assert len(records) == len(paths)
     for record, path in zip(records, paths, strict=True):
@@ -368,7 +379,7 @@ def _audit_attempt(
             (reference["execution_id"], reference["callback_model_call_id"]),
         ).fetchall()
         with index.with_name("rollout.jsonl").open("rb") as stream:
-            carriers = [RolloutCanonicalReadMixin._read_v2_item_at(
+            carriers = [RolloutCanonicalReadMixin._read_item_at(
                 connection, stream, sequence=row[0], offset=row[1], length=row[2],
             ) for row in output_rows]
         # 原始 stream/shadow 仍留在 canonical；checkpoint/history 按已提交的替代身份投影。
@@ -387,7 +398,7 @@ def _audit_attempt(
         with index.with_name("rollout.jsonl").open("rb") as stream:
             checkpoint_items = {item.item_id for anchor in checkpoint_anchors for item in read_message_group(
                 connection, stream, offset=anchor[1], length=anchor[2],
-                read_item=RolloutCanonicalReadMixin._read_v2_item_at,
+                read_item=RolloutCanonicalReadMixin._read_item_at,
             )}
         assert set(output_ids) <= checkpoint_items
         assert {entry.ref.ref_id for entry in snapshot.selection
@@ -596,7 +607,7 @@ def _audit_agents_versions(
                         if source.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
         assert root_source.revision == revisions[0]
         assert root_source.content_hash == contribution_content_hash("root_source", _AGENTS_VERSIONS[0])
-        assert binding.root.source_protocol == 2
+        assert binding.root.source_protocol == 3
         root_block, = [block for block in parse_source_blocks(
             binding.root.content, expected_version=binding.root.source_protocol,
         ) if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
@@ -617,7 +628,7 @@ def _audit_agents_versions(
             (revisions[index + 1], "user", deltas[index]) for index in range(ordinal - 1)
         ]
         for index, (frame, ref, block) in enumerate(members):
-            assert frame.source_protocol == 2
+            assert frame.source_protocol == 3
             assert (block.revision, block.base_revision, block.operation, block.representation,
                     block.replaces) == (
                 revisions[index + 1], revisions[index], "update", "unified_diff",
@@ -652,7 +663,8 @@ async def test_real_provider_provenance_survives_cold_history(
     session = _response(await client.post("/api/v1/sessions", json={"title": "真实 Provider provenance"}), artifacts / "created-session.json")["data"]
     session_id, thread_id = session["session_id"], session["thread_id"]
     # 只选择隔离 Session 已配置的真实 Responses Provider，不改全局配置或增加请求覆盖。
-    session = _response(await client.patch(f"/api/v1/sessions/{session_id}", json={"provider_id": "backup_3"}), artifacts / "selected-provider.json")["data"]
+    session = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
+    assert session["model_plan_id"] == "backup-3"
     resolver = get_session_path_resolver(workspace / ".boxteam" / "sessions")
     session_node = resolver.resolve_session_node(session_id)
     thread_node = resolver.resolve_thread_node(session_id, thread_id)
@@ -669,9 +681,9 @@ async def test_real_provider_provenance_survives_cold_history(
             active_backend = provenance_backend_start(f"provenance-source-{ordinal}-backend")
         marker = f"CIL_PROVENANCE_TURN_{ordinal}_OK"
         prompt = f"不要调用任何工具。只回复这一行且不添加其它内容：{marker}"
-        sent = _response(await client.post(f"/api/v1/sessions/{session_id}/messages", json={
+        sent = _response(await client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
             "message": {"content": prompt}, "run": {"mode": "single_agent", "agent_id": "default"},
-        }), artifacts / f"turn-{ordinal}-entry.json")["data"]
+        })), artifacts / f"turn-{ordinal}-entry.json")["data"]
         job = await _terminal_job(client, sent["job_id"], artifacts / f"turn-{ordinal}-job.json")
         succeeded = job["status"] in {"completed", "succeeded"}
         traces = await _trace_events(client, session_id, artifacts, ordinal)
@@ -699,7 +711,7 @@ async def test_real_provider_provenance_survives_cold_history(
         turn = history["items"][0]
         assert (turn["turn_id"], turn["job_id"]) == (snapshot.turn_id, sent["job_id"])
         assert turn["user_messages"][0]["content"] == prompt
-        projected_ids = {part["source"]["item_id"] for part in turn["response_parts"]}
+        projected_ids = {part["source"]["item_id"] for part in turn["response_items"]}
         assert output_item_ids == projected_ids, "历史必须精确投影有效输出，不能重复 stream/shadow"
         if succeeded:
             # 先收齐来源链和冷恢复证据，最终仍以精确 marker 判定整场通过。

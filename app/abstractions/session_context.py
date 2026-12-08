@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
 from app.abstractions.resource_search import GatewayResourceSearchProtocol
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
@@ -18,9 +18,7 @@ if TYPE_CHECKING:
 
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.schemas.internal_v2.session import (
-    SessionDTO,
     SessionInformationSnapshotDTO,
-    SessionListResultDTO,
 )
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -41,6 +39,17 @@ class SessionForkTransportProtocol(Protocol):
 class WorkspaceSessionContextAccessError(RuntimeError):
     """模型可通过修正目标标识或提醒用户来处理的跨工作区访问错误。"""
 
+    def __init__(self, message: str, *, owner_rejected: bool = False) -> None:
+        super().__init__(message)
+        self.owner_rejected = owner_rejected
+
+
+class ForkTargetAgentUnavailableError(ClientStateConflictError):
+    """目标 owner 在写入创建意图前拒绝了 Agent 选择。"""
+
+    owner = "fork_target"
+    code = "fork_target_agent_unavailable"
+
 
 class SessionContextSearchPatternError(ValueError):
     """原上下文查询 owner 在读取前拒绝非法正则。"""
@@ -48,6 +57,17 @@ class SessionContextSearchPatternError(ValueError):
     owner = "session_context_query"
     code = "invalid_regex"
     reason = "invalid_search_pattern"
+
+    def detail(self) -> dict[str, str]:
+        return {"owner": self.owner, "code": self.code, "reason": self.reason, "message": str(self)}
+
+
+class SessionContextSearchBudgetError(ValueError):
+    """原上下文查询的字符预算无法容纳最小命中身份。"""
+
+    owner = "session_context_query"
+    code = "context_search_budget_too_small"
+    reason = "minimum_result_exceeds_budget"
 
     def detail(self) -> dict[str, str]:
         return {"owner": self.owner, "code": self.code, "reason": self.reason, "message": str(self)}
@@ -83,7 +103,7 @@ class SessionContextRevisionChangedError(RuntimeError):
 class AgentContextState(TypedDict):
     records: list[dict[str, object]]
     checkpoint_id: str
-    raw_message_count: int
+    raw_message_count: int | None
     compacted: bool
     compaction_cutoff: int | None
 
@@ -106,6 +126,19 @@ class SessionContextHistoryProjection:
     resource_activation: ResourceActivationSnapshotRef | None
 
 
+@dataclass(frozen=True, slots=True)
+class SessionContextAssemblySummary:
+    """封存清单中的列表字段，不包含请求正文或工具定义。"""
+
+    assembly_id: str
+    session_id: str
+    plan_id: str
+    history_view_revision: int
+    source_overlay_epoch: int
+    selection_count: int
+    target_format: str
+
+
 class SessionContextAssemblySourceProtocol(Protocol):
     """上下文检查面只消费 Saver 冻结的 assembly 和 history diagnostics。"""
 
@@ -117,13 +150,11 @@ class SessionContextAssemblySourceProtocol(Protocol):
         turn_id: str | None = None,
     ) -> tuple[str, ...]: ...
 
-    def list_context_assemblies(
+    def list_context_assembly_summaries(
         self,
         session_id: str,
         thread_id: str,
-        *,
-        turn_id: str | None = None,
-    ) -> tuple[ContextAssemblySnapshot, ...]: ...
+    ) -> tuple[SessionContextAssemblySummary, ...]: ...
 
     def read_context_assembly_history(
         self,
@@ -133,20 +164,6 @@ class SessionContextAssemblySourceProtocol(Protocol):
         *,
         checkpoint_ns: str = "",
     ) -> SessionContextHistoryProjection: ...
-
-
-class SessionLookupProtocol(Protocol):
-    def session_read_admission(self, session_id: str) -> AbstractAsyncContextManager[None]: ...
-
-    async def get(self, session_id: str) -> SessionDTO: ...
-
-    async def list(
-        self,
-        workspace_id: str | None = None,
-        skip: int = 0,
-        limit: int = 100,
-        cursor: str | None = None,
-    ) -> SessionListResultDTO: ...
 
 
 class SessionInformationSourceProtocol(Protocol):
@@ -168,6 +185,8 @@ class SessionContextQueryProtocol(Protocol):
     async def search_context(
         self,
         request: SessionContextSearchRequest,
+        *,
+        deadline_at: float | None = None,
     ) -> SessionContextSearchResultDTO: ...
 
 

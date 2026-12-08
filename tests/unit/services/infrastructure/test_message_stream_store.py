@@ -5,8 +5,10 @@ import json
 import os
 import threading
 from collections.abc import Mapping
+from contextlib import aclosing
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeAlias
 from unittest.mock import AsyncMock
 
@@ -18,21 +20,28 @@ from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_control_store import SessionControlStore
+from app.schemas.internal_v2.message_stream import (
+    TranscriptHistoryVersionDTO,
+    TranscriptPositionDTO,
+    TranscriptSettledDTO,
+)
 from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
     MessageStreamError,
     MessageStreamNotFoundError,
+    MessageStreamRecord,
     MessageStreamStore,
     MessageStreamTerminalError,
 )
-from app.services.orchestration.activity_runtime import (
+from app.services.orchestration.message_stream.activities import (
     ActivityHandlerRegistry,
     ActivityRuntime,
 )
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.support.canonical_id_at import thread_id_at
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.messages import admit_message_stream_writer
 
 MessageStreamStoreCase: TypeAlias = tuple[
     MessageStreamStore,
@@ -92,13 +101,12 @@ async def test_same_local_turn_streams_are_isolated_by_thread_on_warm_and_cold_r
         streams[thread] = writer.turn_stream_id
         await writer.commit("model.started", {"model_call_id": "same-call", "attempt": 1})
         await writer.commit("model.completed", {"model_call_id": "same-call", "status": "completed"})
-        await writer.close_completed()
+        await writer.commit("stream.completed", {"status": "completed"})
     assert len(set(streams.values())) == 2
     index = json.loads(store._index_path(session_id).read_text())
     assert index == {"format_version": 2, "threads": {thread: {"same-turn": stream} for thread, stream in streams.items()}}
     for reader in (store, MessageStreamStore(path_resolver=resolver)):
         for thread, stream in streams.items():
-            assert await reader.existing_stream_ids(session_id=session_id, thread_id=thread, turn_ids=["same-turn", "absent"]) == {"same-turn": stream}
             writer = await reader.open_existing(session_id=session_id, thread_id=thread, turn_id="same-turn")
             assert writer.turn_stream_id == stream
             state = await reader.get_state(stream)
@@ -107,14 +115,13 @@ async def test_same_local_turn_streams_are_isolated_by_thread_on_warm_and_cold_r
                 await reader.open_existing(session_id=session_id, thread_id=thread, turn_id="same-turn",
                     turn_stream_id=streams[sibling_thread if thread == main else main])
     child_only = await store.open(session_id=session_id, thread_id=sibling_thread, turn_id="child-only")
-    assert await store.existing_stream_ids(session_id=session_id, thread_id=main, turn_ids=["child-only"]) == {}
     with pytest.raises(MessageStreamNotFoundError):
         await store.open_existing(session_id=session_id, thread_id=main, turn_id="child-only")
     assert child_only.thread_id == sibling_thread
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["open", "open_existing", "existing_stream_ids"])
+@pytest.mark.parametrize("operation", ["open", "open_existing"])
 @pytest.mark.parametrize("thread", ["missing", None, "", "main"])
 async def test_stream_lookup_requires_explicit_canonical_thread_before_any_write(
     message_stream_store: MessageStreamStoreCase, operation: str, thread: str | None,
@@ -122,7 +129,7 @@ async def test_stream_lookup_requires_explicit_canonical_thread_before_any_write
     store, resolver, session_id = message_stream_store
     node = resolver.resolve_session_node(session_id)
     before = {path: path.read_bytes() for path in node.rglob("*") if path.is_file()}
-    arguments = {"session_id": session_id, "turn_ids" if operation == "existing_stream_ids" else "turn_id": ["turn"] if operation == "existing_stream_ids" else "turn"}
+    arguments = {"session_id": session_id, "turn_id": "turn"}
     if thread != "missing":
         arguments["thread_id"] = thread
     with pytest.raises((TypeError, ValueError), match="thread_id"):
@@ -171,7 +178,7 @@ async def test_event_commit_is_idempotent_and_terminal_gate_is_strict(
         event_id="evt_idempotent",
     )
     assert duplicate == first
-    assert (await subscription.get()).event["event_id"] == "evt_idempotent"
+    assert (await subscription.get())["event_id"] == "evt_idempotent"
 
     await writer.commit(
         "block.completed",
@@ -184,7 +191,7 @@ async def test_event_commit_is_idempotent_and_terminal_gate_is_strict(
         },
         block_id="block_1",
     )
-    await writer.close_completed()
+    await writer.commit("stream.completed", {"status": "completed"})
     with pytest.raises(MessageStreamTerminalError):
         await writer.commit(
             "block.delta",
@@ -266,11 +273,7 @@ async def test_stream_terminal_event_survives_unrelated_catalog_drift(
         session_id=session_id,
         turn_id="job_runtime_drift_terminal",
     )
-    await writer.close_failed(
-        code="execution_error",
-        message="工具执行失败",
-        resumable=True,
-    )
+    await writer.commit("stream.failed", {"code": "execution_error", "message": "工具执行失败", "resumable": True, "after_interrupt_requested": False})
 
     state = await store.get_state(writer.turn_stream_id)
     assert state["stream_status"] == "failed"
@@ -380,11 +383,11 @@ async def test_live_projection_bounds_large_text_until_canonical_history_is_read
 
 
 @pytest.mark.asyncio
-async def test_fanout_does_not_wait_for_slow_state_snapshot(
+async def test_slow_state_snapshot_keeps_fanout_live_and_coalesces_pending_versions(
     message_stream_store: MessageStreamStoreCase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store, _, session_id = message_stream_store
+    store, resolver, session_id = message_stream_store
     writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_snapshot_fanout")
     subscription = await store.subscribe(writer.turn_stream_id)
     monkeypatch.setattr(
@@ -403,13 +406,11 @@ async def test_fanout_does_not_wait_for_slow_state_snapshot(
         state: dict[str, object],
     ) -> None:
         snapshot_started.set()
-        if not release_snapshot.wait(timeout=2):
+        if not release_snapshot.wait(timeout=10):
             raise TimeoutError("模拟状态快照阻塞")
         original_write_snapshot(snapshot_session_id, turn_stream_id, state)
 
     monkeypatch.setattr(store, "_write_state_snapshot", slow_write_snapshot)
-    release_timer = threading.Timer(0.5, release_snapshot.set)
-    release_timer.start()
     commit_task = asyncio.create_task(
         writer.commit(
             "block.delta",
@@ -425,15 +426,189 @@ async def test_fanout_does_not_wait_for_slow_state_snapshot(
     try:
         await asyncio.wait_for(asyncio.to_thread(snapshot_started.wait, 1), 2)
         event = await asyncio.wait_for(subscription.get(), 0.2)
-        assert event.event["type"] == "block.delta"
+        assert event["type"] == "block.delta"
         assert not release_snapshot.is_set()
         assert commit_task.done()
         await commit_task
+        for _ in range(64):
+            await writer.commit("block.delta", {
+                "block_id": "block_1", "operation": "append", "text": "后续",
+            }, block_id="block_1")
+        await writer.commit("stream.completed", {"status": "completed"})
+        # 慢盘期间仍继续提交，但不能每触发一次快照就多保留一棵历史状态。
+        pending = [task for task in asyncio.all_tasks()
+                   if task.get_coro().cr_code is store._persist_state_snapshot.__func__.__code__]
+        assert len(pending) == 1
     finally:
         release_snapshot.set()
-        release_timer.cancel()
         if not commit_task.done():
             await commit_task
+        await asyncio.gather(*store._snapshot_tasks.values())
+        await store.unsubscribe(subscription)
+    state = await store.get_state(writer.turn_stream_id)
+    assert state["stream_status"] == "completed"
+    assert state["blocks"][0]["text"] == "即时" + "后续" * 64
+    assert json.loads(store._state_path(session_id, writer.turn_stream_id).read_text()) == state
+    cold = MessageStreamStore(path_resolver=resolver)
+    await cold.open_existing(session_id=session_id, thread_id=resolver.main_thread_id(session_id), turn_id=writer.turn_id)
+    assert await cold.get_state(writer.turn_stream_id) == state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "cancelled", "snapshot_failed"])
+async def test_compaction_settles_pending_snapshot_before_recovery(
+    message_stream_store: MessageStreamStoreCase,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="snapshot_order")
+    await asyncio.gather(*store._snapshot_tasks.values())
+    monkeypatch.setattr(message_stream_store_module, "MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS", 1)
+    started, release, appended = threading.Event(), threading.Event(), threading.Event()
+    original_snapshot, original_append = store._write_state_snapshot, store._append_durable_event
+
+    def blocked_snapshot(owner: str, stream: str, state: Mapping[str, Any]) -> None:
+        if state["snapshot_seq"] == 2:
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("旧快照未释放")
+        if state["snapshot_seq"] == 3 and outcome == "snapshot_failed":
+            raise OSError("裁剪前快照写入失败")
+        original_snapshot(owner, stream, state)
+
+    def observed_append(path: Path, record: MessageStreamRecord) -> bool:
+        result = original_append(path, record)
+        if record.event["event_seq"] == 3:
+            appended.set()
+        return result
+
+    monkeypatch.setattr(store, "_write_state_snapshot", blocked_snapshot)
+    monkeypatch.setattr(store, "_append_durable_event", observed_append)
+    payload = {"block_id": "text", "operation": "append", "text": "旧"}
+    await writer.commit("block.delta", payload)
+    pending = None
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        monkeypatch.setattr(message_stream_store_module, "MESSAGE_STREAM_MAX_BYTES", 1)
+        monkeypatch.setattr(message_stream_store_module, "MESSAGE_STREAM_RETAINED_BYTES", 1)
+        pending = asyncio.create_task(writer.commit("block.delta", {**payload, "text": "新"}))
+        assert await asyncio.to_thread(appended.wait, 3)
+        if outcome == "cancelled":
+            pending.cancel()
+        assert not pending.done(), "裁剪提交必须等待旧快照结算"
+    finally:
+        release.set()
+        results = await asyncio.gather(*([pending] if pending else []), return_exceptions=True)
+        await asyncio.gather(*store._snapshot_tasks.values(), return_exceptions=True)
+    if outcome == "completed":
+        assert results[0]["event_seq"] == 3
+    else:
+        assert isinstance(results[0], asyncio.CancelledError if outcome == "cancelled" else OSError)
+    cold = MessageStreamStore(path_resolver=resolver)
+    await cold.open_existing(session_id=session_id, thread_id=thread_id, turn_id=writer.turn_id)
+    state = await cold.get_state(writer.turn_stream_id)
+    assert state["snapshot_seq"] == 3
+    assert state["blocks"][0]["text"] == "旧新"
+    if outcome == "snapshot_failed":
+        events = await cold.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id, after_seq=0)
+        assert [event["event_seq"] for event in events] == [1, 2, 3]
+    else:
+        assert json.loads(store._state_path(session_id, writer.turn_stream_id).read_text()) == state
+    following = await writer.commit("block.delta", {**payload, "text": "后"})
+    assert following["event_seq"] == 4
+    await asyncio.gather(*store._snapshot_tasks.values())
+
+
+@pytest.mark.asyncio
+async def test_thread_observer_rechecks_transitions_during_initial_history_read(
+    message_stream_store: MessageStreamStoreCase,
+    sibling_thread: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    started, release_first = asyncio.Event(), asyncio.Event()
+    initial = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    settled = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=1)
+    current = initial
+
+    async def read_version() -> TranscriptHistoryVersionDTO:
+        version = current
+        if not started.is_set():
+            started.set()
+            await release_first.wait()
+        return version
+
+    read = AsyncMock(side_effect=read_version)
+    async with asyncio.timeout(5), aclosing(store.thread_records(
+        session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+        read_history_version=read,
+    )) as records, aclosing(store.thread_records(
+        session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+        read_history_version=read,
+    )) as second_records:
+        async with asyncio.TaskGroup() as pending:
+            first_position = pending.create_task(anext(records))
+            await started.wait()
+            second_position = pending.create_task(anext(second_records))
+            await asyncio.sleep(0)
+            await store.open(session_id=session_id, thread_id=sibling_thread, turn_id="sibling")
+            read.assert_awaited_once()
+            first = await store.open(session_id=session_id, thread_id=thread_id, turn_id="settled-before-first-read")
+            await first.commit("stream.completed", {"status": "completed"})
+            current = settled
+            release_first.set()
+        expected = TranscriptPositionDTO(**settled.model_dump(), active_turn_stream_id=None)
+        assert first_position.result() == second_position.result() == expected
+        assert read.await_count == 2
+        next_stream = await store.open(session_id=session_id, thread_id=thread_id, turn_id="running")
+        assert await anext(records) == TranscriptPositionDTO(
+            **settled.model_dump(), active_turn_stream_id=next_stream.turn_stream_id,
+        )
+        opened = await anext(records)
+        assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+        assert opened["turn_stream_id"] == next_stream.turn_stream_id
+    assert store._thread_observers == {}
+    assert store._subscriptions == {}
+
+
+@pytest.mark.asyncio
+async def test_thread_settled_follows_terminal_records_and_survives_resubscription(
+    message_stream_store: MessageStreamStoreCase,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    def observe():
+        return store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+            read_history_version=AsyncMock(return_value=version),
+        )
+
+    writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="settle", job_id="job_first")
+    async with asyncio.timeout(5), aclosing(observe()) as records:
+        assert await anext(records) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        opened = await anext(records)
+        assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+        await writer.commit("stream.completed", {"status": "completed"})
+        store.publish_thread_settled(session_id, thread_id, "job_first")
+        terminal = await anext(records)
+        assert isinstance(terminal, dict) and terminal["type"] == "stream.snapshot"
+        assert terminal["payload"]["stream_status"] == "completed" and terminal["job_id"] == "job_first"
+        assert await anext(records) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
+        assert await anext(records) == TranscriptSettledDTO(job_id="job_first")
+    async with asyncio.timeout(5), aclosing(observe()) as reconnected:
+        assert await anext(reconnected) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
+        assert await anext(reconnected) == TranscriptSettledDTO(job_id="job_first")
+        writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="settle-next", job_id="job_next")
+        assert await anext(reconnected) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        opened = await anext(reconnected)
+        assert isinstance(opened, dict) and opened["type"] == "stream.opened"
 
 
 @pytest.mark.asyncio
@@ -473,6 +648,23 @@ async def test_oversized_stream_retains_tail_and_recovers_from_snapshot(
     snapshot = await store.snapshot_event(writer.turn_stream_id)
     assert snapshot["payload"]["snapshot_seq"] == 13
     assert snapshot["payload"]["blocks"][0]["text"].endswith("event-11")
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    async with asyncio.timeout(5), aclosing(store.thread_records(
+        session_id=session_id, thread_id=writer.thread_id, turn_stream_id=writer.turn_stream_id, after_seq=1,
+        read_history_version=AsyncMock(return_value=version),
+    )) as records:
+        assert await anext(records) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        recovered = await anext(records)
+        assert isinstance(recovered, dict)
+        assert recovered["type"] == "stream.snapshot"
+        assert (recovered["turn_stream_id"], recovered["event_seq"]) == (writer.turn_stream_id, 13)
+        assert recovered["payload"] == snapshot["payload"]
+        appended = await writer.commit("block.delta", {
+            "block_id": "block_1", "operation": "append", "text": "恢复后继续",
+        }, block_id="block_1")
+        assert await anext(records) == appended
 
     restarted = MessageStreamStore(path_resolver=resolver)
     restarted_writer = await restarted.open(thread_id=restarted._path_resolver.main_thread_id(session_id),
@@ -480,8 +672,8 @@ async def test_oversized_stream_retains_tail_and_recovers_from_snapshot(
         turn_id="job_stream_retention",
     )
     restarted_state = await restarted.get_state(restarted_writer.turn_stream_id)
-    assert restarted_state["snapshot_seq"] == 13
-    assert restarted_state["blocks"][0]["text"].endswith("event-11")
+    assert restarted_state["snapshot_seq"] == 14
+    assert restarted_state["blocks"][0]["text"].endswith("event-11恢复后继续")
 
 
 @pytest.mark.asyncio
@@ -620,7 +812,7 @@ async def test_completed_stream_rejects_unfinished_entities(
         model_call_id="model_1",
     )
     with pytest.raises(MessageStreamError, match="model_calls"):
-        await model_writer.close_completed()
+        await model_writer.commit("stream.completed", {"status": "completed"})
     assert (await store.get_state(model_writer.turn_stream_id))["stream_status"] == "open"
 
     tool_writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id),
@@ -637,7 +829,7 @@ async def test_completed_stream_rejects_unfinished_entities(
         tool_execution_id="exec_1",
     )
     with pytest.raises(MessageStreamError, match="tool_executions"):
-        await tool_writer.close_completed()
+        await tool_writer.commit("stream.completed", {"status": "completed"})
 
     activity_writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id),
         session_id=session_id,
@@ -652,48 +844,7 @@ async def test_completed_stream_rejects_unfinished_entities(
         },
     )
     with pytest.raises(MessageStreamError, match="activities"):
-        await activity_writer.close_completed()
-
-
-@pytest.mark.asyncio
-async def test_existing_stream_ids_skip_legacy_turns_without_creating_streams(
-    message_stream_store: MessageStreamStoreCase,
-) -> None:
-    store, resolver, session_id = message_stream_store
-    writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_with_stream")
-
-    streams = await store.existing_stream_ids(
-        thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id,
-        turn_ids=["job_with_stream", "job_legacy"],
-    )
-
-    assert streams == {"job_with_stream": writer.turn_stream_id}
-    assert not (
-        resolver.resolve_session_node(session_id)
-        / "message_streams"
-        / "job_legacy.jsonl"
-    ).exists()
-
-
-@pytest.mark.asyncio
-async def test_existing_stream_ids_does_not_materialize_historical_snapshots(
-    message_stream_store: MessageStreamStoreCase,
-) -> None:
-    store, resolver, session_id = message_stream_store
-    writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_with_snapshot")
-    await writer.close_completed()
-    if store._snapshot_tasks:
-        await asyncio.gather(*store._snapshot_tasks.values())
-
-    restarted = MessageStreamStore(path_resolver=resolver)
-    streams = await restarted.existing_stream_ids(
-        thread_id=restarted._path_resolver.main_thread_id(session_id), session_id=session_id,
-        turn_ids=["job_with_snapshot"],
-    )
-
-    assert streams == {"job_with_snapshot": writer.turn_stream_id}
-    assert restarted._states == {}
-    assert restarted._event_ids == {}
+        await activity_writer.commit("stream.completed", {"status": "completed"})
 
 
 @pytest.mark.asyncio
@@ -713,7 +864,7 @@ async def test_terminal_stream_cache_is_bounded_and_evicted_state_reloads(
             session_id=session_id,
             turn_id=f"job_terminal_cache_{index}",
         )
-        await writer.close_completed()
+        await writer.commit("stream.completed", {"status": "completed"})
         stream_ids.append(writer.turn_stream_id)
 
     terminal_ids = [
@@ -724,6 +875,7 @@ async def test_terminal_stream_cache_is_bounded_and_evicted_state_reloads(
     assert terminal_ids == stream_ids[-3:]
     assert set(store._terminal_state_sizes) == set(terminal_ids)
     assert stream_ids[0] not in store._event_ids
+    assert stream_ids[0] not in store._replay_events
 
     reopened = await store.open_existing(
         thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id,
@@ -754,7 +906,7 @@ async def test_terminal_stream_cache_respects_byte_budget(
     monkeypatch.setattr(
         message_stream_store_module,
         "MESSAGE_STREAM_TERMINAL_CACHE_MAX_BYTES",
-        1,
+        96 * 1024,
     )
     stream_ids: list[str] = []
     for index in range(3):
@@ -763,7 +915,13 @@ async def test_terminal_stream_cache_respects_byte_budget(
             session_id=session_id,
             turn_id=f"job_terminal_cache_bytes_{index}",
         )
-        await writer.close_completed()
+        # 快照始终很小，事件正文足以触发同一缓存字节预算。
+        for event_index in range(4):
+            await writer.commit("block.delta", {
+                "block_id": "reply", "operation": "item_upsert",
+                "item": {"id": "current", "text": f"{index}:{event_index}:" + "x" * 16_384},
+            }, event_id=f"cache-{index}-{event_index}")
+        await writer.commit("stream.completed", {"status": "completed"})
         stream_ids.append(writer.turn_stream_id)
 
     terminal_ids = [
@@ -773,6 +931,17 @@ async def test_terminal_stream_cache_respects_byte_budget(
     ]
     assert terminal_ids == [stream_ids[-1]]
     assert set(store._terminal_state_sizes) == set(terminal_ids)
+    reopened = await store.open_existing(
+        thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id,
+        turn_id="job_terminal_cache_bytes_0",
+    )
+    original = await reopened.get_event("cache-0-0")
+    assert original is not None and original["payload"]["item"]["text"] == "0:0:" + "x" * 16_384
+    page = await store.list_events(session_id=session_id, turn_stream_id=reopened.turn_stream_id,
+                                   after_seq=0, limit=2)
+    assert [event["event_seq"] for event in page] == [1, 2]
+    assert page[1] == original
+    assert (await reopened.snapshot())["payload"]["stream_status"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -785,7 +954,7 @@ async def test_restart_does_not_retain_terminal_history_in_memory(
             session_id=session_id,
             turn_id=f"job_restart_terminal_{index}",
         )
-        await writer.close_completed()
+        await writer.commit("stream.completed", {"status": "completed"})
     if store._snapshot_tasks:
         await asyncio.gather(*store._snapshot_tasks.values())
 
@@ -897,7 +1066,7 @@ async def test_restart_reconciles_interrupt_and_unknown_tool_result(
     message_stream_store: MessageStreamStoreCase,
 ) -> None:
     store, resolver, session_id = message_stream_store
-    writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_restart_test")
+    writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_restart_test", job_id="job_restart_test_owner")
     await writer.commit(
         "tool.started",
         {
@@ -913,7 +1082,7 @@ async def test_restart_reconciles_interrupt_and_unknown_tool_result(
     )
 
     restarted_store = MessageStreamStore(path_resolver=resolver)
-    assert await restarted_store.reconcile_unfinished_streams() == 1
+    assert await restarted_store.reconcile_unfinished_streams(terminal_status_writer=admit_message_stream_writer(writer, resolver)) == 1
     state = await restarted_store.get_state(writer.turn_stream_id)
     assert state["stream_status"] == "failed"
     assert state["failure"]["code"] == "execution_lost"
@@ -953,7 +1122,7 @@ async def test_terminal_stream_conservatively_closes_running_activities(
         "interrupt.requested",
         {"interrupt_request_id": "intr_activity", "reason": "user_requested"},
     )
-    await writer.close_interrupted("intr_activity")
+    await writer.commit("stream.interrupted", {"interrupt_request_id": "intr_activity", "status": "interrupted"})
 
     state = await store.get_state(writer.turn_stream_id)
     activities = {item["activity_id"]: item for item in state["activities"]}
@@ -988,7 +1157,7 @@ async def test_interrupt_gate_rejects_late_delta_and_preserves_request(
             },
         )
     with pytest.raises(MessageStreamTerminalError):
-        await writer.close_completed()
+        await writer.commit("stream.completed", {"status": "completed"})
 
     repeated = await writer.commit(
         "interrupt.requested",
@@ -1008,7 +1177,7 @@ async def test_interrupt_gate_rejects_late_delta_and_preserves_request(
         "reason": "user_requested",
     }
 
-    await writer.close_interrupted("intr_1")
+    await writer.commit("stream.interrupted", {"interrupt_request_id": "intr_1", "status": "interrupted"})
     state = await store.get_state(writer.turn_stream_id)
     assert state["stream_status"] == "interrupted"
     assert state["blocks"][0]["status"] == "interrupted"
@@ -1081,9 +1250,9 @@ async def test_delta_boundary_interrupt_matrix_has_same_live_checkpoint_snapshot
         },
         event_id=f"intr_{stage}",
     )
-    await writer.close_interrupted(f"intr_{stage}")
+    await writer.commit("stream.interrupted", {"interrupt_request_id": f"intr_{stage}", "status": "interrupted"})
     live_events = [
-        (await subscription.get()).event
+        await subscription.get()
         for _ in range(4 if stage in {"reasoning", "text"} else 3)
     ]
     live_types = [event["type"] for event in live_events]
@@ -1123,7 +1292,10 @@ async def test_tool_message_completion_stays_persisted_through_interrupt_and_reo
         turn_id=turn_id,
     )
     canonical_item_sink = AsyncMock()
-    tool_result_sink = AsyncMock()
+    tool_result_sink = AsyncMock(wraps=lambda completion: SimpleNamespace(
+        tool_execution=completion.tool_execution,
+        payload={"content": completion.content, "tool_outcome": completion.tool_outcome},
+    ))
     runtime = MessageStreamRuntime(
         writer,
         canonical_item_sink=canonical_item_sink,
@@ -1200,7 +1372,7 @@ async def test_tool_message_completion_stays_persisted_through_interrupt_and_reo
         {"interrupt_request_id": "intr_tool_message", "reason": "user_requested"},
     )
     await runtime.finalize_interruption_facts()
-    await writer.close_interrupted("intr_tool_message")
+    await writer.commit("stream.interrupted", {"interrupt_request_id": "intr_tool_message", "status": "interrupted"})
     tool_result_sink.assert_awaited_once()
 
     state = await store.get_state(writer.turn_stream_id)
@@ -1276,7 +1448,10 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
         turn_id=turn_id,
     )
     canonical_item_sink = AsyncMock()
-    tool_result_sink = AsyncMock()
+    tool_result_sink = AsyncMock(wraps=lambda completion: SimpleNamespace(
+        tool_execution=completion.tool_execution,
+        payload={"content": completion.content, "tool_outcome": completion.tool_outcome},
+    ))
     runtime = MessageStreamRuntime(
         writer,
         canonical_item_sink=canonical_item_sink,
@@ -1298,17 +1473,23 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
             ],
         )
     )
-    if completion_path == "pending_tool_message":
-        call_id = runtime._tool_call_order[-1]
-    else:
-        call_id = runtime.claim_tool_call_id(model_call_id, provider_call_id)
+    call_id = runtime._tool_call_order[-1]
     tool_execution_id = "exec_tool_completion"
-    if completion_path != "pending_tool_message":
+
+    async def start_attempt() -> None:
+        runtime.register_tool_start(model_call_id, provider_call_id, tool_execution_id)
+        binding = await runtime.tool_binding_for_callback(tool_execution_id)
+        assert binding.tool_call_id == call_id
         await runtime.start_tool(
             tool_execution_id=tool_execution_id,
             tool_call_id=call_id,
             tool_name="read_file",
+            started_at=binding.started_at,
         )
+        runtime.observe_tool_completion(tool_execution_id)
+
+    if completion_path != "pending_tool_message":
+        await start_attempt()
 
     async def complete() -> None:
         if completion_path in {"tool_message", "pending_tool_message"}:
@@ -1340,9 +1521,9 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
     injected = False
     injected_error = RuntimeError(f"injected {failure_stage}")
 
-    def append_with_failure(*args: object) -> None:
+    def append_with_failure(path: Path, record: MessageStreamRecord) -> bool:
         nonlocal injected
-        event = args[-1]
+        event = record.event
         if (
             not injected
             and isinstance(event, Mapping)
@@ -1350,9 +1531,9 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
         ):
             injected = True
             if failure_stage == "after_fsync":
-                original_append(*args)
+                original_append(path, record)
             raise injected_error
-        original_append(*args)
+        return original_append(path, record)
 
     monkeypatch.setattr(store, "_append_durable_event", append_with_failure)
     completion_calls: list[tuple[dict[str, object], str | None]] = []
@@ -1373,15 +1554,7 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
         completing = asyncio.create_task(complete())
         await asyncio.sleep(0)
         assert not completing.done()
-        claimed_call_id = runtime.claim_tool_call_id(
-            model_call_id, provider_call_id,
-        )
-        assert claimed_call_id == call_id
-        await runtime.start_tool(
-            tool_execution_id=tool_execution_id,
-            tool_call_id=claimed_call_id,
-            tool_name="read_file",
-        )
+        await start_attempt()
         with pytest.raises(RuntimeError, match=f"injected {failure_stage}") as error_info:
             await completing
     else:
@@ -1390,7 +1563,10 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
     assert error_info.value is injected_error
 
     pending = runtime._pending_tool_completions[tool_execution_id]
-    assert runtime._active_tool_executions[tool_execution_id] == (call_id, "read_file")
+    active = runtime._active_tool_executions[tool_execution_id]
+    assert (active.tool_call_id, active.tool_name) == (call_id, "read_file")
+    assert active.evidence is not None
+    assert active.evidence.execution_completed_at is not None
     assert tool_execution_id not in runtime._completed_tool_execution_ids
     assert pending.payload["result"] == "README 原始内容"
     if failure_stage == "before_append":
@@ -1405,10 +1581,7 @@ async def test_tool_completion_writer_failure_reuses_original_completion(
         completion_reason="execution_error",
         error="清理错误不得覆盖原结果",
     )
-    await writer.close_failed(
-        code="execution_error",
-        message="注入 writer 错误后的清理已完成",
-    )
+    await writer.commit("stream.failed", {"code": "execution_error", "message": "注入 writer 错误后的清理已完成", "after_interrupt_requested": False, "resumable": False})
 
     assert injected
     assert runtime._pending_tool_completions == {}
@@ -1478,7 +1651,7 @@ async def test_zero_argument_tool_call_stays_complete_through_interrupt_and_reop
         {"interrupt_request_id": "intr_zero_arguments", "reason": "user_requested"},
     )
     await runtime.finalize_interruption_facts()
-    await writer.close_interrupted("intr_zero_arguments")
+    await writer.commit("stream.interrupted", {"interrupt_request_id": "intr_zero_arguments", "status": "interrupted"})
 
     call_id = "model_zero_arguments:tool-call:call_zero_arguments"
     state = await store.get_state(writer.turn_stream_id)
@@ -1523,12 +1696,12 @@ async def test_interrupt_and_model_completion_race_has_one_terminal_winner(
 
     results = await asyncio.gather(
         request_interrupt(),
-        writer.close_completed(),
+        writer.commit("stream.completed", {"status": "completed"}),
         return_exceptions=True,
     )
     state = await store.get_state(writer.turn_stream_id)
     if state["stream_status"] == "interrupting":
-        await writer.close_interrupted("intr_race")
+        await writer.commit("stream.interrupted", {"interrupt_request_id": "intr_race", "status": "interrupted"})
         state = await store.get_state(writer.turn_stream_id)
 
     assert state["stream_status"] in {"completed", "interrupted"}
@@ -1580,15 +1753,17 @@ async def test_commit_failure_before_persist_does_not_publish_or_recover_delta(
     def fail_encode(*_: object, **__: object) -> str:
         raise OSError("模拟 event/checkpoint 编码失败")
 
-    monkeypatch.setattr(
-        "app.services.infrastructure.message_stream_store.json.dumps",
-        fail_encode,
-    )
-    with pytest.raises(OSError, match="编码"):
-        await writer.commit(
-            "block.delta",
-            {"block_id": "block_1", "operation": "append", "text": "不会发布"},
+    # 全局 JSON 注入只覆盖被测提交，不污染 pytest 的性能记录及收尾。
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "app.services.infrastructure.message_stream_store.json.dumps",
+            fail_encode,
         )
+        with pytest.raises(OSError, match="编码"):
+            await writer.commit(
+                "block.delta",
+                {"block_id": "block_1", "operation": "append", "text": "不会发布"},
+            )
 
     state = await store.get_state(writer.turn_stream_id)
     assert state["snapshot_seq"] == 1
@@ -1673,7 +1848,7 @@ async def test_fsync_failure_reloads_uncertain_append_before_next_commit(
     assert next_event["event_seq"] == seqs[-1]
 
     # 失败提交没有 live fanout；订阅者只能看到后续成功提交的事件。
-    assert subscription.queue.get_nowait().event["event_seq"] == next_event["event_seq"]
+    assert subscription.queue.get_nowait()["event_seq"] == next_event["event_seq"]
     with pytest.raises(asyncio.QueueEmpty):
         subscription.queue.get_nowait()
 
@@ -1685,6 +1860,68 @@ async def test_fsync_failure_reloads_uncertain_append_before_next_commit(
     restarted_state = await restarted_store.get_state(restarted_writer.turn_stream_id)
     assert restarted_state["snapshot_seq"] == seqs[-1]
     assert restarted_state["blocks"][0]["text"] in {"边界事件后续事件", "后续事件"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["events", "cold_open"])
+async def test_cancelled_stream_read_settles_before_following_append(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    writer = await store.open(session_id=session_id, thread_id=store._path_resolver.main_thread_id(session_id),
+                              turn_id="job_cancelled_read")
+    path = store._stream_path(session_id, writer.turn_stream_id)
+    if operation == "cold_open":
+        store = MessageStreamStore(path_resolver=resolver)
+    entered, release = threading.Event(), threading.Event()
+    original_open = Path.open
+
+    def blocked_open(target: Path, mode: str = "r", *args, **kwargs):
+        if target == path and mode == "rb":
+            entered.set()
+            assert release.wait(3), "事件读取阻塞了事件循环，无法释放读取屏障"
+        return original_open(target, mode, *args, **kwargs)
+
+    if operation == "cold_open":
+        monkeypatch.setattr(Path, "open", blocked_open)
+    else:
+        event_for_log = store._event_for_log
+
+        def blocked_event(event):
+            entered.set()
+            assert release.wait(3), "事件复制阻塞了事件循环，无法释放读取屏障"
+            return event_for_log(event)
+
+        monkeypatch.setattr(store, "_event_for_log", blocked_event)
+    reader = asyncio.create_task(
+        store.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id) if operation == "events"
+        else store.open_existing(session_id=session_id, thread_id=writer.thread_id, turn_id=writer.turn_id)
+    )
+
+    async def append():
+        reopened = await store.open_existing(session_id=session_id, thread_id=writer.thread_id, turn_id=writer.turn_id)
+        return await reopened.commit("block.delta", {
+            "block_id": "block_read", "operation": "append", "text": "后续内容",
+        })
+
+    following = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        reader.cancel()
+        await asyncio.sleep(0)
+        reader.cancel()
+        following = asyncio.create_task(append())
+        await asyncio.sleep(0.02)
+        assert not reader.done() and not following.done()
+    finally:
+        release.set()
+        settled = await asyncio.gather(reader, *([following] if following else []), return_exceptions=True)
+    assert isinstance(settled[0], asyncio.CancelledError)
+    assert isinstance(settled[1], dict) and settled[1]["event_seq"] == 2
+    events = await store.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id)
+    assert [event["event_seq"] for event in events] == [1, 2]
+    assert events[-1]["payload"]["text"] == "后续内容"
 
 
 @pytest.mark.asyncio
@@ -1707,13 +1944,12 @@ async def test_cancelled_commit_waits_for_fsync_before_next_commit(
     first_fsync = True
 
     def observed_append(
-        owner_session: str, path: Path, encoded: bytes, stream_id: str,
-        state: Mapping[str, object], event: Mapping[str, object] | None = None,
-    ) -> None:
+        path: Path, record: MessageStreamRecord,
+    ) -> bool:
         try:
-            original_append(owner_session, path, encoded, stream_id, state, event)
+            return original_append(path, record)
         finally:
-            if event is not None and event["event_id"] == "evt_cancelled_fsync":
+            if record.event["event_id"] == "evt_cancelled_fsync":
                 append_finished.set()
 
     def blocked_fsync(fd: int) -> None:
@@ -1771,14 +2007,14 @@ async def test_cancelled_commit_waits_for_fsync_before_next_commit(
     assert isinstance(settled[0], expected_failure), settled[0]
     next_event = settled[1]
     assert isinstance(next_event, dict) and next_event["event_seq"] == 3
-    assert subscription.queue.get_nowait().event == next_event
+    assert subscription.queue.get_nowait() == next_event
     with pytest.raises(asyncio.QueueEmpty):
         subscription.queue.get_nowait()
     duplicate = await writer.commit(
         "block.delta", cancelled_payload, event_id="evt_cancelled_fsync",
     )
     assert duplicate["event_seq"] == 2
-    terminal = await writer.close_interrupted("intr_cancelled_fsync")
+    terminal = await writer.commit("stream.interrupted", {"interrupt_request_id": "intr_cancelled_fsync", "status": "interrupted"})
     assert terminal["event_seq"] == 4
     events = await store.list_events(session_id=session_id, turn_stream_id=writer.turn_stream_id)
     assert [event["event_seq"] for event in events] == [1, 2, 3, 4]
@@ -2055,6 +2291,7 @@ async def test_repeated_compaction_keeps_ordered_lifecycles_across_snapshot_and_
         turn_stream_id=writer.turn_stream_id,
     )
     replayed_snapshot = await restarted_writer.snapshot()
+    assert replayed_snapshot["payload"] == final_snapshot["payload"]
     assert replayed_snapshot["event_seq"] == 16
     replayed_activities = replayed_snapshot["payload"]["activities"]
     assert [activity["activity_id"] for activity in replayed_activities] == [
@@ -2098,16 +2335,16 @@ async def test_completed_stream_closes_running_blocks_with_public_events(
         block_id="block_late",
     )
 
-    completed = await writer.close_completed()
+    completed = await writer.commit("stream.completed", {"status": "completed"})
     # 内部事件不得再携带任何绕过公共协议的收口标记。
     assert "auto_closed_blocks" not in completed["payload"]
     assert completed["payload"] == {"status": "completed"}
 
     closed: list[dict[str, object]] = []
     while not subscription.queue.empty():
-        record = await subscription.get()
-        if record.event["type"] == "block.completed":
-            closed.append(record.event)
+        event = await subscription.get()
+        if event["type"] == "block.completed":
+            closed.append(event)
     assert [event["block_id"] for event in closed] == ["block_1", "block_late"]
     for event in closed:
         assert event["block_id"] == event["payload"]["block_id"]
@@ -2232,7 +2469,7 @@ async def test_stream_records_delivers_terminal_event_beyond_list_events_page_li
         },
         block_id="block_1",
     )
-    await writer.close_completed()
+    await writer.commit("stream.completed", {"status": "completed"})
     state = await store.get_state(writer.turn_stream_id)
 
     stream = store.stream_records(
@@ -2269,47 +2506,12 @@ async def test_evicted_terminal_streams_release_serial_locks(
             {"block_id": "block_1", "operation": "append", "text": "t"},
             block_id="block_1",
         )
-        await writer.close_completed()
+        await writer.commit("stream.completed", {"status": "completed"})
 
     cache_limit = message_stream_store_module.MESSAGE_STREAM_TERMINAL_CACHE_MAX_ENTRIES
     assert len(store._locks) <= cache_limit
-    assert len(store._snapshot_locks) <= cache_limit
     # 会话级索引锁同样必须收敛：分片锁池长度恒为分片数，不随会话数量增长。
     assert len(store._index_locks) == message_stream_store_module.MESSAGE_STREAM_INDEX_LOCK_SHARDS
-
-
-@pytest.mark.asyncio
-async def test_terminal_cache_reuses_size_for_unchanged_state(
-    message_stream_store: MessageStreamStoreCase,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store, _, session_id = message_stream_store
-    writer = await store.open(
-        thread_id=store._path_resolver.main_thread_id(session_id),
-        session_id=session_id,
-        turn_id="job_terminal_cache_size",
-    )
-    await writer.close_completed()
-
-    size_measurements = 0
-    measure_size = store._cached_state_size_bytes
-
-    def count_size_measurements(state: Mapping[str, Any]) -> int:
-        nonlocal size_measurements
-        size_measurements += 1
-        return measure_size(state)
-
-    monkeypatch.setattr(store, "_cached_state_size_bytes", count_size_measurements)
-
-    for _ in range(5):
-        await store.get_state(writer.turn_stream_id)
-
-    assert size_measurements == 0
-
-    replacement_state = {**store._states[writer.turn_stream_id]}
-    store._touch_cached_state(writer.turn_stream_id, replacement_state)
-    store._touch_cached_state(writer.turn_stream_id, replacement_state)
-    assert size_measurements == 1
 
 
 @pytest.mark.asyncio
@@ -2372,7 +2574,7 @@ async def test_terminal_stream_converges_running_model_calls(
     # 重启恢复路径（reconcile 提交 stream.failed）同样不得遗留 running model_call。
     crashed = await store.open(thread_id=store._path_resolver.main_thread_id(session_id),
         session_id=session_id,
-        turn_id="job_terminal_model_call_restart",
+        turn_id="job_terminal_model_call_restart", job_id="job_terminal_model_call_restart_owner",
     )
     await crashed.commit(
         "model.started",
@@ -2380,7 +2582,7 @@ async def test_terminal_stream_converges_running_model_calls(
         model_call_id="mc_restart",
     )
     restarted_store = MessageStreamStore(path_resolver=store._path_resolver)
-    assert await restarted_store.reconcile_unfinished_streams() >= 1
+    assert await restarted_store.reconcile_unfinished_streams(terminal_status_writer=admit_message_stream_writer(crashed, store._path_resolver)) >= 1
     restarted_state = await restarted_store.get_state(crashed.turn_stream_id)
     assert restarted_state["stream_status"] == "failed"
     assert restarted_state["model_calls"][0]["status"] == "failed"
@@ -2439,7 +2641,7 @@ async def test_stream_records_closes_when_cursor_is_at_terminal_event(
         },
         block_id="block_1",
     )
-    await writer.close_completed()
+    await writer.commit("stream.completed", {"status": "completed"})
     terminal_seq = int((await store.get_state(writer.turn_stream_id))["snapshot_seq"])
 
     # 场景 A：Last-Event-ID 恰好指向已收到的终态帧。
@@ -2587,6 +2789,11 @@ async def test_explicit_event_id_idempotence_survives_retention_compaction(
         )
     ]
     assert "evt_stable_explicit" not in retained_ids
+    retained = await store.list_events(
+        session_id=session_id, turn_stream_id=writer.turn_stream_id,
+        after_seq=(await store.get_state(writer.turn_stream_id))["snapshot_seq"] - len(retained_ids),
+    )
+    assert [event["event_id"] for event in retained] == retained_ids
     text_before = (await store.get_state(writer.turn_stream_id))["blocks"][0]["text"]
 
     replay = await writer.commit(
@@ -2602,9 +2809,11 @@ async def test_explicit_event_id_idempotence_survives_retention_compaction(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("restart_before_compaction", [False, True])
 async def test_explicit_event_id_idempotence_survives_restart_after_compaction(
     message_stream_store: MessageStreamStoreCase,
     monkeypatch: pytest.MonkeyPatch,
+    restart_before_compaction: bool,
 ) -> None:
     """重启后从被裁剪日志重建时，显式 event_id 重放同样必须幂等。"""
     store, resolver, session_id = message_stream_store
@@ -2617,6 +2826,13 @@ async def test_explicit_event_id_idempotence_survives_restart_after_compaction(
         block_id="block_1",
         event_id="evt_stable_restart",
     )
+    if restart_before_compaction:
+        await asyncio.gather(*store._snapshot_tasks.values())
+        store = MessageStreamStore(path_resolver=resolver)
+        writer = await store.open_existing(
+            session_id=session_id, thread_id=resolver.main_thread_id(session_id),
+            turn_id="job_idempotent_restart",
+        )
     for _ in range(30):
         await writer.commit(
             "block.delta",

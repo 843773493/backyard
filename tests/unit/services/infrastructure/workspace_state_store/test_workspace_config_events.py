@@ -188,3 +188,46 @@ def test_workspace_config_event_cursor_reports_snapshot_required(workspace_root)
             store.list_config_events(config_domain="workspace", after=1)
     finally:
         store.close()
+
+
+async def test_two_config_readers_idle_without_scans_and_close_independently(workspace_root):
+    import asyncio
+
+    store = WorkspaceStateStore(workspace_root=workspace_root)
+    reads = []
+
+    def read(after):
+        reads.append(after)
+        return store.list_config_events(config_domain="workspace", after=after)
+
+    def append(identity):
+        return store.append_config_event(
+            event_id=identity, config_domain="workspace", candidate_id=identity,
+            attempt_id=identity, apply_id=None, idempotency_key=identity,
+            commit_revision=None, active_revision=1, pending_revision=None,
+            source="api", result="applied",
+        )
+
+    first = store.config_event_notifications.records(read, 0)
+    second = store.config_event_notifications.records(read, 0)
+    left, right = asyncio.create_task(anext(first)), asyncio.create_task(anext(second))
+    try:
+        await asyncio.sleep(0.05)
+        initial_reads = list(reads)
+        assert initial_reads == [0, 0]
+        await asyncio.sleep(0.08)
+        assert reads == initial_reads
+        event = await asyncio.to_thread(append, "shared-config")
+        assert await asyncio.wait_for(left, 1) == event
+        assert await asyncio.wait_for(right, 1) == event
+        await first.aclose()
+        right = asyncio.create_task(anext(second))
+        next_event = await asyncio.to_thread(append, "remaining-config")
+        assert await asyncio.wait_for(right, 1) == next_event
+    finally:
+        for task in (left, right):
+            task.cancel()
+        await asyncio.gather(left, right, return_exceptions=True)
+        await first.aclose()
+        await second.aclose()
+        store.close()

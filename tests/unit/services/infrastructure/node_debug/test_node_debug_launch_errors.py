@@ -35,6 +35,7 @@ from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
+from configs.installer import install_workspace_configuration
 from tests.support.node_debug_dependencies import (
     node_debug_binding_snapshot,
     node_debug_file_paths,
@@ -68,9 +69,12 @@ class DebugLaunchContext:
 @pytest.fixture
 async def debug_launch_context(tmp_path: Path) -> AsyncIterator[DebugLaunchContext]:
     with build_catalog_workspace(tmp_path / "workspace") as workspace:
+        install_workspace_configuration(workspace_root=workspace.workspace_root)
         session_id = await workspace.create_session("启动错误边界")
         (workspace.workspace_root / "entry.mjs").write_text("console.log(42);\n")
-        store = NodeDebugSessionStore(workspace.resolver)
+        store = NodeDebugSessionStore(
+            workspace.resolver, workspace_debug_directory=workspace.workspace_root / ".boxteam/debug/node",
+        )
         fixture = DebugLaunchContext(
             workspace, store, session_id, workspace.resolver.main_thread_id(session_id),
         )
@@ -79,6 +83,26 @@ async def debug_launch_context(tmp_path: Path) -> AsyncIterator[DebugLaunchConte
             yield fixture
         finally:
             await fixture.service.close()
+
+
+@pytest.mark.asyncio
+async def test_debug_control_connection_disables_ambient_websocket_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.infrastructure.node_debug.process import plugin_runtime
+
+    failure = ConnectionError("控制通道不可达")
+    connect = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(plugin_runtime, "connect", connect)
+    monkeypatch.setattr(plugin_runtime, "get_gateway_local_token", lambda: "local-control-token")
+    binding = node_debug_binding_snapshot()
+    connection = SimpleNamespace(resolve_gateway_url=lambda: "http://control.invalid", resolve_timeout_seconds=lambda: 3)
+    with pytest.raises(ConnectionError) as caught:
+        await NodeDebugPluginRuntime.connect(binding=binding, workspace_id=binding.workspace_id,
+            connection=connection, request_id="req-debug-control", run_id="run-control")
+    assert caught.value is failure
+    options = connect.await_args.kwargs
+    assert options["proxy"] is None
+    assert options["open_timeout"] == 3
+    assert options["additional_headers"]["X-Request-ID"] == "req-debug-control"
 
 
 @pytest.mark.asyncio
@@ -427,7 +451,7 @@ async def test_plugin_stop_rejection_keeps_run_claim_and_lease_until_exit_is_con
         async def stop(self) -> dict[str, object]:
             if self.rejection is not None:
                 raise self.rejection
-            return {"run_id": claim.run_id, "status": "exited", "exit_code": 0}
+            return {"run_id": claim.run_id, "process_instance_id": claim.process_instance_id, "status": "exited", "exit_code": 0}
 
         async def close(self) -> None:
             return None

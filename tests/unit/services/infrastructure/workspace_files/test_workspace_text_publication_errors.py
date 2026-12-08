@@ -11,7 +11,7 @@ import pytest
 from app.core import failures
 from app.core.atomic_fs import native_io_path
 from app.core.resource_uri import resource_display_uri
-from app.services.infrastructure.workspace_files import filesystem, text_publication
+from app.services.infrastructure.workspace_files import text_publication
 
 
 @pytest.fixture
@@ -37,14 +37,11 @@ def diagnostic_sink(source, request: pytest.FixtureRequest):
                 pass
 
     handler = FailingHandler(level=logging.ERROR)
-    loggers = (logging.getLogger(filesystem.__name__), failures.logger)
-    for logger in loggers:
-        logger.addHandler(handler)
+    failures.logger.addHandler(handler)
     try:
         yield blocked
     finally:
-        for logger in loggers:
-            logger.removeHandler(handler)
+        failures.logger.removeHandler(handler)
         handler.close()
         assert blocked.read_bytes() == b"keep obstruction"
 
@@ -91,7 +88,7 @@ def test_read_failures_preserve_type_errno_cause_and_uri(source, monkeypatch, nu
     error = caught.value
     assert error is original and error.errno == number and error.__cause__ is None
     assert error.filename == str(target) and error.strerror == f"原始系统消息含路径 {target}"
-    detail = filesystem.file_access_error_detail(error)
+    detail = failures.file_access_error_detail(error)
     assert uri in detail and f"errno={number}" in detail and "stage=read" in detail
     assert str(error) in detail
     assert target.read_bytes() == b"original\r\n"
@@ -137,7 +134,7 @@ def test_publication_failures_leave_original_and_remove_temporary(source, monkey
     assert error is original and error.errno == number and error.__cause__ is None
     assert error.filename == str(target) and error.filename2 == str(target.with_suffix(".tmp"))
     assert error.strerror == f"原生系统消息含路径 {target.parent}"
-    detail = filesystem.file_access_error_detail(error)
+    detail = failures.file_access_error_detail(error)
     assert uri in detail and f"errno={number}" in detail
     assert f"stage={'delete' if stage == 'delete' else 'publish'}" in detail and str(error) in detail
     assert target.read_bytes() == before.content
@@ -174,7 +171,7 @@ def test_postpublication_read_failure_keeps_unknown_effect(source, monkeypatch, 
     assert error.observed_hash is None and error.reference == uri
     assert uri in str(error) and str(target.parent) not in str(error)
     assert error.__cause__ is original
-    detail = filesystem.file_access_error_detail(error)
+    detail = failures.file_access_error_detail(error)
     assert str(error) in detail and str(original) in detail and "stage=read" in detail
     assert target.read_bytes() == b"published"
     assert list(target.parent.glob(".notes.txt.*.tmp")) == []
@@ -189,7 +186,7 @@ def test_raw_file_error_keeps_public_facts_when_diagnostics_fail(source, diagnos
     original = PermissionError(number, f"private-strerror: {target}")
     if filename_field != "none":
         setattr(original, "filename" if filename_field == "first" else "filename2", str(target))
-    detail = filesystem.file_access_error_detail(original)
+    detail = failures.file_access_error_detail(original)
     assert "PermissionError" in detail and f"errno={number}" in detail
     if filename_field == "first" and number is not None:
         assert original.strerror is not None
@@ -205,13 +202,13 @@ def test_directory_rejection_preserves_existing_uri_detail(source):
     target, uri = source
     with pytest.raises(IsADirectoryError) as caught:
         text_publication.read_file_preimage(target.parent, reference=uri)
-    assert filesystem.file_access_error_detail(caught.value) == f"目标不是文件: {uri}"
+    assert failures.file_access_error_detail(caught.value) == f"目标不是文件: {uri}"
 
 
 def test_unregistered_error_cannot_publish_even_when_it_looks_like_file_access(source, diagnostic_sink):
     target, uri = source
     original = OSError(f"文件访问失败: uri={uri}: stage=read, private-strerror: {target}")
-    detail = filesystem.file_access_error_detail(original)
+    detail = failures.file_access_error_detail(original)
     assert "error=OSError" in detail and "errno=None" in detail
     assert uri not in detail and str(target.parent) not in detail and "private-strerror" not in detail
 
@@ -223,10 +220,10 @@ def test_known_file_access_keeps_reason_without_filename_and_preserves_existing_
     cause = RuntimeError("原有文件系统原因")
     original.__cause__ = cause
     arguments = original.args
-    with pytest.raises(OSError) as caught, filesystem.file_access(uri, "fsync"):
+    with pytest.raises(OSError) as caught, failures.file_access(uri, "fsync"):
         raise original
     assert caught.value is original and original.__cause__ is cause and original.args == arguments
-    detail = filesystem.file_access_error_detail(original)
+    detail = failures.file_access_error_detail(original)
     assert uri in detail and "stage=fsync" in detail and str(original) in detail
     if diagnostic_sink is not None:
         assert "diagnostic_sink_error=NotADirectoryError" in detail
@@ -235,9 +232,9 @@ def test_known_file_access_keeps_reason_without_filename_and_preserves_existing_
 def test_provider_file_shaped_error_keeps_source_protection(source, diagnostic_sink):
     target, uri = source
     original = failures.mark_provider_failure(PermissionError(errno.EACCES, "provider-key-secret", str(target)))
-    with pytest.raises(PermissionError) as caught, filesystem.file_access(uri, "read"):
+    with pytest.raises(PermissionError) as caught, failures.file_access(uri, "read"):
         raise original
     assert caught.value is original and original.filename == str(target)
-    detail = filesystem.file_access_error_detail(original)
+    detail = failures.file_access_error_detail(original)
     assert "stage=execution-provider" in detail and "errno=13" in detail
     assert str(target) not in detail and "provider-key-secret" not in detail

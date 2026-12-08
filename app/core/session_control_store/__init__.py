@@ -20,12 +20,14 @@ mixin）与连接生命周期方法（``__init__``/``connection``/``close``/
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
 
 from app.core.atomic_fs import native_io_path
 from app.core.identifier import validate_thread_id as validate_thread_id
@@ -99,6 +101,7 @@ __all__ = [
     "CollaborationMemberInput",
     "CommunicationInboxRecord",
     "CommunicationOutboxRecord",
+    "SessionControlSchemaVersionError",
     "SessionControlStore",
     "ThreadCreationRecord",
     "ThreadExecutionIntent",
@@ -124,6 +127,15 @@ def _store_failure(path: object, stage: str, reason: str, error: BaseException |
     return detail
 
 
+# 同一 Session 的不同控制库句柄共享提交信号；观察不创建数据库或周期读取。
+_commit_observers: dict[tuple[Path, str | None, str | None], set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+_commit_observers_lock = threading.RLock()
+
+
+class SessionControlSchemaVersionError(RuntimeError):
+    """当前 owner 无法打开该版本；调用方不得当作空库使用。"""
+
+
 class SessionControlStore(
     CollaborationFanoutMixin,
     BackgroundWorkMixin,
@@ -144,10 +156,16 @@ class SessionControlStore(
 
     构造时创建 database_path 父目录并幂等建表；``user_version`` 只接受
     全新库0与当前版本。旧生成数据在任何 journal/WAL 设置前显式拒绝，
-    不迁移、不回填；当前 GraphBinding 仍由 thread_catalog 唯一持有。
+    不迁移、不回填；thread_catalog 保存创建时的 GraphBinding。
     """
 
-    SCHEMA_VERSION = 18
+    SCHEMA_VERSION: Annotated[
+        int,
+        "boxteam.version:session.control.sqlite",
+        "boxteam.contract-files:_schema.py",
+        "boxteam.contract-files:migrations/*.sql",
+        "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
+    ] = 27
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):
@@ -220,6 +238,46 @@ class SessionControlStore(
         self._collaboration_publication = callback
         self._publication_lock = publication_lock
 
+    def _notify_committed(self, *, thread_id: str | None = None) -> None:
+        self.notify_change(self.database_path, thread_id=thread_id)
+
+    @staticmethod
+    def notify_change(database_path: Path, *, thread_id: str | None = None, topic: str | None = None) -> None:
+        """提交后使原 Thread 清单或选择快照失效，不写入控制库。"""
+        with _commit_observers_lock:
+            for loop, changed in _commit_observers.get((database_path, thread_id, topic), ()):
+                loop.call_soon_threadsafe(changed.set)
+
+    @staticmethod
+    def notify_thread_directory_change(database_path: Path) -> None:
+        """目录版本同时影响清单和每个打开的 Thread 选择快照。"""
+        path = database_path.resolve()
+        with _commit_observers_lock:
+            for (owner, _thread_id, topic), listeners in _commit_observers.items():
+                if owner == path and topic is None:
+                    for loop, changed in listeners:
+                        loop.call_soon_threadsafe(changed.set)
+
+    @classmethod
+    async def changes(cls, database_path: Path, *, thread_id: str | None = None, topic: str | None = None) -> AsyncIterator[None]:
+        key = database_path.resolve(), thread_id, topic
+        loop, changed = asyncio.get_running_loop(), asyncio.Event()
+        listener = loop, changed
+        with _commit_observers_lock:
+            _commit_observers.setdefault(key, set()).add(listener)
+        try:
+            yield None
+            while True:
+                await changed.wait()
+                changed.clear()
+                yield None
+        finally:
+            with _commit_observers_lock:
+                listeners = _commit_observers[key]
+                listeners.remove(listener)
+                if not listeners:
+                    del _commit_observers[key]
+
     def _begin_immediate(self) -> None:
         """开启写事务（BEGIN IMMEDIATE），锁冲突转明确领域错误。
 
@@ -253,7 +311,7 @@ class SessionControlStore(
             raise RuntimeError(_store_failure(self.database_path, "BEGIN IMMEDIATE", reason, error)) from error
 
     @contextmanager
-    def _write_transaction(self) -> Iterator[sqlite3.Connection]:
+    def _write_transaction(self, *, notify: bool = True) -> Iterator[sqlite3.Connection]:
         """单个写事务：BEGIN IMMEDIATE 内先验证后写入。
 
         正常退出（含事务体内 ``return``）一律 COMMIT，任何异常（包括
@@ -270,6 +328,8 @@ class SessionControlStore(
             try:
                 yield self._connection
                 self._connection.execute("COMMIT")
+                if notify:
+                    self._notify_committed()
             except BaseException as error:
                 self._collaboration_notifications.clear()
                 try:
@@ -338,7 +398,7 @@ class SessionControlStore(
         connection = self._connection
         current = int(connection.execute("PRAGMA user_version").fetchone()[0])
         if current not in ((self.SCHEMA_VERSION,) if self._read_only else (0, self.SCHEMA_VERSION)):
-            raise RuntimeError(_store_failure(self.database_path, "schema_version",
+            raise SessionControlSchemaVersionError(_store_failure(self.database_path, "schema_version",
                 "session control schema 版本不受支持，fail-closed 拒绝打开（旧生成数据不迁移）: "
                 f"user_version={current}, supported={self.SCHEMA_VERSION}",
             ))

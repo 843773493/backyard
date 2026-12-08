@@ -3,6 +3,7 @@ import { OverlayRootContext } from "./OverlayRootContext";
 import {
   autoUpdate,
   flip,
+  FloatingFocusManager,
   FloatingPortal,
   offset as floatingOffset,
   shift,
@@ -36,7 +37,7 @@ function pointReference(point: OverlayPoint): VirtualElement {
 }
 
 /**
- * 将锚点浮层提升到 document.body，避免被工作台分栏的 overflow 裁切。
+ * 将锚点浮层提升到所属宿主的 Portal 根，避免被工作台分栏的 overflow 裁切。
  * Floating UI 负责翻转、视口边界移动、可用尺寸约束和布局变化跟随。
  */
 export default function AnchoredOverlayFloating({
@@ -47,6 +48,8 @@ export default function AnchoredOverlayFloating({
   offset = 6,
   viewportPadding = 8,
   dismissible = true,
+  manageFocus = false,
+  initialFocus = 0,
   onClose,
   children,
 }: AnchoredOverlayProps): React.ReactNode {
@@ -90,39 +93,53 @@ export default function AnchoredOverlayFloating({
   });
   const dismiss = useDismiss(context, {
     enabled: dismissible,
-    escapeKey: true,
+    escapeKey: !manageFocus,
     outsidePress: true,
   });
   const { getFloatingProps } = useInteractions([dismiss]);
 
+  useEffect(() => {
+    const floating = refs.floating.current;
+    if (!open || !isPositioned || !dismissible || !manageFocus || !floating) return;
+    // 原生模态编辑器在捕获阶段处理 Esc；先关闭拥有焦点的浮层，不能连带关闭编辑器。
+    const onKeyDown = (event: KeyboardEvent) => {
+      const path = event.composedPath();
+      const reference = refs.domReference.current;
+      if (event.key !== 'Escape' || event.isComposing
+        || !path.includes(floating) && !(reference && path.includes(reference))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    const owner = floating.ownerDocument;
+    owner.addEventListener('keydown', onKeyDown, true);
+    return () => owner.removeEventListener('keydown', onKeyDown, true);
+  }, [open, isPositioned, dismissible, manageFocus, onClose, refs]);
+
   useIsomorphicLayoutEffect(() => {
-    if (virtualReference) {
-      refs.setPositionReference(virtualReference);
-      if (open) {
-        void update();
-      }
-      return;
-    }
     const reference = anchorRef?.current ?? null;
+    refs.setPositionReference(virtualReference);
     refs.setReference(reference);
-    if (open && reference) {
+    if (open && (virtualReference || reference)) {
       void update();
     }
   }, [anchorRef, open, refs, update, virtualReference]);
 
   return (
     <FloatingPortal root={overlayRoot ?? undefined}>
-      <div
-        ref={refs.setFloating}
-        className="anchored-overlay-positioner"
-        style={{
-          ...floatingStyles,
-          visibility: isPositioned ? "visible" : "hidden",
-        }}
-        {...getFloatingProps()}
-      >
-        {children}
-      </div>
+      <FloatingFocusManager context={context} modal={false} initialFocus={initialFocus} disabled={!manageFocus || !isPositioned}>
+        <div
+          ref={refs.setFloating}
+          className="anchored-overlay-positioner"
+          style={{
+            ...floatingStyles,
+            visibility: isPositioned ? "visible" : "hidden",
+          }}
+          {...getFloatingProps()}
+        >
+          {children}
+        </div>
+      </FloatingFocusManager>
     </FloatingPortal>
   );
 }

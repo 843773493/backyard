@@ -6,13 +6,17 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, Durability, StateSnapshot
 
 from app.schemas.event import ModelTokenUsagePayload
 
 
 class AgentEventSource(Protocol):
-    """只暴露事件迭代能力，不暴露 public service 或 Agent 构建依赖。"""
+    """提供执行流与调度状态，不引入 Agent 构建依赖。"""
+
+    @property
+    def config(self) -> RunnableConfig | None: ...
 
     def astream_events(
         self, input_payload: dict[str, Any] | Command | None, *, config: dict[str, Any],
@@ -52,6 +56,7 @@ class AgentEventStreamResult:
     final_text: str
     latest_model_content_blocks: tuple[dict[str, object], ...]
     last_tool_result_text: str
+    final_message_id: str | None = None
     successful_tool_calls: tuple[SuccessfulToolCall, ...] = ()
     completed_custom_tool_names: tuple[str, ...] = ()
     token_usage: ModelTokenUsagePayload = field(default_factory=ModelTokenUsagePayload)

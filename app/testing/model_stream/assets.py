@@ -377,7 +377,7 @@ def done_frame(
 
 def chat_completion_frames(
     *, response_id: str, model: str, deltas: Sequence[Mapping[str, object]],
-    finish_reason: str, usage: Mapping[str, int] | None = None,
+    finish_reason: str, usage: Mapping[str, object] | None = None,
 ) -> tuple[StreamFrame, ...]:
     """共享手写上游响应资产；SDK 对象仍由真实协议解析器产生。"""
     common = {"id": response_id, "object": "chat.completion.chunk", "created": 1, "model": model}
@@ -394,7 +394,7 @@ def chat_completion_frames(
 
 def responses_frames(
     *, response_id: str, model: str, output: Sequence[Mapping[str, object]],
-    usage: Mapping[str, int] | None = None,
+    usage: Mapping[str, object] | None = None,
 ) -> tuple[StreamFrame, ...]:
     """从原始 Responses 输出资产生成事件；回放与真实 HTTP 共用相同协议输入。"""
     response = {

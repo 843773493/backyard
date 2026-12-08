@@ -10,23 +10,19 @@ from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 from fastapi import Response
 from pydantic import ValidationError
 
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.channel import ChannelHandshake, FederationChannelSession
-from app.gateway.federation.errors import (
-    FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_GRANT_REPLAY,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_UNKNOWN_PEER,
-    FederationError,
-)
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.ports import FederationSpoke
-from app.gateway.federation.protocol import METHOD_SKILL_SOURCES
+from app.gateway.federation.protocol import METHOD_DISCOVERY, METHOD_SKILL_SOURCES
 from app.gateway.federation.rpc import FederationRpcService
 from app.gateway.federation.skill_sources import (
     GatewaySkillSourcePort,
@@ -43,6 +39,15 @@ from app.gateway.federation.workspace_port import (
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes.skill_sources import _snapshot_response
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_GRANT_REPLAY,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_TARGET_AMBIGUOUS,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
+)
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillSourcesDTO,
@@ -349,3 +354,73 @@ async def test_skill_navigation_consumes_original_federation_deadline(skill_rout
     assert result["status"] == 200 and result["data"]["content"] == "正文 " + SPOKE
     query_timeout, remaining = seen.pop()
     assert query_timeout == 1234 and 0 < remaining <= 0.5
+
+
+@pytest.fixture
+async def two_entry_case(skill_route_case):
+    case = skill_route_case
+    other_gateway = "gateway_" + "3" * 32
+    credential = case.spoke.credential_store.issue(connection_id="hub-c", peer_gateway_id=other_gateway)
+    other = FederationChannelSession(
+        transport=_UnusedTransport(), handler=case.spoke.request_handler(),
+        handshake=replace(case.inbound.handshake,
+            channel_instance_id="chan_other_entry",
+            peer=FederationPeerIdentity(gateway_id=other_gateway, connection_id="hub-c", public_key_pem="unused"),
+            credential_digest=hashlib.sha256(credential.token.encode()).hexdigest()),
+    )
+    await case.spoke.register_channel(other)
+    return case, other_gateway, other
+
+
+@pytest.mark.parametrize("change", ["close", "replace", "revoke"])
+async def test_two_entries_keep_direct_reads_and_lifecycles_independent(two_entry_case, change):
+    case, other_gateway, other = two_entry_case
+    assert not case.inbound.closed and not other.closed
+    # 多入口不影响直达本机的读；只有未明确中继的协作查询存在歧义。
+    assert (await relay_gateway_skill_sources(case.hub, case.request()))["status"] == 200
+    with pytest.raises(FederationError) as ambiguous:
+        _ = case.spoke.hub_channel
+    assert ambiguous.value.code == FEDERATION_TARGET_AMBIGUOUS
+    if change == "close":
+        await case.inbound.close()
+        case.spoke.unregister_channel(case.inbound.channel_instance_id)
+        assert case.spoke.hub_channel is other
+    elif change == "replace":
+        replacement = FederationChannelSession(
+            transport=_UnusedTransport(), handler=case.spoke.request_handler(),
+            handshake=replace(case.inbound.handshake, channel_instance_id="chan_replacement", channel_epoch=2),
+        )
+        await case.spoke.register_channel(replacement)
+        assert case.inbound.closed
+    else:
+        case.spoke.credential_store.issue(connection_id="hub-a", peer_gateway_id=HUB)
+    with pytest.raises(FederationError) as stale:
+        await case.spoke.handle_request(method=METHOD_SKILL_SOURCES,
+            request=case.request(origin_gateway_id=HUB, nonce="stale-entry"),
+            session=case.inbound, deadline_at=time.time() + 5)
+    assert stale.value.code == FEDERATION_AUTHORIZATION_REVOKED
+    result = await case.spoke.handle_request(method=METHOD_SKILL_SOURCES,
+        request=case.request(origin_gateway_id=other_gateway, nonce="surviving-entry"),
+        session=other, deadline_at=time.time() + 5)
+    assert result["status"] == 200 and not other.closed
+
+
+async def test_qualified_discovery_uses_named_entry_even_when_target_also_manages_peers(two_entry_case, monkeypatch):
+    case, _, other = two_entry_case
+    case.spoke.spoke_directory = case.directory
+    target = {"gateway_id": HUB, "workspace_id": WORKSPACE_ID, "session_id": "session", "thread_id": "thread"}
+    requests = []
+
+    async def reply(*, method, request, timeout, deadline_at):
+        assert method == METHOD_DISCOVERY and timeout > 0
+        requests.append(request)
+        return {"matches": [target]}
+
+    monkeypatch.setattr(case.inbound, "request", reply)
+    token = set_current_request_id("named-entry-discovery")
+    try:
+        result = await case.spoke.resolve_session_target(session_id="session", gateway_id=HUB)
+    finally:
+        reset_current_request_id(token)
+    assert result == target and len(requests) == 1
+    assert requests[0]["gateway_id"] == HUB and not other.closed

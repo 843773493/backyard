@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -23,12 +24,14 @@ from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 复用正式构建装具
 )
-from tests.support.e2e_control.harness import E2EProcessLease
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.sealed_request_audit import audit_sealed_requests
@@ -39,35 +42,45 @@ def prefix_runtime(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    web_workbench_assets: Path,
 ) -> Generator[tuple[str, Path, ModelStreamReplay, int], None, None]:
     """独立受管服务组；Backend 的停启必须由真实 Gateway 生命周期执行。"""
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    ports = integration_port_block_for_file(Path(request.node.path))
+    artifacts = context.run_root / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    prepared_assets = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    web_assets = source_workbench_assets(request, prepared_assets)
+    assert (web_assets / "version.json").is_file(), web_assets
+    if prepared_assets:
+        with (web_assets / "out/main.js").open("rb") as main:
+            (artifacts / "workbench-reused-assets.json").write_text(json.dumps({
+                "assets": str(web_assets), "main_sha256": hashlib.file_digest(main, "sha256").hexdigest(),
+                "version": json.loads((web_assets / "version.json").read_text()),
+            }), encoding="utf-8")
+    ports = integration_ports_for_file(Path(request.node.path))
     workspace = Path(integration_workspace_root_path)
     config_path = Path(integration_workspace_config_path)
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    provider = next(item for item in config["llm"]["providers"] if item["id"] == "primary")
-    provider.update({
+    provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
+    config["profiles"]["provider.primary"]["settings"]["model_options"].update({
         "endpoint": f"http://127.0.0.1:{ports.port(10)}/v1",
-        "model": "browser-chat-tool-loop-stub", "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+        "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
         "custom_llm_provider": "openai",
     })
+    provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     runtime = context.runtime_root_for_node(request.node.nodeid)
     with ExitStack() as lifetime:
         replay = lifetime.enter_context(model_stream_replay(
-            context.artifacts_dir, runtime_root=runtime, business_assertion="fork-prefix-backend-restart",
+            context.run_root / "artifacts", runtime_root=runtime, business_assertion="fork-prefix-backend-restart",
         ))
-        lease = E2EProcessLease(runtime / "service-ports.json", tuple(ports.port(offset) for offset in (0, 10, 20)))
-        lease.acquire()
-        lifetime.callback(lease.release)
+        for offset in (0, 10, 20):
+            ports.port(offset)
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(20),
-            artifacts_dir=context.artifacts_dir / "gateway",
+            artifacts_dir=artifacts / "gateway",
             asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=replay.environment | {
-                "BOXTEAM_WEB_ASSETS": str(web_workbench_assets),
+                "BOXTEAM_WEB_ASSETS": str(web_assets),
                 "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(0)),
                 "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
             },
@@ -104,7 +117,7 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
     base_url, workspace, replay, gateway_pid = prefix_runtime
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir
-    ports = integration_port_block_for_file(Path(request.node.path))
+    ports = integration_ports_for_file(Path(request.node.path))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "前缀分支 Web 回归需要真实 Chromium"
     command = ["node", "tests/integration/clients/web/itemized_context/fork_prefix_recovery.mjs"]

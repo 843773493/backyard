@@ -37,11 +37,7 @@ def team_facet_payload(
         for member in ledger["members"]:
             if member["state"] == "registering" or member["child_thread_id"] is None:
                 continue
-            team_id = (
-                json.loads(member["task_seed"])
-                .get("trusted_context", {})
-                .get("team_id")
-            )
+            team_id = member["team_id"]
             if isinstance(team_id, str):
                 members_by_team_id.setdefault(team_id, []).append(member)
     selected_boards = []
@@ -56,17 +52,14 @@ def team_facet_payload(
             "members": [{key: member[key] for key in ("delegation_id", "child_thread_id", "role", "state", "admission_state")}
                         for member in team_members],
         })
-    return {
-        "content": canonical_json_bytes(
-            {
-                "session_id": ledger["session_id"],
-                "thread_id": thread_id,
-                facet: selected_boards,
-            }
-        ).decode()
-        if selected_boards
-        else ""
-    }
+    event = ledger["event"]
+    departed = event is not None and event["type"] == "member.left" and event["payload"]["thread_id"] == thread_id
+    if not selected_boards and not departed:
+        return {"content": ""}
+    content = {"session_id": ledger["session_id"], "thread_id": thread_id, facet: selected_boards}
+    if departed:
+        content["withdrawn_team_id"] = event["team_id"]
+    return {"content": canonical_json_bytes(content).decode()}
 
 
 @dataclass(frozen=True, slots=True)

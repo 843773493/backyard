@@ -51,23 +51,25 @@ def validate_event_payload(event_type: str, payload: Mapping[str, Any]) -> None:
         )
 
 
-def _copy_state_for_block_delta(
+def _copy_entity_state(
     state: dict[str, Any],
-    block_id: object,
+    collection: str,
+    identity_key: str,
+    entity_id: object,
 ) -> dict[str, Any]:
-    """只复制 block.delta 会改写的状态分支。"""
-    blocks = state.get("blocks")
-    if "blocks" in state and not isinstance(blocks, list):
+    """只复制本次事件会改写的实体，保留已公布的历史快照。"""
+    entities = state.get(collection)
+    if collection in state and not isinstance(entities, list):
         return _clone_json_tree(dict(state))
 
     next_state = dict(state)
-    next_blocks = list(blocks) if isinstance(blocks, list) else []
-    if isinstance(block_id, str):
-        for index, block in enumerate(next_blocks):
-            if isinstance(block, dict) and block.get("block_id") == block_id:
-                next_blocks[index] = _clone_json_tree(block)
+    next_entities = list(entities) if isinstance(entities, list) else []
+    if isinstance(entity_id, str):
+        for index, entity in enumerate(next_entities):
+            if isinstance(entity, dict) and entity.get(identity_key) == entity_id:
+                next_entities[index] = _clone_json_tree(entity)
                 break
-    next_state["blocks"] = next_blocks
+    next_state[collection] = next_entities
     return next_state
 
 
@@ -89,11 +91,16 @@ def apply_event(
     )
     source_state = snapshot if isinstance(snapshot, Mapping) else state
     if event_type == "block.delta":
-        # Store 保留输入快照；只对目标 block 建立可写副本，未触及分支保持共享。
-        next_state = _copy_state_for_block_delta(state, payload.get("block_id"))
+        next_state = _copy_entity_state(state, "blocks", "block_id", payload.get("block_id"))
+    elif event_type in {"tool_call", "tool_call.delta", "tool_call.completed"}:
+        next_state = _copy_entity_state(state, "tool_calls", "tool_call_id", payload.get("tool_call_id"))
     else:
         next_state = _clone_json_tree(dict(source_state))
     if event_type == "stream.opened":
+        if "execution_id" in payload:
+            next_state["execution_id"] = payload["execution_id"]
+        if "started_at" in payload:
+            next_state["started_at"] = payload["started_at"]
         next_state["stream_status"] = "open"
         next_state["active_state"] = None
     elif event_type == "model.started":
@@ -117,7 +124,9 @@ def apply_event(
             payload,
             status="completed" if event_type == "model.completed" else "failed",
         )
-        if event_type == "model.failed":
+        if event_type == "model.failed" and payload.get("completion_reason") == "steer" and payload.get("outcome") == "interrupted":
+            next_state["active_state"] = None
+        elif event_type == "model.failed":
             next_state["failure"] = dict(payload)
     elif event_type == "model.retrying":
         next_state["agent_loop_status"] = "retrying"
@@ -267,11 +276,16 @@ def apply_event(
                 "reason": payload.get("reason"),
             }
     elif event_type == "stream.completed":
+        next_state.pop("failure", None)
+        next_state.pop("recovery", None)
+        next_state.pop("interrupt_state", None)
         next_state["stream_status"] = "completed"
         next_state["agent_loop_status"] = "completed"
         next_state["resumable"] = False
         _set_terminal_active_state(next_state, "completed", payload)
     elif event_type == "stream.interrupted":
+        next_state.pop("failure", None)
+        next_state.pop("recovery", None)
         next_state["stream_status"] = "interrupted"
         next_state["agent_loop_status"] = "interrupted"
         next_state["resumable"] = False
@@ -296,7 +310,7 @@ def apply_event(
     elif event_type == "stream.failed":
         next_state["stream_status"] = "failed"
         next_state["agent_loop_status"] = "failed"
-        next_state["failure"] = _clone_json_tree(dict(payload))
+        next_state["failure"] = _clone_json_tree({key: value for key, value in payload.items() if key not in {"terminal_commit_id", "terminal_outcome"}})
         next_state["resumable"] = bool(payload.get("resumable", False))
         _finish_running_model_calls(next_state, outcome="execution_lost")
         _finish_running_blocks(next_state, status="failed")
@@ -315,6 +329,10 @@ def apply_event(
             "resumable": bool(payload.get("resumable", False)),
         }
         _set_terminal_active_state(next_state, "failed", payload)
+    if event_type in {"stream.completed", "stream.interrupted", "stream.failed"}:
+        for key in ("terminal_commit_id", "terminal_outcome"):
+            if key in payload:
+                next_state[key] = payload[key]
     _mark_event_lifecycle(next_state, event)
     return next_state
 
@@ -326,30 +344,30 @@ def _upsert_tool_call(
     tool_call_id = payload.get("tool_call_id")
     if not isinstance(tool_call_id, str) or not tool_call_id:
         raise MessageStreamError("tool_call 事件缺少 tool_call_id")
+    incoming = dict(payload)
+    arguments_delta = incoming.pop("arguments_delta", None)
+    if arguments_delta is not None and not isinstance(arguments_delta, str):
+        raise MessageStreamError("tool_call arguments_delta 必须是字符串")
     tool_calls = state.setdefault("tool_calls", [])
-    for tool_call in tool_calls:
-        if (
-            isinstance(tool_call, dict)
-            and tool_call.get("tool_call_id") == tool_call_id
-        ):
-            incoming = dict(payload)
-            existing_name = tool_call.get("tool_name")
-            if (
-                isinstance(existing_name, str)
-                and existing_name
-                and not incoming.get("tool_name")
-            ):
-                incoming.pop("tool_name", None)
-            existing_arguments = tool_call.get("arguments")
-            if (
-                isinstance(existing_arguments, dict)
-                and existing_arguments
-                and incoming.get("arguments") in ({}, "", None)
-            ):
-                incoming.pop("arguments", None)
-            tool_call.update(incoming)
-            return
-    tool_calls.append(_clone_json_tree(dict(payload)))
+    tool_call = _find_tool_call(state, tool_call_id)
+    if tool_call is None:
+        incoming = _clone_json_tree(incoming)
+        tool_call = {}
+        tool_calls.append(tool_call)
+    existing_arguments = tool_call.get("arguments")
+    if arguments_delta is not None and "arguments" not in incoming:
+        raw = existing_arguments.get("raw", "") if isinstance(existing_arguments, dict) else ""
+        incoming["arguments"] = {"raw": raw + arguments_delta}
+    if isinstance(tool_call.get("tool_name"), str) and tool_call["tool_name"] and not incoming.get("tool_name"):
+        incoming.pop("tool_name", None)
+    if (
+        isinstance(existing_arguments, dict)
+        and existing_arguments
+        and incoming.get("arguments") in ({}, "", None)
+        and incoming.get("arguments_complete") is not True
+    ):
+        incoming.pop("arguments", None)
+    tool_call.update(incoming)
 
 
 def _find_tool_call(
@@ -413,7 +431,10 @@ def _mark_entity_lifecycle(
     started_seq = entity.get("started_seq")
     if isinstance(started_seq, bool) or not isinstance(started_seq, int) or started_seq <= 0:
         entity["started_seq"] = event_seq
-        if event_timestamp is not None:
+        if "tool_execution_id" in entity:
+            if event.get("type") == "tool.started":
+                entity["started_at"] = event["payload"].get("started_at")
+        elif event_timestamp is not None:
             entity["started_at"] = event_timestamp
     last_event_seq = entity.get("last_event_seq")
     if (
@@ -437,24 +458,20 @@ def _mark_entity_lifecycle(
             entity["completed_at"] = event_timestamp
 
 
-def _find_model_call(
-    state: dict[str, Any],
-    model_call_id: object,
-) -> dict[str, Any] | None:
-    if not isinstance(model_call_id, str) or not model_call_id:
-        return None
-    for model_call in state.get("model_calls", []):
-        if (
-            isinstance(model_call, dict)
-            and model_call.get("model_call_id") == model_call_id
-        ):
-            return model_call
-    return None
+_LIFECYCLE_ID_KEYS = {
+    "model_calls": "model_call_id",
+    "blocks": "block_id",
+    "tool_calls": "tool_call_id",
+    "tool_executions": "tool_execution_id",
+    "activities": "activity_id",
+}
 
 
 def _mark_event_lifecycle(
     state: dict[str, Any],
     event: Mapping[str, Any],
+    *,
+    entity_index: Mapping[tuple[str, str], dict[str, Any]] | None = None,
 ) -> None:
     event_type = str(event.get("type") or "")
     payload = event.get("payload")
@@ -470,73 +487,61 @@ def _mark_event_lifecycle(
         "activity.failed",
     }
     if event_type in {"model.started", "model.completed", "model.failed"}:
-        model_call = _find_model_call(
-            state,
-            payload.get("model_call_id") or event.get("model_call_id"),
-        )
-        if model_call is not None:
-            _mark_entity_lifecycle(model_call, event, completed=completed)
+        collection = "model_calls"
     elif event_type in {"block.started", "block.delta", "block.completed"}:
-        block = _find_block(state, payload.get("block_id") or event.get("block_id"))
-        if block is not None:
-            _mark_entity_lifecycle(block, event, completed=completed)
+        collection = "blocks"
     elif event_type in {"tool_call", "tool_call.delta", "tool_call.completed"}:
-        tool_call_id = payload.get("tool_call_id") or event.get("tool_call_id")
-        if isinstance(tool_call_id, str) and tool_call_id:
-            for tool_call in state.get("tool_calls", []):
-                if (
-                    isinstance(tool_call, dict)
-                    and tool_call.get("tool_call_id") == tool_call_id
-                ):
-                    _mark_entity_lifecycle(tool_call, event, completed=completed)
-                    break
+        collection = "tool_calls"
     elif event_type in {"tool.started", "tool.completed"}:
-        tool_execution_id = payload.get("tool_execution_id") or event.get(
-            "tool_execution_id"
-        )
-        if isinstance(tool_execution_id, str) and tool_execution_id:
-            for execution in state.get("tool_executions", []):
-                if (
-                    isinstance(execution, dict)
-                    and execution.get("tool_execution_id") == tool_execution_id
-                ):
-                    _mark_entity_lifecycle(execution, event, completed=completed)
-                    break
+        collection = "tool_executions"
     elif event_type.startswith("activity."):
-        activity_id = payload.get("activity_id")
-        if isinstance(activity_id, str) and activity_id:
-            for activity in state.get("activities", []):
-                if (
-                    isinstance(activity, dict)
-                    and activity.get("activity_id") == activity_id
-                ):
-                    _mark_entity_lifecycle(activity, event, completed=completed)
-                    break
+        collection = "activities"
     elif event_type in {"stream.interrupted", "stream.failed"}:
-        for model_call in state.get("model_calls", []):
-            if isinstance(model_call, dict) and "completed_seq" not in model_call:
-                _mark_entity_lifecycle(model_call, event, completed=True)
-        for block in state.get("blocks", []):
-            if isinstance(block, dict) and "completed_seq" not in block:
-                _mark_entity_lifecycle(block, event, completed=True)
-        for tool_call in state.get("tool_calls", []):
-            if isinstance(tool_call, dict) and "completed_seq" not in tool_call:
-                _mark_entity_lifecycle(tool_call, event, completed=True)
-        for execution in state.get("tool_executions", []):
-            if isinstance(execution, dict) and "completed_seq" not in execution:
-                _mark_entity_lifecycle(execution, event, completed=True)
-        for activity in state.get("activities", []):
-            if isinstance(activity, dict) and "completed_seq" not in activity:
-                _mark_entity_lifecycle(activity, event, completed=True)
+        for collection in _LIFECYCLE_ID_KEYS:
+            for entity in state.get(collection, []):
+                if isinstance(entity, dict) and "completed_seq" not in entity:
+                    _mark_entity_lifecycle(entity, event, completed=True)
+        return
+    else:
+        return
+
+    identity_key = _LIFECYCLE_ID_KEYS[collection]
+    entity_id = payload.get(identity_key)
+    if collection != "activities":
+        entity_id = entity_id or event.get(identity_key)
+    if not isinstance(entity_id, str) or (not entity_id and collection != "blocks"):
+        return
+    if entity_index is None:
+        entity = next(
+            (
+                item for item in state.get(collection, [])
+                if isinstance(item, dict) and item.get(identity_key) == entity_id
+            ),
+            None,
+        )
+    else:
+        entity = entity_index.get((collection, entity_id))
+    if entity is not None:
+        if collection == "tool_calls" and event.get("model_call_id") is not None:
+            entity["model_call_id"] = event["model_call_id"]
+        _mark_entity_lifecycle(entity, event, completed=completed)
 
 
 def backfill_lifecycle_metadata(
     state: dict[str, Any],
     events: Sequence[Mapping[str, Any]],
 ) -> None:
-    """从已有事件日志为旧 checkpoint 补齐实体生命周期序号。"""
+    """按实体索引回填生命周期，避免每条历史事件重复遍历全部实体。"""
+    entity_index: dict[tuple[str, str], dict[str, Any]] = {}
+    for collection, identity_key in _LIFECYCLE_ID_KEYS.items():
+        for entity in state.get(collection, []):
+            if isinstance(entity, dict):
+                entity_id = entity.get(identity_key)
+                if isinstance(entity_id, str):
+                    # 与普通事件归并一致，同 ID 只更新列表中的首个实体。
+                    entity_index.setdefault((collection, entity_id), entity)
     for event in events:
-        _mark_event_lifecycle(state, event)
+        _mark_event_lifecycle(state, event, entity_index=entity_index)
 
 
 def _set_terminal_active_state(

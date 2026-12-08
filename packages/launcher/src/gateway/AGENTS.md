@@ -4,6 +4,8 @@
 
 `supervisor.mjs`决定进程、generation和就绪状态；控制地址和消息传输归`control-channel.mjs`，公开流量的传输与目标切换归`public-listener.mjs`，监听器的事件等待和关闭由`server-lifetime.mjs`统一实现。
 
+`client.mjs`复用原控制通道的`connect`操作，以实例PID/token核对归属并等待supervisor的真实就绪；等待有总期限，控制端点尚未建立时允许短期重试，不自行HTTP健康轮询，不新增常驻连接。supervisor在启动失败或停止时结束等待。客户端打开统一在此实现：桌面使用独立进程，退出不停止Gateway；打开失败明确记录，后台继续运行。后台的停止只沿原stop/restart或监督进程的信号与退出链路，不绑定桌面窗口生命周期。
+
 `supervisor.test.mjs`验证启动契约、信号和active恢复，`handoff.test.mjs`验证generation切换，`readiness.test.mjs`验证取消及就绪预算，`public-listener.test.mjs`验证真实HTTP流转发。测试中的进程替身不能替代真实Gateway启动；路径模拟不能替代Windows/macOS原生验证。
 
 HTTP代理的客户端响应在未正常完成时关闭，必须释放上游请求，包含响应头尚未到达和流正文未结束两种情况；完整响应结束后允许复用上游连接。公开代理按target generation独立创建keep-alive Agent；切换target后关闭旧Agent的空闲连接，并禁止旧在途连接完成后重新入池，不能让新generation复用旧连接。监听只属于单次响应，不向keep-alive底层连接追加每次请求的监听器。客户端取消不代表后端业务已回滚或停止执行。断连测试按正式Launcher入口使用Node运行，只连接随机本地端口，不启动用户Gateway或工作区服务；Bun的HTTP shim未转发该关闭事件，不能代替实际运行时。
@@ -41,6 +43,7 @@ out/tests/packages/launcher/src/gateway/control-channel-encoding/
 # 可修改内容
 
 - Gateway进程监督、就绪观察、输出与信号转发、pending handoff和公开监听。
+- 输出流背压时暂停对应子进程管道，drain 后继续；generation 结束时移除 data 和 drain 监听，避免轮转期间持续缓存输出。
 - 对应职责的启动器测试，以及共享的监听器生命周期操作。
 
 # 不可修改内容

@@ -38,25 +38,38 @@ bun run worktree create experiment HEAD <task_name>
 # 纯源码任务可跳过初始化；之后 setup 可重试失败阶段
 bun run worktree create experiment HEAD <task_name> --no-setup
 bun run worktree setup dev --scopes=python,root
+# 整批已提交改动按提交同步，快进 dev HEAD，不带入根目录后续草稿
+bun run worktree sync dev --ref HEAD
+# 固定 release 已存在时，在原路径快进到明确候选
+bun run worktree sync release --ref <candidate-sha>
+# 未提交的完整业务切片才指定文件；大清单使用 JSON 字符串数组
 bun run worktree sync dev app/example.py tests/unit/test_example.py
+bun run worktree sync dev --files-from /absolute/selected-files.json
 bun run worktree list
 bun run worktree artifact <task_name>
 # 先核对运行进程、其他任务引用及本地数据，再归档
 bun run worktree archive dev <task_name> --checked-references
 ```
 
-`sync` 的路径相对主 worktree，支持新增、删除、二进制及普通文件模式；不接受目录、符号链接或未跟踪的忽略文件。未提交改动只从共享主 worktree 读取。`--scopes=` 可选择零依赖初始化，`--no-setup` 不跳过本地配置复制。配置来自主树 `configs/worktree_inline.jsonc`，本机覆盖为忽略的 `configs/worktree_local.jsonc`，数组整体替换、对象递归合并并由 schema 校验。
+`sync --ref` 在主 worktree 解析并冻结提交，不读取主树暂存或未提交内容；只允许快进，分叉、目标存在暂存改动或未完成的 merge/rebase/cherry-pick/revert 时，在写入前拒绝。dev 与实验 checkout 可接管有原同步记录且内容吻合的旧文件同步状态；目标未涉及的独有编辑、本地配置与 Home 保留。
+
+固定 release 只接受 `sync --ref`。命令核验干净源码、detached HEAD 和子模块，在原路径快进，并按候选提交初始化或更新子模块。父树和子模块均核验成功后才登记发布候选 SHA。本地产物保留，移除或替换已存在的子模块路径需要单独处理原目录。子模块更新失败时，解决 Git 报错后可用同一候选重试；登记完成前发布检查会拒绝这个工作树。
+
+文件切片的路径相对主 worktree，支持新增、删除、二进制及普通文件模式；不接受目录、符号链接或未跟踪的忽略文件。未提交改动只从共享主 worktree 读取。`--files-from` 接受 JSON 字符串数组，与位置文件参数及 `--ref` 互斥；Git 路径清单在内部通过 NUL stdin 批量传递，不放入超长命令参数。同步回执只返回模式、来源／目标提交、选中文件数和是否变化，不输出全部路径或补丁，保持 CLI JSON 完整且有界；`file_count` 包括选中但内容已一致的文件，`changed` 表示工作文件或目标 HEAD 是否变化。
+
+`sync` 只同步源码，不安装依赖、不转换配置或数据库、不重启实例，也不读取依赖初始化配置；成功不代表运行数据已兼容或服务已就绪。`--scopes=` 仅供 create/setup 选择依赖初始化范围，`--no-setup` 仅供 create 跳过初始化且不跳过本地配置复制；其它命令拒绝这些选项。配置来自主树 `configs/worktree_inline.jsonc`，本机覆盖为忽略的 `configs/worktree_local.jsonc`，数组整体替换、对象递归合并并由 schema 校验。
 
 | 能力 | 约束 |
 | --- | --- |
 | 创建 dev/release | 显式 base ref，冻结解析出的 SHA；release 使用 detached checkout |
 | 创建实验 | 自动分配日期目录与 `codex/` 分支；base ref 在发起 checkout 解析；默认只检出已提交源码 |
-| 同步改动 | 从共享根捕获明确文件的 staged+unstaged 最终内容、删除与新增文件；保留根内容和暂存状态 |
+| 同步提交 | `--ref` 冻结主树提交并快进目标 HEAD，核验后接管旧同步状态，保留无关本地内容 |
+| 同步切片 | 明确文件或 `--files-from` 捕获共享根 staged+unstaged 最终内容、删除与新增；不推进目标 HEAD |
 | 初始化 | 按所需范围执行锁定的 `bun install`、`uv sync` 及固定子模块初始化，支持失败后重试 |
 | 分配临时产物 | 遵循现有 `out/tests/temp/YYYY/MM/DD/<task_name>/{workspace,artifacts}/`；不另建第二套测试输出根 |
 | 查看与回收 | 列出 Git 注册、脏状态、systemd unit 名与运行记录路径；归档要求调用者核对进程和其他任务引用，活动 manager/launcher 和 Linux systemd unit 拒绝归档，查询失败也拒绝；Git move 保留所有提交、暂存、未提交及忽略数据，不删除分支或 Home |
 
-同步必须包含生产代码、声明、生成结果与测试所需的完整切片，不能只拷测试文件。同步前检查目标已有改动；重叠修改和基础不兼容时先报告冲突，不强制覆盖。每个目标的私有 Git 目录保存文件 blob 基线，重复同步仅应用本批差异，源暂存区不参与写入。目标选中文件已有暂存内容时拒绝同步。应用前检查完整补丁并复核源/目标快照；池内创建、同步、归档互斥，锁不覆盖日常编辑，因此 Agent 仍须协调同步期间的同文件写入。归档记录放 Git 私有目录，不另建业务数据库；含已初始化子模块的 Git worktree 可能被 Git 拒绝移动，错误直接保留，不能强制删除。
+同步必须包含生产代码、声明、生成结果与测试所需的完整切片，不能只拷测试文件。整批提交优先用 `--ref`；同步前检查目标已有改动，重叠修改和基础不兼容时先报告冲突，不强制覆盖。文件切片模式在目标私有 Git 目录保存 blob 基线；提交接管成功后清除这批基线，实际提交以 Git HEAD 为准，不重复持久化。源暂存区不参与写入，文件模式也保留目标无关暂存；暂存改名的原路径和新路径都受保护。提交模式只在目标无暂存时更新其 index 并沿 Git 快进分支，不切分支、stash 或 reset。应用前检查完整补丁并复核源/目标快照；池内创建、同步、归档互斥，锁不覆盖日常编辑，因此 Agent 仍须协调同步期间的同文件写入。dev 与实验 checkout 的子模块版本变化须单独处理，不能当普通文件补丁写入。归档记录放 Git 私有目录，不另建业务数据库；含已初始化子模块的 Git worktree 可能被 Git 拒绝移动，错误直接保留，不能强制删除。
 
 依赖下载缓存可共享，各 checkout 的项目依赖解析、`.venv`、前端构建输出和生成文件保持本地归属，不通过复制依赖目录或跨树软链接造成源码混用。
 
@@ -89,7 +102,7 @@ bun run dev:stop --backend-root /absolute/backend-checkout
 bun run dev:foreground --backend-root /absolute/backend-checkout
 ```
 
-底层 `dev-manager.mjs`、`dev-systemd.mjs` 与 `dev.mjs` 都接受 `--backend-root`。布局中的 `BOXTEAM_PROJECT_ROOT` 指向后端源码，`BOXTEAM_FRONTEND_ROOT` 指向前端源码；未显式分离时两者相同。显式后端覆盖不会创建或同步 checkout，也不会接管另一实例的 Home。维护 start/stop/status 时应重复相同选择。运行 manifest、Workbench 开发资产及 Vite 缓存分别位于所选 Home 的 `state/runtime-manifest.json`、`state/workbench-assets/dist/` 与 `state/vite-cache/`，避免多个实例共享根源码时覆盖彼此的生成内容。
+公开 `scripts/launch/dev.mjs` 和 `development/` 下的内部启动器都接受 `--backend-root`。布局中的 `BOXTEAM_PROJECT_ROOT` 指向后端源码，`BOXTEAM_FRONTEND_ROOT` 指向前端源码；未显式分离时两者相同。显式后端覆盖不会创建或同步 checkout，也不会接管另一实例的 Home。维护 start/stop/status 时应重复相同选择。运行 manifest、Workbench 开发资产及 Vite 缓存分别位于所选 Home 的 `state/runtime-manifest.json`、`state/workbench-assets/dist/` 与 `state/vite-cache/`，避免多个实例共享根源码时覆盖彼此的生成内容。
 
 根、dev、实验与 installed/release 的 Home、业务工作区、端口、凭据和实例锁分别管理。现有端口偏移可用于独立源码实例；端口占用先核对所有者，不自动抢占其他实例。启动与验证应展示实际源码/产物、Home、工作区、Gateway 和 Web 地址；后端健康成功不能代替真实页面初始化链路。
 
@@ -104,16 +117,26 @@ bun run dev:foreground --backend-root /absolute/backend-checkout
 ```bash
 bun run release:policy list
 bun run release:policy compare <candidate-sha>
+# 直接比较两个明确的 Git ref，支持开发提交
+bun run release:policy compare <source-ref> <candidate-ref>
 # 在 release checkout 内检查来源并构建
 bun run release:policy check
-bun run package:linux-x64
+bun run package:runtime --platform linux-x64
 # 根/实验仅做定向构建验证时显式声明
-bun run package:linux-x64 --development
+bun run package:runtime --platform linux-x64 --development
 # 仅当用户已完整验收并已发布后登记；Agent 测试通过不能执行此步骤
 bun run release:policy record <published-sha> --accepted-by-user --evidence='<验收和发布记录>'
 ```
 
-基线以引用 commit 的 annotated tag 对象登记到本仓库 `refs/boxteam/releases/`，不更改用户标签或开发提交，重复提交拒绝登记；工具只选最近两条。新克隆需显式传输这些 refs，例如 `git fetch <remote> 'refs/boxteam/releases/*:refs/boxteam/releases/*'`，默认 fetch 不会带来它们。没有记录时 compare 返回 `missing-release-baseline`，不编造历史；输出只是需人工审查的差异，不自动执行迁移。正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。release 候选创建不等于用户验收，也不自动发布或启动 installed 服务；后者使用部署账户的标准 Home，通过已安装 `boxteam` 管理。
+基线以引用 commit 的 annotated tag 对象登记到本仓库 `refs/boxteam/releases/`，不更改用户标签或开发提交，重复提交拒绝登记；工具只选最近两条。新克隆需显式传输这些 refs，例如 `git fetch <remote> 'refs/boxteam/releases/*:refs/boxteam/releases/*'`，默认 fetch 不会带来它们。按发布基线比较但缺少所需记录时返回 `missing-release-baseline`。显式传两个 ref 时只读取 Git 源码，无需已验收发布记录、实例 Home 或业务数据库。比较结果不改变发布支持范围。
+
+`contracts` 显示两端版本、契约文件变化和候选中的实际维护入口。旧提交缺声明时显示 `missing-source-declaration`。同版契约文件变化需要核对语义。`source_in_release_window` 表示来源是否在最近两次发布基线内。已接入会话 Catalog／Control、rollout SQLite、canonical JSONL、资源激活、Trace、附件目录、文件操作库、Gateway／Workspace 配置及状态库、Gateway 工作区登记／导航和密钥库。Graph revision 和浏览器阅读位置的版本变化分别提示核对 checkpoint 续跑和客户端阅读记录。
+
+版本标记使用 owner 运行时消费的 `Annotated[int, "boxteam.version:<稳定 ID>"]`。已有有序 SQLite 迁移清单直接标记原元组，版本取其长度。检查会指出旧步骤的变动，包括原顺序中的 SQL 文件和同文件回调。`registered_path` 只用于原有序清单，表示源码步骤覆盖，执行仍需原预检。`boxteam.contract-files:` 接受声明目录下的模式，前缀 `/` 表示仓库相对路径，`*` 可以匹配子目录。客户端标记放在实际使用的导出整数字面量前。
+
+显式转换从实际导入或定义的函数上的 `# boxteam.migrations:<契约 ID>:<来源版>:<目标版>`，或已被维护代码消费的 `Annotated[..., "boxteam.migrations:<契约 ID>"]` 映射读取。`boxteam.plan:` 标识所属维护方案，`boxteam.artifact:` 可标识 JSONC 文档、SQLite 配置快照等独立资产。仅在固定提交确实具有该输入版本时用 `boxteam.source:` 引用现有 SHA 常量。逐项列出的 `fixed_migrations` 供原方案预检，报告不会跨方案拼接版本路径。新增版本或迁移登记时只改所属 owner 或维护入口。
+
+正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。创建 release 候选后仍需用户验收和发布。部署账户通过已安装的 `boxteam` 和标准 Home 管理 installed 服务。
 
 正式安装、远程切换及发布继续按任务授权执行。用户 Home 不从 dev 克隆；需要升级真实数据时先确认来源、授权与可恢复备份，不改写身份或授权账本伪造原安装。
 
@@ -127,7 +150,7 @@ bun run release:policy record <published-sha> --accepted-by-user --evidence='<�
 
 新增或扩展迁移前，先给出对应 release 基线中的旧契约及目标差异。没有可核验基线时继续独立功能工作，报告基线缺失，不推测兼容需求。现有迁移代码也不因这条规则自动删除：先全量检查其调用方、release 需求和初始化/历史执行依赖。
 
-已发布迁移原则上冻结；默认支持窗口外的升级明确拒绝并说明支持边界，用户要求更旧来源时再扩大支持。缩小支持窗口不能直接删掉新库初始化或受支持库升级仍依赖的历史步骤，不能重排已登记版本。新运行时也不因为本次文档改变而自动升级原本要求离线维护的数据库。
+已发布迁移原则上冻结；默认支持窗口外的升级明确拒绝并说明支持边界，用户要求更旧来源时再扩大支持。缩小支持窗口不能直接删掉新库初始化或受支持库升级仍依赖的历史步骤，不能重排已登记版本。软件识别已有支持合同的旧版本后，自动沿原生命周期停写、备份、迁移、校验并恢复服务；只有未知版本或涉及数据取舍时才需要用户决定。普通 I/O 或运行故障明确失败并保留原件，不伪报迁移完成。
 
 ## 迁移目录与边界
 
@@ -148,4 +171,4 @@ configs/
 
 Gateway state、Workspace state 与已有资源路径调整涉及的 12 个 SQLite owner，SQL 统一放在自身 `migrations/`；后者包括 session catalog/control 系列、attachment blob、config source、rollout activation/fork/storage 与 workspace files。这次只完成资源目录落位，不修改 SQL 字节、schema 版本或升级策略。顺序继续由 `_schema.py` / owner 清单唯一决定，不扫描文件名推导版本；静态结构 SQL 不因目录名而被当作增量迁移自动执行，显式离线维护仍归原 owner。以后有 release 证据的配置域有序转换可放 `configs/migrations/<domain>/`，不预造空目录或 V1。配置域与各数据库独立版本化，复用既有 `SQLiteStateDatabase`，不新增全仓迁移调度框架。
 
-迁移源码按域和版本组织，不加 `YYYY/MM/DD` 作为执行顺序。日期仅用于实验、证据与备份。正常初始化/源码安装与配置加载拒绝需要布局或旧版本转换的数据，指向显式维护命令；不自动删旧文件或在 loader 中写回派生旧身份。显式维护入口保留备份、预检和恢复；新空库初始化及现有 SQLite 受支持升级链保持。历史 release 证据缺失时保留既有显式迁移，不据此增加兼容或删除历史版本。
+迁移源码按域和版本组织，不加 `YYYY/MM/DD` 作为执行顺序。日期仅用于实验、证据与备份。正常初始化／升级在停止原 writer 后自动调用受支持来源的原维护 owner；配置 loader 仍只读取当前格式，不双读、不派生旧身份。显式维护入口保留预检、取舍与恢复，和自动入口共用备份、发布及校验链。用户明确回退后保留原方向，不在下次启动自动反转。历史 release 证据缺失时保留既有迁移，不据此增加猜测的兼容来源或删除历史版本。

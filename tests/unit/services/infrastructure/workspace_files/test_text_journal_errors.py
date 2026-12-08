@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.hashing import sha256_hex
 from app.schemas.internal_v2.text_mutation import EditText
 from app.services.infrastructure.workspace_files import text_journal
 
@@ -134,8 +133,7 @@ def test_update_journal_failure_preserves_already_published_file(journal_case, m
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "write_text", fail_update)
-        receipt = owner.execute(EditText(target="notes.txt", old_string="before", new_string="after",
-                                         expected_version="sha256:" + sha256_hex(b"before\n")))
+        receipt = owner.execute(EditText(target="notes.txt", old_string="before", new_string="after"))
     assert writes == 2
     assert receipt["status"] == "error" and receipt["effect"] == "completed" and receipt["retryable"] is False
     assert receipt["files"][0]["state"] == "published" and receipt["error_type"] == "OSError"

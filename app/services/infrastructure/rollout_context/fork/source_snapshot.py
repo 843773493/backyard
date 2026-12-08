@@ -9,13 +9,14 @@ import shutil
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.file_permissions import restrict_private_path_access
-from app.core.session_catalog_store.contracts import ForkCapturedPoint
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.sqlite_state import sqlite_file_uri
+from app.domain.session_catalog import ForkCapturedPoint
 from app.services.infrastructure.attachment_blob_catalog.records import (
     ForkAttachmentDirectorySnapshot,
     ForkAttachmentSnapshot,
@@ -43,6 +44,9 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
+PREFIX_CONTROL_NAME = "prefix-control.json"
+_COPIED_SEPARATELY = frozenset((*SQLITE_COPY_FILES, "context-plan-details", "rollout.jsonl"))
+
 _PRIVATE_SOURCE_FILES = frozenset(
     {
         "index.sqlite-shm",
@@ -68,6 +72,8 @@ class ForkRolloutSourceSnapshot:
     manifest_sha256: str
     control_sha256: str
     source_lifecycle_generation: int
+    selected_prefix: bool = False
+    seed_checkpoint_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,42 +163,28 @@ def capture_fork_rollout_snapshot(
                 )
             # 显式冻结副本携带既有锁，后续共享读取不得自行创建文件。
             shutil.copy2(native_io_path(source_lock_path), native_io_path(captured_root / ".rollout.write.lock"))
-        source_files = _tree_manifest(
-            source_rollout,
-            excluded_root_entries=frozenset((*SQLITE_COPY_FILES, "context-plan-details")),
-        )
+        source_files = _tree_manifest(source_rollout, excluded_root_entries=_COPIED_SEPARATELY)
         with _storage_io(source_rollout, "source-mismatch: fork rollout 文件复制失败", "rollout_copy", artifact="fork_source"):
-            shutil.copytree(native_io_path(source_rollout), native_io_path(snapshot_rollout), ignore=_copy_ignore)
+            shutil.copytree(
+                native_io_path(source_rollout), native_io_path(snapshot_rollout),
+                ignore=partial(_copy_ignore, native_io_path(source_rollout)),
+            )
         sqlite_files = copy_live_sqlite_snapshot(
             source_rollout, snapshot_rollout, rollout_lock_held=True,
         )
         index_path = snapshot_rollout / "index.sqlite"
-        committed_offset = None
         with _storage_io(index_path, "source-mismatch: fork SQLite snapshot 检查失败", "sqlite_snapshot", artifact="fork_source"):
-            has_index = native_io_path(index_path).is_file()
-        if has_index:
-            with closing(sqlite3.connect(sqlite_file_uri(index_path) + "?mode=ro&immutable=1", uri=True)) as connection:
-                row = connection.execute("SELECT committed_jsonl_offset FROM database_meta WHERE singleton_id = 1").fetchone()
-                source_files = (*source_files, *_copy_declared_details(
-                    connection, source_rollout=source_rollout, snapshot_rollout=snapshot_rollout,
-                ))
-            if row is None or type(row[0]) is not int or row[0] < 0:
-                raise RuntimeError("source-mismatch: fork snapshot committed JSONL offset 非法")
-            committed_offset = row[0]
-            jsonl = native_io_path(snapshot_rollout / "rollout.jsonl")
-            with _storage_io(jsonl, "source-mismatch: fork JSONL snapshot 冻结失败", "jsonl_snapshot", artifact="fork_source"):
-                if not jsonl.is_file() or jsonl.stat().st_size < committed_offset:
-                    raise _storage_failure(
-                        jsonl, RuntimeError("source-mismatch: fork snapshot JSONL 短于 committed offset"), "jsonl_snapshot", artifact="fork_source",
-                    )
-                with jsonl.open("r+b") as stream:
-                    stream.truncate(committed_offset)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                source_files = tuple(
-                    ForkSnapshotFile("rollout.jsonl", committed_offset, _file_sha256(jsonl))
-                    if file.relative_path == "rollout.jsonl" else file for file in source_files
-                )
+            if not native_io_path(index_path).is_file():
+                raise RuntimeError("source-mismatch: fork 缺少冻结 SQLite index")
+        with closing(sqlite3.connect(sqlite_file_uri(index_path) + "?mode=ro&immutable=1", uri=True)) as connection:
+            row = connection.execute("SELECT committed_jsonl_offset FROM database_meta WHERE singleton_id = 1").fetchone()
+            source_files = (*source_files, *_copy_declared_details(
+                connection, source_rollout=source_rollout, snapshot_rollout=snapshot_rollout,
+            ))
+        if row is None or type(row[0]) is not int or row[0] < 0:
+            raise RuntimeError("source-mismatch: fork snapshot committed JSONL offset 非法")
+        committed_offset = row[0]
+        source_files = (*source_files, _copy_committed_log(source_rollout, snapshot_rollout, committed_offset))
         # live SQLite 的源 hash 由同一个隔离复制 owner 提供；父进程只读取私有副本。
         source_files = tuple(sorted(
             (*source_files, *(ForkSnapshotFile(name, size, digest) for name, size, digest in sqlite_files)),
@@ -252,6 +244,20 @@ def capture_fork_rollout_snapshot(
         if lock is not None:
             lock.release()
 
+    return write_rollout_snapshot_manifest(
+        captured_root=captured_root, snapshot_id=snapshot_id,
+        source_session_id=source_session_id, source_thread_id=source_thread_id,
+        source_files=source_files, control_sha256=control_sha256,
+        source_lifecycle_generation=source_lifecycle_generation, committed_offset=committed_offset,
+    )
+
+
+def write_rollout_snapshot_manifest(
+    *, captured_root: Path, snapshot_id: str, source_session_id: str, source_thread_id: str,
+    source_files: tuple[ForkSnapshotFile, ...], control_sha256: str,
+    source_lifecycle_generation: int, committed_offset: int | None,
+    selected_prefix: bool = False, seed_checkpoint_id: str | None = None,
+) -> ForkRolloutSourceSnapshot:
     manifest_payload = {
         "schema": "fork-rollout-source-snapshot:v1",
         "snapshot_id": snapshot_id,
@@ -268,6 +274,8 @@ def capture_fork_rollout_snapshot(
             for file in source_files
         ],
     }
+    if selected_prefix:
+        manifest_payload["prefix_selection"] = {"seed_checkpoint_id": seed_checkpoint_id}
     manifest_bytes = (
         json.dumps(
             manifest_payload,
@@ -298,6 +306,7 @@ def capture_fork_rollout_snapshot(
         manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
         control_sha256=control_sha256,
         source_lifecycle_generation=source_lifecycle_generation,
+        selected_prefix=selected_prefix, seed_checkpoint_id=seed_checkpoint_id,
     )
 
 
@@ -307,6 +316,30 @@ def _file_sha256(path: Path) -> str:
         while chunk := stream.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _copy_committed_log(source_root: Path, target_root: Path, offset: int) -> ForkSnapshotFile:
+    """从原 JSONL 只读、只写已提交前缀，计算随本次快照传输的摘要。"""
+    name = "rollout.jsonl"
+    source = native_io_path(source_root / name)
+    target = native_io_path(target_root / name)
+    digest = hashlib.sha256()
+    remaining = offset
+    with _storage_io(source, "source-mismatch: fork JSONL snapshot 冻结失败", "jsonl_snapshot", artifact="fork_source"):
+        if source.is_symlink() or not source.is_file() or source.stat().st_size < offset:
+            raise RuntimeError("source-mismatch: 来源 JSONL 不存在或短于 committed offset")
+        # 不让 BufferedReader 为最后一个小片段预读越过提交边界。
+        with source.open("rb", buffering=0) as reader, target.open("xb") as writer:
+            while remaining:
+                chunk = reader.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise RuntimeError("source-mismatch: 来源 JSONL 在捕获过程中缩短")
+                writer.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            writer.flush()
+            os.fsync(writer.fileno())
+    return ForkSnapshotFile(name, offset, digest.hexdigest())
 
 
 def _copy_declared_details(
@@ -349,11 +382,10 @@ def _copy_declared_details(
     return tuple(files)
 
 
-def _copy_ignore(directory: str, names: list[str]) -> set[str]:
-    root = Path(directory)
+def _copy_ignore(root: Path, directory: str, names: list[str]) -> set[str]:
     ignored = {name for name in names if name == "index.sqlite-shm"}
-    if root.name == "rollout":
-        ignored.update(name for name in names if name in (*SQLITE_COPY_FILES, "context-plan-details"))
+    if Path(directory) == root:
+        ignored.update(name for name in names if name in _COPIED_SEPARATELY)
     return ignored
 
 

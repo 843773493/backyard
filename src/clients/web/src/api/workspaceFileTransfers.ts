@@ -1,0 +1,315 @@
+import { sha512 } from "@noble/hashes/sha2.js";
+import { defineRealtimeEvent } from "../../../../shared/realtime.js";
+import { BULK_FILE_OPERATION_TIMEOUT_MS, getApiBaseUrl, requestGatewayResponse, requestJson, unwrapApiData, workspaceHeader } from "./http";
+import { consumeRealtimeSubscription } from "./stream/realtime";
+import { validateSseError } from "../sse/sseRuntimeSchemas";
+import type { WorkspaceUploadEntry } from "./workspaceFilesystem";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "./workspaceIdentity";
+import type { APIResponse, AttachmentRef, WorkspaceFileMutationIntent, WorkspaceFileOperationReceipt } from "../types/backend";
+import { browserUuid } from "../utils/browserUuid";
+
+const ROOT = "/api/v1/workspace/files/transfers";
+const CLIENT_KEY = "boxteam.file-transfer-client";
+// 分片与完整性验证沿 Gateway 的 300 秒等待期限，留出前端建连余量。
+const LONG_UPLOAD_REQUEST_MS = 330_000;
+
+export function newFileOperationId(): string {
+  return `op_${browserUuid().replaceAll("-", "")}`;
+}
+
+export function fileTransferClientId(): string {
+  const existing = sessionStorage.getItem(CLIENT_KEY);
+  if (existing) return existing;
+  const id = newFileOperationId();
+  sessionStorage.setItem(CLIENT_KEY, id);
+  return id;
+}
+
+// 与固定 copyparty up2k_chunksize 一致，分片 SHA-512 在普通 HTTP 上也能计算。
+function chunkSize(size: number): number {
+  let chunk = 1024 * 1024;
+  let step = 512 * 1024;
+  for (;;) {
+    for (const multiplier of [1, 2]) {
+      const count = Math.ceil(size / chunk);
+      if (count <= 256 || (chunk >= 32 * 1024 * 1024 && count <= 4096)) return chunk;
+      chunk += step;
+      step *= multiplier;
+    }
+  }
+}
+
+async function uploadManifest(entry: WorkspaceUploadEntry, signal?: AbortSignal) {
+  const size = entry.file.size;
+  const width = chunkSize(size);
+  const hashes: string[] = [];
+  for (let offset = 0; offset < size; offset += width) {
+    signal?.throwIfAborted();
+    const slice = await entry.file.slice(offset, offset + width).arrayBuffer();
+    const digest = sha512(new Uint8Array(slice)).subarray(0, 33);
+    hashes.push(btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_"));
+  }
+  return { path: entry.relativePath, size, hashes };
+}
+
+function request<T>(port: number, workspace: string, path: string,
+  init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  return requestJson<APIResponse<T>>(port, ROOT + path, {
+    ...init, headers: { ...workspaceHeader(workspace), ...init.headers },
+  }).then(unwrapApiData);
+}
+
+export interface AttachmentTransferReceipt {
+  operation_id: string;
+  kind: "attachment";
+  state: "receiving" | "paused" | "processing" | "committed" | "rejected" | "cancelled";
+  receipt_revision: number;
+  queue_seq: number;
+  result?: AttachmentRef | null;
+  error_code?: string | null;
+  error_detail?: string | null;
+}
+
+export function isAttachmentTransfer(receipt: { kind: string }): receipt is AttachmentTransferReceipt {
+  return receipt.kind === "attachment";
+}
+
+type TransferReceipt = WorkspaceFileOperationReceipt | AttachmentTransferReceipt;
+
+export interface FileTransferView {
+  receipt: Omit<WorkspaceFileOperationReceipt, "directories" | "snapshots"> | AttachmentTransferReceipt;
+  client_id: string;
+  directory?: string;
+  session_id?: string;
+  thread_id?: string;
+  files: { path: string; size: number; confirmed: number }[];
+  empty_directories: string[];
+  pause_requested: boolean;
+  resume_after: number | null;
+  retry_path: string | null;
+  original_paths: string[];
+  server_source: string | null;
+  summary?: { title: string; entry_count: number; total: number; confirmed: number };
+}
+
+export function getWorkspaceFileTransferDetails(port: number, workspace: string, operationId: string, signal?: AbortSignal) {
+  return request<FileTransferView & { intent?: WorkspaceFileMutationIntent }>(port, workspace, `/${operationId}/details`, { signal });
+}
+
+export function serverFileSourceOwner(uri: string): string | null {
+  const owner = /^boxteam:\/\/(gateway_[0-9a-f]{32})\/workspace\/([^/]+)\/resources\/files\/root\/.+$/u.exec(uri);
+  return owner ? gatewayWorkspaceKey({ gatewayId: owner[1], workspaceId: owner[2] }) : null;
+}
+
+export function startServerFileTransfer(port: number, target: string, source: string,
+  clientId: string, intent: WorkspaceFileMutationIntent, resume = false, retryPath?: string | null) {
+  const owner = serverFileSourceOwner(source);
+  if (!owner) throw new Error("服务器源需要明确的普通工作区文件地址");
+  return request<WorkspaceFileOperationReceipt>(port, owner, "/server", {
+    method: "POST", timeoutMs: BULK_FILE_OPERATION_TIMEOUT_MS,
+    body: JSON.stringify({ intent, source_uri: source, client_id: clientId, target_gateway: workspaceOwnerFromKey(target).gatewayId,
+      resume, retry_path: retryPath }),
+  });
+}
+
+export async function resumeServerFileTransfer(port: number, target: string, id: string, retryPath?: string) {
+  const details = await getWorkspaceFileTransferDetails(port, target, id);
+  if (!details.server_source || !details.intent) throw new Error("原传输没有服务器源");
+  return startServerFileTransfer(port, target, details.server_source, details.client_id, details.intent,
+    true, retryPath ?? details.retry_path);
+}
+
+function transferView(value: unknown): FileTransferView {
+  const event = value as FileTransferView;
+  if (!event?.receipt || !Array.isArray(event.files) || !Number.isSafeInteger(event.receipt.receipt_revision)) {
+    throw new Error("文件传输事件格式无效");
+  }
+  return event;
+}
+
+type TransferObserver = {
+  update: (items: readonly FileTransferView[], snapshot: boolean) => void;
+  outsidePage?: (item: FileTransferView) => void;
+  error: (error: unknown) => void;
+};
+
+const observations = new Map<string, {
+  controller: AbortController;
+  observers: Set<TransferObserver>;
+  items?: readonly FileTransferView[];
+}>();
+
+export function observeWorkspaceFileTransfers(port: number, workspace: string, observer: TransferObserver): () => void {
+  const key = JSON.stringify([getApiBaseUrl(port), workspace]);
+  let observation = observations.get(key);
+  if (!observation) {
+    const current = { controller: new AbortController(), observers: new Set<TransferObserver>(), items: undefined as readonly FileTransferView[] | undefined };
+    observations.set(key, current);
+    observation = current;
+    const publish = (items: readonly FileTransferView[], snapshot = false) => {
+      current.items = items;
+      for (const listener of current.observers) listener.update(items, snapshot);
+    };
+    const { signal } = current.controller;
+    let page: FileTransferView[] | undefined;
+    let before: number | null = null;
+    void consumeRealtimeSubscription(port, () => {
+      page = undefined;
+      return { path: ROOT + "/events", headers: workspaceHeader(workspace) };
+    }, {
+      signal,
+      events: {
+        error: defineRealtimeEvent(validateSseError, error => { throw new Error(error.message); }),
+        snapshot_begin: defineRealtimeEvent(() => null, () => { page = []; }),
+        snapshot_item: defineRealtimeEvent(transferView, item => {
+          if (!page || page.length >= 100) throw new Error("文件传输现态超出声明范围");
+          page.push(item);
+        }),
+        snapshot_end: defineRealtimeEvent(value => {
+          const boundary = (value as { before?: unknown } | null)?.before;
+          if (boundary === null || typeof boundary === "number" && Number.isSafeInteger(boundary) && boundary > 0) return boundary;
+          throw new Error("文件传输现态页边界无效");
+        }, boundary => {
+          if (!page) throw new Error("文件传输现态未建立");
+          before = boundary;
+          const prior = new Map(current.items?.map(item => [item.receipt.operation_id, item]));
+          publish(page.map(item => {
+            const previous = prior.get(item.receipt.operation_id);
+            return previous && previous.receipt.receipt_revision > item.receipt.receipt_revision ? previous : item;
+          }), true);
+          page = undefined;
+        }),
+        transfer: defineRealtimeEvent(transferView, event => {
+          const items = current.items ?? [];
+          const prior = items.find(item => item.receipt.operation_id === event.receipt.operation_id);
+          if (prior && prior.receipt.receipt_revision >= event.receipt.receipt_revision) return;
+          if (before !== null && event.receipt.queue_seq < before) {
+            for (const listener of current.observers) listener.outsidePage?.(event);
+            return;
+          }
+          const next = items.filter(item => item !== prior);
+          next.push(event);
+          next.sort((left, right) => right.receipt.queue_seq - left.receipt.queue_seq);
+          if (next.indexOf(event) < 100) publish(next.slice(0, 100));
+          else for (const listener of current.observers) listener.outsidePage?.(event);
+        }),
+      },
+    }).catch(error => {
+      if (signal.aborted) return;
+      observations.delete(key);
+      current.items = undefined;
+      for (const listener of current.observers) listener.error(error);
+    });
+  }
+  const active = observation;
+  active.observers.add(observer);
+  if (active.items) observer.update(active.items, true);
+  return () => {
+    active.observers.delete(observer);
+    if (active.observers.size > 0) return;
+    active.controller.abort();
+    if (observations.get(key) === active) observations.delete(key);
+  };
+}
+
+export function controlWorkspaceUpload(port: number, workspace: string, operation: string, action: "pause" | "cancel") {
+  return request<TransferReceipt>(port, workspace, `/${operation}/${action}`, { method: "POST" });
+}
+
+export async function sendWorkspaceUpload(port: number, workspace: string, entries: readonly WorkspaceUploadEntry[],
+  intent: WorkspaceFileMutationIntent | { client_operation_id: string }, directoryQuery?: URLSearchParams,
+  retryPath?: string): Promise<WorkspaceFileOperationReceipt> {
+  const files = [];
+  for (const entry of entries) files.push(await uploadManifest(entry));
+  const client_id = fileTransferClientId();
+  const body = { client_id, files };
+  if (directoryQuery) {
+    const receipt = await request<WorkspaceFileOperationReceipt>(port, workspace, `?${directoryQuery}`, {
+      method: "POST", body: JSON.stringify({ ...body, intent }),
+    });
+    if (receipt.state !== "receiving" && receipt.state !== "paused") return receipt;
+  }
+  return sendRecordedUpload<WorkspaceFileOperationReceipt>(port, workspace, intent.client_operation_id, entries, body,
+    { resume: !directoryQuery, retryPath });
+}
+
+type UploadManifest = Awaited<ReturnType<typeof uploadManifest>>;
+
+async function sendRecordedUpload<T extends TransferReceipt>(port: number, workspace: string, operationId: string,
+  entries: readonly WorkspaceUploadEntry[], body: { files: UploadManifest[]; client_id: string },
+  { resume, retryPath, signal }: { resume: boolean; retryPath?: string; signal?: AbortSignal }): Promise<T> {
+  signal?.throwIfAborted();
+  const base = "/" + operationId;
+  const { files } = body;
+  const { sender } = await request<{ sender: string }>(port, workspace, base + "/claim", {
+    method: "POST", body: JSON.stringify({ ...body, resume, retry_path: retryPath }),
+  });
+  const headers = { "X-BoxTeam-Upload-Sender": sender };
+  try {
+    signal?.throwIfAborted();
+    for (const [index, entry] of entries.entries()) {
+      const file = files[index];
+      const part = base + `/parts/${index}/`;
+      const { missing } = await request<{ missing: string[] }>(port, workspace, part + "handshake", {
+        method: "POST", headers, signal, timeoutMs: BULK_FILE_OPERATION_TIMEOUT_MS,
+      });
+      const width = chunkSize(file.size);
+      for (const hash of missing) {
+        const offset = file.hashes.indexOf(hash) * width;
+        if (offset < 0) throw new Error("目标返回了未登记的文件分片");
+        const response = await requestGatewayResponse(port, ROOT + part + "chunk", {
+          method: "POST", headers: { ...workspaceHeader(workspace), ...headers,
+            "Content-Type": "application/octet-stream", "X-BoxTeam-Upload-Hash": hash },
+          body: entry.file.slice(offset, offset + width), signal, timeoutMs: LONG_UPLOAD_REQUEST_MS,
+        });
+        const { confirmed } = unwrapApiData(await response.json() as APIResponse<{ confirmed: string }>);
+        if (confirmed !== hash) throw new Error("目标没有确认本次发送的分片");
+      }
+    }
+    return await request<T>(port, workspace, base + "/complete", {
+      method: "POST", headers, signal, timeoutMs: LONG_UPLOAD_REQUEST_MS,
+    });
+  } catch (error) {
+    // 退出发送循环后才确认停止。若完成回执在途中丢失，沿用 owner 已记录的发布状态。
+    const stopped = await request<T>(port, workspace, base + "/source-stopped", {
+      method: "POST", headers,
+    }).catch(() => null);
+    if (stopped && stopped.state !== "receiving" && (stopped.state !== "paused" || stopped.error_detail == null)) return stopped;
+    throw error;
+  }
+}
+
+export async function getAttachmentTransfer(port: number, workspace: string, operationId: string, resultKey: string, signal?: AbortSignal) {
+  const receipt = await request<AttachmentTransferReceipt>(port, workspace, `/${operationId}`, {
+    signal, headers: { "X-BoxTeam-Attachment-Result-Key": resultKey },
+  });
+  if (!receipt.result) return receipt;
+  const { data_url: _wireInlineBytes, ...result } = receipt.result;
+  return { ...receipt, result };
+}
+
+export async function sendAttachmentTransfer(port: number, workspace: string, operationId: string, file: File,
+  target: { sessionId: string; threadId: string; resultKey: string } | undefined, signal?: AbortSignal) {
+  const entry = { file, name: file.name, relativePath: file.name };
+  const manifest = await uploadManifest(entry, signal);
+  const client_id = fileTransferClientId();
+  if (target) {
+    const receipt = await request<AttachmentTransferReceipt>(port, workspace, "/attachments", {
+      method: "POST", body: JSON.stringify({ operation_id: operationId, client_id, file: manifest,
+        content_type: file.type || "application/octet-stream", result_key: target.resultKey, session_id: target.sessionId, thread_id: target.threadId }),
+    });
+    if (receipt.state !== "receiving" && receipt.state !== "paused") return receipt;
+  }
+  return sendRecordedUpload<AttachmentTransferReceipt>(port, workspace, operationId, [entry],
+    { files: [manifest], client_id }, { resume: !target, signal });
+}
+
+export function transferWorkspaceFileToDraft(port: number, workspace: string, operationId: string,
+  target: { sessionId: string; threadId: string; resultKey: string; source: string; name: string; contentType?: string | null }) {
+  return request<AttachmentTransferReceipt>(port, workspace, "/attachments/from-file", {
+    method: "POST", timeoutMs: BULK_FILE_OPERATION_TIMEOUT_MS,
+    body: JSON.stringify({ operation_id: operationId, client_id: fileTransferClientId(), result_key: target.resultKey,
+      session_id: target.sessionId, thread_id: target.threadId, source: target.source,
+      name: target.name, content_type: target.contentType }),
+  });
+}

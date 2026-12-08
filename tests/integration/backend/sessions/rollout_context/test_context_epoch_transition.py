@@ -1,4 +1,4 @@
-"""真实 checkpoint/rewind/compaction → published source → prepare/seal 的同 owner 合同。"""
+"""真实 checkpoint/rewind 与 published source 的同 owner 合同。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -22,15 +24,14 @@ from langchain_core.messages import (
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import empty_checkpoint
 
-from app.agents.skill_runtime import (
+from app.agents.skill_context import (
     WorkspaceSkillsMiddleware,
     install_frozen_skill_catalog,
 )
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_uuid_hex
-from app.core.lifecycle import LifetimeScope
-from app.core.model_request_context import SummaryCandidateScope
 from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
 from app.domain.itemized.epoch.prefix_epoch import (
     EpochReason,
     ProviderProfileChangeRequiresRebuildError,
@@ -48,6 +49,8 @@ from app.domain.itemized.mutation_intents import (
     RebuildContextEpochIntent,
 )
 from app.domain.itemized.plans.contributions import SourceBinding
+from app.prompting import PromptSection, internal_message_factory
+from app.prompting.validation import parse_root_section
 from app.services.infrastructure.resource_platform.registry.context_source_reactor import (
     ContextSourceReactor,
 )
@@ -56,6 +59,9 @@ from app.services.infrastructure.resource_platform.sources.workspace_file_resour
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
+)
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    message_snapshot,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -72,12 +78,11 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
 )
-from app.services.mapping.itemized.canonical_langchain import (
-    project_summary_source,
-    summary_source_groups,
-)
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.itemized_projection_helpers import (
+from tests.support.rollout.compaction_application import (
+    generate_compaction_candidate,
+)
+from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
 
@@ -148,7 +153,6 @@ class EpochCase:
     def prepare(
         self, key: str, *, model: str = "epoch-provider", supplier=None,
         request_messages: tuple[BaseMessage, ...] = (),
-        summary_candidate: SummaryCandidateScope | None = None,
     ) -> dict[str, object]:
         selected = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
         with self.scope():
@@ -157,31 +161,68 @@ class EpochCase:
                 turn_id=str(self.accepted["turn_id"]), execution_id=str(self.accepted["initial_execution_id"]),
                 plan_creation_idempotency_key="epoch-create:" + key, seal_idempotency_key="epoch-seal:" + key,
                 context_source_manager=self.manager, tool_set_supplier=supplier or (lambda: selected),
-                request_messages=request_messages, summary_candidate=summary_candidate,
+                request_messages=request_messages,
                 **self.wire(model, "chat_completions"),
                 **self.activation(
                     self.saver, plan_creation_idempotency_key="epoch-create:" + key,
                 ),
             )
 
-    def checkpoint(self, key: str, *, compaction: bool = False, messages: list[BaseMessage] | None = None) -> None:
+    def checkpoint(self, key: str, *, messages: list[BaseMessage] | None = None, snapshot: bool = False) -> None:
         checkpoint = empty_checkpoint()
         checkpoint["id"] = key
-        checkpoint["channel_values"] = {"messages": [self.user] if messages is None else messages}
-        if compaction:
-            checkpoint["channel_values"]["_summarization_event"] = {
-                "cutoff_index": len(checkpoint["channel_values"]["messages"]),
-                "cutoff_message_id": checkpoint["channel_values"]["messages"][-1].id,
-                "summary_message": HumanMessage(content="已完成的对话摘要", id=f"summary-{key}"),
+        selected = [self.user] if messages is None else messages
+        checkpoint["channel_values"] = {"messages": message_snapshot(selected) if snapshot else selected}
+        with self.scope():
+            current = self.saver.get_tuple(self.config)
+            current_version = (
+                current.checkpoint["channel_versions"].get("messages")
+                if current is not None else None
+            )
+            checkpoint["channel_versions"] = {
+                "messages": self.saver.get_next_version(current_version, None),
             }
-        checkpoint["channel_versions"] = {name: key for name in checkpoint["channel_values"]}
         checkpoint["updated_channels"] = list(checkpoint["channel_values"])
         with self.scope():
             self.config = self.saver.put(
                 self.config, checkpoint,
-                {"source": "compaction" if compaction else "loop", "step": 1},
+                {"source": "loop", "step": 1},
                 checkpoint["channel_versions"],
             )
+
+    async def prepare_compaction(self, key: str, model: BaseChatModel):
+        admission = self.saver.execution_admission(
+            self.owner.session_id,
+            thread_id=self.owner.thread_id,
+            execution_id=str(self.accepted["initial_execution_id"]),
+        )
+        return await generate_compaction_candidate(
+            self.saver,
+            session_id=self.owner.session_id,
+            thread_id=self.owner.thread_id,
+            admission=admission,
+            model=model,
+            candidate_id=f"epoch-{key}",
+            task_id=f"epoch-task-{key}",
+        )
+
+    def adopt_compaction(self, frozen):
+        with self.scope():
+            with self.saver._context_reader.open_snapshot(
+                self.owner.session_id, self.owner.thread_id, frozen.checkpoint_ns,
+            ) as snapshot:
+                expected_view = self.saver._storage.checkpoints.active_view_id(snapshot)
+            if expected_view is None:
+                raise RuntimeError("epoch-test-active-view-missing: 采用前活动 view 不存在")
+            applied = self.saver.adopt_candidate(
+                self.config,
+                ApplyCompactionCandidateIntent(frozen, expected_view),
+            )
+        self.config = applied.config
+
+    async def compact(self, key: str, model: BaseChatModel) -> None:
+        frozen, _result = await self.prepare_compaction(key, model)
+        self.adopt_compaction(frozen)
 
     def rewind(self, checkpoint: str, *, anchor: str | None = None, anchor_mode: str = "inclusive") -> None:
         with self.scope():
@@ -303,8 +344,8 @@ def rebuild_reads(monkeypatch):
     reads: list[ContextSourceRebuildState | None] = []
     load = RolloutCheckpointSaver.load_context_source_rebuild_state
 
-    def observe(saver, owner, *, checkpoint_ns=""):
-        result = load(saver, owner, checkpoint_ns=checkpoint_ns)
+    def observe(saver, owner, **options):
+        result = load(saver, owner, **options)
         reads.append(result)
         return result
 
@@ -373,7 +414,7 @@ def test_tracking_contract_survives_provider_retry_and_cold_append(epoch_case):
     prepared = case.prepare("tracking-contract")
     original = case.snapshot(prepared)
     refs = [ref for frame in original.seal_binding.prefix.state.frames for ref in frame.item_refs]
-    assert original.seal_binding.format_version == 4
+    assert original.seal_binding.format_version == 5
     assert {ref.source_tracking_at_seal for ref in refs if ref.ref_type == "source_item"} == {"tracked", "untracked"}
     assert any(ref.ref_type == "canonical_item" for ref in refs)
     assert all(ref.source_tracking_at_seal is None for ref in refs if ref.ref_type == "canonical_item")
@@ -384,7 +425,7 @@ def test_tracking_contract_survives_provider_retry_and_cold_append(epoch_case):
     assert case.selected_rows() == rows
     assert canonical_json_bytes(case.snapshot(prepared).to_dict()) == sealed_bytes
     following = case.snapshot(case.prepare("tracking-following"))
-    assert following.seal_binding.format_version == 4
+    assert following.seal_binding.format_version == 5
     assert following.seal_binding.prefix.state.epoch == original.seal_binding.prefix.state.epoch
     old_frames = original.seal_binding.prefix.state.frames
     assert following.seal_binding.prefix.state.frames[:len(old_frames)] == old_frames
@@ -424,10 +465,9 @@ def test_prepare_pending_reuses_empty_read_but_default_freeze_reads_again(epoch_
     assert case.source_rows() == before
 
 
-@pytest.mark.parametrize("minimal_system", (False, True))
 @pytest.mark.parametrize("with_transition", (False, True))
-def test_summary_reads_rebuild_once_without_applying_sources_or_epoch(
-    epoch_case, rebuild_reads, minimal_system, with_transition,
+def test_summary_does_not_read_rebuild_or_apply_sources_or_epoch(
+    epoch_case, rebuild_reads, frozen_summary_prepare, with_transition,
 ):
     case = epoch_case
     if with_transition:
@@ -437,16 +477,12 @@ def test_summary_reads_rebuild_once_without_applying_sources_or_epoch(
         case.manager.observe("workspace:rules", "待摘要的第二版", revision="rules:2")
     before, pending, view = case.source_rows(), case.pending_rows(), case.active_view()
     items = case.saver._storage.storage.read_items(case.owner.session_id, case.owner.thread_id)
-    messages = tuple(project_summary_source(group) for group in summary_source_groups(items).values())
     rebuild_reads.clear()
-    result = case.prepare(
-        "summary-read", request_messages=messages,
-        summary_candidate=SummaryCandidateScope(0, "initial", False, minimal_system, canonical_messages=messages),
-    )
-    assert len(rebuild_reads) == 1
-    assert (rebuild_reads[0] is not None) is with_transition
+    result = frozen_summary_prepare(case.saver, case.owner.session_id, case.owner.thread_id,
+                                    key="summary-read", items=items)
+    assert rebuild_reads == []
     snapshot = case.snapshot(result)
-    assert snapshot.selection_policy == "summary_candidate"
+    assert snapshot.selection_policy == "derived_request"
     assert snapshot.seal_binding.source_revisions == ()
     assert snapshot.seal_binding.prefix.consumed_transition is None
     assert case.source_rows() == before
@@ -496,10 +532,11 @@ def test_rewind_reconciles_only_from_frozen_control_state(
     assert case.active_view() == target_view
     assert rebuilt["messages"][0] == SystemMessage(
         content=snapshot.seal_binding.root.content, id="root:" + snapshot.seal_binding.prefix.state.epoch.token,
+        response_metadata={"context_source_protocol": 3},
     )
-    assert json.loads(rebuilt["messages"][0].content)["sources"][0]["body"] == "基础规则第二版"
+    assert parse_root_section(rebuilt["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第二版"
     assert isinstance(rebuilt["messages"][-1], HumanMessage)
-    assert json.loads(rebuilt["messages"][-1].content)["sources"][0]["body"] == "v2\n"
+    assert parse_root_section(rebuilt["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == "v2\n"
     assert len([message for message in rebuilt["messages"] if isinstance(message, SystemMessage)]) == 1
     assert all(row[2] == row[3] and row[2].endswith(":2") for row in case.source_rows())
     assert case.publisher.reads == [RULES_URI, SKILL_URI]
@@ -629,10 +666,14 @@ def test_rebuild_rejects_state_header_mismatch_without_committing(epoch_case, mo
 
 
 @pytest.mark.parametrize("boundary", ("rewind", "compaction"))
-def test_real_rebuild_intent_uses_boundary_transaction_and_rolls_back_before_retry(
-    epoch_case, monkeypatch, boundary,
+@pytest.mark.asyncio
+async def test_real_rebuild_intent_uses_boundary_transaction_and_rolls_back_before_retry(
+    epoch_case, monkeypatch, boundary, compaction_summary_model,
 ):
     case = epoch_case
+    candidate = None
+    if boundary == "compaction":
+        candidate, _result = await case.prepare_compaction("typed-compaction", compaction_summary_model)
     before = tuple(case.connection.iterdump())
     jsonl = case.saver._storage.storage.jsonl_path(case.owner.session_id, thread_id=case.owner.thread_id)
     before_jsonl = jsonl.read_bytes()
@@ -666,16 +707,15 @@ def test_real_rebuild_intent_uses_boundary_transaction_and_rolls_back_before_ret
         if fail:
             raise RuntimeError("injected typed rebuild boundary failure")
 
-    def rebuild():
+    async def rebuild():
         if boundary == "rewind":
             case.rewind("checkpoint-first")
         else:
-            case.checkpoint("checkpoint-typed-compaction", compaction=True,
-                            messages=[case.user, AIMessage(content="typed 事务摘要", id="typed-summary")])
+            case.adopt_compaction(candidate)
 
     monkeypatch.setattr(case.saver, "consume_mutation_intent", observe)
     with pytest.raises(RuntimeError, match="injected typed rebuild"):
-        rebuild()
+        await rebuild()
     assert len(receipts) == 1
     assert tuple(case.connection.iterdump()) == before
     assert jsonl.read_bytes() == before_jsonl
@@ -683,7 +723,7 @@ def test_real_rebuild_intent_uses_boundary_transaction_and_rolls_back_before_ret
         (owner, facade.consumed_keys) for owner, facade in case.saver._mutation_intent_facades.items()
     ) == before_facades
     fail = False
-    rebuild()
+    await rebuild()
     assert len(receipts) == 2
     intent = receipts[-1]
     assert case.pending_rows()[0][1:4] == (intent.target_view_id, boundary, "pending")
@@ -973,7 +1013,7 @@ def test_snapshot_activation_after_cutoff_is_not_restored_or_refrozen(epoch_case
     case = epoch_case
     binding = case.load_snapshot()
     visible = case.prepare("snapshot-after-cutoff")
-    assert json.loads(visible["messages"][-1].content)["sources"][0]["body"] == binding.body
+    assert parse_root_section(visible["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == binding.body
     old_bytes = canonical_json_bytes(case.snapshot(visible).to_dict())
     case.rewind("checkpoint-first")
     rebuilt = case.prepare("without-post-cutoff-snapshot")
@@ -990,7 +1030,7 @@ def test_same_checkpoint_earlier_user_anchor_removes_snapshot_after_restart(epoc
     binding = case.load_snapshot()
     visible = case.prepare("snapshot-before-same-checkpoint-cut")
     original = case.snapshot(visible)
-    assert json.loads(visible["messages"][-1].content)["sources"][0]["body"] == binding.body
+    assert parse_root_section(visible["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == binding.body
     (original_ref, original_block), = (
         (ref, block) for frame in original.seal_binding.prefix.state.frames if frame.role == "user" and frame.source_protocol is not None
         for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)
@@ -1012,15 +1052,18 @@ def test_same_checkpoint_earlier_user_anchor_removes_snapshot_after_restart(epoc
     case.rewind(checkpoint_id, anchor=case.user.id)
     (pending,) = case.pending_rows()
     assert pending[2:] == ("rewind", "pending", None)
+    root_item = case.accepted["root_input_item_id"]
     assert case.connection.execute(
-        "SELECT source_checkpoint_id FROM context_epoch_transitions WHERE transition_id=?",
+        "SELECT source_checkpoint_id,canonical_cut_kind,canonical_cut_item_id "
+        "FROM context_epoch_transitions WHERE transition_id=?",
         (pending[0],),
-    ).fetchone() == (checkpoint_id,)
+    ).fetchone() == (checkpoint_id, "after_canonical", root_item)
     control = json.loads(case.connection.execute(
         "SELECT payload_json FROM control_events WHERE control_kind='rewind' ORDER BY control_sequence DESC LIMIT 1"
     ).fetchone()[0])
     assert control["source_checkpoint_id"] == checkpoint_id
     assert control["source_anchor"] == case.user.id
+    assert control["source_item_id"] == root_item
     assert case.connection.execute(
         "SELECT message_id FROM messages WHERE message_sequence=?",
         (control["cutoff_message_sequence"],),
@@ -1082,7 +1125,7 @@ def test_promoted_snapshot_root_preserves_activation_frontier_through_actual_rew
     promoted_snapshot = case.snapshot(promoted)
     assert promoted_snapshot.seal_binding.prefix.state.epoch.reason == EpochReason.TOOLSET_CHANGED
     assert promoted_snapshot.seal_binding.prefix.state.epoch.ordinal == activated.seal_binding.prefix.state.epoch.ordinal + 1
-    assert [block["body"] for block in json.loads(promoted["messages"][0].content)["sources"]
+    assert [block["body"] for block in parse_root_section(promoted["messages"][0].content, tag="context_sources")["sources"]
             if block["source_identity"] == "skill:one-shot"] == [binding.body]
     assert all(ref.source_identity != "skill:one-shot"
                for frame in promoted_snapshot.seal_binding.prefix.state.frames if frame.role == "user"
@@ -1130,7 +1173,7 @@ def test_promoted_snapshot_root_preserves_activation_frontier_through_actual_rew
     assert ("skill:one-shot" in sources) == (cut == "complete")
     if cut == "complete":
         assert sources["skill:one-shot"] == binding.activation_revision
-        assert [block["body"] for block in json.loads(rebuilt["messages"][0].content)["sources"]
+        assert [block["body"] for block in parse_root_section(rebuilt["messages"][0].content, tag="context_sources")["sources"]
                 if block["source_identity"] == "skill:one-shot"] == [binding.body]
     else:
         assert all(binding.body not in message.content for message in rebuilt["messages"])
@@ -1150,7 +1193,10 @@ def test_promoted_snapshot_root_preserves_activation_frontier_through_actual_rew
 
 
 @pytest.mark.parametrize("boundary", ("rewind", "compaction"))
-def test_visible_snapshot_is_carried_from_committed_detail_after_restart(epoch_case, boundary):
+@pytest.mark.asyncio
+async def test_visible_snapshot_is_carried_from_committed_detail_after_restart(
+    epoch_case, boundary, compaction_summary_model,
+):
     case = epoch_case
     binding = case.load_snapshot()
     visible = case.prepare("snapshot-before-cutoff")
@@ -1160,8 +1206,7 @@ def test_visible_snapshot_is_carried_from_committed_detail_after_restart(epoch_c
     if boundary == "rewind":
         case.rewind("checkpoint-snapshot-visible")
     else:
-        case.checkpoint("checkpoint-snapshot-compacted", compaction=True,
-                        messages=[case.user, AIMessage(content="压缩后的摘要", id="snapshot-summary")])
+        await case.compact("snapshot-compacted", compaction_summary_model)
     (pending,) = case.pending_rows()
     assert pending[2:] == (boundary, "pending", None)
     case.publisher.publish(binding.display_uri, "snapshot:wrong", "不得读取的当前正文", available=False)
@@ -1186,14 +1231,18 @@ def test_visible_snapshot_is_carried_from_committed_detail_after_restart(epoch_c
     assert canonical_json_bytes(case.snapshot(visible).to_dict()) == old_bytes
 
 
-def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_control_baseline(epoch_case):
+@pytest.mark.parametrize("mode", ("inclusive", "before"))
+def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_control_baseline(epoch_case, mode):
     case = epoch_case
     first = case.snapshot(case.first)
     (first_frame, first_ref), = tuple(
         (frame, ref) for frame in first.seal_binding.prefix.state.frames for ref in frame.item_refs
         if ref.source_identity == "skill:debugging"
     )
-    answer = AIMessage(content="第一版来源之后的真实 canonical 回答 B", id="source-revision-answer-b")
+    answer = AIMessage(content=[
+        {"type": "reasoning", "reasoning": "第一版来源的思考块"},
+        "第一版来源之后的真实 canonical 回答 B",
+    ], id="source-revision-answer-b")
     case.checkpoint("checkpoint-between-source-revisions", messages=[case.user, answer])
     second = case.advance()
     second_snapshot = case.snapshot(second)
@@ -1208,6 +1257,11 @@ def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_contro
         "json_extract(projection_manifest_json, '$.projection_identity.projection_message_id')=?",
         (answer.id,),
     ).fetchone()
+    answer_group = [item for item, in case.connection.execute(
+        "SELECT item_id FROM item_catalog WHERE message_group_id=(SELECT message_group_id FROM item_catalog WHERE item_id=?) "
+        "ORDER BY item_sequence", (answer_item,),
+    )]
+    assert len(answer_group) == 2 and answer_group[-1] == answer_item
     assert case.connection.execute(
         "SELECT ref_id, source_revision, source_cut_position_kind, source_cut_item_id "
         "FROM context_assembly_selections WHERE assembly_id=? AND ref_id IN (?, ?) ORDER BY plan_ordinal",
@@ -1231,8 +1285,17 @@ def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_contro
     ).fetchone()
     assert checkpoint_control == ("untracked", "skill:2", "skill:2")
     immutable = tuple(canonical_json_bytes(value.to_dict()) for value in (first, second_snapshot))
-    case.rewind(checkpoint, anchor=answer.id)
+    case.rewind(checkpoint, anchor=answer.id, anchor_mode=mode)
     (pending,) = case.pending_rows()
+    assert case.connection.execute(
+        "SELECT canonical_cut_kind,canonical_cut_item_id FROM context_epoch_transitions WHERE transition_id=?",
+        (pending[0],),
+    ).fetchone() == (("before_canonical", answer_group[0]) if mode == "before" else ("after_canonical", answer_item))
+    visible = [item for item, in case.connection.execute(
+        "SELECT item_id FROM context_view_items WHERE view_id=? AND visible=1 AND item_id IN (?,?) "
+        "ORDER BY logical_item_ordinal", (case.active_view(), *answer_group),
+    )]
+    assert visible == ([] if mode == "before" else answer_group)
     # registration 按目标 checkpoint 恢复，observed/audit revision 保留；
     # 只有真正被 cut 保留的最后 ref/revision 能成为 visible committed 基准。
     assert {row[0]: row[1:4] for row in case.source_rows()}["skill:debugging"] == (
@@ -1253,9 +1316,9 @@ def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_contro
         for frame in snapshot.seal_binding.prefix.state.frames for ref in frame.item_refs
         if ref.source_identity == "skill:debugging"
     )
-    expected = json.loads(first_frame.content)
+    expected = parse_root_section(first_frame.content, tag="context_sources")
     expected["sources"][0]["source_tracking_at_seal"] = "untracked"
-    assert retained == ((first_ref.ref_id, "skill:1", canonical_json_bytes(expected).decode()),)
+    assert retained == ((first_ref.ref_id, "skill:1", internal_message_factory.render_root_section(PromptSection("context_sources", expected))),)
     assert all(ref.ref_id != second_ref.ref_id for frame in snapshot.seal_binding.prefix.state.frames for ref in frame.item_refs)
     assert {source.source_id: source.revision for source in snapshot.seal_binding.source_revisions} == {
         "workspace:rules": "rules:2",
@@ -1288,7 +1351,7 @@ def test_untrack_before_and_after_checkpoint_changes_actual_rewind_tracking(epoc
     case.rewind("checkpoint-tracked")
     assert {row[0]: row[1] for row in case.source_rows()}["skill:debugging"] == "tracked"
     restored = case.prepare("tracked-again")
-    assert json.loads(restored["messages"][-1].content)["sources"][0]["body"] == "v2\n"
+    assert parse_root_section(restored["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == "v2\n"
     case.rewind("checkpoint-untracked")
     assert {row[0]: row[1] for row in case.source_rows()}["skill:debugging"] == "untracked"
     case.publisher.reads.clear()
@@ -1304,21 +1367,41 @@ def test_untrack_before_and_after_checkpoint_changes_actual_rewind_tracking(epoc
     assert case.manager.prepare_pending() is None
 
 
-def test_actual_compaction_checkpoint_defers_epoch_and_materializes_full_sources(
-    epoch_case, rebuild_reads, rebuild_state_scans,
+@pytest.mark.asyncio
+async def test_actual_compaction_candidate_defers_epoch_and_rebuilds_frozen_sources(
+    epoch_case, rebuild_reads, rebuild_state_scans, compaction_summary_model,
 ):
     case = epoch_case
     second = case.advance()
-    old_snapshot = canonical_json_bytes(case.snapshot(second).to_dict())
-    before_assemblies = case.connection.execute("SELECT count(*) FROM context_assemblies").fetchone()
-    case.checkpoint("checkpoint-compacted", compaction=True, messages=[case.user, AIMessage(content="压缩摘要", id="summary-epoch")])
+    second_bytes = canonical_json_bytes(case.snapshot(second).to_dict())
+    before_assemblies = case.saver.list_context_assemblies(
+        case.owner.session_id, case.owner.thread_id,
+    )
+    await case.compact("source-epoch-compaction", compaction_summary_model)
     (pending,) = case.pending_rows()
     assert pending[2:] == ("compaction", "pending", None)
-    assert case.connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == before_assemblies
+    after_assemblies = case.saver.list_context_assemblies(
+        case.owner.session_id, case.owner.thread_id,
+    )
+    before_main_assemblies = tuple(
+        assembly.assembly_id for assembly in before_assemblies
+        if assembly.selection_policy == "active_view"
+    )
+    after_main_assemblies = tuple(
+        assembly.assembly_id for assembly in after_assemblies
+        if assembly.selection_policy == "active_view"
+    )
+    assert after_main_assemblies == before_main_assemblies
+    new_assemblies = tuple(
+        assembly for assembly in after_assemblies
+        if assembly.assembly_id not in {existing.assembly_id for existing in before_assemblies}
+    )
+    assert new_assemblies
+    assert all(assembly.selection_policy == "derived_request" for assembly in new_assemblies)
     assert case.snapshot(second).seal_binding.prefix.state.epoch.ordinal == 1
     rebuild_reads.clear()
     rebuild_state_scans.clear()
-    rebuilt = case.prepare("compaction")
+    rebuilt = case.prepare("source-epoch-compaction")
     assert len(rebuild_state_scans) == 1
     assert len(rebuild_reads) == 1
     assert rebuild_reads[0] is not None
@@ -1327,10 +1410,10 @@ def test_actual_compaction_checkpoint_defers_epoch_and_materializes_full_sources
     assert snapshot.seal_binding.prefix.state.epoch.reason == EpochReason.COMPACTION
     assert snapshot.seal_binding.prefix.state.epoch.ordinal == 2
     assert snapshot.seal_binding.prefix.consumed_transition.transition_id == pending[0]
-    assert json.loads(rebuilt["messages"][0].content)["sources"][0]["body"] == "基础规则第二版"
-    assert json.loads(rebuilt["messages"][-1].content)["sources"][0]["body"] == "v2\n"
+    assert parse_root_section(rebuilt["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第二版"
+    assert parse_root_section(rebuilt["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == "v2\n"
     assert case.pending_rows()[0][3] == "consumed"
-    assert canonical_json_bytes(case.snapshot(second).to_dict()) == old_snapshot
+    assert canonical_json_bytes(case.snapshot(second).to_dict()) == second_bytes
 
 
 def test_history_replay_never_replays_csm_or_opens_pending_epoch(epoch_case):
@@ -1347,14 +1430,16 @@ def test_history_replay_never_replays_csm_or_opens_pending_epoch(epoch_case):
 
 
 @pytest.mark.parametrize("boundary", ("rewind", "compaction"))
-def test_history_replay_preserves_existing_pending_transition(epoch_case, boundary):
+@pytest.mark.asyncio
+async def test_history_replay_preserves_existing_pending_transition(
+    epoch_case, boundary, compaction_summary_model,
+):
     case = epoch_case
     second = case.advance()
     if boundary == "rewind":
         case.rewind("checkpoint-first")
     else:
-        case.checkpoint("checkpoint-history-compacted", compaction=True,
-                        messages=[case.user, AIMessage(content="历史回放前的摘要", id="history-summary")])
+        await case.compact("history-compacted", compaction_summary_model)
     pending, states = case.pending_rows(), case.source_rows()
     selected, dispatch = case.selected_rows(), case.dispatch_rows()
     snapshots = tuple(canonical_json_bytes(case.snapshot(prepared).to_dict())
@@ -1408,6 +1493,90 @@ def test_history_replay_preserves_existing_pending_transition(epoch_case, bounda
     assert canonical_json_bytes(case.snapshot(retried).to_dict()) == canonical_json_bytes(rebuilt.to_dict())
 
 
+@pytest.mark.parametrize("prune_middle", (False, True))
+async def test_turn_rewind_header_tracks_latest_continuous_graph_membership(
+    epoch_case, prune_middle, session_bundle_factory, fork_deadlines,
+):
+    case = epoch_case
+    root_id = case.accepted["root_input_item_id"]
+    # 同一 Saver 和真实父链写入快照，恢复使用原根 identity。
+    case.checkpoint("checkpoint-without-current-root", messages=[], snapshot=True)
+    case.checkpoint("checkpoint-with-restored-root", snapshot=True)
+    case.checkpoint("checkpoint-after-restored-root", snapshot=True)
+    case.checkpoint("checkpoint-shared-restored-root", snapshot=True)
+    assert case.connection.execute(
+        "SELECT cp.checkpoint_id, cp.parent_checkpoint_id, EXISTS (SELECT 1 FROM context_view_items member "
+        "WHERE member.view_id=channel.context_view_id AND member.item_id=? AND member.visible=1) "
+        "FROM checkpoints cp JOIN checkpoint_channels channel ON channel.checkpoint_id=cp.checkpoint_id "
+        "AND channel.channel_name='messages' JOIN context_views view ON view.view_id=cp.view_id "
+        "ORDER BY view.creation_sequence", (root_id,),
+    ).fetchall() == [
+        ("checkpoint-first", None, 1),
+        ("checkpoint-without-current-root", "checkpoint-first", 0),
+        ("checkpoint-with-restored-root", "checkpoint-without-current-root", 1),
+        ("checkpoint-after-restored-root", "checkpoint-with-restored-root", 1),
+        ("checkpoint-shared-restored-root", "checkpoint-after-restored-root", 1),
+    ]
+    rows = case.connection.execute(
+        "SELECT cp.checkpoint_id,refs.block_id,view.control_sequence,"
+        "refs.rewind_root_headers_json,refs.rewind_root_headers_control_sequence "
+        "FROM checkpoints cp JOIN checkpoint_channels channel USING(checkpoint_id) "
+        "JOIN context_views view ON view.view_id=channel.context_view_id "
+        "JOIN context_view_item_blocks refs ON refs.view_id=view.view_id "
+        "JOIN context_membership_items member ON member.block_id=refs.block_id "
+        "WHERE channel.channel_name='messages' AND member.item_id=? ORDER BY view.control_sequence", (root_id,),
+    ).fetchall()
+    first, restored, after, shared = rows
+    assert first[3] is not None and first[4] is None and first[3] != restored[3]
+    assert restored[3] is not None and restored[4] is None
+    assert after[1] == shared[1] == restored[1]
+    assert after[3:] == shared[3:] == (None, restored[2])
+    expected = "checkpoint-without-current-root"
+    with case.scope():
+        if prune_middle:
+            plan = case.saver.plan_pruning(
+                case.owner.thread_id, retain_checkpoint_ids=("checkpoint-first", expected, "checkpoint-after-restored-root"),
+            )
+            assert case.saver.execute_pruning(case.owner.thread_id, plan) == ("checkpoint-with-restored-root",)
+            expected = "checkpoint-after-restored-root"
+        anchor, messages = case.saver.materialize_turn_anchor(
+            case.config, turn_id=str(case.accepted["turn_id"]), anchor_mode="before",
+        )
+    assert anchor.checkpoint_id == "checkpoint-shared-restored-root"
+    assert anchor.state_header_checkpoint_id == expected
+    assert anchor.prefix.item_id == root_id
+    assert messages == []
+    if prune_middle:
+        return
+
+    # 新显示分支仍收到旧 Graph 的父 checkpoint。前缀只保留新显示链，完整复制保留二者。
+    case.rewind("checkpoint-first")
+    case.config["configurable"]["checkpoint_id"] = "checkpoint-with-restored-root"
+    checkpoint_id = "checkpoint-on-rewound-view"
+    case.checkpoint(checkpoint_id, snapshot=True)
+    assert case.saver._storage.checkpoints._checkpoint_for_turn_prefix(
+        case.connection, "", checkpoint_id, root_id,
+    ) == "checkpoint-without-current-root"
+    for mode in ("full_rollout_copy", "view_prefix_fork"):
+        storage = case.saver._storage.storage
+        target_session = f"ses_{create_uuid_hex()}"
+        session_bundle_factory(storage.sessions_dir, target_session)
+        await copy_rollout_snapshot(
+            case.saver, case.owner.session_id, target_session, fork_deadlines=fork_deadlines,
+            mode=mode, anchor_item_id=root_id if mode == "view_prefix_fork" else None,
+        )
+        target_thread = storage.main_thread_id(target_session)
+        with storage.read_connection(target_session, target_thread, "") as connection:
+            retained_owner = connection.execute(
+                "SELECT 1 FROM checkpoints WHERE checkpoint_id='checkpoint-with-restored-root'",
+            ).fetchone()
+            expected = "checkpoint-without-current-root" if mode == "full_rollout_copy" else checkpoint_id
+            assert bool(retained_owner) == (mode == "full_rollout_copy")
+            assert case.saver._storage.checkpoints._checkpoint_for_turn_prefix(
+                connection, "", checkpoint_id, root_id,
+            ) == expected
+
+
 def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart(epoch_case):
     case = epoch_case
     source_turn = str(case.accepted["turn_id"])
@@ -1442,7 +1611,9 @@ def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart
         assert anchor.checkpoint_id == "checkpoint-replay-before"
         assert anchor.state_header_checkpoint_id == "checkpoint-first"
         assert prefix_messages == []
-        case.config = case.saver.rewind_to_turn(case.config, turn_id=source_turn, anchor_mode="before")
+        case.config = case.saver.rewind_to_turn(
+            case.config, turn_id=source_turn, anchor_mode="before", frozen_anchor=anchor,
+        )
     (pending,) = case.pending_rows()
     assert pending[2:] == ("rewind", "pending", None)
     cut = ("before_canonical", source_root)
@@ -1469,7 +1640,7 @@ def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart
         execution_id=str(replay["initial_execution_id"]),
     )
     assert (admission.session_id, admission.thread_id, admission.execution_origin, admission.turn_id) == (
-        case.owner.session_id, case.owner.thread_id, "user_turn", replay["turn_id"],
+        case.owner.session_id, case.owner.thread_id, "turn", replay["turn_id"],
     )
     assert case.connection.execute(
         "SELECT root_input_item_id, initial_execution_id, replay_of_turn_id, status "
@@ -1509,7 +1680,7 @@ def test_replay_before_as_new_turn_seals_real_admission_and_reuses_after_restart
     assert rebuilt.seal_binding.prefix.state.epoch.ordinal == original.seal_binding.prefix.state.epoch.ordinal + 1
     assert rebuilt.seal_binding.prefix.consumed_transition.transition_id == pending[0]
     assert rebuilt.seal_binding.prefix.consumed_transition.consumed
-    assert json.loads(rebuilt.seal_binding.root.content)["sources"][0]["body"] == "重放时已发布的基础规则"
+    assert parse_root_section(rebuilt.seal_binding.root.content, tag="context_sources")["sources"][0]["body"] == "重放时已发布的基础规则"
     selected = {entry.ref.ref_id for entry in rebuilt.selection
                 if entry.included and entry.ref.ref_type == "canonical_item"}
     assert replay["root_input_item_id"] in selected and source_root not in selected

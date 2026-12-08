@@ -1,20 +1,17 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Literal
 
 from app.abstractions.session_changes import StoredFileEdit
 from app.core.atomic_fs import native_io_path
-from app.core.path_utils import get_session_path_resolver, safe_join
+from app.core.path_utils import SafePathRoot, get_session_path_resolver
 from app.core.trace_middleware import get_current_gateway_id
-from app.schemas.internal_v2.session_changes import (
-    SessionChangesetDTO,
-    validate_change_file_reference,
-)
+from app.schemas.internal_v2.session_changes import validate_change_file_reference
 
 EDIT_INDEX_FILE = "index.jsonl"
 REVIEWED_FILE = "reviewed.json"
@@ -62,8 +59,8 @@ class SessionChangesStore:
             handle.write("\n")
 
     def read_records(self, session_id: str) -> list[StoredFileEdit]:
-        changes_dir = self._session_changes_dir(session_id)
-        index_file = native_io_path(changes_dir / EDIT_INDEX_FILE)
+        changes_root = SafePathRoot(self._session_changes_dir(session_id))
+        index_file = native_io_path(changes_root.path / EDIT_INDEX_FILE)
         try:
             handle = index_file.open("r", encoding="utf-8")
         except FileNotFoundError:
@@ -81,7 +78,7 @@ class SessionChangesStore:
                         f"文件变更索引损坏: session_id={session_id}, line={line_number}"
                     ) from exc
                 record = StoredFileEdit(**data)
-                self._edit_dir_in(changes_dir, record.edit_id)
+                self._edit_path_in(changes_root, record.edit_id)
                 if record.session_id != session_id:
                     raise ValueError(f"文件变更索引归属错误: session_id={session_id}, line={line_number}")
                 records.append(replace(record, file_path=self.normalize_file_reference(record.file_path)))
@@ -120,73 +117,40 @@ class SessionChangesStore:
             encoding="utf-8",
         )
 
-    def read_edit_text(self, session_id: str, edit_id: str, phase: Literal["before", "after"]) -> str:
-        if phase not in {"before", "after"}:
-            raise ValueError("文件变更快照阶段必须为 before 或 after")
-        file_path = safe_join(self._edit_dir(session_id, edit_id), f"{phase}.txt")
-        try:
-            return native_io_path(file_path).read_text(encoding="utf-8")
-        except FileNotFoundError as exc:
-            raise RuntimeError(
-                f"文件变更内容缺失: session_id={session_id}, edit_id={edit_id}, phase={phase}"
-            ) from exc
+    def edit_text_reader(self, session_id: str) -> Callable[[str, Literal["before", "after", "diff"]], str]:
+        """在调用方的同一次会话读准入内复用 locator，不跨请求保存路径。"""
+        changes_root = SafePathRoot(self._session_changes_dir(session_id))
 
-    def save_changeset_file(
-        self,
-        *,
-        session_id: str,
-        changeset_id: str,
-        file_path: str,
-        before_content: str | None,
-        after_content: str | None,
-        diff_text: str,
-    ) -> None:
-        file_path = self.normalize_file_reference(file_path)
-        changeset_name = self._safe_name(changeset_id)
-        stem = self._file_stem(file_path)
-        file_dir = self._ensure_changes_dir(session_id) / "changesets" / changeset_name / stem
-        native_file_dir = native_io_path(file_dir)
-        native_file_dir.mkdir(parents=True, exist_ok=True)
-        (native_file_dir / "diff.patch").write_text(diff_text, encoding="utf-8")
-        if before_content is not None:
-            (native_file_dir / "before.txt").write_text(before_content, encoding="utf-8")
-        if after_content is not None:
-            (native_file_dir / "after.txt").write_text(after_content, encoding="utf-8")
+        def read(edit_id: str, phase: Literal["before", "after", "diff"]) -> str:
+            if phase not in {"before", "after", "diff"}:
+                raise ValueError("文件变更内容必须为 before、after 或 diff")
+            filename = "diff.patch" if phase == "diff" else f"{phase}.txt"
+            file_path = self._edit_path_in(changes_root, edit_id, filename)
+            try:
+                with native_io_path(file_path).open(
+                    encoding="utf-8", newline="" if phase == "diff" else None,
+                ) as handle:
+                    return handle.read()
+            except FileNotFoundError as exc:
+                raise RuntimeError(
+                    f"文件变更内容缺失: session_id={session_id}, edit_id={edit_id}, phase={phase}"
+                ) from exc
 
-    def save_changeset_summary(self, changeset: SessionChangesetDTO) -> None:
-        target = (
-            self._ensure_changes_dir(changeset.session_id)
-            / "changesets"
-            / self._safe_name(changeset.changeset_id)
-            / "summary.json"
-        )
-        native_target = native_io_path(target)
-        native_target.parent.mkdir(parents=True, exist_ok=True)
-        native_target.write_text(changeset.model_dump_json(indent=2), encoding="utf-8")
+        return read
 
     def _session_changes_dir(self, session_id: str) -> Path:
         return self._path_resolver.resolve_session_node(session_id) / "changes"
 
     def _edit_dir(self, session_id: str, edit_id: str) -> Path:
-        return self._edit_dir_in(self._session_changes_dir(session_id), edit_id)
+        return self._edit_path_in(SafePathRoot(self._session_changes_dir(session_id)), edit_id)
 
     @staticmethod
-    def _edit_dir_in(changes_dir: Path, edit_id: str) -> Path:
+    def _edit_path_in(changes_root: SafePathRoot, edit_id: str, *parts: str) -> Path:
         if re.fullmatch(r"edit_[0-9a-f]{12}", edit_id) is None:
             raise ValueError("文件变更 edit_id 格式错误")
-        return safe_join(changes_dir, "edits", edit_id)
+        return changes_root.join("edits", edit_id, *parts)
 
     def _ensure_changes_dir(self, session_id: str) -> Path:
         changes_dir = self._session_changes_dir(session_id)
         native_io_path(changes_dir / "edits").mkdir(parents=True, exist_ok=True)
-        native_io_path(changes_dir / "changesets").mkdir(parents=True, exist_ok=True)
         return changes_dir
-
-    @staticmethod
-    def _safe_name(value: str) -> str:
-        return "".join(ch if ch.isalnum() or ch in ".-_" else "_" for ch in value)
-
-    @classmethod
-    def _file_stem(cls, file_path: str) -> str:
-        digest = hashlib.sha256(file_path.encode("utf-8")).hexdigest()[:12]
-        return f"{digest}_{cls._safe_name(Path(file_path).name or 'file')}"

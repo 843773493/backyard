@@ -22,9 +22,10 @@ from tests.harness.python.web_workbench import (
 from tests.integration.clients.web.itemized_context.test_fork_prefix_recovery import (
     prefix_runtime as prefix_runtime,  # noqa: PLC0414 — 按当前测试路径分配独立服务和工作区。
 )
+from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.sealed_request_audit import audit_sealed_requests
@@ -51,14 +52,14 @@ async def test_real_lock_permission_failure_is_visible_and_retry_preserves_histo
         session = created.json()["data"]
         assert session["workspace_id"] == active_owner["workspace_id"]
         session_id = session["session_id"]
-        updated = await client.patch(f"/api/v1/sessions/{session_id}", json={"provider_id": "primary"})
-        assert updated.status_code == 200 and updated.json()["data"]["current_provider_id"] == "primary", updated.text
+        updated = await patch_main_thread_selection(client, session_id, model_plan_id="default")
+        assert updated.status_code == 200 and updated.json()["data"]["model_plan_id"] == "default", updated.text
         main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
         assert main.status_code == 200, main.text
         thread_id = main.json()["data"]["thread_id"]
     resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
     thread_root = resolver.resolve_thread_node(session_id, thread_id)
-    ports = integration_port_block_for_file(Path(request.node.path))
+    ports = integration_ports_for_file(Path(request.node.path))
     responses = [
         ([{"role": "assistant", "tool_calls": [{"index": 0, "id": "history-permission-read", "type": "function",
             "function": {"name": "read_file", "arguments": '{"path":"README.md"}'}}]}], "tool_calls"),

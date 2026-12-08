@@ -16,6 +16,7 @@ class SessionThreadSearchResultDTO(BaseModel):
     kind: Literal["main", "child"]
     title: str
     session_title: str
+    archived_at: datetime | None = None
     created_at: datetime
 
 
@@ -27,3 +28,12 @@ class SessionThreadSearchResultsDTO(BaseModel):
     limited_reason: Literal["result_limit", "scan_limit", "deadline"] | None = None
     scanned_sessions: int
     scanned_threads: int
+
+
+class SessionThreadDirectoryDTO(BaseModel):
+    session_node_revision: int
+    thread_catalog_revision: int
+    session_archived_at: datetime | None = None
+    items: list[SessionThreadSearchResultDTO]
+    recent: list[SessionThreadSearchResultDTO]
+    cursor: str | None = None

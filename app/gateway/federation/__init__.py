@@ -11,20 +11,21 @@ from pathlib import Path
 from typing import Literal, cast
 
 import httpx
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.identifier import create_prefixed_id
 from app.gateway.credentials import FederationCredential
-from app.gateway.federation.errors import (
-    FEDERATION_DEADLINE_EXCEEDED,
-    FederationError,
-)
-from app.gateway.proxy_upstream import run_cleanup_shielded, send_upstream_request
+from app.gateway.proxy_upstream import send_upstream_request
 from app.gateway.runtime.process_ports import allocate_ssh_tunnel_port
 from app.gateway.runtime.ssh_process import start_ssh_tunnel_process
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.runtime.workspace_process import wait_for_http_ok
 from app.gateway.service_types import LocalForwardSpec
 from app.gateway.ssh_command import build_ssh_command
+from app.protocol.federation import (
+    FEDERATION_DEADLINE_EXCEEDED,
+    FederationError,
+)
 from app.schemas.gateway.federation import FederationWorkspaceDTO
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ class RemoteGatewayConnection:
     remote_config_state: str | None = None
     remote_restart_required: bool = False
     remote_candidate_ref: str | None = None
+    enabled: bool = True
 
     @classmethod
     def from_registry_record(cls, item: dict[str, object]) -> RemoteGatewayConnection:
@@ -94,6 +96,9 @@ class RemoteGatewayConnection:
             raise ValueError(
                 "Gateway registry 远程连接 remote_restart_required 必须是布尔值"
             )
+        enabled = item.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("Gateway registry 远程连接 enabled 必须是布尔值")
         return cls(
             connection_id=str(item["connection_id"]),
             name=str(item["name"]),
@@ -128,6 +133,7 @@ class RemoteGatewayConnection:
             remote_config_state=cast(str | None, item.get("remote_config_state")),
             remote_restart_required=remote_restart_required,
             remote_candidate_ref=cast(str | None, item.get("remote_candidate_ref")),
+            enabled=enabled,
         )
 
 
@@ -272,7 +278,7 @@ async def discover_remote_gateway(
     headers = {
         "X-BoxTeam-Federation-Token": credential.token,
     }
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, trust_env=False, verify=httpx.create_ssl_context(trust_env=True)) as client:
         manifest_response, workspaces_response = await asyncio.gather(
             client.get(
                 f"{gateway_url}/api/gateway/federation/manifest",
@@ -381,7 +387,10 @@ async def send_remote_gateway_management(
         headers["Content-Type"] = content_type
     if last_event_id is not None:
         headers["Last-Event-ID"] = last_event_id
-    client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, read=None if stream else timeout_seconds))
+    if stream:
+        headers["Accept-Encoding"] = "identity"
+    client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, read=None if stream else timeout_seconds),
+                               trust_env=False, verify=httpx.create_ssl_context(trust_env=True))
     response: httpx.Response | None = None
     handed_off = False
 

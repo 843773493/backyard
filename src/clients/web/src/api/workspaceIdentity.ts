@@ -2,6 +2,12 @@ import type { GatewayWorkspace } from "../types/backend";
 
 export type GatewayWorkspaceRequestTarget = Pick<GatewayWorkspace, "gateway_id" | "workspace_id"> & { gateway_connection_id?: string };
 
+/** 稳定资源归属与可选连接路由；未指定工作区时管理 Gateway 本身。 */
+export type GatewayRequestTarget = Readonly<
+  Pick<GatewayWorkspaceRequestTarget, "gateway_id" | "gateway_connection_id">
+  & Partial<Pick<GatewayWorkspaceRequestTarget, "workspace_id">>
+>;
+
 export interface WorkspaceOwner {
   gatewayId: string;
   workspaceId: string;
@@ -16,6 +22,11 @@ export function gatewayWorkspaceKey(workspace: GatewayWorkspaceRequestTarget | W
 
 export function nullableGatewayWorkspaceKey(workspace: GatewayWorkspaceRequestTarget | null | undefined): string | null {
   return workspace ? gatewayWorkspaceKey(workspace) : null;
+}
+
+/** 默认角色属于入口 Gateway；远端投影只能经显式目标或活动工作区寻址。 */
+export function localDefaultWorkspaceKey(workspaces: readonly GatewayWorkspace[]): string | null {
+  return nullableGatewayWorkspaceKey(workspaces.find(workspace => workspace.connection_kind === "local" && workspace.system_default));
 }
 
 export function workspaceOwnerFromKey(key: string): WorkspaceOwner {

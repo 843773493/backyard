@@ -87,6 +87,30 @@ def restore_message_write(
     read: Callable[[Mapping[str, object]], Mapping[str, object]],
 ) -> object:
     """恢复框架原有对象，不给 Delta reducer 额外注入投影 metadata。"""
+    def restore(reference: Mapping[str, object], patch: Mapping[str, object]) -> object:
+        canonical = read(reference)
+        original = _apply_difference(canonical, patch)
+        if (original.get("type") != canonical.get("type") or not isinstance(original.get("data"), dict)
+                or not isinstance(canonical.get("data"), dict)
+                or any(original["data"].get(key) != canonical["data"].get(key) for key in _BODY_FIELDS)):
+            raise ValueError("pending message patch 不得改写 canonical 正文")
+        return messages_from_dict([original])[0]
+
+    return _decode_write(descriptor, restore)
+
+
+def visit_message_write_references(
+    descriptor: Mapping[str, object],
+    visit: Callable[[Mapping[str, object]], None],
+) -> None:
+    """捕获只选出引用依赖，实际 checkpoint 读取仍按原合同恢复框架对象。"""
+    _decode_write(descriptor, lambda reference, _patch: visit(reference))
+
+
+def _decode_write(
+    descriptor: Mapping[str, object],
+    message: Callable[[Mapping[str, object], Mapping[str, object]], object],
+) -> object:
     kind = descriptor.get("kind")
     if kind == "none" and set(descriptor) == {"kind"}:
         return None
@@ -94,21 +118,15 @@ def restore_message_write(
         children = descriptor["values"]
         if not all(isinstance(child, dict) for child in children):
             raise ValueError("pending message batch 引用非法")
-        values = [restore_message_write(child, read) for child in children]
+        values = [_decode_write(child, message) for child in children]
         return tuple(values) if kind == "tuple" else values
     if kind == "overwrite" and set(descriptor) == {"kind", "value"} and isinstance(descriptor["value"], dict):
-        return Overwrite(restore_message_write(descriptor["value"], read))
+        return Overwrite(_decode_write(descriptor["value"], message))
     if kind == "remove" and set(descriptor) == {"kind", "value"} and isinstance(descriptor["value"], dict):
         value = messages_from_dict([descriptor["value"]])[0]
         if not isinstance(value, RemoveMessage):
             raise ValueError("pending message remove 控制记录非法")
         return value
     if kind == "message" and set(descriptor) == {"kind", "reference", "patch"} and isinstance(descriptor["reference"], dict) and isinstance(descriptor["patch"], dict):
-        canonical = read(descriptor["reference"])
-        original = _apply_difference(canonical, descriptor["patch"])
-        if (original.get("type") != canonical.get("type") or not isinstance(original.get("data"), dict)
-                or not isinstance(canonical.get("data"), dict)
-                or any(original["data"].get(key) != canonical["data"].get(key) for key in _BODY_FIELDS)):
-            raise ValueError("pending message patch 不得改写 canonical 正文")
-        return messages_from_dict([original])[0]
+        return message(descriptor["reference"], descriptor["patch"])
     raise ValueError(f"pending message 引用结构非法: {kind!r}")

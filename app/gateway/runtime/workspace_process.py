@@ -11,9 +11,9 @@ from pathlib import Path, PureWindowsPath
 
 import httpx
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.workspace_identity import validate_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.runtime.process_lifecycle import ManagedProcess, _spawn_logged_process
 from app.gateway.runtime.process_logs import ProcessLogStore
 

@@ -1,23 +1,19 @@
-"""工作区文本修改的唯一条件执行链；补丁与精确编辑共用。"""
+"""工作区文本修改的唯一执行链；补丁与精确编辑匹配执行时的当前内容。"""
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
 from app.core.exceptions import ForbiddenError
-from app.core.failures import mark_public_failure
+from app.core.failures import file_access_error_detail, mark_public_failure
 from app.core.hashing import sha256_hex
 from app.core.path_utils import is_resource_uri_input, resolve_native_file_path
 from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.core.trace_middleware import get_current_gateway_id
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
-)
-from app.services.infrastructure.workspace_files.filesystem import (
-    file_access_error_detail,
 )
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
@@ -37,7 +33,6 @@ from app.services.infrastructure.workspace_files.text_publication import (
 )
 
 _MAX_FILE_BYTES = 33554432
-_VERSION = re.compile(r"(?:absent|sha256:[0-9a-f]{64})\Z")
 
 
 class TextMutationOutputLimitError(ValueError):
@@ -80,7 +75,6 @@ def resolve_text_target(paths: WorkspaceFilePaths, target: str) -> tuple[Path, s
 
 
 def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, declared: list[str],
-                          expected_versions: dict[str, str],
                           prepare: Callable[[dict[str, FileSnapshot]], list[TextPublication]],
                           authorize: Callable[[str], None] | None = None,
                           explanation: str = "", max_journal_bytes: int | None = None) -> dict[str, object]:
@@ -93,9 +87,7 @@ def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, declared: l
                 error = NotADirectoryError("文本修改目标必须是已存在的目录根")
                 raise mark_public_failure(error, str(error))
             validate_text_paths(declared, root)
-            if set(expected_versions) != set(declared):
-                raise ValueError("expected_versions 必须精确覆盖全部文件路径，包含移动的源与目的")
-            snapshots = _capture_snapshots(declared, root, root_uri, paths, expected_versions, authorize, max_journal_bytes)
+            snapshots = _capture_snapshots(declared, root, root_uri, paths, authorize, max_journal_bytes)
             steps = prepare(snapshots)
             touched: set[str] = set()
             for step in steps:
@@ -143,19 +135,16 @@ def execute_text_mutation(*, paths: WorkspaceFilePaths, target: str, declared: l
 
 
 def _capture_snapshots(names: list[str], root: Path, root_uri: str, paths: WorkspaceFilePaths,
-                       expected: dict[str, str], authorize: Callable[[str], None] | None, max_bytes: int | None) -> dict[str, FileSnapshot]:
+                       authorize: Callable[[str], None] | None, max_bytes: int | None) -> dict[str, FileSnapshot]:
     snapshots = {}
     captured_bytes = 0
     for name in names:
-        version = expected[name]
-        if not isinstance(version, str) or _VERSION.fullmatch(version) is None:
-            raise ValueError(f"文件预期版本必须是 sha256:<hex> 或 absent: {name}")
         path = _resolve_workspace_file(name, root)
         try:
             paths.require_access(path, root_uri=root_uri, for_write=True)
             uri = paths.reference(path, root_uri=root_uri)
         except ForbiddenError as error:
-            raise ResourceUriResolveError("capability_denied", "私有存储只允许由业务 owner 访问") from error
+            raise ResourceUriResolveError("capability_denied", error.readable_message()) from error
         if authorize is not None:
             authorize(uri)
         before = read_file_preimage(path, reference=uri, max_bytes=min(_MAX_FILE_BYTES, max_bytes) if max_bytes is not None else _MAX_FILE_BYTES) if path.exists() or path.is_symlink() else None
@@ -169,8 +158,6 @@ def _capture_snapshots(names: list[str], root: Path, root_uri: str, paths: Works
             if captured_bytes > max_bytes:
                 raise TextMutationOutputLimitError("文本修改原件超过本次传输预算，尚未发布")
         snapshot = FileSnapshot(uri, path, before)
-        if snapshot.version != version:
-            raise WorkspaceFileConflictError(f"补丁目标版本冲突，请重新读取: {uri}; expected={version}; actual={snapshot.version}")
         snapshots[name] = snapshot
     return snapshots
 
@@ -227,7 +214,7 @@ def _publish_steps(steps: list[TextPublication], *, observation_budget: int | No
         if index < attempted and state != "published" and failure is None:
             failure = FilePublicationUnverifiedError(step.snapshot.uri, after_version, observed)
         publications.append({"path": step.snapshot.uri, "operation": step.operation, "state": state,
-                             "expected_version": step.snapshot.version, "intended_version": after_version,
+                             "intended_version": after_version,
                              "exists": None if observed is None else observed != "absent",
                              "content_hash": observed if observed != "absent" else None})
         if observations[step.snapshot.uri].get("after_error"):

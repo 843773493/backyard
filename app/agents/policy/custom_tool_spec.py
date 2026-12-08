@@ -4,7 +4,10 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
+
 from app.agents.builtin_tool_registry import resolve_builtin_tool_factory
+from app.agents.policy.tool_groups import TERMINAL_EXTENSION_TOOL_IDS
 from app.services.business.resource_derivations.skill_frontmatter import (
     SKILL_NAME_PATTERN,
 )
@@ -15,7 +18,7 @@ _FACTORY_PATH_PATTERN = re.compile(
     r"[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$"
 )
 _SUPPORTED_FIELDS = frozenset(
-    {"tool_id", "name", "factory", "options", "description", "skills"}
+    {"tool_id", "name", "factory", "options", "description", "skills", "ui"}
 )
 
 
@@ -29,6 +32,7 @@ class ParsedCustomToolSpec:
     skills: tuple[str, ...] = ()
     description: str | None = None
     tool_id: str | None = None
+    ui: ToolUi | None = None
 
     def to_config(self) -> dict[str, object]:
         result: dict[str, object]
@@ -42,6 +46,8 @@ class ParsedCustomToolSpec:
             result["skills"] = list(self.skills)
         if self.description is not None:
             result["description"] = self.description
+        if self.ui is not None:
+            result["ui"] = self.ui.model_dump(mode="json", exclude_none=True)
         return result
 
 
@@ -132,6 +138,7 @@ def parse_custom_tool_spec(
         skills=skills,
         description=description,
         tool_id=tool_id,
+        ui=None if raw_spec.get("ui") is None else ToolUi.model_validate(raw_spec["ui"]),
     )
 
 
@@ -156,15 +163,23 @@ def parse_custom_tool_specs(
     return tuple(parsed)
 
 
-def custom_tool_spec_names(
+def resolve_agent_custom_tool_specs(
     raw_specs: Iterable[object],
     *,
     context: str = "tools.custom",
-) -> frozenset[str]:
-    return frozenset(
-        spec.name
-        for spec in parse_custom_tool_specs(raw_specs, context=context)
+) -> tuple[ParsedCustomToolSpec, ...]:
+    """合并用户的扩展工具声明和产品提供的固定扩展工具。"""
+    configured = parse_custom_tool_specs(raw_specs, context=context)
+    conflicts = {spec.name for spec in configured}.intersection(TERMINAL_EXTENSION_TOOL_IDS)
+    if conflicts:
+        raise ValueError(f"{context} 不能重新声明由终端提供的工具: {', '.join(sorted(conflicts))}")
+    terminal_specs = tuple(
+        ParsedCustomToolSpec(
+            name=tool_id, factory_path=f"app.agents.tools.terminal:create_{tool_id}_tool", options={},
+        )
+        for tool_id in TERMINAL_EXTENSION_TOOL_IDS
     )
+    return configured + terminal_specs
 
 
 def _stripped_string(value: object, *, field: str) -> str:

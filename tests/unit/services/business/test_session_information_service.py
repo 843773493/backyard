@@ -10,7 +10,7 @@ from app.schemas.internal_v2.session_resource import (
 )
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.workspace import WorkspaceDTO
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
 )
@@ -35,7 +35,6 @@ class _Sessions:
             uri=session_resource_uri(workspace_id, "ses_information"),
             scope="workspace",
             title=title,
-            current_agent_id="default",
             created_at=now,
             updated_at=now,
         )

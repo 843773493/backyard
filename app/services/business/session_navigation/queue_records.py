@@ -224,6 +224,8 @@ def compute_intent_preimage_hash(intent: NavigationQueueCommand) -> str:
             "recursive": intent.recursive,
             "depends_on": sorted(intent.depends_on),
         }
+    if intent.kind in ("archive_session", "restore_session"):
+        payload["expected_revision"] = intent.expected_revision
     encoded = json.dumps(
         payload,
         ensure_ascii=False,

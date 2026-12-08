@@ -2,27 +2,32 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
+import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from typing import cast
+from dataclasses import dataclass
 
 from app.core.session_catalog_resolver import (
     SessionCatalogNodeProjection,
     SessionCatalogPathResolver,
     SessionCatalogSessionProjection,
 )
-from app.schemas.internal_v2.session import SessionDTO
+from app.core.session_catalog_store import SessionCatalogNode
+from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.session_navigation import (
     SessionCatalogBreadcrumbDTO,
     SessionCatalogExportDTO,
     SessionCatalogNodeDTO,
     SessionCatalogPageDTO,
     SessionCatalogSearchResultsDTO,
+    SessionCatalogVersionDTO,
+)
+from app.schemas.internal_v2.session_navigation.copy_scope import (
+    SessionCopyNode,
+    SessionCopyScope,
 )
 from app.services.business.session_navigation.catalog_query import (
-    catalog_breadcrumb,
+    CATALOG_PROJECTION_REVISION,
+    catalog_projection_revision,
     decode_catalog_cursor,
     encode_catalog_cursor,
     search_catalog,
@@ -35,6 +40,10 @@ from app.services.mapping.session_catalog_search import (
 )
 
 
+class SessionCopyScopeChangedError(ValueError):
+    """复制确认期间目录发生改变，必须重新取得范围。"""
+
+
 @dataclass(frozen=True)
 class _SessionCatalogReadSnapshot:
     catalog_revision: int
@@ -42,9 +51,6 @@ class _SessionCatalogReadSnapshot:
     nodes: list[SessionCatalogNodeDTO]
     folded_search_terms: dict[str, CatalogSearchTerms]
     nodes_by_id: dict[str, SessionCatalogNodeDTO]
-    visible_node_ids: frozenset[str]
-    child_node_ids_by_parent: dict[str | None, tuple[str, ...]]
-    default_provider_nodes: list[SessionCatalogSessionProjection]
 
 
 class SessionCatalogReadService:
@@ -54,109 +60,96 @@ class SessionCatalogReadService:
         self._session_service = session_service
         self._path_resolver: SessionCatalogPathResolver = session_service.path_resolver
         self._cached_snapshot: _SessionCatalogReadSnapshot | None = None
+        self._snapshot_lock = asyncio.Lock()
+
+    @property
+    def workspace_id(self) -> str:
+        return self._path_resolver.workspace_id
 
     def invalidate(self) -> None:
         self._cached_snapshot = None
 
-    async def refresh(self) -> SessionCatalogPageDTO:
-        self.invalidate()
-        snapshot = await self._snapshot(force=True)
-        root_node_ids = snapshot.child_node_ids_by_parent.get(None, ())
-        # 刷新语义是「重载根页并校验索引」：没有 limit/cursor 入参，必须返回
-        # 完整根页且 cursor 为空，否则超过上限的根节点会既不在 items 里、也没
-        # 有可继续分页的 cursor，被静默吞掉。分页由 list_children 承担。
-        return self._build_page(
-            root_node_ids,
-            snapshot.nodes_by_id,
-            parent_node_id=None,
-            offset=0,
-            limit=None,
-            revision=snapshot.revision,
-            catalog_revision=snapshot.catalog_revision,
-            cursor_scope=None,
+    def version(self) -> SessionCatalogVersionDTO:
+        """版本确认只读两个已存在的标量，不投影、hash 或导出全目录。"""
+        return SessionCatalogVersionDTO(
+            workspace_id=self.workspace_id,
+            catalog_revision=self._path_resolver.revision,
+            projection_revision=CATALOG_PROJECTION_REVISION,
+        )
+
+    async def refresh(self, *, minimum_catalog_revision: int = 0) -> SessionCatalogPageDTO:
+        return await self.list_children(
+            parent_node_id=None, limit=None, cursor=None,
+            minimum_catalog_revision=minimum_catalog_revision,
         )
 
     async def list_children(
-        self,
-        *,
-        parent_node_id: str | None,
-        limit: int,
-        cursor: str | None,
+        self, *, parent_node_id: str | None, limit: int | None, cursor: str | None,
+        minimum_catalog_revision: int = 0,
     ) -> SessionCatalogPageDTO:
-        snapshot = await self._snapshot()
-        if (
-            parent_node_id is not None
-            and parent_node_id not in snapshot.visible_node_ids
-        ):
-            raise KeyError(f"会话目录节点不存在: {parent_node_id}")
-        child_node_ids = snapshot.child_node_ids_by_parent.get(parent_node_id, ())
-        # cursor 绑定发牌时的分页作用域（父节点）：同一个 revision 下把某个父节点的
-        # cursor 拿去翻另一个父节点的页，会让 offset 落到错误切片的中间，静默跳项。
-        scope = parent_node_id
-        offset = decode_catalog_cursor(
-            cursor,
-            snapshot.revision,
-            snapshot.catalog_revision,
-            scope,
-            collection_size=len(child_node_ids),
-        )
-        return self._build_page(
-            child_node_ids,
-            snapshot.nodes_by_id,
-            parent_node_id=parent_node_id,
-            offset=offset,
-            limit=limit,
-            revision=snapshot.revision,
-            catalog_revision=snapshot.catalog_revision,
-            cursor_scope=scope,
-        )
+        def read() -> SessionCatalogPageDTO:
+            scope = self._path_resolver.catalog_store.read_catalog_children(
+                parent_node_id, limit=limit, minimum_catalog_revision=minimum_catalog_revision,
+                page_offset=lambda revision, total: decode_catalog_cursor(
+                    cursor, catalog_projection_revision(revision, CATALOG_PROJECTION_REVISION), revision,
+                    parent_node_id, collection_size=total,
+                ),
+            )
+            nodes = [self._to_catalog_node(node, scope.node_ids_with_children)
+                     for node in self._path_resolver.project_catalog_range(scope)]
+            next_offset = scope.offset + len(nodes)
+            revision = catalog_projection_revision(scope.catalog_revision, CATALOG_PROJECTION_REVISION)
+            return SessionCatalogPageDTO(
+                revision=revision, catalog_revision=scope.catalog_revision, parent_node_id=parent_node_id,
+                items=nodes, total=scope.total,
+                cursor=encode_catalog_cursor(next_offset, revision, scope.catalog_revision, parent_node_id)
+                    if next_offset < scope.total else None,
+            )
+        return await run_sync_shielded(read)
 
-    def _build_page(
-        self,
-        child_node_ids: tuple[str, ...],
-        nodes_by_id: dict[str, SessionCatalogNodeDTO],
-        *,
-        parent_node_id: str | None,
-        offset: int,
-        limit: int | None,
-        revision: str,
-        catalog_revision: int,
-        cursor_scope: str | None,
+    async def list_archived(
+        self, *, query: str, limit: int, cursor: str | None,
     ) -> SessionCatalogPageDTO:
-        """构造目录分页页；limit 为 None 表示返回 offset 之后的全部节点。"""
-        page_node_ids = (
-            child_node_ids[offset:]
-            if limit is None
-            else child_node_ids[offset : offset + limit]
-        )
-        page = [nodes_by_id[node_id] for node_id in page_node_ids]
-        total = len(child_node_ids)
-        next_offset = offset + len(page)
-        return SessionCatalogPageDTO(
-            revision=revision,
-            catalog_revision=catalog_revision,
-            parent_node_id=parent_node_id,
-            items=page,
-            cursor=(
-                encode_catalog_cursor(
-                    next_offset, revision, catalog_revision, cursor_scope
+        folded = query.strip().casefold()
+        cursor_scope = f"{self.workspace_id}:archived:{folded}"
+
+        def read() -> SessionCatalogPageDTO:
+            page = self._path_resolver.catalog_store.read_archived_sessions(
+                query=folded, limit=limit,
+                page_offset=lambda revision, total: decode_catalog_cursor(
+                    cursor, catalog_projection_revision(revision, CATALOG_PROJECTION_REVISION),
+                    revision, cursor_scope, collection_size=total,
+                ),
+            )
+            nodes = [
+                self._to_catalog_node(node, page.node_ids_with_children).model_copy(
+                    update={"archive_parent_path": " / ".join(page.parent_paths.get(node.node_id, ())) or None},
                 )
-                if next_offset < total
-                else None
-            ),
-            total=total,
-        )
+                for node in self._path_resolver.project_catalog_range(page)
+            ]
+            revision = catalog_projection_revision(page.catalog_revision, CATALOG_PROJECTION_REVISION)
+            next_offset = page.offset + len(nodes)
+            return SessionCatalogPageDTO(
+                revision=revision, catalog_revision=page.catalog_revision, items=nodes, total=page.total,
+                cursor=encode_catalog_cursor(next_offset, revision, page.catalog_revision, cursor_scope)
+                if next_offset < page.total else None,
+            )
 
-    async def breadcrumb(self, node_id: str) -> SessionCatalogBreadcrumbDTO:
-        snapshot = await self._snapshot()
-        node = snapshot.nodes_by_id.get(node_id)
-        if node is None:
-            raise KeyError(f"会话目录节点不存在: {node_id}")
-        return SessionCatalogBreadcrumbDTO(
-            revision=snapshot.revision,
-            catalog_revision=snapshot.catalog_revision,
-            items=catalog_breadcrumb(node, snapshot.nodes_by_id),
-        )
+        return await run_sync_shielded(read)
+
+    async def breadcrumb(self, node_id: str, *, minimum_catalog_revision: int = 0) -> SessionCatalogBreadcrumbDTO:
+        def read() -> SessionCatalogBreadcrumbDTO:
+            scope = self._path_resolver.catalog_store.read_catalog_breadcrumb(
+                node_id, minimum_catalog_revision=minimum_catalog_revision,
+            )
+            return SessionCatalogBreadcrumbDTO(
+                revision=catalog_projection_revision(scope.catalog_revision, CATALOG_PROJECTION_REVISION),
+                catalog_revision=scope.catalog_revision, node_id=node_id,
+                items=[self._to_catalog_node(node, scope.node_ids_with_children)
+                       if node.state == "active" else self._to_pending_catalog_node(node, scope.node_ids_with_children)
+                       for node in self._path_resolver.project_catalog_range(scope)],
+            )
+        return await run_sync_shielded(read)
 
     async def search(
         self, *, query: str, limit: int, cursor: str | None, deadline_at: float | None = None,
@@ -165,68 +158,96 @@ class SessionCatalogReadService:
             raise ValueError("会话目录搜索词不能为空")
         budget = NameSearchBudget.create(deadline_at)
         snapshot = await self._snapshot(check=budget.check)
-        return search_catalog(
+        return await run_sync_shielded(
+            search_catalog,
             nodes=snapshot.nodes, nodes_by_id=snapshot.nodes_by_id,
             folded_search_terms=snapshot.folded_search_terms,
             revision=snapshot.revision, catalog_revision=snapshot.catalog_revision,
             query=query, limit=limit, cursor=cursor, budget=budget,
         )
 
-    async def export_index(self, *, check: Callable[[], None] = lambda: None) -> SessionCatalogExportDTO:
-        snapshot = await self._snapshot(check=check)
-        return SessionCatalogExportDTO(
-            revision=snapshot.revision,
-            catalog_revision=snapshot.catalog_revision,
-            items=snapshot.nodes,
-        )
+    async def export_index(
+        self, *, node_ids: list[str] | None = None, minimum_catalog_revision: int = 0,
+        check: Callable[[], None] = lambda: None,
+    ) -> SessionCatalogExportDTO:
+        if node_ids is None:
+            snapshot = await self._snapshot(check=check)
+            if snapshot.catalog_revision < minimum_catalog_revision:
+                raise RuntimeError(f"会话目录权威版本低于读取下限: {snapshot.catalog_revision} < {minimum_catalog_revision}")
+            return SessionCatalogExportDTO(
+                revision=snapshot.revision, catalog_revision=snapshot.catalog_revision,
+                items=snapshot.nodes, complete=True,
+            )
+        def read() -> SessionCatalogExportDTO:
+            check()
+            scope = self._path_resolver.catalog_store.read_catalog_nodes(
+                node_ids, minimum_catalog_revision=minimum_catalog_revision,
+            )
+            return SessionCatalogExportDTO(
+                revision=catalog_projection_revision(scope.catalog_revision, CATALOG_PROJECTION_REVISION),
+                catalog_revision=scope.catalog_revision, node_ids=sorted(set(node_ids)), complete=False,
+                items=[self._to_catalog_node(node, scope.node_ids_with_children)
+                       for node in self._path_resolver.project_catalog_range(scope)
+                       if node.node_id in scope.visible_node_ids],
+            )
+        return await run_sync_shielded(read)
+
+    async def freeze_copy_scope(self, *, expected_catalog_revision: int | None = None) -> SessionCopyScope:
+        """冻结可复制目录，不走刻意隐藏归档项的活动目录投影。"""
+        def read() -> SessionCopyScope:
+            revision, nodes = self._path_resolver.catalog_store.read_nodes_snapshot()
+            if expected_catalog_revision is not None and expected_catalog_revision != revision:
+                raise SessionCopyScopeChangedError("来源会话目录已改变，请重新预览数据复制范围")
+            children: dict[str | None, list[SessionCatalogNode]] = {}
+            for node in nodes:
+                if node.workspace_id != self.workspace_id:
+                    raise RuntimeError("会话目录包含不属于本工作区的节点")
+                children.setdefault(node.parent_node_id, []).append(node)
+            ordered: list[SessionCopyNode] = []
+            unavailable: list[str] = []
+            visited = 0
+            frontier = [(node, True) for node in reversed(children.get(None, []))]
+            while frontier:
+                node, parent_available = frontier.pop()
+                visited += 1
+                available = parent_available and node.state == "active"
+                if available:
+                    ordered.append(SessionCopyNode(
+                        node_id=node.node_id, kind=node.kind, parent_node_id=node.parent_node_id,
+                        name=node.display_name, revision=node.revision,
+                        main_thread_id=node.main_thread_id, archived_at=node.archived_at,
+                    ))
+                elif node.kind == "session":
+                    unavailable.append(node.node_id)
+                frontier.extend((child, available) for child in reversed(children.get(node.node_id, [])))
+            if visited != len(nodes):
+                raise RuntimeError("来源会话目录包含未连接到根的节点，不能冻结复制范围")
+            return SessionCopyScope(
+                workspace_id=self.workspace_id, catalog_revision=revision,
+                nodes=tuple(ordered), unavailable_session_ids=tuple(unavailable),
+            )
+        return await run_sync_shielded(read)
 
     async def _snapshot(
         self,
         *,
-        force: bool = False,
+        check: Callable[[], None] = lambda: None,
+    ) -> _SessionCatalogReadSnapshot:
+        # 同一时刻只构建一份投影；取消须等 worker 结算再释放锁。
+        async with self._snapshot_lock:
+            return await run_sync_shielded(self._read_snapshot, check=check)
+
+    def _read_snapshot(
+        self,
+        *,
         check: Callable[[], None] = lambda: None,
     ) -> _SessionCatalogReadSnapshot:
         check()
         current_revision = self._path_resolver.revision
-        if (
-            not force
-            and self._cached_snapshot is not None
-            and self._cached_snapshot.catalog_revision == current_revision
-        ):
-            # 同一 catalog revision 的静态字段不变；默认 provider 每次请求按 Agent 解析，
-            # 配置变化时只替换受影响的 DTO，避免缓存命中仍逐会话重建完整投影。
-            provider_by_agent: dict[str, str | None] = {}
-            replacements: dict[str, SessionCatalogNodeDTO] = {}
-            for node in self._cached_snapshot.default_provider_nodes:
-                check()
-                if node.current_agent_id not in provider_by_agent:
-                    provider_by_agent[node.current_agent_id] = (
-                        self._session_service.project_catalog_session(node).current_provider_id
-                    )
-                provider_id = provider_by_agent[node.current_agent_id]
-                cached_node = self._cached_snapshot.nodes_by_id[node.node_id]
-                session = cast(SessionDTO, cached_node.session)
-                if session.current_provider_id != provider_id:
-                    replacements[node.node_id] = cached_node.model_copy(
-                        update={"session": session.model_copy(update={"current_provider_id": provider_id})}
-                    )
-            if replacements:
-                nodes = [
-                    replacements.get(node.node_id, node)
-                    for node in self._cached_snapshot.nodes
-                ]
-                self._cached_snapshot = replace(
-                    self._cached_snapshot,
-                    nodes=nodes,
-                    nodes_by_id={
-                        **self._cached_snapshot.nodes_by_id,
-                        **replacements,
-                    },
-                    revision=self._revision(nodes, check=check),
-                )
-            check()
-            return self._cached_snapshot
-
+        revision = catalog_projection_revision(current_revision, CATALOG_PROJECTION_REVISION)
+        cached = self._cached_snapshot
+        if cached is not None and cached.revision == revision:
+            return cached
         catalog_revision, catalog_nodes = self._path_resolver.catalog_snapshot(check=check)
         visible_catalog_nodes = self._visible_catalog_nodes(catalog_nodes, check=check)
         visible_parent_ids_with_children = {
@@ -237,7 +258,9 @@ class SessionCatalogReadService:
         nodes = []
         for node in visible_catalog_nodes:
             check()
-            nodes.append(self._to_catalog_node(node, visible_parent_ids_with_children))
+            nodes.append(self._to_catalog_node(
+                node, visible_parent_ids_with_children,
+            ))
         nodes_by_id = {node.node_id: node for node in nodes}
         all_nodes_by_id = dict(nodes_by_id)
         for catalog_node in catalog_nodes:
@@ -245,22 +268,13 @@ class SessionCatalogReadService:
             if catalog_node.node_id not in nodes_by_id:
                 all_nodes_by_id[catalog_node.node_id] = self._to_pending_catalog_node(catalog_node, visible_parent_ids_with_children)
         self._validate_parent_graph(list(all_nodes_by_id.values()), all_nodes_by_id, check=check)
-        revision = self._revision(nodes, check=check)
-        child_node_ids_by_parent = self._index_sorted_child_ids(nodes, check=check)
+        revision = catalog_projection_revision(catalog_revision, CATALOG_PROJECTION_REVISION)
         snapshot = _SessionCatalogReadSnapshot(
             catalog_revision=catalog_revision,
             revision=revision,
             nodes=nodes,
             folded_search_terms=catalog_search_terms(nodes_by_id, check=check),
             nodes_by_id=all_nodes_by_id,
-            visible_node_ids=frozenset(node.node_id for node in nodes),
-            child_node_ids_by_parent=child_node_ids_by_parent,
-            default_provider_nodes=[
-                node
-                for node in visible_catalog_nodes
-                if isinstance(node, SessionCatalogSessionProjection)
-                and node.current_provider_id is None
-            ],
         )
         check()
         self._cached_snapshot = snapshot
@@ -283,7 +297,7 @@ class SessionCatalogReadService:
             check()
             parent_node_id = frontier.pop()
             for node in children_by_parent.get(parent_node_id, []):
-                if node.state != "active":
+                if node.state != "active" or (isinstance(node, SessionCatalogSessionProjection) and node.archived_at is not None):
                     continue
                 visible.append(node)
                 frontier.append(node.node_id)
@@ -294,14 +308,8 @@ class SessionCatalogReadService:
         node: SessionCatalogNodeProjection,
         visible_parent_ids_with_children: set[str],
     ) -> SessionCatalogNodeDTO:
-        session = (
-            self._session_service.project_catalog_session(node)
-            if isinstance(node, SessionCatalogSessionProjection)
-            else None
-        )
-        session_projection = (
-            node if isinstance(node, SessionCatalogSessionProjection) else None
-        )
+        session = (self._session_service.project_catalog_session(node)
+                   if isinstance(node, SessionCatalogSessionProjection) else None)
         return SessionCatalogNodeDTO(
             node_id=node.node_id,
             kind=node.kind,
@@ -313,16 +321,17 @@ class SessionCatalogReadService:
             node_revision=node.node_revision,
             state=node.state,
             created_at=(
-                session_projection.created_at
-                if session_projection is not None
+                session.created_at
+                if session is not None
                 else None
             ),
             updated_at=(
-                session_projection.updated_at
-                if session_projection is not None
+                session.updated_at
+                if session is not None
                 else None
             ),
             session=session,
+            archived_at=session.archived_at if session is not None else None,
         )
 
     def _to_pending_catalog_node(
@@ -390,42 +399,3 @@ class SessionCatalogReadService:
                     )
                 current = parent
             validated.update(chain)
-
-    @staticmethod
-    def _index_sorted_child_ids(
-        nodes: list[SessionCatalogNodeDTO],
-        *, check: Callable[[], None] = lambda: None,
-    ) -> dict[str | None, tuple[str, ...]]:
-        children_by_parent: dict[str | None, list[SessionCatalogNodeDTO]] = {}
-        for node in nodes:
-            check()
-            children_by_parent.setdefault(node.parent_node_id, []).append(node)
-        return {
-            parent_node_id: tuple(
-                node.node_id
-                for node in sorted(
-                    children,
-                    key=lambda node: (
-                        node.kind != "folder",
-                        node.name.casefold(),
-                        node.node_id,
-                    ),
-                )
-            )
-            for parent_node_id, children in children_by_parent.items()
-        }
-
-    @staticmethod
-    def _revision(nodes: list[SessionCatalogNodeDTO], *, check: Callable[[], None] = lambda: None) -> str:
-        projected = []
-        for node in sorted(nodes, key=lambda item: item.node_id):
-            check()
-            projected.append(node.model_dump(mode="json"))
-        encoded = json.dumps(
-            projected,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        check()
-        return hashlib.sha256(encoded).hexdigest()

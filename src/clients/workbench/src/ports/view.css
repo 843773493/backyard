@@ -1,0 +1,38 @@
+.host-ports-view { position: relative; overflow: hidden; container-type: inline-size; }
+.host-ports-status { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 30%; padding: 4px 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-editorWidget-border); font-size: 12px; }
+.host-ports-status[role="alert"] { background: var(--bt-error-background); color: var(--bt-error-foreground); border-color: currentColor; border-inline-start-width: 2px; }
+.host-ports-table .monaco-table-th { font-size: 12px; font-weight: normal; padding-inline-start: 6px; }
+.port-grid-cell { display: flex; align-items: center; min-width: 0; height: 26px; padding: 0 6px; box-sizing: border-box; }
+.port-grid-label { flex: 1; min-width: 0; height: 22px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.port-grid-label:has(.port-rule-name),
+.port-grid-route .port-grid-label { display: flex; align-items: center; gap: 8px; }
+.port-rule-name, .port-route-host, .port-route-address { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.port-rule-status { flex: none; color: var(--vscode-errorForeground); font-size: 11px; }
+.port-route-entry-caption { display: none; flex: none; color: var(--vscode-descriptionForeground); }
+.port-route-arrow { flex: none; opacity: .7; }
+.port-route-endpoint { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
+.port-route-host { flex: 0 1 auto; }
+.port-route-address { flex: 0 2 auto; }
+.port-route-address::before { content: ' · '; white-space: pre; }
+.port-route-port { flex: none; font-variant-numeric: tabular-nums; }
+.port-grid-state, .port-grid-actions { justify-content: center; padding: 0; }
+.port-grid-state .port-grid-label, .port-grid-actions .port-grid-label { display: none; }
+.port-grid-action .action-label { padding: 2px; }
+/* 只保留一个菜单入口，不在悬停时挤压名称或路径。 */
+@media (hover: hover) {
+  .monaco-list-row:not(:hover, :focus-within, .focused, .selected) .port-grid-actions .port-grid-action { opacity: 0; }
+}
+/* 列表会重着色选中行的操作图标，状态色直接应用到图标字形。 */
+.port-grid-state .codicon-circle-filled::before { color: var(--bt-chart-success); }
+.port-grid-state .codicon-error::before { color: var(--vscode-errorForeground); }
+.port-grid-add .port-grid-label { color: var(--vscode-textLink-foreground); cursor: pointer; }
+.host-ports-editor-mount { position: absolute; }
+
+@container (width < 780px) {
+  .port-route-address { display: none; }
+}
+@container (width < 460px) {
+  .port-grid-route .port-route-arrow.codicon, .port-route-destination, .port-rule-status { display: none; }
+  .port-route-entry-caption { display: inline; }
+  .monaco-list-row:not(:hover, :focus-within, .focused, .selected) .port-grid-actions .port-grid-action { opacity: .7; }
+}

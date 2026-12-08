@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { t } from "../../../../../shared/core/i18n/index.js";
 import { getWorkspaceRawFileBlob } from "../../../api";
 import { onGatewayTokenInvalidated } from "../../../api/http";
 import {
@@ -18,18 +20,20 @@ interface WorkspaceMarkdownImageProps {
 
 type WorkspaceImageTarget = Extract<WorkspaceMarkdownTarget, { kind: "workspace" }>;
 
-function WorkspaceFileMarkdownImage({
+export function WorkspaceFileMarkdownImage({
   apiPort,
   workspaceId,
   target,
   alt,
   title,
+  renderImage,
 }: {
   apiPort: number;
   workspaceId: string | null;
   target: WorkspaceImageTarget;
   alt: string;
   title?: string;
+  renderImage?: (source: string) => ReactNode;
 }) {
   const placeholderRef = useRef<HTMLSpanElement | null>(null);
   const [isWithinPreloadMargin, setWithinPreloadMargin] = useState(false);
@@ -54,17 +58,11 @@ function WorkspaceFileMarkdownImage({
     if (!isWithinPreloadMargin) return;
     const controller = new AbortController();
     let objectUrl: string | null = null;
+    let releaseIdentity: (() => void) | undefined;
     const releaseObjectUrl = () => {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       objectUrl = null;
     };
-    // 下载完成后仍由展示组件持有身份订阅，撤销已显示和等待浏览器解码的图片。
-    const releaseIdentity = onGatewayTokenInvalidated(apiPort, () => {
-      controller.abort();
-      releaseObjectUrl();
-      setResolvedSrc(null);
-      setError("Gateway 或访问凭据已改变，请重新打开图片");
-    });
     void getWorkspaceRawFileBlob(
       apiPort,
       target.path,
@@ -72,6 +70,13 @@ function WorkspaceFileMarkdownImage({
       controller.signal,
     ).then((blob) => {
       if (controller.signal.aborted) return;
+      // 下载期间由文件 API 处理刷新与撤销；展示后接管订阅，避免把正常 401 刷新取消。
+      releaseIdentity = onGatewayTokenInvalidated(apiPort, () => {
+        controller.abort();
+        releaseObjectUrl();
+        setResolvedSrc(null);
+        setError(t("workspace.markdown.image.identityChanged"));
+      });
       objectUrl = URL.createObjectURL(blob);
       setResolvedSrc(`${objectUrl}${target.fragment}`);
     }).catch((loadError: unknown) => {
@@ -81,23 +86,23 @@ function WorkspaceFileMarkdownImage({
     });
 
     return () => {
-      releaseIdentity();
+      releaseIdentity?.();
       controller.abort();
       releaseObjectUrl();
     };
   }, [apiPort, isWithinPreloadMargin, target.fragment, target.path, workspaceId]);
 
   if (error) {
-    return <span className="workspace-markdown-image-error" role="alert">{alt}: {error}</span>;
+    return <span className="workspace-markdown-image-error failure-summary" role="alert">{failureSummary(error, alt)}</span>;
   }
   if (!resolvedSrc) {
     return (
       <span ref={placeholderRef} className="workspace-markdown-image-loading">
-        图片进入视口附近时加载：{alt}
+        {t("workspace.markdown.image.loadingNearViewport", alt)}
       </span>
     );
   }
-  return <img src={resolvedSrc} alt={alt} title={title} loading="lazy" />;
+  return renderImage ? renderImage(resolvedSrc) : <img src={resolvedSrc} alt={alt} title={title} loading="lazy" />;
 }
 
 export default function WorkspaceMarkdownImage({
@@ -112,14 +117,14 @@ export default function WorkspaceMarkdownImage({
   try {
     target = resolveWorkspaceMarkdownTarget(markdownPath, src);
   } catch (resolveError) {
-    return <span className="workspace-markdown-image-error" role="alert">{alt}: {errorMessage(resolveError)}</span>;
+    return <span className="workspace-markdown-image-error failure-summary" role="alert">{failureSummary(errorMessage(resolveError), alt)}</span>;
   }
 
   if (target.kind === "external") {
     return <img src={target.href} alt={alt} title={title} loading="lazy" />;
   }
   if (target.kind === "anchor") {
-    return <span className="workspace-markdown-image-error" role="alert">{alt}: 图片地址不能只包含页内锚点: {src}</span>;
+    return <span className="workspace-markdown-image-error" role="alert">{t("workspace.markdown.image.anchorOnly", alt, src)}</span>;
   }
 
   return (

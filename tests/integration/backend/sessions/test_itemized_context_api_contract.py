@@ -17,7 +17,7 @@ from app.domain.itemized.identity.refs import ContextRef, selection_ref_identity
 from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     context_assembly_identity,
     session_resource_uri,
 )
@@ -44,13 +44,13 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
     seed_dispatch_history,
     seed_dispatch_overlay,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
-    register_projection_draft,
-)
 from tests.support.processes.scope import unregister_test_process
 from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
+)
+from tests.support.rollout.itemized_projection import (
+    register_projection_draft,
 )
 
 __all__ = ["inspection_resource_registry", "native_http_server"]
@@ -244,7 +244,7 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
         (after,) = saver.load_history(session_id, thread_id, history_query).items
         assert result["resource_refs"], "必须真正封存 request-only resource binding"
         assert after.activity_stats == before.activity_stats, "封存资源不能改变 Turn 统计或计时"
-        assert after.response_parts == before.response_parts, "封存资源不能新增可展开内容或改变 identity/order/elapsed"
+        assert after.response_items == before.response_items, "封存资源不能新增可展开内容或改变 identity/order/elapsed"
         assert saver.read_canonical_items(session_id, saver._storage.storage.main_thread_id(session_id)) == canonical, "request-only binding 不能产生 canonical Item"
         binding_activity.append({"before": before.model_dump(mode="json"), "after": after.model_dump(mode="json"),
             "resource_refs": [ref.model_dump(mode="json") for ref in result["resource_refs"]]})

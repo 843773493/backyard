@@ -159,7 +159,7 @@ async def test_failed_receipt_releases_lease_but_lost_receipt_survives_restart(b
 
 
 @pytest.mark.asyncio
-async def test_cancelled_call_retains_lease_and_delete_unknown_blocks_session_cleanup(browser_owner: BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_cancelled_call_retains_lease_until_session_cleanup_verifies_stop(browser_owner: BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     browser = await browser_owner.create()
     started = asyncio.Event()
     async def blocked(*args: object, **kwargs: object) -> dict[str, object]:
@@ -179,8 +179,9 @@ async def test_cancelled_call_retains_lease_and_delete_unknown_blocks_session_cl
     assert (pending.turn_stream_id, pending.operation_id) == ("turn-c", "call-c")
     saved = json.loads((browser_owner.root / ".boxteam" / "browser-resources.json").read_text())
     assert saved["records"][0]["reconciliation_status"] == "unknown"
-    with pytest.raises(ResourceConflict):
-        await browser_owner.owner.cleanup_session(SESSION_A)
+    await browser_owner.owner.cleanup_session(SESSION_A)
+    assert browser_owner.leases.get_lease(pending.lease_id).status == "settled"
+    assert (await browser_owner.owner.get_resource(browser["resource_id"]))["status"] == "deleted"
 
 
 @pytest.fixture

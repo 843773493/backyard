@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -19,12 +22,16 @@ from app.services.infrastructure.attachment_blob_catalog.locator import (
     resolve_attachment_directory,
     resolve_file_version,
 )
+from app.services.infrastructure.attachment_blob_catalog.migration.catalog import (
+    migrate_schema4_catalog,
+)
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from tests.unit.services.infrastructure.test_attachment_blob_catalog import (
     SESSION_A,
     _attach,
@@ -85,18 +92,22 @@ async def schema4_case(tmp_path: Path, session_bundle_factory) -> Schema4Case:
 def upgraded_store(schema4_case: Schema4Case):
     case = schema4_case
     with closing(AttachmentBlobStore(case.root,
-        leases=ExternalResourceLeaseLedger(state_path=case.root / ".boxteam/resources.json"))) as store:
+        leases=ExternalResourceLeaseLedger(state_path=case.root / ".boxteam/resources.sqlite"))) as store:
         yield store
 
 
-@pytest.mark.parametrize("old_state", ["available", "deleting"])
 async def test_upgrade_saves_original_before_release_and_rebuilds_same_uri(
-    schema4_case: Schema4Case, upgraded_store: AttachmentBlobStore, old_state: str,
+    schema4_case: Schema4Case, upgraded_store: AttachmentBlobStore,
 ) -> None:
     case, store = schema4_case, upgraded_store
-    with closing(sqlite3.connect(case.database)) as connection:
-        connection.execute("UPDATE attachment_directories SET availability=?", (old_state,))
-        connection.commit()
+    with pytest.raises(RuntimeError, match="离线维护"):
+        _ = store._catalog.connection
+    assert migrate_schema4_catalog(case.root)["state"] == "migration_required"
+    backup = case.root / "catalog-v4.backup.sqlite"
+    assert migrate_schema4_catalog(case.root, backup=backup)["state"] == "completed"
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("SELECT availability FROM attachment_directories").fetchone() == ("available",)
     assert store._catalog.connection.execute("PRAGMA user_version").fetchone()[0] == 5
     assert tuple(store._catalog.connection.execute("SELECT * FROM attachment_directory_associations").fetchone()) == case.association
     names = {row[1] for row in store._catalog.connection.execute("PRAGMA table_info(attachment_directories)")}
@@ -113,12 +124,107 @@ async def test_upgrade_saves_original_before_release_and_rebuilds_same_uri(
     assert store.reference(case.attachment_id) == case.reference.file_id
 
 
+async def test_upgrade_refuses_unfinished_deletion_before_backup(schema4_case: Schema4Case) -> None:
+    case = schema4_case
+    with closing(sqlite3.connect(case.database)) as connection:
+        connection.execute("UPDATE attachment_directories SET availability='deleting'")
+        connection.commit()
+    backup = case.root / "catalog-v4.backup.sqlite"
+    for output in (None, backup):
+        with pytest.raises(RuntimeError, match="清理尚未结算"):
+            migrate_schema4_catalog(case.root, backup=output)
+    assert not backup.exists()
+    with closing(sqlite3.connect(case.database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("SELECT availability FROM attachment_directories").fetchone() == ("deleting",)
+
+
+async def test_attachment_upgrade_waits_for_workspace_owner_even_before_attachment_access(
+    schema4_case: Schema4Case,
+) -> None:
+    case = schema4_case
+    backup = case.root / "catalog-v4.backup.sqlite"
+    original = case.database.read_bytes()
+    with WorkspaceStateStore(workspace_root=case.root):
+        assert migrate_schema4_catalog(case.root)["state"] == "migration_required"
+        with pytest.raises(RuntimeError, match="已被另一个进程占用"):
+            migrate_schema4_catalog(case.root, backup=backup)
+        assert not backup.exists() and case.database.read_bytes() == original
+    assert migrate_schema4_catalog(case.root, backup=backup)["state"] == "completed"
+
+
+async def test_upgrade_reuses_matching_backup_and_restores_only_unchanged_catalog(
+    schema4_case: Schema4Case, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.infrastructure.attachment_blob_catalog.migration import catalog
+
+    case = schema4_case
+    backup = case.root / "catalog-v4.backup.sqlite"
+
+    def interrupt(*_args, **_kwargs):
+        raise RuntimeError("conversion interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(catalog, "upgrade_directory_schema_4", interrupt)
+        with pytest.raises(RuntimeError, match="conversion interrupted"):
+            migrate_schema4_catalog(case.root, backup=backup)
+    original = backup.read_bytes()
+    assert migrate_schema4_catalog(case.root, backup=backup)["state"] == "completed"
+    assert migrate_schema4_catalog(case.root, backup=backup)["state"] == "completed"
+    assert migrate_schema4_catalog(case.root, backup=backup, restore=True)["state"] == "restored"
+    assert backup.read_bytes() == original
+    with closing(sqlite3.connect(case.database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert tuple(connection.execute("SELECT * FROM attachment_directory_associations").fetchone()) == case.association
+    assert migrate_schema4_catalog(case.root, backup=backup)["state"] == "completed"
+    with closing(sqlite3.connect(case.database)) as connection, connection:
+        connection.execute("UPDATE attachment_directories SET release_pending=0")
+    with pytest.raises(RuntimeError, match="新写入"):
+        migrate_schema4_catalog(case.root, backup=backup, restore=True)
+    with closing(sqlite3.connect(case.database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("SELECT release_pending FROM attachment_directories").fetchone()[0] == 0
+
+
+async def test_interrupted_backup_can_retry_at_the_same_destination(schema4_case: Schema4Case) -> None:
+    case = schema4_case
+    backup = case.root / "catalog-v4.backup.sqlite"
+    original = case.database.read_bytes()
+    script = """
+import os
+import sys
+from pathlib import Path
+from app.services.infrastructure.attachment_blob_catalog.migration import catalog
+
+def interrupt_backup(source, target):
+    with target.open("xb") as stream:
+        stream.write(b"incomplete backup")
+    os._exit(73)
+
+catalog._copy = interrupt_backup
+catalog.migrate_schema4_catalog(Path(sys.argv[1]), backup=Path(sys.argv[2]))
+"""
+    interrupted = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-c", script, str(case.root), str(backup)],
+        timeout=20, capture_output=True, text=True, check=False,
+    )
+    assert interrupted.returncode == 73, interrupted.stderr
+    assert not backup.exists()
+    assert case.database.read_bytes() == original
+    assert migrate_schema4_catalog(case.root, backup=backup)["state"] == "completed"
+    assert migrate_schema4_catalog(case.root, backup=backup, restore=True)["state"] == "restored"
+    with closing(sqlite3.connect(case.database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+
+
 async def test_upgrade_preserves_modified_results_on_repeated_processing(
     schema4_case: Schema4Case, upgraded_store: AttachmentBlobStore,
 ) -> None:
     case = schema4_case
     output = case.directory / "derived/result.txt"
     output.write_bytes(b"keep-native-processing-result")
+    migrate_schema4_catalog(case.root, backup=case.root / "catalog-v4.backup.sqlite")
     for _ in range(2):
         assert await upgraded_store.process_pending_directories() == ()
         record = upgraded_store._catalog.get_directory(case.attachment_id)
@@ -141,6 +247,7 @@ async def test_upgrade_missing_or_invalid_source_retains_directory_and_reason(
         original.write_bytes(b"changed-original")
     output = case.directory / "derived/result.txt"
     output.write_bytes(b"must-retain-result")
+    migrate_schema4_catalog(case.root, backup=case.root / "catalog-v4.backup.sqlite")
     with pytest.raises(FileNotFoundError if damage == "missing" else RuntimeError):
         await upgraded_store.process_pending_directories()
     record = upgraded_store._catalog.get_directory(case.attachment_id)
@@ -157,6 +264,7 @@ async def test_upgrade_keeps_only_explicit_retention_promise(
     with closing(sqlite3.connect(case.database)) as connection:
         connection.execute("UPDATE attachment_directories SET retention_until=?", (until.isoformat(),))
         connection.commit()
+    migrate_schema4_catalog(case.root, backup=case.root / "catalog-v4.backup.sqlite")
     assert await store.process_pending_directories() == ()
     record = store._catalog.get_directory(case.attachment_id)
     assert record is not None and record.retention_until == until.isoformat()
@@ -173,6 +281,7 @@ async def test_upgrade_never_revives_legacy_tombstone(
     with closing(sqlite3.connect(case.database)) as connection:
         connection.execute("UPDATE attachment_directories SET availability='tombstoned'")
         connection.commit()
+    migrate_schema4_catalog(case.root, backup=case.root / "catalog-v4.backup.sqlite")
     assert await upgraded_store.process_pending_directories() == ()
     record = upgraded_store._catalog.get_directory(case.attachment_id)
     assert record is not None and record.availability == "tombstoned"
@@ -182,14 +291,14 @@ async def test_upgrade_never_revives_legacy_tombstone(
 
 
 async def test_unknown_schema4_shape_is_rejected_without_changing_original(
-    schema4_case: Schema4Case, upgraded_store: AttachmentBlobStore,
+    schema4_case: Schema4Case,
 ) -> None:
     case = schema4_case
     with closing(sqlite3.connect(case.database)) as connection:
         connection.execute("CREATE INDEX unknown_index ON attachment_directories(created_at)")
         connection.commit()
     with pytest.raises(RuntimeError, match="schema 4 结构不完整或被改写"):
-        _ = upgraded_store._catalog.connection
+        migrate_schema4_catalog(case.root, backup=case.root / "catalog-v4.backup.sqlite")
     with closing(sqlite3.connect(case.database)) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
         assert connection.execute("SELECT schema_version FROM attachment_directory_metadata").fetchone()[0] == 4

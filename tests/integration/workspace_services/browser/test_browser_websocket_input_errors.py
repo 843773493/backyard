@@ -14,11 +14,11 @@ import websockets
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.config_service import ConfigService
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
+    developer_tools_gateway_for_workspace,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.support.workspaces import prepare_default_test_workspace
 
 
@@ -27,7 +27,7 @@ async def browser_service(
     request: pytest.FixtureRequest, unused_tcp_port: int,
     monkeypatch: pytest.MonkeyPatch,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[TerminalPluginGateway, BrowserManagerClient, TestRunContext, Path]]:
+) -> AsyncIterator[tuple[DeveloperToolsGateway, BrowserManagerClient, TestRunContext, Path]]:
     with TestRunContext.from_test_file(Path(request.path)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -39,9 +39,9 @@ async def browser_service(
         )
         home = run.boxteam_home_for_node(request.node.nodeid)
         monkeypatch.setenv("BOXTEAM_HOME", str(home))
-        async with browser_plugin_gateway_for_workspace(
+        async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir, unused_tcp_port, home,
-            prepared_package_root=prepared_developer_tools_package,
+            plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
             client = BrowserManagerClient(workspace_id=load_or_create_workspace_id(root),
                 config_service=ConfigService(workspace_root=root), gateway_url=gateway.gateway_url,
@@ -50,7 +50,7 @@ async def browser_service(
 
 
 async def test_rejected_inputs_keep_connection_usable_without_creating_resources(
-    browser_service: tuple[TerminalPluginGateway, BrowserManagerClient, TestRunContext, Path],
+    browser_service: tuple[DeveloperToolsGateway, BrowserManagerClient, TestRunContext, Path],
 ) -> None:
     gateway, client, run, root = browser_service
     browser_id = f"browser_{uuid4().hex}"

@@ -14,6 +14,7 @@ from app.core.session_lifecycle_gate import (
     SessionDeletionPendingError,
     SessionLifecycleGate,
 )
+from app.core.shielded_cleanup import run_sync_shielded
 
 
 class BackgroundWorkStore:
@@ -23,9 +24,21 @@ class BackgroundWorkStore:
         self._topology = NavigationTopologyGate(sessions_dir)
         self._lifecycle = SessionLifecycleGate(sessions_dir)
 
+    def changes(self, session_id: str, *, thread_id: str | None = None, kind: str | None = None) -> AsyncIterator[None]:
+        path = self._resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+        return SessionControlStore.changes(path, thread_id=thread_id, topic=kind)
+
+    def notify_change(self, session_id: str, thread_id: str, kind: str) -> None:
+        try:
+            path = self._resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
+        except KeyError:
+            # 等待清理和会话删除可以同时完成。原会话的观察者由实时链路收尾。
+            return
+        SessionControlStore.notify_change(path, thread_id=thread_id, topic=kind)
+
     def session_ids(self) -> list[str]:
-        _revision, nodes = self._resolver.catalog_store.read_nodes_snapshot()
-        return [node.node_id for node in nodes if node.kind == "session" and node.state == "active"]
+        _revision, nodes = self._resolver.catalog_store.read_nodes_snapshot(kind="session")
+        return [node.node_id for node in nodes if node.state == "active"]
 
     def resolve_thread(self, session_id: str, thread_id: str) -> None:
         self._resolver.resolve_thread_node(session_id, thread_id)
@@ -44,9 +57,11 @@ class BackgroundWorkStore:
     @asynccontextmanager
     async def admission(self, session_id: str) -> AsyncIterator[None]:
         async with self._topology.shared(), self._lifecycle.exclusive(session_id):
-            if self._resolver.get_node(session_id).state != "active":
-                raise SessionDeletionPendingError(f"Session 删除中，拒绝后台工作准入: {session_id}")
-            with self.control(session_id) as control:
-                if control.get_fence()[0] != "active":
-                    raise SessionDeletionPendingError(f"Session fence 删除中: {session_id}")
+            def check_fence() -> None:
+                if self._resolver.get_node(session_id).state != "active":
+                    raise SessionDeletionPendingError(f"Session 删除中，拒绝后台工作准入: {session_id}")
+                with self.control(session_id, read_only=True) as control:
+                    if control.get_fence()[0] != "active":
+                        raise SessionDeletionPendingError(f"Session fence 删除中: {session_id}")
+            await run_sync_shielded(check_fence)
             yield

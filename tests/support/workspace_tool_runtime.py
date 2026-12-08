@@ -85,8 +85,9 @@ async def workspace_tool_runtime(
                         execution_identity=identity,
                         queue_input=ExecutionQueueInput(
                             execution_binding=identity, message_id=message_id,
-                            agent_id=session.current_agent_id, provider_id=session.current_provider_id,
-                            delivery_policy="after_turn", gateway_id=None, request_id=None,
+                            agent_id=session.initial_thread_selection.agent_id,
+                            model_plan_id=session.initial_thread_selection.model_plan_id,
+                            queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
                             created_at=now.isoformat(),
                         ),
                     )
@@ -114,7 +115,7 @@ async def workspace_tool_runtime(
                         record = container.checkpointer.execution_queue_record(
                             session.session_id, thread_id, identity.job_id,
                         )
-                        claim = await container.pending_request_store.claim(record)
+                        claim = await container.execution_queue_service.claim(record)
                         if claim is None:
                             raise RuntimeError("工作区工具装具未取得新建Thread的执行权")
                         ownership_cleanup.push_async_callback(claim.close)
@@ -128,5 +129,5 @@ async def workspace_tool_runtime(
                         call_token = context.set_tool_call_id("workspace-real-tool")
                         thread_cleanup.callback(context.reset_tool_call_id, call_token)
                         # 与 Workspace 关闭顺序一致：先停观察者，再清本装具的 Thread/Session 资源。
-                        thread_cleanup.push_async_callback(container.terminal_steering_service.shutdown)
+                        thread_cleanup.push_async_callback(container.terminal_completion_notification_service.shutdown)
                         yield container, session.session_id, context

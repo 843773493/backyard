@@ -1,3 +1,4 @@
+import { observeSessionResources } from "../../api/workspaceResources";
 import { useCallback, useEffect, useRef } from "react";
 import {
   controlSessionResource as apiControlSessionResource,
@@ -18,8 +19,9 @@ import { errorMessage } from "../../utils/errorMessage";
 
 export type SessionResourceRefreshResult = "loaded" | "failed" | "stale";
 
-/** 只为可见资源面板轮询；两个工作台共用同一调度和权威读取链。 */
-export function useSessionResourcePolling({ active, workspaceId, sessionId, refresh, onStatusChange }: {
+/** 可见资源面板只观察 owner 提交，清单通过原读取链刷新。 */
+export function useSessionResourceObservation({ apiPort, active, workspaceId, sessionId, refresh, onStatusChange }: {
+  apiPort: number;
   active: boolean;
   workspaceId: string | null;
   sessionId: string | null;
@@ -27,25 +29,25 @@ export function useSessionResourcePolling({ active, workspaceId, sessionId, refr
   onStatusChange: (message: string) => void;
 }): void {
   useEffect(() => {
-    if (!active || !sessionId) return;
-    let disposed = false;
-    let pollInFlight = false;
-    const poll = async (silent: boolean) => {
-      if (disposed || pollInFlight || (silent && document.visibilityState !== "visible")) return;
-      pollInFlight = true;
+    if (!active || !sessionId || !workspaceId) return;
+    const controller = new AbortController();
+    let reading = false, dirty = false;
+    const changed = async () => {
+      if (reading) { dirty = true; return; }
+      reading = true;
       try {
-        const result = await refresh(sessionId, { silent });
-        if (result === "failed" && !silent) onStatusChange("后台连接刷新失败，请查看运行与连接中的错误详情");
-      } finally { pollInFlight = false; }
+        do {
+          dirty = false;
+          const result = await refresh(sessionId, { silent: true });
+          if (result === "failed") onStatusChange("后台连接刷新失败，请查看运行与连接中的错误详情");
+        } while (dirty && !controller.signal.aborted);
+      } finally { reading = false; }
     };
-    const initialTimer = window.setTimeout(() => void poll(false), 120);
-    const timer = window.setInterval(() => void poll(true), 5000);
-    return () => {
-      disposed = true;
-      window.clearTimeout(initialTimer);
-      window.clearInterval(timer);
-    };
-  }, [active, workspaceId, sessionId, refresh, onStatusChange]);
+    void observeSessionResources(apiPort, workspaceId, sessionId, controller.signal, () => void changed()).catch(error => {
+      if (!controller.signal.aborted) onStatusChange(errorMessage(error));
+    });
+    return () => controller.abort();
+  }, [apiPort, active, workspaceId, sessionId, refresh, onStatusChange]);
 }
 
 
@@ -216,6 +218,11 @@ export function useSessionResourceLoader({
         throw error;
       }
 
+      if (ownerRef.current !== owner) return;
+      // 完整控制回执已经更新 owner，之前发出的清单不得再覆盖它。
+      const interruptedRead = inFlightRefreshRef.current !== null;
+      requestIdRef.current += 1;
+      inFlightRefreshRef.current = null;
       setState((prev) => {
         if (ownerRef.current !== owner || prev.currentSession?.session_id !== sessionId) {
           return prev;
@@ -235,9 +242,13 @@ export function useSessionResourceLoader({
           ...prev,
           sessionResources: nextResources,
           sessionResourcesLoadedAt: new Date().toISOString(),
+          sessionResourcesLoading: false,
+          sessionResourcesError: null,
           status: `${resourceActionStatusLabel(kind, action)}完成：${statusLabel(result.status)}，当前 ${nextResources.length} 个资源`,
         };
       });
+      // 被作废的清单可能还承载其它资源的提交通知，沿原入口补一次当前快照。
+      if (interruptedRead) await readSessionResources(sessionId, { silent: true }, null);
     },
     [apiPort, currentSession, workspaceId, setState, readSessionResources],
   );

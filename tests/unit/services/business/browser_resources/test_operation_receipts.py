@@ -110,6 +110,8 @@ async def test_invalid_receipt_preserves_the_original_lease_after_scope_and_rest
         assert caught.value is failure
     elif failure is not None:
         assert caught.value.__cause__ is failure
+    if failure is not None:
+        assert failure.operation_confirmed is False
     cold = ExternalResourceLeaseLedger(state_path=browser_owner.leases._state_path)
     assert cold.get_lease(original.lease_id) == pending
     owner = browser_owner.restart()
@@ -131,6 +133,7 @@ async def test_valid_receipt_preserves_the_original_result_or_failure_and_releas
         with pytest.raises(BrowserRequestError) as caught:
             await invoke(rid)
         assert caught.value is failure
+        assert failure.operation_confirmed is True
     else:
         result = await invoke(rid)
         assert result["summary"] == "receipt"

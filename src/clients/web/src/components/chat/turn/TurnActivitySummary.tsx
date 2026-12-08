@@ -1,298 +1,374 @@
+import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import { MessageSearchLocationContext } from "../messageSearchLocation";
+import LiveActivityLabel, { type ItemElapsedBaseline } from "./LiveActivityLabel";
+import { activityItemsForConversation, activityItemForGroup, earliestActivityItem, type LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
 import type { ConversationView } from "../../../types/frontend";
-import type { RenderGroup, WorkItem, ToolTimelineItem } from "../../../state/timeline/chatResponseGroups";
-import { historicalBoundaryStatus } from "../../../state/timeline/chatResponseGroups";
-import { buildPendingStatusItem } from "../../../state/trace/traceAggregation";
+import { TERMINAL_TURN_STATUSES } from "../../../state/conversations/conversationMerge";
+import type { RenderGroup, SupplementalInput, WorkItem } from "../../../state/timeline/chatResponseGroups";
+import { buildRenderGroups, historicalBoundaryStatus } from "../../../state/timeline/chatResponseGroups";
+import { responseItemsToTimelineItems } from "../../../state/timeline/responseItems";
+import { childExecutionStatusLabel } from "../../../state/childThreadDisplay";
+import type { InternalExecutionRecord } from "../../../state/session/internalExecutionHistory";
+import type { ChatTranscriptItem } from "../transcriptItems";
+import { nodeKey, nodeAttributes, itemPresentationNode, activityGroupNode, responseNodeMembers, contextNode, processHeading, type ProcessRef, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
+import { useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
 import MarkdownContent from "../MarkdownContent";
 import ToolRow from "../ToolRow";
 import { errorMessage } from "../../../utils/errorMessage";
-import type { LoadToolDetails, LoadTurnDetails } from "./types";
-import type { TimelineItem } from "../../../state/timeline/timelineTypes";
+import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import type { LoadTurnDetails } from "./types";
 import { ResponsePart } from "./responseStatusParts";
+import { MessageSearchLocation, MessageSearchLocationContext } from "../messageSearchLocation";
+import { copyItemAction, forkItemActions, responseItemMenuActions, responseItemTarget, useChatItemMenu, useChatHover, type ForkItem } from "../itemContextMenu";
+import ResponseUsage, { responseUsageDetails, type ResponseUsageProps } from "./ResponseUsage";
+import ProgressiveUserMessage from "./ProgressiveUserMessage";
+import MessageAttachments from "./MessageAttachments";
+import type { AttachmentRef } from "../../../types/backend";
+import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
+import MessageSkillSnapshots from "./MessageSkillSnapshots";
+import { threadExecutionNotice, type ThreadSystemNotice } from "../../../state/threadStatus";
 
-export function ForkItemButtons({ item, onForkItem }: {
-  item: TimelineItem;
-  onForkItem?: (itemId: string) => void;
-}): React.ReactNode {
-  if (!onForkItem) return null;
-  const itemIds = [...new Set((item.responseSources ?? []).flatMap((part) =>
-    part.source.item_id ? [part.source.item_id] : [],
-  ))];
-  return itemIds.map((itemId, index) => (
-    <button key={itemId} type="button" className="chat-user-action-menu-item"
-      data-fork-item-id={itemId}
-      title={itemIds.length > 1 ? `从第 ${index + 1} 条消息创建分支` : "从此消息创建分支"}
-      aria-label={itemIds.length > 1 ? `从第 ${index + 1} 条消息创建分支` : "从此消息创建分支"}
-      onClick={() => onForkItem(itemId)}>
-      <span className="codicon codicon-git-pull-request" aria-hidden="true" />
-    </button>
-  ));
+type SupplementalMedia = {
+  apiPort: number;
+  workspaceId?: string | null;
+  onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
+};
+
+function SupplementalUserMessage({ input, parent, sessionId, media, waitingForTools, onForkItem }: {
+  input: SupplementalInput; parent: TranscriptNodeKey; sessionId: string; media?: SupplementalMedia;
+  waitingForTools: boolean; onForkItem?: ForkItem;
+}) {
+  const item_id = input.supplement_item_id;
+  const status = input.steer?.status ?? "applied";
+  const userNode = nodeKey({ kind: "item", id: item_id });
+  const text = "content" in input ? input.content : input.preview ?? "";
+  const target = { itemIds: [{ id: item_id, kind: "user_input" }], messageId: input.message_id };
+  const menu = useChatItemMenu(() => [copyItemAction(text), ...forkItemActions(status === "applied" && onForkItem
+    ? quickDestination => onForkItem(item_id, quickDestination) : undefined)],
+  true, () => target);
+  return <div className="chat-user-row"><div className="chat-user-bubble"
+    data-chat-item-id={item_id} {...nodeAttributes(userNode, parent)} {...menu}>
+    <div className="composer-hint" role="status">{t(`composer.steer.${status === "pending" && waitingForTools ? "waiting_tools" : status}`)}</div>
+    <MessageSearchLocation itemId={item_id} role="user">
+      <ProgressiveUserMessage content={text} internalLabel={null} />
+    </MessageSearchLocation>
+    {media && "attachments" in input && <MessageAttachments apiPort={media.apiPort} workspaceId={media.workspaceId}
+      sessionId={sessionId} attachments={input.attachments ?? []}
+      onOpenAttachment={media.onOpenAttachment
+        ? attachment => media.onOpenAttachment?.(sessionId, attachment) : undefined} />}
+    {"metadata" in input && <MessageSkillSnapshots metadata={input.metadata} userNode={userNode}
+      target={status === "applied" ? target : undefined} />}
+  </div></div>;
 }
 
 export function formatActivityDuration(durationMs: number | null | undefined): string {
-  if (durationMs === null || durationMs === undefined) return "耗时 —";
-  if (durationMs < 1000) return `耗时 ${durationMs}ms`;
-  return `耗时 ${(durationMs / 1000).toFixed(durationMs >= 10_000 ? 0 : 1)}s`;
+  if (durationMs === null || durationMs === undefined) return t("chat.activity.durationUnknown");
+  if (durationMs < 1000) return t("chat.activity.ms", formatNumber(durationMs));
+  return t("chat.activity.seconds", formatNumber(durationMs / 1000, { maximumFractionDigits: durationMs >= 10_000 ? 0 : 1 }));
 }
 
-export function activityStatsPreview(
-  stats: ConversationView["activityStats"],
-): string {
-  if (!stats) return "耗时 — · Item 计数同步中";
-  const values = [formatActivityDuration(stats.duration_ms)];
-  values.push(`Item ${stats.item_count} 项`);
-  return values.join(" · ");
+/** 活动标题只在本地推进时钟，使用后端持久的首次执行开始。 */
+function useProcessDuration(settled: boolean, duration: number | null | undefined, startedAt?: string) {
+  const start = startedAt ? Date.parse(startedAt) : Number.NaN;
+  const [now, setNow] = React.useState(Date.now);
+  React.useEffect(() => {
+    if (settled || !Number.isFinite(start)) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [settled, start]);
+  return settled || !Number.isFinite(start) ? duration : Math.max(0, now - start);
 }
 
-export function workItemStatusPreview(item: ToolTimelineItem): string {
-  if (item.active) return `正在运行 ${item.toolName}`;
-  if (item.incomplete) return `${item.toolName} 调用未完成`;
-  if (item.outcomeUnknown) return `${item.toolName} 结果未知`;
-  if (item.failed) return `${item.toolName} 执行失败`;
-  return `已运行 ${item.toolName}`;
-}
-
-export function activityPreviewForItems(
-  items: WorkItem[],
-  stats: ConversationView["activityStats"],
-): string {
-  let latestTool: ToolTimelineItem | undefined;
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (item?.kind === "aggregated_tool") {
-      latestTool = item;
-      break;
-    }
-  }
-  const statsPreview = activityStatsPreview(stats);
-  return latestTool
-    && !latestTool.active
-    && !latestTool.incomplete
-    && !latestTool.outcomeUnknown
-    && !latestTool.failed
-    ? `${workItemStatusPreview(latestTool)} · ${statsPreview}`
-    : statsPreview;
-}
-
-export function ConversationWorkSummary({
-  conversation,
-  items,
-  running,
-}: {
-  conversation: ConversationView;
-  items: WorkItem[];
-  running: boolean;
+function ActivityItem({ item, load, onForkItem, parent }: {
+  item: Extract<WorkItem,{kind:"aggregated_text"}>; load?: (item: WorkItem) => Promise<void>;
+  onForkItem?: ForkItem; parent: TranscriptNodeKey;
 }): React.ReactNode {
-  if (running) {
-    if (!conversation.messageStream) return null;
-    const status = buildPendingStatusItem(conversation);
-    if (!status) return null;
-    return (
-      <div className="chat-working" role="status" data-status-kind="work-summary">
-        <span className="codicon codicon-sync codicon-modifier-spin" aria-hidden="true" />
-        <span>{status.title}</span>
-        <span className="chat-working-detail">{status.detail}</span>
-      </div>
-    );
-  }
-
-  const preview = activityPreviewForItems(items, conversation.activityStats);
-  return (
-    <section className="chat-thinking chat-turn-activity is-complete" data-status-kind="work-summary">
-      <div
-        className="chat-thinking-toggle is-static"
-        role="status"
-        aria-label={`Turn 中间消息：${preview}`}
-      >
-        <span className="codicon codicon-check" aria-hidden="true" />
-        <span className="chat-thinking-preview">{preview}</span>
-      </div>
-    </section>
-  );
-}
-
-export function ActivityDetails({
-  items,
-  showRawDetails,
-  onLoadToolDetails,
-  onForkItem,
-}: {
-  items: WorkItem[];
-  showRawDetails: boolean;
-  onLoadToolDetails?: (toolCallId: string) => Promise<void>;
-  onForkItem?: (itemId: string) => void;
-}): React.ReactNode {
-  if (items.length === 0) {
-    return <div className="chat-thinking-empty">没有可展开的中间消息</div>;
-  }
-  const hasRedactedThinking = items.some(
-    (item) => item.kind === "aggregated_text" && item.redacted === true,
-  );
-  return (
-    <>
-      {hasRedactedThinking ? (
-        <div className="chat-thinking-notice" role="status">
-          <span className="codicon codicon-lock" aria-hidden="true" />
-          <span>部分思考内容已隐藏</span>
-        </div>
-      ) : null}
-      {items.map((item) => <div key={item.id} className="chat-activity-item">{item.kind === "aggregated_tool" ? (
-        <ToolRow
-          key={item.id}
-          item={item}
-          showRawDetails={showRawDetails}
-          onLoadDetails={onLoadToolDetails}
-        />
-      ) : (
-        <MarkdownContent key={item.id} value={item.text} responseSources={item.responseSources ? JSON.stringify(item.responseSources) : undefined} />
-      )}<ForkItemButtons item={item} onForkItem={onForkItem} /></div>)}
-    </>
-  );
-}
-
-export function TurnActivitySummary({
-  conversation,
-  groups,
-  showRawDetails,
-  onLoadTurnDetails,
-  onLoadToolDetails,
-  onForkItem,
-}: {
-  conversation: ConversationView;
-  groups: RenderGroup[];
-  showRawDetails: boolean;
-  onLoadTurnDetails?: LoadTurnDetails;
-  onLoadToolDetails?: LoadToolDetails;
-  onForkItem?: (itemId: string) => void;
-}): React.ReactNode {
-  const [open, setOpen] = React.useState(false);
+  const key = itemPresentationNode(item);
+  const [open, setOpen] = useTranscriptDisclosure(itemPresentationNode(item, "header"));
+  const focus = useDisclosureFocus(open);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const turnId = conversation.turnId;
-  const { message, tool } = React.useContext(MessageSearchLocationContext);
+  const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
+  const { item: locatedItem, tool, message, close, watchDetailFailure } = React.useContext(MessageSearchLocationContext);
+  const navigationTarget = locatedItem ?? tool ?? message;
+  const targetId = locatedItem?.item_id ?? tool?.item_id ?? message?.reference?.item_id;
+  const containsTarget = Boolean(targetId && item.responseSources?.some(part => part.source.item_id === targetId));
+  const preview = !item.redacted && item.responseSources?.some(part => part.projection === "summary");
   React.useEffect(() => {
-    if (message?.role === "tool" && message.turn_id === turnId || tool?.turn_id === turnId) { setOpen(true); setError(null); }
-  }, [message, tool, turnId]);
-  const boundaryStatus = historicalBoundaryStatus(conversation);
-  const activityPreview = activityStatsPreview(conversation.activityStats);
-  const displayPreview = boundaryStatus
-    ? `${activityPreview} · ${boundaryStatus.title}`
-    : activityPreview;
-  const hasNoActivity = conversation.activityStats?.item_count === 0;
-  const hasWork = groups.some((group) => group.kind === "work");
+    if (containsTarget) { setError(null); setOpen(true); }
+  }, [navigationTarget, containsTarget, setOpen]);
+  React.useEffect(() => {
+    if (!open || !preview || !load || loading || error) return;
+    setLoading(true);
+    const report = watchDetailFailure?.([key]);
+    void load(item).catch(cause => { setError(errorMessage(cause)); report?.(cause); })
+      .finally(() => setLoading(false));
+  }, [open, preview, load, item.id, error]);
+  const toggle = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
+  return <section ref={focus.root} className="chat-activity-item" data-chat-item-id={item.id} {...menu}>
+    <button ref={focus.header} type="button" className="chat-thinking-toggle" {...nodeAttributes(itemPresentationNode(item, "header"), parent)}
+      data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
+      aria-expanded={open} aria-busy={loading} onClick={toggle}>
+      <span className={`codicon ${item.redacted ? "codicon-lock" : "codicon-lightbulb"}`} aria-hidden="true" />
+      <span className="chat-activity-summary">{t("chat.process.thinking")}</span>
+      <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
+    </button>
+    {open ? <div {...nodeAttributes(key, itemPresentationNode(item, "header"))} data-transcript-pending={preview ? loading ? "loading" : "true" : undefined}>
+      {error ? <div role="alert" className="chat-inline-error bt-error-notice">{failureSummary(error)}</div> : item.redacted ? <span>{t("chat.thinking.redacted")}</span>
+        : loading ? <span role="status">{t("chat.activity.loading")}</span>
+          : <MarkdownContent value={item.text} responseSources={JSON.stringify(item.responseSources)} />}
+    </div> : null}
+  </section>;
+}
 
-  const toggle = async () => {
-    if (loading) return;
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setError(null);
-    // full 是 DTO 形状；include 过滤后的 metadata 仍可能没有活动正文。
-    if (turnId && onLoadTurnDetails) {
-      setLoading(true);
-      try {
-        await onLoadTurnDetails(
-          [turnId],
-          `turn-activity:${turnId}`,
-          false,
-          [
-            "user",
-            "metadata",
-            "text",
-            "reasoning_detail",
-            "encrypted_reasoning_meta",
-            "tool_summary",
-            "tool_call",
-            "tool_result",
-            "final_response",
-          ],
-        );
-      } catch (loadError) {
-        setError(errorMessage(loadError));
-      } finally {
-        setLoading(false);
-      }
-    }
-    setOpen(true);
+function ToolActivityItem({item, showRawDetails, onForkItem, parent, load}: {
+  item: Extract<WorkItem, {kind:"aggregated_tool"}>; showRawDetails:boolean;
+  onForkItem?: ForkItem; parent:TranscriptNodeKey; load?: (item:WorkItem, itemId?: string) => Promise<void>;
+}) {
+  const menu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem), true, () => responseItemTarget(item));
+  const loadDetails = React.useCallback(async (itemId?: string) => { await load?.(item, itemId); }, [load,item]);
+  return <div className="chat-activity-item" data-chat-item-id={item.id} {...menu}><ToolRow item={item} showRawDetails={showRawDetails}
+    onLoadDetails={load ? loadDetails : undefined} parentNode={parent} /></div>;
+}
+
+function ActivityDetails({ items, showRawDetails, onForkItem, parent, load }: {
+  items: WorkItem[]; showRawDetails: boolean;
+  onForkItem?: ForkItem; parent: TranscriptNodeKey; load?: (item: WorkItem) => Promise<void>;
+}): React.ReactNode {
+  return <>{items.map(item => item.kind === "aggregated_tool"
+    ? <ToolActivityItem key={item.id} item={item} showRawDetails={showRawDetails}
+      load={load} parent={parent} onForkItem={onForkItem} />
+    : <ActivityItem key={item.id} item={item} parent={parent} load={load} onForkItem={onForkItem} />)}</>;
+}
+
+function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline }: {
+  group: Extract<RenderGroup, {kind: "work"}>; parent: TranscriptNodeKey; showRawDetails: boolean;
+  activeItem?: LiveActivityItem; itemRunning: boolean; itemStatus?: string;
+  baseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>;
+  load?: (item: WorkItem) => Promise<void>; onForkItem?: ForkItem;
+}) {
+  const key = activityGroupNode(group);
+  const [open, setOpen] = useTranscriptDisclosure(key);
+  const focus = useDisclosureFocus(open);
+  const location = React.useContext(MessageSearchLocationContext);
+  const navigationTarget = location.item ?? location.tool ?? location.message;
+  const target = location.item?.item_id ?? location.tool?.item_id ?? location.message?.reference?.item_id;
+  const containsTarget = Boolean(target && group.items.some(item => item.responseSources?.some(part => part.source.item_id === target)));
+  React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
+  const thinking = group.items.filter(item => item.kind === "aggregated_text").length;
+  const tools = group.items.length - thinking;
+  return <section ref={focus.root} className="chat-activity-group">
+    <button ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(item => item.responseSources?.flatMap(responseNodeMembers) ?? [itemPresentationNode(item)]))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
+      <span className="codicon codicon-list-tree" aria-hidden="true" />
+      <span className="chat-activity-summary">{t("chat.process.group", formatNumber(thinking), formatNumber(tools))}</span>
+      <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={baseline} />
+      <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
+    </button>
+    {open ? <div className="chat-thinking-body"><ActivityDetails items={group.items} parent={key} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} /></div> : null}
+  </section>;
+}
+
+/** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
+export function ProcessActivity({ process, groups, settled, stats, startedAt, sourceLabel, usage, status, systemNotice, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, activityItems = [], itemRunning = false, itemStatus, defaultOpen = !settled, renderSupplemental }: {
+  process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean; stats?: ConversationView["activityStats"]; startedAt?: string; sourceLabel?: string;
+  usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
+  systemNotice?: ThreadSystemNotice | null;
+  binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
+  onForkItem?: ForkItem; segment?: string;
+  outline?: {beforeCursor: string | null};
+  activityItems?: LiveActivityItem[]; itemRunning?: boolean; itemStatus?: string;
+  truncated?: boolean;
+  showTiming?: boolean;
+  defaultOpen?: boolean;
+  renderSupplemental?: (input: SupplementalInput, parent: TranscriptNodeKey) => React.ReactNode;
+}): React.ReactNode {
+  const header = processHeading(process, segment);
+  const [open, setOpen] = useTranscriptDisclosure(header, defaultOpen, settled ? "settled" : "live");
+  // 只交接当前 Item 的基线；时钟仍由当前可见的标题局部维护。
+  const itemBaseline = React.useRef<ItemElapsedBaseline>();
+  const activeItem = settled ? undefined : earliestActivityItem(activityItems);
+  const focus = useDisclosureFocus(open);
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const { item, tool, message, close } = React.useContext(MessageSearchLocationContext);
+  const navigationTarget = item ?? tool ?? message;
+  const target = item?.item_id ?? tool?.item_id ?? message?.reference?.item_id;
+  const isFinal = (group: RenderGroup) => group.kind === "response" && group.item.responseSources?.some(part => part.final || part.kind === "final_text");
+  // 只把连续位于末尾的最终响应留在折叠外，避免把中途正文挪过后续活动。
+  let finalStart = groups.length;
+  while (finalStart > 0 && isFinal(groups[finalStart - 1])) finalStart--;
+  const processGroups = groups.slice(0, finalStart);
+  const itemCount = stats
+    ? stats.item_count + processGroups.filter(group => group.kind === "supplemental").length
+    : undefined;
+  const memberNodes = processGroups.flatMap(group => group.kind === "supplemental"
+    ? [nodeKey({ kind: "item", id: group.id })]
+    : [
+        ...(group.kind === "work" ? [activityGroupNode(group)] : []),
+        ...(group.kind === "work" ? group.items : [group.item]).flatMap(item => item.kind === "context_event"
+          ? [contextNode(item.position)]
+          : item.responseSources?.flatMap(responseNodeMembers) ?? []),
+      ]);
+  const containsTarget = Boolean(target && memberNodes.some(node => node.source_ref.kind === "item" && node.source_ref.id === target));
+  React.useEffect(() => {
+    if (containsTarget) setOpen(true);
+  }, [navigationTarget, containsTarget, setOpen]);
+  const fetchOutline = async (cursor?: string | null) => {
+    if (!loadDetails || !binding || loading || process.kind === "stream") return;
+    setLoading(true); setError(null);
+    try {
+      await loadDetails(process.kind === "turn" ? [process.id] : [], `outline:${process.id}:${cursor ?? "tail"}`, false,
+        process.kind === "execution" ? ["internal", "activity_outline", "assistant_text"] : ["activity_outline", "assistant_text"], undefined,
+        { ...binding, executionId: process.kind === "execution" ? process.id : undefined, beforeCursor: cursor ?? undefined });
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setLoading(false); }
   };
+  React.useEffect(() => {
+    if (open && settled && !outline && !loading && !error && !target
+      && (process.kind !== "execution" || showTiming && groups.length > 0)) void fetchOutline();
+  }, [open, settled, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
+  const load = React.useCallback(async (entry: WorkItem, itemId?: string) => {
+    if (!loadDetails || !binding) return;
+    const ids = itemId ? [itemId] : [...new Set(entry.responseSources?.flatMap(part => part.source.item_id ? [part.source.item_id] : []) ?? [])];
+    if (!ids.length) return;
+    await loadDetails(process.kind === "turn" ? [process.id] : [], `items:${ids.join(",")}`, false,
+      ["text", "reasoning_detail", "reasoning_summary", "encrypted_reasoning_meta", "tool_call", "tool_result",
+        ...(entry.responseSources?.some(part => part.final || part.kind === "final_text") ? ["final_response" as const] : []),
+        ...(process.kind === "execution" ? ["internal" as const] : [])], undefined,
+      { ...binding, executionId: process.kind === "execution" ? process.id : undefined, itemIds: ids });
+  }, [loadDetails, binding?.sourceViewId, binding?.sourceViewRevision, process.kind, process.id]);
+  const hasContents = processGroups.length > 0 || (stats?.item_count ?? 0) > 0;
+  const toggle = () => { if (open && containsTarget) close(); if (!open) setError(null); setOpen(!open); };
+  const elapsed = useProcessDuration(settled, stats?.duration_ms, startedAt);
+  const duration = !showTiming ? undefined : elapsed == null
+    ? (!settled ? t("chat.activity.running") : undefined) : formatActivityDuration(elapsed);
+  const showSystemNotice = React.useContext(ThreadSystemNoticeContext);
+  const showFailure = showSystemNotice && systemNotice ? () => showSystemNotice(systemNotice) : undefined;
+  const detail = showFailure ? undefined : status?.detail;
+  const statusDetail = detail ? failureSummary(detail) : undefined;
+  const statusMenu = useChatItemMenu(() => detail ? [copyItemAction(errorMessage(detail))] : [], status?.role === "alert" && Boolean(detail));
+  const details = [status?.title, statusDetail, duration, itemCount === undefined ? undefined : t("chat.activity.items", formatNumber(itemCount)), usage ? responseUsageDetails(usage) : undefined].filter(Boolean).join("\n");
+  const hover = useChatHover([
+    ...(status ? [{label:t("chat.process.status"),value:status.title}, ...(statusDetail ? [{label:t("chat.process.detail"),value:statusDetail}] : [])] : []),
+    ...(duration ? [{label:t("chat.process.duration"),value:duration}] : []),
+    ...(itemCount === undefined ? [] : [{label:t("chat.process.items"),value:formatNumber(itemCount)}]),
+    ...(usage ? [{label:t("chat.process.usage"),value:responseUsageDetails(usage)}] : []),
+  ]);
+  const bindHeader = React.useCallback((element: HTMLButtonElement | null) => { focus.header.current = element; hover(element); }, [hover]);
+  return <>
+    {loadDetails && binding && process.kind !== "stream" && (outline?.beforeCursor || settled && truncated && !outline)
+      ? <button type="button" disabled={loading} aria-busy={loading} onClick={() => void fetchOutline(outline?.beforeCursor)}>{t("chat.process.loadEarlier")}</button> : null}
+    {error ? <div role="alert" className="chat-inline-error bt-error-notice">{failureSummary(error)}</div> : null}
+    {hasContents || status || duration || usage || sourceLabel ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={itemCount} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
+      <div className="chat-process-header">
+        {showFailure ? <button type="button" className="chat-process-notice-link"
+          aria-label={t("thread.status.viewFailure")} title={t("thread.status.viewFailure")} onClick={showFailure}>
+          <span className={`codicon ${status?.icon ?? "codicon-error"}`} aria-hidden="true" />
+        </button> : null}
+        <button ref={bindHeader} className={`chat-thinking-toggle${!open && activeItem ? " has-live-activity" : ""}`} type="button" {...nodeAttributes(header)} data-transcript-members={JSON.stringify(memberNodes)} aria-expanded={hasContents ? open : undefined}
+          aria-description={details} aria-busy={loading} onClick={hasContents ? toggle : undefined} disabled={!hasContents}>
+          {showFailure ? null : <span className={`codicon ${loading || !settled && !open ? "codicon-loading codicon-modifier-spin" : !settled ? "codicon-circle-filled" : status?.icon ?? "codicon-check"}`} aria-hidden="true" />}
+          <span className="chat-activity-summary">
+            {duration ? <span className="chat-activity-duration">{duration}</span> : null}
+            {itemCount === undefined ? null : <span className="chat-activity-items">{t("chat.activity.items", formatNumber(itemCount))}</span>}
+            {status ? <span className="chat-activity-status">{status.title}</span> : null}
+            {sourceLabel ? <span className="chat-activity-status">{sourceLabel}</span> : null}
+            {usage ? <ResponseUsage {...usage} /> : null}
+          </span>
+          {!open && activeItem ? <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={itemBaseline} /> : null}
+          {hasContents ? <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" /> : null}
+        </button>
+      </div>
+      {statusDetail ? <div role={status?.role ?? "status"} className="chat-working-detail" {...statusMenu} {...nodeAttributes(nodeKey(process, "status"), header)}>{statusDetail}</div> : null}
+      {open && hasContents ? <div className="chat-thinking-body">
+        {processGroups.map(group => {
+          if (group.kind === "supplemental") return <React.Fragment key={group.id}>{renderSupplemental?.(group.input, header)}</React.Fragment>;
+          if (group.kind === "response") return <ResponsePart key={group.id} item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />;
+          const member = settled ? undefined : activityItemForGroup(group, groups, activityItems);
+          return <ActivityGroup key={group.id} group={group} activeItem={member}
+            baseline={member && member.id === activeItem?.id ? itemBaseline : undefined}
+            itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header}
+            showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />;
+        })}
+      </div> : null}
+    </section> : null}
+    {groups.slice(finalStart).map(group => group.kind === "response" ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null)}
+  </>;
+}
 
-  return (
-    <>
-      <section
-        className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}${boundaryStatus ? " has-boundary" : ""}`}
-        data-status-kind={boundaryStatus?.kind}
-        data-duration-ms={conversation.activityStats?.duration_ms ?? undefined}
-        data-item-count={conversation.activityStats?.item_count ?? undefined}
-      >
-        {hasNoActivity ? (
-          <div
-            className="chat-thinking-toggle is-static"
-            role="status"
-            aria-label={`Turn 中间消息：${displayPreview}`}
-          >
-            <span
-              className={`codicon ${boundaryStatus?.icon ?? "codicon-check"}`}
-              aria-hidden="true"
-            />
-            <span className="chat-thinking-preview">{displayPreview}</span>
-            {boundaryStatus?.detail ? (
-              <span className="chat-working-detail">{boundaryStatus.detail}</span>
-            ) : null}
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="chat-thinking-toggle"
-            aria-expanded={open}
-            aria-label={`${open ? "收起" : "展开"} Turn 中间消息：${displayPreview}`}
-            onClick={() => void toggle()}
-          >
-            <span
-              className={`codicon ${boundaryStatus?.icon ?? "codicon-check"}`}
-              aria-hidden="true"
-            />
-            <span className="chat-thinking-preview">
-              {displayPreview}
-            </span>
-            {loading ? <span className="chat-working-detail" role="status">正在加载中间消息…</span> : null}
-            {boundaryStatus?.detail ? (
-              <span className="chat-working-detail">{boundaryStatus.detail}</span>
-            ) : null}
-            <span
-              className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}
-              aria-hidden="true"
-            />
-          </button>
-        )}
-        {open && (error || !hasWork) ? (
-          <div className="chat-thinking-body">
-            {error ? (
-              <div className="chat-inline-error" role="alert">
-                <span className="codicon codicon-error" aria-hidden="true" />
-                <span>{error}</span>
-              </div>
-            ) : (
-              <ActivityDetails items={[]} showRawDetails={showRawDetails} />
-            )}
-          </div>
-        ) : null}
-      </section>
-      {groups.map((group) => group.kind === "response" ? (
-        <ResponsePart key={group.id} item={group.item} />
-      ) : open && !error ? (
-        <div key={group.id} className="chat-thinking-body">
-          <ActivityDetails
-            items={group.items}
-            showRawDetails={showRawDetails}
-            onForkItem={onForkItem}
-            onLoadToolDetails={turnId && onLoadToolDetails
-              ? (toolCallId) => onLoadToolDetails(turnId, toolCallId)
-              : undefined}
-          />
-        </div>
-      ) : null)}
-    </>
-  );
+export function InternalExecutionActivity({ execution, item, loadDetails, showRawDetails, report = false }: {
+  execution: InternalExecutionRecord;
+  item: Extract<ChatTranscriptItem, {kind: "execution_response" | "execution_header"}>;
+  loadDetails: LoadTurnDetails;
+  showRawDetails: boolean;
+  report?: boolean;
+}) {
+  const settled = execution.terminal_commit_id != null;
+  const interrupted = execution.status === "interrupted" || execution.status === "cancelled";
+  const uncertain = execution.status === "execution_lost" || execution.status === "unknown";
+  const failed = execution.status === "failed" || Boolean(execution.failure);
+  const first = item.kind === "execution_header" || item.firstSegment;
+  const parts = item.kind === "execution_response" ? item.parts : [];
+  const duration = first
+    ? (settled ? Date.parse(execution.updated_at) : Date.now()) - Date.parse(execution.created_at)
+    : null;
+  const stats = {
+    duration_ms: duration !== null && Number.isFinite(duration) ? Math.max(0, duration) : null,
+    item_count: new Set(parts.map(part => part.source.item_id)).size,
+  };
+  return <ProcessActivity process={{kind: "execution", id: execution.execution_id}} settled={settled}
+    defaultOpen={report || !settled}
+    segment={item.kind === "execution_response" ? item.itemId : undefined}
+    groups={buildRenderGroups(responseItemsToTimelineItems(parts, {
+      terminalFailure: settled && !interrupted && (failed || uncertain),
+      terminalCancellation: settled && interrupted,
+    }))}
+    showTiming={first} stats={stats} showRawDetails={showRawDetails} loadDetails={loadDetails}
+    systemNotice={first && execution.failure ? { ...execution.failure, id: execution.execution_id, kind: "execution", location:
+      processHeading({ kind: "execution", id: execution.execution_id }, item.kind === "execution_response" ? item.itemId : undefined) } : null}
+    outline={first ? execution.activityOutline : undefined}
+    status={first ? {
+      title: settled ? t("chat.process.backgroundStatus", childExecutionStatusLabel(execution.status)) : t("chat.process.background"),
+      detail: execution.failure?.message,
+      kind: settled ? execution.status : "running",
+      icon: failed ? "codicon-error" : interrupted ? "codicon-debug-stop" : uncertain ? "codicon-question" : "codicon-check",
+    } : undefined}
+    binding={execution.sourceViewId && execution.sourceViewRevision !== undefined
+      ? {sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision} : undefined} />;
+}
+
+export function TurnActivitySummary({ conversation, groups, usage, showRawDetails, onLoadTurnDetails, onForkItem, supplementalMedia }: {
+  conversation: ConversationView; groups: RenderGroup[]; usage?: ResponseUsageProps;
+  showRawDetails: boolean; onLoadTurnDetails?: LoadTurnDetails; onForkItem?: ForkItem;
+  supplementalMedia?: SupplementalMedia;
+}): React.ReactNode {
+  const systemNotice = threadExecutionNotice(conversation);
+  const showSystemNotice = React.useContext(ThreadSystemNoticeContext);
+  const liveFailure = showSystemNotice && conversation.displayMode === "live" && systemNotice;
+  const turnStatus = conversation.turnStatus ?? "";
+  const succeeded = turnStatus === "completed" || turnStatus === "succeeded";
+  // Job 可以先结算。成功过程随携带最终输出身份的历史投影一起收起。
+  const settled = Boolean(liveFailure) || TERMINAL_TURN_STATUSES.has(turnStatus)
+    && (!succeeded || conversation.displayMode === "history");
+  const activityItems = activityItemsForConversation(conversation);
+  return <ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
+    activityItems={activityItems}
+    itemRunning={conversation.messageStream?.connectionStatus === "connected"
+      && conversation.messageStream.streamStatus === "open"
+      && !conversation.messageStream.recovery}
+    itemStatus={conversation.messageStream?.connectionStatus !== "connected" ? t("chat.activity.connectionUnconfirmed")
+      : conversation.messageStream.streamStatus === "interrupting" ? t("chat.activity.stopping")
+      : conversation.messageStream.recovery ? t("chat.activity.connectionUnconfirmed") : undefined}
+    groups={groups} stats={conversation.activityStats} startedAt={conversation.turnStartedAt}
+    sourceLabel={conversation.taskTrigger ? t(`chat.turn.source.${conversation.taskTrigger}`) : undefined}
+    status={liveFailure ? { title: t("chat.status.turnFailed"), icon: "codicon-error", kind: "turn-failed" }
+      : historicalBoundaryStatus(conversation)} systemNotice={systemNotice} usage={usage}
+    outline={conversation.activityOutline}
+    truncated={conversation.historyTruncated}
+    renderSupplemental={(input, parent) => <SupplementalUserMessage input={input} parent={parent}
+      sessionId={conversation.sessionId} media={supplementalMedia} onForkItem={onForkItem}
+      waitingForTools={activityItems.some(item => item.kind === "tool")} />}
+    binding={conversation.sourceViewId && conversation.sourceViewRevision !== undefined ? { sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision } : undefined}
+    loadDetails={onLoadTurnDetails} showRawDetails={showRawDetails} onForkItem={onForkItem} />;
 }

@@ -20,13 +20,10 @@ from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
     FederationRequestHandler,
+    build_hello_payload,
     new_channel_instance_id,
     parse_hello_payload,
-)
-from app.gateway.federation.errors import (
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_MALFORMED_FRAME,
-    FederationError,
+    parse_peer_capabilities,
 )
 from app.gateway.federation.identity import (
     load_or_create_signing_key,
@@ -39,6 +36,11 @@ from app.gateway.federation.protocol import (
     FederationFrame,
 )
 from app.gateway.federation.transport import WebSocketsClientTransport
+from app.protocol.federation import (
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_MALFORMED_FRAME,
+    FederationError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,16 +81,13 @@ async def dial_spoke_channel(
     url = channel_websocket_url(request.gateway_url)
     private_key = load_or_create_signing_key(gateway_root)
     headers = {"X-BoxTeam-Federation-Token": request.credential_token}
-    connection = await connect(url, additional_headers=headers)
+    connection = await connect(url, additional_headers=headers, proxy=None)
     try:
         await connection.send(
             FederationFrame(
                 frame_type=FRAME_HELLO,
-                payload={
-                    "gateway_id": local_gateway_id,
-                    "public_key_pem": public_key_pem(private_key),
-                    "channel_epoch": channel_epoch,
-                },
+                payload=build_hello_payload(local_gateway_id=local_gateway_id,
+                    public_key_pem=public_key_pem(private_key), channel_epoch=channel_epoch),
             ).encode()
         )
         raw = await connection.recv()
@@ -118,6 +117,7 @@ async def dial_spoke_channel(
                 peer=peer,
                 credential_digest=hashlib.sha256(request.credential_token.encode()).hexdigest(),
                 local_role="hub",
+                capabilities=parse_peer_capabilities(welcome.payload),
             ),
             handler=handler,
         )

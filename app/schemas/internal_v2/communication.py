@@ -8,13 +8,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from app.gateway.federation.grants import (
+from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     ForkGrantTarget,
     ResourceNavigationGrantTarget,
     TextMutationGrantTarget,
 )
-from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -24,7 +24,10 @@ from app.schemas.internal_v2.session_fork_transfer import SessionForkTransferReq
 from app.schemas.internal_v2.text_mutation import TextMutationRequest
 from app.schemas.search_federation import GatewayContextSearchRequest
 from app.services.business.communication.addresses import GlobalThreadAddress
-from app.services.business.communication.admission import CommunicationPayload
+from app.services.business.communication.admission import (
+    CommunicationPayload,
+    DirectedDelivery,
+)
 from app.services.business.communication.wait import DurableDeadline, WaitSelector
 
 _DEADLINE = TypeAdapter(DurableDeadline)
@@ -48,6 +51,16 @@ class CommunicationAcceptanceRequest(BaseModel):
     target: GlobalThreadAddress
     payload: CommunicationPayload
     request_id: str = Field(min_length=1)
+    directed: DirectedDelivery | None = None
+
+    @model_validator(mode="after")
+    def validate_directed(self) -> CommunicationAcceptanceRequest:
+        if self.directed is not None:
+            if self.source == self.target or self.payload.queue_dispatch_policy != "after_execution":
+                raise ValueError("定向协作不能发给当前 Thread 或混用被动队列策略")
+            if not self.directed.execution_id or not self.directed.source_execution_id:
+                raise ValueError("定向协作必须具有精确执行身份")
+        return self
 
 
 class CommunicationReceipt(BaseModel):
@@ -60,6 +73,57 @@ class CommunicationReceipt(BaseModel):
     admission_id: str
     state: Literal["target_accepted"] = "target_accepted"
     accepted_at: str = Field(description="target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。")
+
+
+class ThreadActivityRequest(BaseModel):
+    """只读目标操作；动作权限仅由认证后的目标 Gateway 交接。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: GlobalThreadAddress
+    target: GlobalThreadAddress
+    communication_id: str | None = Field(default=None, min_length=1, max_length=128)
+    withdrawal_id: str | None = Field(default=None, pattern=r"^cop_[0-9a-f]{64}$")
+    before_sequence: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_receipt_selector(self) -> ThreadActivityRequest:
+        if (self.communication_id is not None and self.withdrawal_id is not None
+                or self.before_sequence is not None and self.withdrawal_id is None):
+            raise ValueError("活动查询只选择一个回执；分页仅用于撤回回执")
+        return self
+
+
+class TargetThreadActivityRequest(ThreadActivityRequest):
+    message_scopes: tuple[Literal["send", "reply"], ...] = Field(max_length=2)
+    can_steer: bool = False
+    can_interrupt: bool = False
+
+
+WithdrawMode = Literal["one", "latest_pending", "all_pending"]
+
+
+class CommunicationWithdrawRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: GlobalThreadAddress
+    target: GlobalThreadAddress
+    communication_id: str | None = Field(default=None, pattern=r"^comm_[0-9a-f]{32}$")
+    operation_id: str | None = Field(default=None, pattern=r"^cop_[0-9a-f]{64}$")
+    mode: WithdrawMode = "one"
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> CommunicationWithdrawRequest:
+        if self.mode == "one":
+            if self.communication_id is None or self.operation_id is not None:
+                raise ValueError("单条撤回必须只指定 communication_id")
+        elif self.operation_id is None or self.communication_id is not None:
+            raise ValueError("按目标撤回必须只指定原撤回 operation_id")
+        return self
+
+
+class TargetCommunicationWithdrawRequest(CommunicationWithdrawRequest):
+    message_scopes: tuple[Literal["send", "reply"], ...] = Field(max_length=2)
 
 
 class CommunicationObservationRequest(BaseModel):
@@ -157,7 +221,7 @@ class TextMutationRelayRequest(BaseModel):
 class CommunicationGatewayRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    operation: Literal["send", "reply", "read", "wait", "fork_source", "fork_target", "file_write"]
+    operation: Literal["send", "reply", "read", "wait", "fork_source", "fork_target", "file_write", "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"]
     target: GlobalThreadAddress | None = None
     resource_target: ContextGrantTarget | None = None
     fork_target: ForkGrantTarget | None = None
@@ -169,6 +233,10 @@ class CommunicationGatewayRequest(BaseModel):
     def validate_target(self) -> CommunicationGatewayRequest:
         if sum(target is not None for target in (self.target, self.resource_target, self.fork_target, self.navigation_target, self.mutation_target)) != 1:
             raise ValueError("relay 必须恰好提供一个 typed target")
+        if self.operation in {"thread_activity", "thread_withdraw"}:
+            request = (ThreadActivityRequest if self.operation == "thread_activity" else CommunicationWithdrawRequest)
+            if request.model_validate(self.body).target != self.target:
+                raise ValueError("relay Thread 协作与冻结 target 不一致")
         if self.mutation_target is not None:
             if self.operation != "file_write":
                 raise ValueError("文本修改必须使用独立 file_write capability")

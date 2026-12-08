@@ -37,13 +37,15 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from configs.runtime import read_jsonc_object
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.mcp.plugin_lifecycle import (
     _package,
     _plugin,
     _publish,
 )
-from tests.support.api_helpers import create_session
 from tests.support.plugin_package import install_plugin_async
+from tests.support.ports import TestFilePorts
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -79,28 +81,30 @@ def _save(path: Path, value: object) -> None:
 
 @pytest.fixture
 async def provider_case(
+    request: pytest.FixtureRequest,
     integration_workspace_root_path: str, integration_workspace_config_path: str,
-    integration_backend_port: int, prepared_mcp_stdio_package: Path,
+    integration_backend_port: int, integration_service_ports: TestFilePorts, prepared_mcp_stdio_package: Path,
+    prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[ProviderCase]:
     if not os.environ.get("CCTQ_API_KEY"):
         pytest.fail("UNMET_PREREQUISITE: CCTQ_API_KEY 未配置；本验收不能回退到模型回放")
     workspace = Path(integration_workspace_root_path)
-    artifacts = workspace.parent / "artifacts"
-    artifacts.mkdir(exist_ok=True)
+    artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
+    artifacts.mkdir(parents=True, exist_ok=True)
     definitions, receipts = artifacts / "definitions.json", artifacts / "receipts.jsonl"
     _save(definitions, {"probe": _SCHEMA})
     config_path = Path(integration_workspace_config_path)
     config = cast(dict, read_jsonc_object(config_path))
-    provider = next(value for value in config["llm"]["providers"] if value["id"] == "backup_3")
-    config["llm"]["providers"] = [provider]
-    for agent in config["agents"].values():
-        agent["model"] = {"primary_provider": "backup_3", "fallback_providers": []}
+    workspace_settings = config["settings"]["workspace"]
+    provider = workspace_settings["llm"]["providers"]["backup_3"]
+    workspace_settings["llm"]["providers"] = {"backup_3": provider}
+    workspace_settings["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "backup_3", "model_id": "default"}, "fallbacks": []})
     # 保留既有 Provider 请求设置；测试不增加采样、reasoning 或输出限制。
-    config["agents"]["default"]["tools"]["custom"] = [{"tool_id": "connections.manage"}]
-    config["agents"]["default"]["tools"]["confirmation_required"] = []
-    config["mcp"] = {"servers": {}}
+    workspace_settings["agents"]["default"]["tools"]["custom"] = [{"tool_id": "connections.manage"}]
+    workspace_settings["agents"]["default"]["tools"]["confirmation_required"] = []
+    workspace_settings["mcp"] = {"servers": {}}
     _save(config_path, config)
-    gateway_port = integration_backend_port + 1
+    gateway_port = integration_service_ports.port(1)
     package = _package(artifacts / "mcp-bridge.zip", prepared_mcp_stdio_package)
     backend = await asyncio.to_thread(
         start_backend_process, workspace_root=str(workspace), port=integration_backend_port,
@@ -131,18 +135,18 @@ async def provider_case(
                     expected_digest=hashlib.sha256(package.read_bytes()).hexdigest(),
                 )
                 await _publish(plugin_target, {"plugins": {
-                    "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+                    "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                                                "plugin_id": "stdio", "enabled": True}]},
                     "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
                         "command": sys.executable,
-                        "args": [str(Path.cwd() / "tests/integration/workspace_services/mcp/schema_server.py"),
+                        "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
                                  str(definitions), str(receipts)],
                         "cwd": str(Path.cwd()),
                     }}}},
                 }, "mcp": {"servers": {"schema": {
                     "enabled": True, "transport": "plugin", "service": {
                         "gateway_id": gateway_id, "workspace_id": workspace_id,
-                        "package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+                        "package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                         "plugin_id": "stdio", "service_id": "mcp",
                     },
                 }}}}, "mcp-provider-discovery-plugin")
@@ -237,9 +241,9 @@ async def test_real_provider_discovers_complete_schema_and_records_cache_usage(p
         ("继续使用刚才已发现的 probe 完整定义，再分别调用 lane=left 和 lane=right 各一次。"
         "收到两份真实回执后只回复 MCP_PROVIDER_REUSE_OK。"),
     ), 1):
-        response = await case.client.post(f"/api/v1/sessions/{session}/messages", json={
+        response = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": prompt}, "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert response.status_code == 200, response.text
         entry = response.json()["data"]
         jobs.append(entry["job_id"])

@@ -1,15 +1,50 @@
+import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
+import { conversationFromTurn } from "../../../state/conversations/turnProjection";
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import ChatTurn from "./ChatTurn";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import OriginalChatTurn from "./ChatTurn";
 import {
   chatTurnProps,
   conversation,
   loadAgentStateMessageRawContent,
   mediaProps,
-  pendingActionProps,
 } from "./chatTurnTestFixtures";
 
 describe("ChatTurn 用户动作", () => {
+  for (const displayMode of ["history", "live"] as const) {
+    test(`${displayMode} 的真实用量进入摘要行，未知用量不创建占位`, () => {
+      const value = conversation("done");
+      value.turnId = "turn-usage";
+      const tokenUsage = { total_tokens: 0, input_tokens: 0, output_tokens: 0,
+        cache_read_input_tokens: 0, model_calls: 1, reported_model_calls: 1 };
+      const view = displayMode === "history" ? conversationFromTurn({
+        turn_id: value.turnId, job_id: "job-usage", session_id: value.sessionId,
+        ordinal: 1, root_logical_item_ordinal: 1, revision: 1, status: "completed",
+        created_at: "2026-12-05T10:00:00Z", updated_at: "2026-12-05T10:00:01Z",
+        source_view_id: "view-usage", source_view_revision: 1, items_view: "summary",
+        last_model_request: { usage: tokenUsage },
+      }, value.threadId!) : { ...value, displayMode, events: [{
+        ...value.events[0], type: "agent_end", payload: { token_usage: tokenUsage },
+      }] };
+      let renderer!: ReactTestRenderer;
+      act(() => { renderer = create(<ChatTurn {...chatTurnProps(view)} />); });
+      try {
+        const header = renderer.root.findByProps({ className: "chat-thinking-toggle" });
+        const usage = header.findByProps({ className: "chat-response-token-usage" });
+        expect(usage.findByProps({ className: "chat-usage-total" }).children).toEqual(["Token 0"]);
+        expect(usage.findAllByProps({ className: "chat-usage-cache" })).toHaveLength(0);
+        expect(usage.props["aria-label"]).toContain("非整个 Thread 总计");
+        expect(usage.props["aria-label"]).toContain("输入：0");
+        expect(usage.props["aria-label"]).toContain("输出：0");
+        expect(renderer.root.findAllByProps({ className: "chat-response-actions" })).toHaveLength(0);
+        if (displayMode === "live") expect(JSON.stringify(renderer.toJSON())).not.toContain("Item 计数同步中");
+        act(() => renderer.update(<ChatTurn {...chatTurnProps({ ...view, events: [], lastModelRequest: undefined })} />));
+        expect(renderer.root.findAllByProps({ className: "chat-response-token-usage" })).toHaveLength(0);
+      } finally { act(() => renderer.unmount()); }
+    });
+  }
+
   test("空内部用户消息默认隐藏原文并提供消息操作菜单", () => {
     const value = conversation("done");
     value.userMessage = {
@@ -20,13 +55,13 @@ describe("ChatTurn 用户动作", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain('aria-label="空用户消息，右键展开原始消息"');
-    expect(html).toContain('aria-label="消息操作"');
-    expect(html).toContain("codicon-add");
+    expect(html).toContain('aria-label="空用户消息，右键菜单可查看原始消息"');
+    expect(html).not.toContain("chat-user-action-menu");
+    expect(html).not.toContain("codicon-add");
     expect(html).not.toContain("<system_reminder>原始消息</system_reminder>");
   });
 
-  test("完成轮次展示内联编辑和回复操作", () => {
+  test("完成轮次保留用户消息且不再占用回复工具栏", () => {
     const html = renderToStaticMarkup(
       <ChatTurn
         {...mediaProps}
@@ -36,14 +71,13 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
-    expect(html).toContain('aria-label="消息操作"');
-    expect(html).toContain("codicon-add");
-    expect(html).toContain('aria-label="回复操作"');
-    expect(html).toContain('aria-label="复制"');
+    expect(html).toContain('aria-label="用户消息"');
+    expect(html).not.toContain("codicon-add");
+    expect(html).not.toContain('class="chat-response-actions"');
+    expect(html).not.toContain("暂未开放");
     expect(html).not.toContain("重新生成最后回复");
   });
 
@@ -57,11 +91,10 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
-    expect(html).toContain('aria-label="消息操作"');
+    expect(html).toContain('aria-label="用户消息"');
     expect(html).not.toContain("重新生成最后回复");
   });
 
@@ -75,7 +108,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -98,8 +130,8 @@ describe("ChatTurn 用户动作", () => {
         metadata: { phase: "final_answer" },
       },
     ];
-    value.responseParts = [{
-      ...value.responseParts![0],
+    value.responseItems = [{
+      ...value.responseItems![0],
       text: "完整团队汇报：团队、成员、任务状态、子会话和审查结论均已确认。",
     }];
 
@@ -112,7 +144,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -120,10 +151,10 @@ describe("ChatTurn 用户动作", () => {
     expect(html).not.toContain("已查看团队面板");
   });
 
-  test("待处理消息展示策略、编辑和撤回操作", () => {
+  test("会话轮次不重复提供队列操作", () => {
     const value = conversation("queued");
     value.pending = true;
-    value.deliveryPolicy = "after_interrupt";
+    value.queueDispatchPolicy = "after_execution_interrupt";
     value.source = "pending";
     value.assistantMessages = [];
     value.events = [];
@@ -137,13 +168,13 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
-    expect(html).toContain("中断边界后投递");
+    expect(html).toContain("原始问题");
+    expect(html).not.toContain("中断边界后投递");
     expect(html).not.toContain('title="编辑待处理消息"');
-    expect(html).toContain('title="从 FIFO 队列撤回"');
+    expect(html).not.toContain('title="从 FIFO 队列撤回"');
   });
 
   test("内部委派任务使用专用展示且不允许编辑或重新生成", () => {
@@ -163,7 +194,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -190,7 +220,6 @@ describe("ChatTurn 用户动作", () => {
         sessionBusy={false}
         onLoadAgentStateMessageRawContent={loadAgentStateMessageRawContent}
         onReplayTurn={async () => {}}
-        {...pendingActionProps}
       />,
     );
 
@@ -198,3 +227,5 @@ describe("ChatTurn 用户动作", () => {
     expect(html).not.toContain("generated_session_result");
   });
 });
+
+function ChatTurn(props: React.ComponentProps<typeof OriginalChatTurn>) { return <TranscriptTestView><OriginalChatTurn {...props} /></TranscriptTestView>; }

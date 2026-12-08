@@ -39,12 +39,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
 from tests.support.node_debug_dependencies import node_debug_binding_snapshot
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -86,10 +86,16 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
 
     class ExitedPluginRun:
         async def stop(self) -> dict[str, object]:
-            return {"run_id": claim.run_id, "status": "exited", "exit_code": 0}
+            return {
+                "run_id": claim.run_id, "process_instance_id": claim.process_instance_id,
+                "status": "exited", "exit_code": 0,
+            }
 
         async def status(self) -> dict[str, object]:
-            return {"run_id": claim.run_id, "status": "exited", "exit_code": 0}
+            return {
+                "run_id": claim.run_id, "process_instance_id": claim.process_instance_id,
+                "status": "exited", "exit_code": 0,
+            }
 
         async def close(self) -> None:
             return None
@@ -103,7 +109,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     runtime.process_instance_id = claim.process_instance_id
     runtime.plugin_runtime = ExitedPluginRun()  # type: ignore[assignment]
     service._runtimes[owner] = runtime
-    service._session_state.persist_runtime_state(*owner, runtime)
+    service._session_state.write_session_manifest(*owner)
     await service._claim_runtime.write_launch_claim(claim)
     claim = claim_with_target_pid(claim, pid=4242)
     await service._claim_runtime.write_launch_claim(claim)
@@ -121,10 +127,10 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     read_bytes, replace = Path.read_bytes, os.replace
     failure = PermissionError(errno.EACCES, "调试原生访问被拒绝", str(source / "debug/node"))
 
-    async def observed_drain(session_id: str) -> None:
+    async def observed_drain(session_id: str, *, thread_id: str | None = None) -> None:
         token = draining.set(True)
         try:
-            await drain(session_id)
+            await drain(session_id, thread_id=thread_id)
         finally:
             draining.reset(token)
 
@@ -179,7 +185,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
                          "target_node_id": owner[0], "base_catalog_revision": resolver.revision}],
         })
         assert accepted.status_code == 202, accepted.text
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         assert len(native_step.calls) == 1 and native_step.calls[0] != threading.get_ident()
         pending = await _receipt(client, operation_id)
         record = resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -196,7 +202,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
         assert current.run_id == claim.run_id
         if outcome == "cancel":
             stopping = asyncio.create_task(operations.stop())
-            await _turns()
+            await yield_event_loop_turns()
             assert not stopping.done() and not worker.done()
         async with resolver._delete_service._session_gate.exclusive(peer.session_id):
             assert resolver.catalog_store.get_node(peer.session_id).state == "active"
@@ -217,8 +223,13 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
             assert failed.state == "committed" and "PermissionError" in str(failed.error_detail)
             assert source.is_dir() and not target.exists()
             assert resolver.catalog_store.get_subtree_delete_record(operation_id).drained_session_ids == ()
-            assert any(item.exc_info is not None and item.exc_info[1] is not None
-                       and item.exc_info[1].__cause__ is failure for item in caplog.records)
+            diagnostics = [
+                item.getMessage() for item in caplog.records
+                if item.name.endswith("session_navigation.executor") and operation_id in item.getMessage()
+            ]
+            assert len(diagnostics) == 1
+            assert f"原因: PermissionError: {failure}" in diagnostics[0]
+            assert "in block" in diagnostics[0]
             await operations.stop()
             await operations.start()
         settled = await _settlement(client, operation_id, "settled")

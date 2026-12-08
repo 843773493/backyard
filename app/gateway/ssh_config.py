@@ -5,13 +5,10 @@ import os
 import re
 import shlex
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.failures import report_failure
-
-_MAX_SSH_CONFIG_RESOLUTION_WORKERS = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,16 +153,10 @@ def resolve_user_ssh_host(
     return _resolve_effective_host(normalized_alias)
 
 
-def list_user_ssh_hosts(config_path: Path | None = None) -> list[UserSshHost]:
-    """按用户配置顺序解析 Host，并有界并行读取 OpenSSH 生效配置。"""
+def list_user_ssh_hosts(config_path: Path | None = None) -> list[str]:
+    """只枚举具体别名；选中后由 resolve_user_ssh_host 执行 OpenSSH 解析。"""
     aliases = _collect_host_aliases(
         config_path or Path.home() / ".ssh" / "config",
         set(),
     )
-    unique_aliases = list(dict.fromkeys(aliases))
-    if len(unique_aliases) < 2:
-        return [_resolve_effective_host(alias) for alias in unique_aliases]
-    with ThreadPoolExecutor(
-        max_workers=min(_MAX_SSH_CONFIG_RESOLUTION_WORKERS, len(unique_aliases))
-    ) as executor:
-        return list(executor.map(_resolve_effective_host, unique_aliases))
+    return list(dict.fromkeys(aliases))

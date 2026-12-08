@@ -769,3 +769,13 @@ def test_attachment_identity_keeps_legacy_history_and_rejects_other_kinds():
                 legacy.rsplit("/attachments/", 1)[0] + "/tool-results/tool_" + "2" * 24 + ".txt"):
         with pytest.raises(ResourceUriGrammarError):
             parse_attachment_uri(uri)
+
+
+@pytest.mark.parametrize("name", ["line\nbreak.txt", "carriage\rreturn.txt"])
+def test_file_child_percent_encodes_native_line_breaks(name):
+    root = "boxteam://workspace/ws-1/resources/files/root"
+    uri = file_uri_child(root, name)
+    assert "\n" not in uri and "\r" not in uri
+    assert parse_resource_uri(uri).tail_segments[-1] == name
+    with pytest.raises(ResourceUriGrammarError):
+        parse_resource_uri(root + "/" + name)

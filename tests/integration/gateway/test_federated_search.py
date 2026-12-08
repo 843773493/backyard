@@ -2,129 +2,38 @@
 
 import asyncio
 import json
-from collections.abc import Iterator
-from contextlib import ExitStack, closing
-from dataclasses import dataclass
-from pathlib import Path
+from contextlib import closing
 
 import httpx
 import pytest
 
+from app.abstractions.session_context import SessionContextSearchBudgetError
 from app.core.session_catalog_store import SessionCatalogStore
-from app.gateway.control.gateway_state import GatewayStateStore
-from app.gateway.credentials import load_or_create_gateway_id
-from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.schemas.search_federation import MAX_SEARCH_OUTPUT_BYTES
-from tests.harness.python.run_context import TestRunContext
+from app.services.business.session_context_query.resources import (
+    workspace_session_inventory_identity,
+    workspace_session_inventory_uri,
+)
 from tests.support.api_helpers import create_session
-from tests.support.e2e_control.harness import E2EProcessLease
-from tests.support.ports import integration_port_block_for_file
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+)
+from tests.support.federated_search import (
+    FederatedSearchNetwork,
+)
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
-    start_gateway_process,
 )
 from tests.support.processes.workspace import (
-    BackendProcess,
     close_backend_process,
-    start_backend_process,
     workspace_backend_id_for_root,
 )
-from tests.support.workspaces import (
-    install_test_workspace_config,
-    prepare_default_test_workspace,
-)
-
-
-@dataclass(frozen=True)
-class Network:
-    workspace: Path
-    secondary: Path
-    stopped: Path
-    gateway_home: Path
-    gateway_id: str
-    gateway_port: int
-    backend_port: int
-    artifacts: Path
-    backends: list[BackendProcess]
-
-    def start(self):
-        return start_gateway_process(
-            workspace_root=self.workspace, default_backend_url=f"http://127.0.0.1:{self.backend_port}",
-            port=self.gateway_port, boxteam_home=self.gateway_home, artifacts_dir=self.artifacts,
-        )
-
-
-@pytest.fixture
-def network(request: pytest.FixtureRequest, integration_workspace_root_path: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Network]:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    runtime = context.runtime_root_for_node(request.node.nodeid)
-    workspace = Path(integration_workspace_root_path)
-    secondary, stopped = workspace / "secondary-b", workspace / "stopped-c"
-    for root in (secondary, stopped):
-        prepare_default_test_workspace(workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
-        install_test_workspace_config(workspace_root=root, config_path=workspace / ".boxteam/workspace.jsonc",
-                                      schema_path=workspace / ".boxteam/workspace_schema.jsonc")
-    for root in (workspace, secondary):
-        for directory in ("search-one", "search-two"):
-            target = root / directory
-            (target / "needle-directory").mkdir(parents=True)
-            (target / "empty").mkdir()
-            for name in ("needle-a.txt", "needle-b.txt", "needle-c.md"):
-                (target / name).write_text("🧪 needle\ncontext\nneedle\n", encoding="utf-8")
-            (target / "covered.txt").write_bytes(b"\xffmodel body must not be read")
-    ports = integration_port_block_for_file(Path(request.node.path))
-    gateway_home = runtime / "gateway-home"
-    gateway_id = load_or_create_gateway_id(gateway_home / "state/gateway/identity.json")
-    # 本机目录控制链和 Gateway 使用同一原生身份；独立 HOME 会产生互不相认的本机令牌。
-    credential = gateway_home / "state/gateway/credentials/local-token"
-    credential.parent.mkdir(parents=True, exist_ok=True)
-    credential.write_text(LOCAL_TOKEN_HEADERS["X-Local-Token"] + "\n", encoding="utf-8")
-    credential.chmod(0o600)
-    with ExitStack() as cleanup:
-        preferred_offsets = {"backend-0": 0, "backend-1": 1, "gateway": 20}
-        fallback_offsets = [offset for offset in range(ports.end - ports.start + 1)
-                            if offset not in preferred_offsets.values()]
-        service_ports: dict[str, int] = {}
-        port_probes: dict[str, list[tuple[int, bool]]] = {}
-        for service, preferred in preferred_offsets.items():
-            lease, probes = E2EProcessLease.acquire_available(
-                runtime / f"{service}-port.json", (ports.port(offset) for offset in (preferred, *fallback_offsets)),
-            )
-            cleanup.callback(lease.release)
-            service_ports[service] = lease.ports[0]
-            port_probes[service] = probes
-            fallback_offsets = [offset for offset in fallback_offsets if ports.port(offset) != lease.ports[0]]
-        (context.artifacts_dir / "port-allocation.json").write_text(
-            json.dumps({"ports": service_ports, "probes": port_probes}) + "\n", encoding="utf-8",
-        )
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{service_ports['gateway']}")
-        fixture = Network(workspace, secondary, stopped, gateway_home, gateway_id, service_ports["gateway"],
-                          service_ports["backend-0"], context.artifacts_dir, [])
-        for index, root in enumerate((workspace, secondary)):
-            backend = start_backend_process(workspace_root=str(root), port=service_ports[f"backend-{index}"], log_name=f"backend-{index}",
-                                            boxteam_home=fixture.gateway_home, artifacts_dir=fixture.artifacts,
-                                            )
-            cleanup.callback(close_backend_process, backend)
-            fixture.backends.append(backend)
-        # 外部后端登记是查询输入，目录历史不通过磁盘写入或 mock 准备。
-        gateway_root = fixture.gateway_home / "state/gateway"
-        state = GatewayStateStore(path=gateway_root / "gateway.sqlite")
-        registry = GatewayWorkspaceRegistry(gateway_id=gateway_id, storage_path=gateway_root / "workspaces.json", state_store=state)
-        try:
-            for root, url, name in ((secondary, f"http://127.0.0.1:{service_ports['backend-1']}", "Unrelated workspace"), (stopped, "", "Stopped")):
-                registry.upsert(WorkspaceTarget(
-                    gateway_id=gateway_id, workspace_id=workspace_backend_id_for_root(root), name=name,
-                    root_path=str(root), backend_url=url, connection_kind="local", desired_running=False,
-                ), activate=False)
-        finally:
-            registry.close()
-            state.close()
-        yield fixture
 
 
 @pytest.mark.asyncio
-async def test_exact_scopes_partial_failure_and_restart_continuation(network: Network) -> None:
+async def test_exact_scopes_partial_failure_and_restart_continuation(federated_search_network: FederatedSearchNetwork) -> None:
+    network = federated_search_network
     gateway = await asyncio.to_thread(network.start)
     observations = []
     try:
@@ -168,10 +77,42 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(network: Ne
                             assert event["request_id"] == request_id
                             events.append(event)
                 assert events[0]["type"] == "scope" and events[-1]["type"] == "end"
+                assert events[-1]["summary"]["order"] == "category-scope-owner-v1"
                 assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
                 assert response.num_bytes_downloaded <= MAX_SEARCH_OUTPUT_BYTES
                 observations.append({"request": payload, "events": events, "output_bytes": response.num_bytes_downloaded})
                 return events
+
+            # 命中由上面的产品创建入口产生；预算拒绝不能变成可重试冲突或零匹配。
+            budget_error = SessionContextSearchBudgetError("max_chars 太小，无法返回包含资源身份的最小搜索结果")
+            context_query = {"category": "context", "operation": "content", "query": "Shared Search", "match_mode": "literal",
+                             "context": {"sources": ["session_catalog"], "max_chars": 256}}
+            for endpoint, payload in (
+                ("/api/v1/search", {"workspace_id": workspace_a, **context_query}),
+                ("/api/v1/context/search", {
+                    "resource_identity": str(workspace_session_inventory_identity(workspace_a)),
+                    "uri": workspace_session_inventory_uri(workspace_a, gateway_authority=gateway_id), "scope": "workspace",
+                    "query": "Shared Search", "sources": ["session_catalog"], "max_chars": 256,
+                }),
+            ):
+                request_id = "req_budget_" + ("provider" if endpoint == "/api/v1/search" else "context")
+                rejected = await client.post(endpoint, json=payload,
+                    headers={"X-BoxTeam-Workspace-Id": workspace_a, "X-Request-ID": request_id})
+                observations.append({"endpoint": endpoint, "status": rejected.status_code, "body": rejected.json()})
+                assert rejected.status_code == 400, rejected.text
+                assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"] == request_id
+                assert rejected.json()["detail"] == budget_error.detail()
+            budget_events = await search({"scope": {"mode": "selected", "owners": [owners[workspace_a], owners[workspace_b]]},
+                                          "queries": [context_query]}, "req_context_budget_sse")
+            assert not any(event["type"] == "page" for event in budget_events)
+            assert budget_events[-1]["summary"]["state"] == "incomplete"
+            budget_branches = budget_events[-1]["summary"]["branches"]
+            assert {branch["branch"]["owner"]["workspace_id"] for branch in budget_branches} == {workspace_a, workspace_b}
+            for branch in budget_branches:
+                assert branch["state"] == "failed" and branch["code"] == budget_error.code
+                assert branch["error_owner"] == budget_error.owner and branch["reason"] == budget_error.reason
+                assert branch["message"] == str(budget_error) and branch["http_status"] == 400 and not branch["retryable"]
+                assert branch["cursor"] is None and branch["returned_results"] == 0
 
             query = {"category": "catalog", "query": "ShSe", "limit": 1}
             first = await search({"scope": {"mode": "origin", "origin": owners[workspace_a]}, "queries": [query]}, "req_federation_a")
@@ -188,6 +129,21 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(network: Ne
             }
             b_page = next(event for event in pages if event["page"]["workspace_id"] == owners[workspace_b]["workspace_id"])
             frozen = both[0]["scope"]["scope"]
+
+            # 请求排列和网络完成顺序不决定排名；同名跨 owner 保留原页，导航顺序不变。
+            ordered = await search({"scope": {"mode": "selected", "owners": [owners[workspace_b], owners[workspace_a]]},
+                "queries": [{"category": "thread", "query": "Shared", "limit": 1}, query]}, "req_federation_order")
+            assert [(branch["branch"]["category"], branch["branch"]["owner"]) for branch in ordered[-1]["summary"]["branches"]] == [
+                (category, owners[workspace_id]) for category in ("catalog", "thread") for workspace_id in (workspace_b, workspace_a)
+            ]
+            catalog_pages = [event["page"] for event in ordered if event["type"] == "page" and event["page"]["category"] == "catalog"]
+            assert len(catalog_pages) == 2
+            for page in catalog_pages:
+                assert page["catalog"]["items"][0]["node"]["session_id"] == sessions[page["workspace_id"]][0]
+            navigation_order = (await client.get("/api/gateway/workspaces", params={"check_health": False})).json()["data"]
+            assert [(item["gateway_id"], item["workspace_id"]) for item in navigation_order["items"]] == [
+                (item["gateway_id"], item["workspace_id"]) for item in listing["items"]
+            ]
 
             for request_id, change, code in (
                 ("req_federation_unsupported_mode", {"match_mode": "literal"}, "unsupported_option"),
@@ -282,14 +238,35 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(network: Ne
                 "continuations": [{"branch": content_page["branch"]["branch"], "cursor": content_page["branch"]["cursor"]}]}, "req_federation_file_content_next")
             next_hit, = next(event for event in following if event["type"] == "page")["page"]["files"]["matches"]
             assert next_hit["uri"] == hit["uri"] and next_hit["line"] == 3
+            notices = await search({"scope": {"mode": "origin", "origin": owners[workspace_a]}, "queries": [{
+                "category": "file", "operation": "content", "query": "noticeword", "match_mode": "literal",
+                "file_targets": [{"owner": owners[workspace_a], "target": {"uri": content_root,
+                    "search_options": {"include_globs": ["long-preview.txt"], "context_lines": 1}}}],
+            }]}, "req_federation_file_notices")
+            notice_page, = [event for event in notices if event["type"] == "page"]
+            notice_branch, = [event["branch"] for event in notices if event["type"] == "branch"]
+            assert notice_page["page"]["files"]["matches"][0]["truncated"]
+            assert notice_page["page"]["files"]["contexts"][0]["truncated"]
+            assert notice_page["page"]["diagnostics"] == notice_page["branch"]["diagnostics"] == notice_branch["diagnostics"]
+            assert [(item["severity"], item["code"], item["owner"]) for item in notice_branch["diagnostics"]] == [
+                ("info", "match_preview_truncated", "workspace_files"),
+                ("warning", "context_line_truncated", "workspace_files"),
+            ]
+            assert notice_branch["state"] == "complete" and notice_branch["returned_results"] == 1
+            assert notice_branch["code"] is notice_branch["http_status"] is notice_branch["cursor"] is None
+            assert notices[-1]["summary"]["state"] == "complete" and notices[-1]["summary"]["branches"] == [notice_branch]
+            assert notices[-1]["summary"]["returned_results"] == 1
             invalid_query = {**content_query, "file_targets": [{"owner": owners[workspace_a], "target": {"uri": content_root,
-                "search_options": {"include_globs": ["*.txt"]}}}]}
+                "search_options": {"include_globs": ["covered.txt"]}}}]}
             rejected = await search({"scope": {"mode": "origin", "origin": owners[workspace_a]}, "queries": [invalid_query]}, "req_federation_file_encoding")
             rejected_branch, = rejected[-1]["summary"]["branches"]
-            assert rejected_branch["state"] == "failed" and rejected_branch["code"] == "invalid_encoding"
-            assert rejected_branch["error_owner"] == "resource_file_operations" and rejected_branch["reason"] == "utf8"
-            assert rejected_branch["http_status"] == 400
-            assert not any(event["type"] == "page" for event in rejected)
+            assert rejected_branch["state"] == "limited" and rejected_branch["code"] == "item_size_limit"
+            assert rejected_branch["returned_results"] == 0
+            assert rejected[-1]["summary"]["state"] == "incomplete"
+            rejected_page, = [event["page"]["files"] for event in rejected if event["type"] == "page"]
+            assert rejected_page["coverage"] == "partial" and rejected_page["truncation_reason"] == "skipped_files"
+            assert rejected_page["skip_counts"] == {"invalid_encoding": 1}
+            assert rejected_page["matches"] == []
             for request_id, query_error, cursor in (
                 ("req_federation_invalid_regex", {**content_query, "query": "[", "match_mode": "regex", "file_targets": [
                     {"owner": owners[workspace_a], "target": {"uri": content_root + "/empty", "search_options": {"is_regex": True}}},
@@ -304,13 +281,15 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(network: Ne
                 failure, = invalid[-1]["summary"]["branches"]
                 assert failure["state"] == "failed" and failure["code"] == "execution_failed"
                 assert failure["error_owner"] == "resource_file_operations" and failure["http_status"] == 400
-                assert failure["reason"] == ("invalid_cursor" if cursor else "invalid_search_pattern")
+                assert failure["reason"] == ("invalid_cursor" if cursor else "native_search")
                 assert failure["cursor"] == cursor and failure["returned_results"] == 0
                 assert not any(event["type"] == "page" for event in invalid)
             missing_query = {**file_query, "file_targets": [{"owner": owners[workspace_a], "target": {"uri": roots[workspace_a] + "/missing-directory"}}]}
             missing = await search({"scope": {"mode": "origin", "origin": owners[workspace_a]}, "queries": [missing_query]}, "req_federation_file_missing")
             missing_branch, = missing[-1]["summary"]["branches"]
-            assert missing_branch["state"] == "failed" and missing_branch["code"] == "unknown_resource"
+            assert (missing_branch["state"], missing_branch["code"], missing_branch["error_owner"],
+                    missing_branch["reason"], missing_branch["http_status"]) == (
+                "failed", "file_not_found", "resource_file_operations", "not_found", 400)
 
             await asyncio.to_thread(close_gateway_process, gateway)
             gateway = None
@@ -376,6 +355,8 @@ async def test_exact_scopes_partial_failure_and_restart_continuation(network: Ne
             assert not (network.stopped / ".boxteam/sessions").exists()
 
             # 产品入口发布真实 child，使名称续点停留在同一 Session 的 Thread 版本内。
+            await enable_developer_tools_plugins(client, gateway_id=gateway_id, workspace_id=workspace_a,
+                                                  package_version=network.developer_tools_version, plugin_ids=("terminal", "browser"))
             session_a = sessions[workspace_a][0]
             selection = {"X-BoxTeam-Workspace-Id": workspace_a}
             point_response = await client.get(f"/api/v1/sessions/{session_a}/fork-source-point", headers=selection,

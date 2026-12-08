@@ -131,6 +131,18 @@ class ReadsMixin:
             )
         return _communication_inbox_from_row(row)
 
+    def get_communication_receipt(self, communication_id: str) -> sqlite3.Row:
+        """与原 inbox 同源；不为查询读取正文、幂等预像或错误详情。"""
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT communication_id,source_gateway_id,source_workspace_id,source_session_id,source_thread_id,"
+            "target_thread_id,kind,state,admission_id,job_id,execution_id,turn_id,terminal_outcome,collaboration_json "
+            "FROM communication_inbox WHERE communication_id=?", (communication_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError("原通信不存在")
+        return row
+
     def communication_recovery_deadline(self) -> datetime | None:
         """删除后的 receipt/binding 保留原终结时刻起一天；GC 不更新/延长期限。"""
         self._ensure_open()

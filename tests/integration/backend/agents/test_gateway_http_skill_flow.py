@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import commentjson
@@ -14,7 +11,20 @@ import httpx
 import pytest
 
 from app.core.workspace_identity import read_workspace_id
-from tests.integration.backend.agents.test_gateway_skill_source_flow import (
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import integration_ports_for_file
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
+)
+from tests.support.skill_sources.http_source import (
+    HttpSkillServer,
+)
+from tests.support.skill_sources.http_source import (
+    http_skill_server as http_skill_server,  # noqa: PLC0414
+)
+from tests.support.skill_sources.model_replay import (
     ENDPOINT,
     FRONTMATTER,
     SKILL_NAME,
@@ -24,57 +34,13 @@ from tests.integration.backend.agents.test_gateway_skill_source_flow import (
     _skill_reply,
     _text_reply,
 )
-from tests.integration.backend.agents.test_gateway_skill_source_flow import (
+from tests.support.skill_sources.model_replay import (
     scripted_model as scripted_model,  # noqa: PLC0414 - pytest 通过重导出的 fixture 注入。
-)
-from tests.support.http_server import running_http_server
-from tests.support.ports import integration_port_block_for_file
-from tests.support.processes.gateway import (
-    LOCAL_TOKEN_HEADERS,
-    close_gateway_process,
-    start_gateway_process,
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
 )
-
-
-@dataclass
-class HttpSkillServer:
-    url: str
-    body: bytes = (FRONTMATTER + "共享网络初始正文 Ω\n").encode()
-    etag: str = '"initial"'
-    variants: dict[str, tuple[bytes, str]] = field(default_factory=dict)
-    requests: list[dict[str, str]] = field(default_factory=list)
-
-
-@pytest.fixture
-def http_skill_server(request: pytest.FixtureRequest) -> Iterator[HttpSkillServer]:
-    port = integration_port_block_for_file(Path(request.node.fspath)).port(14)
-    state = HttpSkillServer(f"http://127.0.0.1:{port}/private/SKILL.md")
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            state.requests.append(dict(self.headers))
-            body, etag = state.variants.get(self.path, (state.body, state.etag))
-            if self.headers.get("If-None-Match") == etag:
-                self.send_response(304)
-                self.end_headers()
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/markdown; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("ETag", etag)
-            self.send_header("Last-Modified", "Mon, 26 Oct 2026 10:00:00 GMT")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, _format: str, *args: object) -> None:
-            pass  # 来源请求以结构化事实留在本测试收据中。
-
-    with running_http_server(ThreadingHTTPServer(("127.0.0.1", port), Handler)):
-        yield state
 
 
 async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspace(
@@ -84,7 +50,7 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
     state, source = scripted_model, http_skill_server
     workspace = Path(integration_workspace_root_path)
     output, home = workspace.parent, workspace.parent / "boxteam-home"
-    artifacts = output / "artifacts" / request.node.name
+    artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
     config_path = Path(integration_workspace_config_path)
     _configure_model(config_path, ENDPOINT)
@@ -95,7 +61,7 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
     # 模板身份只属于模板；新复制的工作区经真实初始化入口生成独立身份。
     (secondary / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
     install_test_workspace_config(workspace_root=secondary, config_path=config_path, schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
-    port = integration_port_block_for_file(Path(request.node.fspath)).port(13)
+    port = integration_ports_for_file(Path(request.node.fspath)).port(13)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
         artifacts_dir=artifacts / "gateway", extra_env=state.environment,
@@ -118,7 +84,7 @@ async def test_gateway_shared_http_skill_is_fetched_once_and_frozen_per_workspac
             before = (await client.get("/api/gateway/config/reload-status")).json()["data"]
             path = home / "config/gateway.jsonc"
             payload = commentjson.loads(path.read_text())
-            payload["resources"]["skill_sources"]["sources"] = [{
+            payload["settings"]["gateway"].setdefault("resources", {}).setdefault("skill_sources", {})["sources"] = [{
                 "id": "shared-network", "name": SKILL_NAME,
                 "fetch": {"protocol": "http", "url": source.url}, "updates": {"mode": "manual"},
             }]

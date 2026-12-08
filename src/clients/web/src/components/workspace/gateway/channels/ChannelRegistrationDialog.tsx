@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState } from 'react';
+import { t } from '../../../../../../shared/core/i18n/index.js';
+import { changeChannelRegistration } from '../../../../api/gateway/channels.js';
+import type { ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '../../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
+import { errorMessage } from '../../../../utils/errorMessage.js';
+import WarmActionDialog from '../../../overlays/WarmActionDialog.js';
+import { channelState, providerKey } from './presentation.js';
+import type { useChannelSnapshot } from './useChannelSnapshot.js';
+
+export interface ChannelRegistration {
+  provider: ChannelProviderDTO;
+  method: string;
+  accountId?: string;
+  flowId?: string;
+}
+
+export default function ChannelRegistrationDialog({ selection, target, snapshot, mutate, onClose, sourceKey, onSourceChange }: {
+  sourceKey: string; onSourceChange: (key: string) => void;
+  selection: ChannelRegistration; target: ChannelGatewayTarget; snapshot: ChannelSnapshotDTO;
+  mutate: ReturnType<typeof useChannelSnapshot>['mutate']; onClose: () => void;
+}) {
+  const [flowId, setFlowId] = useState(selection.flowId);
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
+  const [appId, setAppId] = useState(''), [secret, setSecret] = useState('');
+  const flow = snapshot.flows.find(item => item.flow_id === flowId);
+  const initial = useRef(false);
+  const credentials = selection.method === 'credentials' && !flowId;
+  const retry = !!error && !flowId || !!flow && ['expired', 'rejected', 'failed', 'cancelled'].includes(flow.status);
+  const begin = async () => {
+    setBusy(true); setError(undefined);
+    const enteredSecret = secret; setSecret('');
+    try {
+      const next = await mutate(signal => changeChannelRegistration({ target, action: 'begin', provider: selection.provider.identity,
+        registration_method: selection.method, account_id: selection.accountId,
+        credentials: selection.method === 'credentials' ? { app_id: appId.trim(), app_secret: enteredSecret } : undefined }, signal));
+      // begin 的完整回执由原 owner 追加 flow；用新增身份关联本次面板。
+      const created = next.flows.filter(item => providerKey(item.provider) === providerKey(selection.provider.identity)
+        && item.registration_method === selection.method && !snapshot.flows.some(previous => previous.flow_id === item.flow_id));
+      if (created.length !== 1) throw new Error(t('channels.registrationMissing'));
+      setFlowId(created[0].flow_id);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => {
+    if (initial.current) return;
+    initial.current = true;
+    if (selection.method === 'qr' && !selection.flowId) void begin();
+  }, []);
+  const close = async () => {
+    setBusy(true); setError(undefined);
+    try {
+      if (flow && ['waiting', 'save_ready'].includes(flow.status)) {
+        await mutate(signal => changeChannelRegistration({ target, action: 'cancel', flow_id: flow.flow_id }, signal));
+      }
+      onClose();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  };
+  return <WarmActionDialog open title={`${selection.provider.name} · ${t(selection.accountId ? 'channels.replaceCredentials' : 'channels.add')}`}
+    description={t('channels.savedDisconnected')} busy={busy} closeOnConfirm={false}
+    confirmText={t(credentials ? 'channels.continue' : retry ? 'channels.retryAuthorization' : 'channels.save')}
+    confirmDisabled={credentials ? !appId.trim() || !secret : retry ? false : flow?.status !== 'save_ready' || !sourceKey}
+    onClose={() => void close()} onConfirm={async () => {
+      if (credentials || retry) { if (retry && selection.method === 'credentials') { setFlowId(undefined); setError(undefined); } else await begin(); return; }
+      if (!flow) return;
+      await mutate(signal => changeChannelRegistration({ target, action: 'save', flow_id: flow.flow_id,
+        config: { source_key: sourceKey, expected_configuration_revision: snapshot.configuration_revision, operation_id: crypto.randomUUID() } }, signal));
+      onClose();
+    }}>
+    <div className="gateway-channel-registration workspace-dialog-wide">
+      {credentials ? <div className="gateway-channel-fields">
+        <label>{t('channels.appId')}<input autoFocus value={appId} autoComplete="off" onChange={event => setAppId(event.target.value)} /></label>
+        <label>{t('channels.appSecret')}<input type="password" autoComplete="new-password" value={secret} onChange={event => setSecret(event.target.value)} /></label>
+      </div> : <>
+        <ol className="gateway-channel-steps" aria-label={t('channels.authorizationSteps')}>
+          <li data-active={flow?.status !== 'save_ready'}>{t('channels.authorize')}</li><li data-active={flow?.status === 'save_ready'}>{t('channels.saveAccount')}</li><li>{t('channels.startAccount')}</li>
+        </ol>
+        <div className="gateway-channel-authorization" role="status">
+          {busy ? <span>{t('channels.preparing')}</span> : <>
+            <strong>{flow ? channelState(flow.status) : t('channels.failed')}</strong>
+            {flow?.status === 'waiting' ? <>
+              {flow.qr_code_data?.startsWith('data:image/') ? <img className="gateway-channel-qr" src={flow.qr_code_data} alt={t('channels.register')} /> : null}
+              <p>{t('channels.qrHint')}</p>
+              {flow.authorization_uri ? <a href={flow.authorization_uri} target="_blank" rel="noreferrer">{t('channels.openAuthorization')} ↗</a> : null}
+              {flow.expires_at ? <small>{t('channels.expiresAt', new Date(flow.expires_at).toLocaleTimeString())}</small> : null}
+            </> : null}
+            {flow?.candidate ? <p className="gateway-channel-candidate"><span className="codicon codicon-account" aria-hidden="true" /> {flow.candidate.display_name || flow.candidate.platform_identity}</p> : null}
+            {retry ? <p>{t('channels.retryHint')}</p> : null}
+          </>}
+        </div>
+      </>}
+      {error || flow?.failure ? <p role="alert" className="gateway-channel-error">{error || flow?.failure?.message}</p> : null}
+      <details className="gateway-channel-details"><summary>{t('channels.advanced')}</summary>
+        <label className="gateway-channel-fields">{t('settings.editor.managementSource')}<select value={sourceKey} onChange={event => onSourceChange(event.target.value)}>
+          {snapshot.writable_source_keys.map(key => <option key={key}>{key}</option>)}
+        </select></label>
+      </details>
+    </div>
+  </WarmActionDialog>;
+}

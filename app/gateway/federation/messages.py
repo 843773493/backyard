@@ -9,22 +9,20 @@ from __future__ import annotations
 
 import time
 
-from app.gateway.federation.errors import (
+from app.gateway.federation.grants import (
+    MAX_GATEWAY_HOPS,
+    MAX_TRANSIT_GATEWAYS,
+    OperationKind,
+    decode_grant_target,
+)
+from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_GRANT_KIND_MISMATCH,
     FEDERATION_TRANSIT_LIMIT_EXCEEDED,
     FederationError,
 )
-from app.gateway.federation.grants import (
-    MAX_GATEWAY_HOPS,
-    MAX_TRANSIT_GATEWAYS,
-    ContextGrantTarget,
-    ForkGrantTarget,
-    GrantTarget,
-    OperationKind,
-    ResourceNavigationGrantTarget,
-    TextMutationGrantTarget,
-    decode_grant_target,
+from app.schemas.gateway.federation_targets import (
+    FederationGrantTarget,
 )
 
 # 单次 discovery/operation fan-out 的总 deadline 上界；超时必须响亮失败。
@@ -123,14 +121,14 @@ def require_int(payload: dict[str, object], field: str) -> int:
 
 def require_operation(request: dict[str, object]) -> OperationKind:
     value = request.get("operation")
-    if value not in ("send", "read", "wait", "reply", "fork_source", "fork_target", "file_write"):
+    if value not in ("send", "read", "wait", "reply", "fork_source", "fork_target", "file_write", "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"):
         raise FederationError(
             FEDERATION_GRANT_KIND_MISMATCH, f"未知 operation: {value!r}"
         )
     return value
 
 
-def require_target(payload: dict[str, object]) -> GrantTarget | ContextGrantTarget | ForkGrantTarget | ResourceNavigationGrantTarget | TextMutationGrantTarget:
+def require_target(payload: dict[str, object]) -> FederationGrantTarget:
     return decode_grant_target(payload.get("target"))
 
 

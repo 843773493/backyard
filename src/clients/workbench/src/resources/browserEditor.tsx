@@ -1,0 +1,247 @@
+import { URI } from '../../upstream/src/vs/base/common/uri.js';
+import type { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
+import { CommandsRegistry, ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
+import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
+import { IQuickInputService, type IQuickPickItem } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import type { IAnythingQuickAccessProviderRunOptions } from '../../upstream/src/vs/workbench/contrib/search/common/search.js';
+import type { SearchInvocationOptions } from '../search/target.js';
+import type { ResourcePick } from '../search/quickAccess/quickAccessPicks.js';
+import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
+import { SyncDescriptor } from '../../upstream/src/vs/platform/instantiation/common/descriptors.js';
+import type { IEditorOptions } from '../../upstream/src/vs/platform/editor/common/editor.js';
+import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
+import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
+import { IStorageService } from '../../upstream/src/vs/platform/storage/common/storage.js';
+import { ITelemetryService } from '../../upstream/src/vs/platform/telemetry/common/telemetry.js';
+import { IThemeService } from '../../upstream/src/vs/platform/theme/common/themeService.js';
+import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../upstream/src/vs/workbench/browser/editor.js';
+import { EditorPane } from '../../upstream/src/vs/workbench/browser/parts/editor/editorPane.js';
+import { EditorExtensions, IEditorFactoryRegistry, type IEditorOpenContext, type IEditorSerializer, type IUntypedEditorInput } from '../../upstream/src/vs/workbench/common/editor.js';
+import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/editorInput.js';
+import { IEditorGroup } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+import { t } from '../../../shared/core/i18n/index.js';
+import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { getWorkspaceResource, type ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
+import type { APIResponse } from '../../../web/src/types/backend.js';
+import { requestJson, unwrapApiData, workspaceHeader } from '../../../web/src/api/http.js';
+import { createWorkspaceFileDownloadRequest } from '../../../web/src/api/workspaceFilesystem.js';
+import WorkspaceRuntimePreviewArea, { type WorkspaceRuntimePreviewTab } from '../../../web/src/components/workspace/WorkspaceRuntimePreviewArea.js';
+import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
+import { getFileTransferHost } from '../../../web/src/utils/fileTransferHost.js';
+import { productStyles } from '../react/productStyles.js';
+import { ReactSurface } from '../react/surface.js';
+import { gateway } from '../workspace/agentApi.js';
+import { workspaceFileSource } from '../workspace/workspaceFiles.js';
+
+export const CHOOSE_BROWSER_HTML = 'boxteam.browser.chooseHtml';
+export const OPEN_BROWSER_EDITOR = 'boxteam.browser.openEditor';
+export const BROWSE_BROWSER_CAPTURES = 'boxteam.browser.captures';
+
+async function chooseBrowserHtml(quick: IQuickInputService, owner: WorkspaceOwner): Promise<string | undefined> {
+  const providerOptions: SearchInvocationOptions & IAnythingQuickAccessProviderRunOptions = {
+    searchOwner: owner, filesOnly: true, placeholder: '搜索当前工作区的 HTML 文件',
+    includeOpenToSideButton: false,
+    filter: item => {
+      const resource = (item as ResourcePick).resource;
+      return !resource || (resource.scheme === 'boxteam-file' && /\.html?$/i.test(resource.path));
+    },
+  };
+  const [pick] = await quick.quickAccess.pick('', { enabledProviderPrefixes: [''], providerOptions }) ?? [];
+  const resource = (pick as ResourcePick | undefined)?.resource;
+  if (!resource) return;
+  const file = workspaceFileSource(resource);
+  if (file.gatewayId !== owner.gatewayId || file.workspaceId !== owner.workspaceId || !/\.html?$/i.test(resource.path)) {
+    throw new Error('请选择当前工作区的 .html 或 .htm 文件');
+  }
+  return file.path;
+}
+
+CommandsRegistry.registerCommand(CHOOSE_BROWSER_HTML, (accessor, owner: WorkspaceOwner) =>
+  chooseBrowserHtml(accessor.get(IQuickInputService), owner));
+
+CommandsRegistry.registerCommand(OPEN_BROWSER_EDITOR, (accessor, owner: WorkspaceOwner, browserId: string, thread?: ResourceThreadRef, groupId?: number) =>
+  accessor.get(IEditorService).openEditor(new BrowserEditorInput(owner, browserId, thread), { pinned: true }, groupId));
+
+CommandsRegistry.registerCommand(BROWSE_BROWSER_CAPTURES, async (accessor, owner: WorkspaceOwner) => {
+  const quick = accessor.get(IQuickInputService);
+  const dialogs = accessor.get(IDialogService);
+  const notifications = accessor.get(INotificationService);
+  try {
+    await gateway.resolveWorkspace(owner);
+    await browseBrowserCaptures(quick, dialogs, gatewayWorkspaceKey(owner));
+  } catch (error) { notifications.error(String(error)); }
+});
+
+async function browseBrowserCaptures(quick: IQuickInputService, dialogs: IDialogService, workspace: string): Promise<void> {
+  const pick = quick.createQuickPick<IQuickPickItem>();
+  const abort = new AbortController();
+  const endpoint = '/api/v1/workspace/files/browser-captures';
+  const headers = workspaceHeader(workspace);
+  let before: string | undefined;
+  const remove = { iconClass: ThemeIcon.asClassName(ThemeIcon.fromId('trash')), tooltip: '删除产物' };
+  const read = async () => {
+    const items = unwrapApiData(await requestJson<APIResponse<string[]>>(0, before ? `${endpoint}?before=${encodeURIComponent(before)}` : endpoint,
+      { headers, signal: abort.signal }));
+    if (abort.signal.aborted) return;
+    pick.items = [
+      ...items.map(id => ({ id, label: id, description: id.endsWith('.webm') ? '录制' : '截图', buttons: [remove] })),
+      ...(items.length === 50 ? [{ label: '下一页…', id: ':next', alwaysShow: true }] : []),
+    ];
+    pick.placeholder = pick.items.length ? '选择产物下载' : '没有更多截图或录制';
+  };
+  pick.title = '浏览器截图与录制';
+  await new Promise<void>((resolve, reject) => {
+    const perform = (task: () => Promise<void>) => {
+      if (pick.busy) return;
+      pick.busy = true;
+      void task().catch(error => { if (!abort.signal.aborted) reject(error); }).finally(() => {
+        if (!abort.signal.aborted) pick.busy = false;
+      });
+    };
+    pick.onDidHide(() => { abort.abort(); resolve(); });
+    pick.onDidAccept(() => {
+      const id = pick.selectedItems[0]?.id;
+      if (!id) return;
+      perform(async () => {
+        if (id === ':next') { before = pick.items.at(-2)?.id; await read(); return; }
+        await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(0, `browser-capture:${id}`, id, workspace));
+        pick.hide();
+      });
+    });
+    pick.onDidTriggerItemButton(({ item }) => {
+      const id = item.id;
+      if (!id) return;
+      perform(async () => {
+        if (!(await dialogs.confirm({ type: 'warning', message: '删除此浏览器产物？', detail: id, primaryButton: '删除' })).confirmed) return;
+        await requestJson<void>(0, `${endpoint}/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
+        if (!abort.signal.aborted) await read();
+      });
+    });
+    pick.show();
+    perform(read);
+  }).finally(() => { abort.abort(); pick.dispose(); });
+}
+
+export class BrowserEditorInput extends EditorInput {
+  static readonly ID = 'boxteam.editor.browser';
+  readonly resource: URI;
+
+  constructor(readonly owner: WorkspaceOwner, readonly browserId: string, readonly thread?: ResourceThreadRef) {
+    super();
+    this.resource = URI.from({ scheme: 'boxteam-browser', authority: owner.gatewayId, path: `/${owner.workspaceId}/${browserId}` });
+  }
+
+  get typeId(): string { return BrowserEditorInput.ID; }
+  override get editorId(): string { return BrowserEditorInput.ID; }
+  override getName(): string { return t('workspace.runtime.browser'); }
+  override matches(other: EditorInput | IUntypedEditorInput): boolean {
+    return other instanceof BrowserEditorInput && this.resource.toString() === other.resource.toString();
+  }
+}
+
+class BrowserEditorSerializer implements IEditorSerializer {
+  canSerialize(editor: EditorInput): boolean { return editor instanceof BrowserEditorInput; }
+  serialize(editor: EditorInput): string | undefined {
+    if (!(editor instanceof BrowserEditorInput)) return undefined;
+    return JSON.stringify([editor.owner.gatewayId, editor.owner.workspaceId, editor.browserId, editor.thread?.session_id, editor.thread?.thread_id]);
+  }
+  deserialize(_instantiation: unknown, serialized: string): BrowserEditorInput | undefined {
+    const value: unknown = JSON.parse(serialized);
+    if (!Array.isArray(value) || value.length !== 5) return undefined;
+    const [gatewayId, workspaceId, browserId, sessionId, threadId] = value;
+    if (typeof gatewayId !== 'string' || !gatewayId || typeof workspaceId !== 'string' || !workspaceId
+      || typeof browserId !== 'string' || !/^browser_[a-z0-9]+$/.test(browserId)) return undefined;
+    const thread = typeof sessionId === 'string' && typeof threadId === 'string'
+      ? { session_id: sessionId, thread_id: threadId } : undefined;
+    return new BrowserEditorInput({ gatewayId, workspaceId }, browserId, thread);
+  }
+}
+
+/** 只承载既有 Browser。隐藏时卸载 attach；恢复重新核验目标，不恢复凭据。 */
+class BrowserEditorPane extends EditorPane {
+  static readonly ID = 'boxteam.editor.browserPane';
+  private container!: HTMLElement;
+  private surface?: ReactSurface;
+  private loading?: AbortController;
+
+  constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
+    @IStorageService storage: IStorageService, @ILogService private readonly log: ILogService,
+    @ICommandService private readonly commands: ICommandService) {
+    super(BrowserEditorPane.ID, group, telemetry, themes, storage);
+  }
+
+  protected override createEditor(parent: HTMLElement): void {
+    this.container = parent.ownerDocument.createElement('section');
+    this.container.style.cssText = 'height:100%;min-height:0;overflow:hidden';
+    parent.append(this.container);
+  }
+
+  override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+    this.clearInput();
+    await super.setInput(input, options, context, token);
+    if (this.input === input && !token.isCancellationRequested) this.mount();
+  }
+
+  protected override setEditorVisible(visible: boolean): void {
+    super.setEditorVisible(visible);
+    if (visible) this.mount();
+    else this.release();
+  }
+
+  private mount(): void {
+    const input = this.input;
+    if (!(input instanceof BrowserEditorInput) || !this.isVisible() || this.surface) return;
+    const controller = new AbortController();
+    this.loading = controller;
+    const surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
+    this.surface = surface;
+    surface.render(<div role="status">{t('workspace.runtime.browser')}…</div>);
+    void this.resolve(input, controller.signal).then(tab => {
+      if (controller.signal.aborted) return;
+      surface.render(<div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+        <WorkspaceRuntimePreviewArea tab={tab} onClose={async () => { await this.group.closeEditor(input); }} browserChrome="editor"
+          browserWorkspaceId={gatewayWorkspaceKey(input.owner)}
+          onChooseBrowserHtml={() => this.commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, input.owner)}
+          onBrowseBrowserCaptures={() => void this.commands.executeCommand(BROWSE_BROWSER_CAPTURES, input.owner)} />
+      </div>);
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      surface.render(<div className="bt-error-notice" role="alert">{String(error)}</div>);
+    });
+  }
+
+  private async resolve(input: BrowserEditorInput, signal: AbortSignal): Promise<WorkspaceRuntimePreviewTab> {
+    await gateway.resolveWorkspace(input.owner);
+    signal.throwIfAborted();
+    const key = gatewayWorkspaceKey(input.owner);
+    const resource = await getWorkspaceResource(0, key, input.browserId, signal);
+    if (resource.kind !== 'browser' || resource.resource_id !== input.browserId || resource.status === 'deleted') {
+      throw new Error('来源浏览器已删除或不再可用');
+    }
+    const thread = resource.retention_scope === 'thread' ? input.thread : undefined;
+    return {
+      previewType: 'browser', browserId: input.browserId, path: input.resource.toString(), name: t('workspace.runtime.browser'),
+      attachUrl: buildGatewayAttachUrl('browser', key, input.browserId, true, thread),
+    };
+  }
+
+  private release(): void {
+    this.loading?.abort();
+    this.loading = undefined;
+    this.surface?.dispose();
+    this.surface = undefined;
+  }
+
+  override clearInput(): void { this.release(); super.clearInput(); }
+  override layout(dimension: Dimension): void { this.container.style.height = `${dimension.height}px`; }
+  override focus(): void { this.surface?.focus('iframe'); }
+  override dispose(): void { this.release(); super.dispose(); }
+}
+
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+  EditorPaneDescriptor.create(BrowserEditorPane, BrowserEditorPane.ID, t('workspace.runtime.browser')), [new SyncDescriptor(BrowserEditorInput)],
+);
+Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(BrowserEditorInput.ID, BrowserEditorSerializer);

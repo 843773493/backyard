@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
-from app.core.hashing import sha256_hex as _hash_bytes
+from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.enums import (
     CommitKind,
     CommitMode,
@@ -19,7 +18,12 @@ from app.domain.itemized.hashing import (
     payload_content_length,
 )
 from app.domain.itemized.identity.refs import ContextRef, ref_identity
-from app.domain.itemized.records import CanonicalItemRecord, RuntimeNoticePayload
+from app.domain.itemized.records import (
+    CanonicalItemRecord,
+    RuntimeNoticePayload,
+    task_input_notice,
+)
+from app.domain.itemized.runtime import ProvenanceEdge
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     check_resource_target,
 )
@@ -75,6 +79,15 @@ class RolloutItemsMixin:
     """只负责 canonical item 的 JSONL/catalog transaction 与定位读取。"""
 
     @staticmethod
+    def find_runtime_state_item_id(connection: sqlite3.Connection, source_id: str, revision: str) -> str | None:
+        row = connection.execute(
+            "SELECT item_id FROM item_catalog WHERE source_revision=? "
+            "AND json_extract(producer_ref_json,'$.producer_id')=? AND item_id GLOB 'item-rstate_*' "
+            "ORDER BY item_sequence LIMIT 1", (revision, source_id),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    @staticmethod
     def _require_canonical_model_call(
         connection: sqlite3.Connection, *, item_id: str, model_call_id: str,
     ) -> str:
@@ -97,29 +110,34 @@ class RolloutItemsMixin:
         return row[0]
 
     @staticmethod
-    def check_fork_target_resources(
+    def check_fork_canonical_snapshot(
         connection: sqlite3.Connection, source: ResourceTargetFacts, target: ResourceTargetContext,
-        *, choices: Mapping[str, ResourceTargetAction], selected_only: bool,
+        *, choice: ResourceTargetAction | None,
     ) -> None:
-        """canonical 和工具正文由原 catalog 提供内容身份，不解码或重算正文。"""
-        selection = " JOIN fork_selected_items selected ON selected.item_id=item.item_id" if selected_only else ""
-        for revision, digest, length, item_id, producer_call, projection_call in connection.execute(
-            "SELECT item.source_revision,item.content_hash,item.payload_length,item.item_id,"
-            "json_extract(item.producer_ref_json,'$.model_call_id'),"
+        """正文共用一次快照决策；来源 ModelCall 仍须在发布前按原归属闭合。"""
+        if (connection.execute("SELECT 1 FROM item_catalog LIMIT 1").fetchone() is not None
+                and check_resource_target(source, target, choice=choice).action != "copy_snapshot"):
+            raise ValueError("canonical 正文 owner 只支持冻结快照导入")
+        invalid = connection.execute(
+            "SELECT item.item_id, json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+            "FROM item_catalog item "
+            "LEFT JOIN executions execution ON execution.execution_id=item.execution_id "
+            "LEFT JOIN model_calls call ON call.model_call_id="
             "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
-            "FROM item_catalog item" + selection,
-        ):
-            if producer_call is not None and projection_call is not None and producer_call != projection_call:
-                raise ValueError(f"source-mismatch: canonical item 的 ModelCall 身份冲突: {item_id}")
-            call_id = producer_call or projection_call
-            if call_id is not None:
-                RolloutItemsMixin._require_canonical_model_call(connection, item_id=item_id, model_call_id=call_id)
-            decision = check_resource_target(
-                replace(source, revision=revision, content_hash=digest, content_length=length),
-                target, choice=choices.get(source.resource_uri),
+            "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id "
+            "WHERE json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') IS NOT NULL "
+            "AND (execution.session_id IS NULL OR call.session_id IS NULL OR assembly.session_id IS NULL "
+            "OR typeof(call.assembly_id)<>'text' OR call.assembly_id='' "
+            "OR (execution.session_id,execution.thread_id,execution.execution_id) "
+            "IS NOT (call.session_id,call.thread_id,call.execution_id) "
+            "OR (call.session_id,call.thread_id,call.execution_id) "
+            "IS NOT (assembly.session_id,assembly.thread_id,assembly.execution_id)) LIMIT 1",
+        ).fetchone()
+        if invalid is not None:
+            raise ValueError(
+                f"source-mismatch: canonical item 的 ModelCall/assembly 缺失或历史 execution 不一致: "
+                f"{invalid[0]}/{invalid[1]}"
             )
-            if decision.action != "copy_snapshot":
-                raise ValueError("canonical 正文 owner 只支持冻结快照导入")
 
     def committed_tool_result_id(
         self, session_id: str, thread_id: str, model_call_id: str, tool_call_id: str,
@@ -130,7 +148,7 @@ class RolloutItemsMixin:
         ) as connection:
             connection.execute("BEGIN")
             self._validate_schema_state(connection)
-            self._require_v2_runtime(connection)
+            self._require_current_rollout_format(connection)
             owner = connection.execute(
                 "SELECT session_id,thread_id,database_state,committed_jsonl_offset "
                 "FROM database_meta WHERE singleton_id=1"
@@ -176,8 +194,6 @@ class RolloutItemsMixin:
         """写入唯一 canonical catalog，并生成对应 item projection。"""
         # 提交事务在追加 JSONL 前已完整校验 item；这里只提取镜像字段，不重复编码正文。
         source_revision = item.source_manifest.source_revision if item.source_manifest is not None else None
-        identity = item.projection_identity
-        part_ordinal = identity.block_index if identity is not None and identity.block_id is not None else 0
         if item.projection_group is None or item.projection_group.ordinal == item.projection_group.size - 1:
             validate_message_revision_source(connection, item)
         if (
@@ -195,15 +211,15 @@ class RolloutItemsMixin:
         jsonl_length = len(jsonl_bytes)
         if jsonl_length == 0:
             raise RuntimeError("item_catalog.jsonl_length 必须是正整数")
-        # catalog 和 part locator 共用本次正文长度；line_hash 直接取实际追加的字节。
+        # 正文长度与唯一 canonical locator 在本次提交中登记。
         payload_length = payload_content_length(item.payload_kind, item.payload)
         connection.execute(
             "INSERT INTO item_catalog(item_sequence, item_id, semantic_kind, "
             "payload_kind, status, turn_id, turn_scope, message_group_id, "
             "wire_role, producer_ref_json, payload_length, source_revision, "
             "content_hash, jsonl_offset, jsonl_length, commit_id, "
-            "operation_anchor_capable, searchable, created_at, projection_manifest_json, tool_call_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "searchable, created_at, projection_manifest_json, tool_call_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 item.item_sequence,
                 item.item_id,
@@ -223,14 +239,6 @@ class RolloutItemsMixin:
                 commit_id,
                 int(
                     item.semantic_kind
-                    in {
-                        SemanticKind.TOOL_CALL,
-                        SemanticKind.TOOL_RESULT,
-                        SemanticKind.COMPACTION_SUMMARY,
-                    }
-                ),
-                int(
-                    item.semantic_kind
                     in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT}
                 ),
                 item.created_at,
@@ -240,12 +248,13 @@ class RolloutItemsMixin:
         )
         self._insert_item_projection(connection, item, commit_recorded_at)
         self._insert_canonical_relations(connection, item)
-        if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE} and isinstance(item.payload, Mapping):
+        payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
+        if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} and isinstance(payload, Mapping):
             # 用户与内部消息的 typed 附件槽在首次 canonical 提交时统一登记。
             # 同一附件的多次使用分别归各 item，不借用 blob owner 的单 item_ref。
-            attachments = item.payload.get("attachments", [])
-            if item.semantic_kind == SemanticKind.RUNTIME_NOTICE and set(item.payload) & {"prompt", "display_part"}:
-                attachments = list(RuntimeNoticePayload.from_dict(item.payload).attachments)
+            attachments = payload.get("attachments", [])
+            if item.semantic_kind != SemanticKind.USER_INPUT and set(payload) & {"prompt", "display_part"}:
+                attachments = list(RuntimeNoticePayload.from_dict(payload).attachments)
             if not isinstance(attachments, list):
                 raise TypeError("canonical attachments 必须是 typed list")
             for ordinal, attachment in enumerate(attachments):
@@ -256,34 +265,6 @@ class RolloutItemsMixin:
                     "INSERT INTO item_resource_references VALUES (?, ?, 'attachment', ?)",
                     (item.item_id, ordinal, file_id),
                 )
-        block_id = (
-            item.projection_identity.block_id
-            if item.projection_identity is not None
-            else None
-        )
-        if block_id is not None:
-            locator = {
-                "json_pointer": "/payload",
-                "encoding": "jcs:v1",
-                "offset": 0,
-                "length": payload_length,
-            }
-            connection.execute(
-                "INSERT INTO item_parts(item_id, part_id, part_ordinal, "
-                "part_semantic_kind, content_prefix_hash, content_hash, "
-                "locator_json, line_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    item.item_id,
-                    block_id,
-                    part_ordinal,
-                    item.semantic_kind,
-                    None,
-                    item.content_hash,
-                    _json(locator),
-                    _hash_bytes(jsonl_bytes),
-                    item.created_at,
-                ),
-            )
 
     def _insert_canonical_relations(
         self,
@@ -335,12 +316,12 @@ class RolloutItemsMixin:
             origin = _strict_db_text(admission[1], field="executions.execution_origin")
             if turn_id != admitted_turn_id:
                 raise RuntimeError(f"request item Turn 与 durable execution admission 不一致: execution_id={execution_id}")
-            if origin == "user_turn" and turn_id is None:
+            if origin == "turn" and turn_id is None:
                 raise RuntimeError("user_turn request item admission 缺少真实 Turn")
             if origin == "internal" and turn_id is not None:
                 raise RuntimeError("internal request item admission 必须 Turn-less")
             # 同一批请求共用提交与历史授权的校验结果；每个成员仍读取实际正文并核对边界和投影。
-            read_item = partial(self._read_v2_item_at, validated_commits=set(), validated_scopes=set())
+            read_item = partial(self._read_item_at, validated_commits=set(), validated_scopes=set())
             with self.jsonl_path(session_id, checkpoint_ns, thread_id=thread_id).open("rb") as stream:
                 for message_id, item_id in message_locators:
                     locator = find_message_locator(connection, message_id, item_id=item_id)
@@ -453,7 +434,7 @@ class RolloutItemsMixin:
             ) as read_connection:
                 # 快照入口已核格式和发布状态；借用 writer 事务仍须检查可读状态。
                 if connection is not None:
-                    self._require_v2_readable(read_connection)
+                    self._require_rollout_readable(read_connection)
                 # None 请求全部；显式空选集仍须过滤，不得读回全部历史。
                 query = (
                     "SELECT item.item_sequence,item.item_id,item.content_hash,item.payload_length,"
@@ -600,6 +581,45 @@ class RolloutItemsMixin:
         )
         if cursor.rowcount != 1:
             raise RuntimeError(f"canonical item execution 绑定失败: {item_id}")
+
+    def register_provenance_edge(
+        self,
+        session_id: str,
+        thread_id: str,
+        edge: ProvenanceEdge,
+        *,
+        checkpoint_ns: str = "",
+    ) -> None:
+        session_id = strict_text(session_id, field="session_id")
+        thread_id = strict_text(thread_id, field="thread_id")
+        owner_thread_id = self.fork_paths.thread_identity(session_id, thread_id)
+        checkpoint_ns = strict_text(
+            checkpoint_ns, field="checkpoint_ns", allow_empty=True
+        )
+        with self.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
+            existing = connection.execute(
+                "SELECT relation, source_ref, target_ref, attempt, supersedes_relation_id, replay_input FROM item_relations WHERE relation_id = ?",
+                (edge.edge_id,),
+            ).fetchone()
+            expected = (
+                edge.relation,
+                edge.source_ref,
+                edge.target_ref,
+                edge.attempt,
+                edge.supersedes_edge_id,
+                int(edge.replay_input),
+            )
+            if existing is not None:
+                if tuple(existing) == expected:
+                    return
+                raise ValueError("provenance edge identity 冲突")
+            result = connection.execute(
+                "INSERT INTO item_relations(relation_id, relation, source_ref, target_ref, attempt, supersedes_relation_id, replay_input, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (edge.edge_id, *expected, _now()),
+            )
+            if result.rowcount != 1:
+                raise RuntimeError(f"provenance edge 写入失败: {edge.edge_id}")
+            connection.commit()
 
 
 __all__ = ["RolloutItemsMixin"]

@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from typing import Annotated
 
 from app.core.config_sources import config_revision
-from app.core.sqlite_state import load_sql
+from app.core.sqlite_state import Migration, load_sql
 from app.services.infrastructure.config.state import load_json_object
 
 # 日志器名固定为 facade 模块名，搬迁前后同一条日志走同一 logger（语义零变更）。
@@ -114,7 +115,10 @@ def _migrate_workspace_owner_schema(connection: sqlite3.Connection) -> None:
 
 assert __package__ is not None
 
-_GATEWAY_MIGRATIONS = (
+_GATEWAY_MIGRATIONS: Annotated[
+    tuple[Migration, ...],
+    "boxteam.version:gateway.state.sqlite", "boxteam.contract-files:migrations/*.sql",
+] = (
     load_sql(__package__, "migrations/001.sql"),
     load_sql(__package__, "migrations/002.sql"),
     load_sql(__package__, "migrations/003.sql"),

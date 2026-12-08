@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 
 import pytest
 
@@ -8,10 +9,11 @@ from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.prompting import internal_message_factory
-from app.schemas.internal_v2.common import JobStatus
+from app.schemas.internal_v2.common import ControlAction, JobStatus
+from app.schemas.internal_v2.job import JobControlRequest
 from app.services.business.job.service import JobState
 from tests.support.job_thread_fixture import job_fixture_thread_id
 from tests.unit.services.business.job.ports import enqueue_job
@@ -23,7 +25,7 @@ def _binding(job_id: str, message_id: str, metadata: dict[str, object]):
             message_id=message_id, execution_id=create_prefixed_id("exe"),
             admission_idempotency_key=create_prefixed_id("adm"),
         )
-    return UserExecutionIdentity(
+    return TurnExecutionIdentity(
         job_id=job_id, turn_id=create_prefixed_id("turn"),
         admission_idempotency_key=create_prefixed_id("adm"),
     )
@@ -203,6 +205,8 @@ class _RecordingTurnStatusWriter:
         thread_id: str,
         job_id: str,
         status: str,
+        interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         self.calls.append(
             {
@@ -241,9 +245,9 @@ async def test_job_timeout_marks_job_terminal_and_releases_session(job_service_f
         execution_binding=_binding("job_timeout", "msg_timeout", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     assert job.task is not None
     await job.task
 
@@ -297,9 +301,9 @@ async def test_job_timeout_provider_is_read_for_each_new_job(job_service_factory
         execution_binding=_binding("job_dynamic_timeout", "msg_dynamic_timeout", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(job.session_id, thread_id=job.thread_id) is True
+    assert await service._dispatch_next_queued_execution(job.session_id, thread_id=job.thread_id) is True
     await job.task
 
     assert job.status == JobStatus.timed_out
@@ -335,9 +339,9 @@ async def test_job_timeout_does_not_wait_for_uncooperative_executor(job_service_
         execution_binding=_binding("job_uncooperative_timeout", "msg_uncooperative_timeout", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(job.session_id, thread_id=job.thread_id) is True
+    assert await service._dispatch_next_queued_execution(job.session_id, thread_id=job.thread_id) is True
     assert job.task is not None
     await asyncio.wait_for(job.task, timeout=0.2)
 
@@ -372,9 +376,9 @@ async def test_job_startup_timeout_closes_job_without_agent_start(job_service_fa
         execution_binding=_binding("job_startup_timeout", "msg_startup_timeout", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     assert job.task is not None
     await job.task
 
@@ -421,9 +425,9 @@ async def test_agent_start_does_not_mask_first_model_or_tool_startup_timeout(job
         execution_binding=_binding("job_agent_start_without_progress", "msg_agent_start_without_progress", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     assert job.task is not None
     await job.task
@@ -458,9 +462,9 @@ async def test_job_failure_event_preserves_executor_error_code(job_service_facto
         execution_binding=_binding("job_coded_failure", "msg_coded_failure", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     assert job.task is not None
     await job.task
 
@@ -500,9 +504,9 @@ async def test_agent_loop_ready_uses_event_watchdog_not_startup_watchdog(job_ser
         execution_binding=_binding("job_agent_loop_ready", "msg_agent_loop_ready", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     assert job.task is not None
     await job.task
@@ -545,19 +549,15 @@ async def test_two_short_messages_start_and_converge_after_previous_turn(job_ser
         )
         jobs.append(job)
         service._jobs[job.job_id] = job
-        enqueue_job(service, job, "after_turn")
+        enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     for job in jobs:
         assert job.task is not None
         await job.task
 
     assert executor.calls == 2
-    assert [job.status for job in jobs] == [JobStatus.completed, JobStatus.completed]
-    assert [job.result for job in jobs] == [
-        "short-message-ok-1",
-        "short-message-ok-2",
-    ]
+    assert [(await service.get(job.job_id)).status for job in jobs] == [JobStatus.completed, JobStatus.completed]
     assert service._thread_current_job.get((session_id, job_fixture_thread_id(session_id))) is None
 
 
@@ -586,10 +586,10 @@ async def test_running_job_exposes_progress_and_current_step_before_executor_eve
         execution_binding=_binding("job_progress", "msg_progress", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
     queued_updated_at = job.updated_at
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
 
     observed = await service.get(job.job_id)
@@ -632,9 +632,9 @@ async def test_tool_progress_refreshes_job_and_timeout_has_distinct_cancel_reaso
         execution_binding=_binding("job_tool_progress", "msg_tool_progress", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     assert job.progress >= 2
     assert job.current_step == "tool:apply_patch"
@@ -650,6 +650,50 @@ async def test_tool_progress_refreshes_job_and_timeout_has_distinct_cancel_reaso
         event for event in bus.events if event.get("event_type") == EventType.JOB_FAILED
     )
     assert timeout_event["payload"]["code"] == "job_timeout"
+
+
+@pytest.mark.asyncio
+async def test_pause_preserves_remaining_finalization_grace(
+    job_service_factory, session_lifecycle_guard, boundary_executor,
+) -> None:
+    bus = _RecordingBus()
+    service = job_service_factory(
+        job_event_bus=bus, job_executor=boundary_executor,
+        job_timeout_seconds=0.02, job_finalization_grace_seconds=0.1,
+        session_lifecycle_guard=session_lifecycle_guard,
+    )
+    session_id = "session_paused_finalization_grace"
+    thread_id = job_fixture_thread_id(session_id)
+    dispatch = await service.start_job(
+        session_id, "暂停收尾窗口", thread_id=thread_id,
+        message_id="msg_paused_finalization", message_created_at="2026-11-21T00:00:00+00:00",
+    )
+    job = service._jobs[dispatch.job_id]
+    await boundary_executor.started.wait()
+    boundary_executor.runtimes[0].progress_reporter("model")
+    original_task = job.task
+    try:
+        for _ in range(200):
+            if job.current_step == "model_finalizing":
+                break
+            await asyncio.sleep(0.001)
+        assert job.current_step == "model_finalizing"
+        await service.control(job.job_id, JobControlRequest(action=ControlAction.pause))
+        boundary_executor.finish_first.set()
+        await boundary_executor.first_finished.wait()
+        assert job.execution_pause.state == "paused"
+        await asyncio.sleep(0.15)
+        assert not original_task.done()
+        assert not boundary_executor.continued.is_set()
+        await service.control(job.job_id, JobControlRequest(action=ControlAction.resume))
+        boundary_executor.finish_job.set()
+        await original_task
+        assert job.status == JobStatus.completed
+        assert not [event for event in bus.events if event.get("event_type") == EventType.JOB_FAILED]
+    finally:
+        if not original_task.done():
+            await service.control(job.job_id, JobControlRequest(action=ControlAction.cancel))
+            await service.settle_jobs([job.job_id])
 
 
 @pytest.mark.asyncio
@@ -678,9 +722,9 @@ async def test_model_finalization_grace_preserves_response_after_total_budget(jo
         execution_binding=_binding("job_model_finalization_grace", "msg_model_finalization_grace", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     await asyncio.sleep(0.03)
     executor.release.set()
@@ -688,8 +732,7 @@ async def test_model_finalization_grace_preserves_response_after_total_budget(jo
     assert job.task is not None
     await job.task
 
-    assert job.status == JobStatus.completed
-    assert job.result == "final-response-after-grace"
+    assert (await service.get(job.job_id)).status == JobStatus.completed
     assert not [
         event for event in bus.events if event.get("event_type") == EventType.JOB_FAILED
     ]
@@ -721,9 +764,9 @@ async def test_tool_finalization_grace_preserves_result_after_total_budget(job_s
         execution_binding=_binding("job_tool_finalization_grace", "msg_tool_finalization_grace", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     await asyncio.sleep(0.03)
     executor.release.set()
@@ -731,8 +774,7 @@ async def test_tool_finalization_grace_preserves_result_after_total_budget(job_s
     assert job.task is not None
     await job.task
 
-    assert job.status == JobStatus.completed
-    assert job.result == "browser-result-and-final-response"
+    assert (await service.get(job.job_id)).status == JobStatus.completed
     assert job.current_step is None
     assert not [
         event for event in bus.events if event.get("event_type") == EventType.JOB_FAILED
@@ -765,9 +807,9 @@ async def test_finalization_grace_does_not_require_fresh_step_projection(job_ser
         execution_binding=_binding("job_stale_step_finalization", "msg_stale_step_finalization", {}),
     )
     service._jobs[job.job_id] = job
-    enqueue_job(service, job, "after_turn")
+    enqueue_job(service, job, "after_execution")
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
     await asyncio.sleep(0.03)
     executor.release.set()
@@ -775,17 +817,18 @@ async def test_finalization_grace_does_not_require_fresh_step_projection(job_ser
     assert job.task is not None
     await job.task
 
-    assert job.status == JobStatus.completed
-    assert job.result == "final-response-after-stale-step"
+    assert (await service.get(job.job_id)).status == JobStatus.completed
     assert not [
         event for event in bus.events if event.get("event_type") == EventType.JOB_FAILED
     ]
 
 
 @pytest.mark.asyncio
-async def test_failed_job_discards_queued_terminal_followup_without_new_stream(job_service_factory,
+@pytest.mark.parametrize("failure_status", [JobStatus.failed, JobStatus.timed_out])
+async def test_failed_job_preserves_independent_terminal_notification(job_service_factory,
     monkeypatch: pytest.MonkeyPatch,
     session_lifecycle_guard,
+    failure_status: JobStatus,
 ) -> None:
     bus = _RecordingBus()
     service = job_service_factory(
@@ -801,9 +844,9 @@ async def test_failed_job_discards_queued_terminal_followup_without_new_stream(j
         message_id="msg_parent_failed",
         message_created_at="2026-09-01T00:00:00+00:00",
         agent_id="default",
-        status=JobStatus.failed,
-        delivery_policy="after_turn",
-        delivery_boundary="idle",
+        status=failure_status,
+        queue_dispatch_policy="after_execution",
+        queue_dispatch_boundary="idle",
         thread_id=job_fixture_thread_id(session_id),
         execution_binding=_binding("job_parent_failed", "msg_parent_failed", {}),
     )
@@ -821,7 +864,7 @@ async def test_failed_job_discards_queued_terminal_followup_without_new_stream(j
         agent_id="default",
         status=JobStatus.queued,
         message_metadata=internal_message.metadata,
-        delivery_policy="after_tool_result",
+        queue_dispatch_policy="after_execution",
         thread_id=job_fixture_thread_id(session_id),
         execution_binding=_binding("job_terminal_followup", "msg_terminal_followup", internal_message.metadata),
     )
@@ -833,7 +876,7 @@ async def test_failed_job_discards_queued_terminal_followup_without_new_stream(j
         message_created_at="2026-09-01T00:00:02+00:00",
         agent_id="default",
         status=JobStatus.queued,
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
         thread_id=job_fixture_thread_id(session_id),
         execution_binding=_binding("job_user_retry", "msg_user_retry", {}),
     )
@@ -845,8 +888,8 @@ async def test_failed_job_discards_queued_terminal_followup_without_new_stream(j
         }
     )
     service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] = parent.job_id
-    enqueue_job(service, followup, "after_tool_result")
-    enqueue_job(service, user_job, "after_turn")
+    enqueue_job(service, user_job, "after_execution")
+    enqueue_job(service, followup, "after_execution")
     started: list[str] = []
 
     def start_job_task(job: JobState) -> None:
@@ -855,23 +898,22 @@ async def test_failed_job_discards_queued_terminal_followup_without_new_stream(j
 
     monkeypatch.setattr(service, "_start_job_task", start_job_task)
 
-    await service._schedule_next_job_if_needed(parent)
+    await service._dispatch_after_execution(parent)
 
-    assert followup.status == JobStatus.failed
-    assert service._pending_queue.queued_job_ids(session_id) == ()
+    assert followup.status == JobStatus.queued
+    assert service._pending_queue.queued_job_ids(session_id) == (followup.job_id,)
     assert started == [user_job.job_id]
     assert service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] == user_job.job_id
-    stale_event = next(
+    assert not [
         event
         for event in bus.events
         if event.get("job_id") == followup.job_id
         and event.get("event_type") == EventType.JOB_FAILED
-    )
-    assert stale_event["payload"]["code"] == "stale_internal_followup"
+    ]
 
 
 @pytest.mark.asyncio
-async def test_pending_dispatch_race_cannot_start_terminal_followup_after_failure(job_service_factory,
+async def test_pending_dispatch_after_failure_starts_terminal_notification(job_service_factory,
     monkeypatch: pytest.MonkeyPatch,
     session_lifecycle_guard,
 ) -> None:
@@ -906,13 +948,13 @@ async def test_pending_dispatch_race_cannot_start_terminal_followup_after_failur
         agent_id="default",
         status=JobStatus.queued,
         message_metadata=internal_message.metadata,
-        delivery_policy="after_tool_result",
+        queue_dispatch_policy="after_execution",
         thread_id=job_fixture_thread_id(session_id),
         execution_binding=_binding("job_failed_race_followup", "msg_failed_race_followup", internal_message.metadata),
     )
     service._jobs.update({parent.job_id: parent, followup.job_id: followup})
     service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] = parent.job_id
-    enqueue_job(service, followup, "after_tool_result")
+    enqueue_job(service, followup, "after_execution")
     started: list[str] = []
     monkeypatch.setattr(
         service,
@@ -920,7 +962,7 @@ async def test_pending_dispatch_race_cannot_start_terminal_followup_after_failur
         lambda job: started.append(job.job_id),
     )
 
-    assert await service._start_next_pending(session_id, thread_id=job_fixture_thread_id(session_id), boundary="idle") is False
-    assert followup.status == JobStatus.failed
-    assert started == []
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert followup.status == JobStatus.running
+    assert started == [followup.job_id]
     assert service._pending_queue.queued_job_ids(session_id) == ()

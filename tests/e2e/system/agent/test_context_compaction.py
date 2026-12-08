@@ -1,107 +1,16 @@
 """会话上下文压缩端到端测试。"""
 from __future__ import annotations
 
-import base64
 import os
-import uuid
 from pathlib import Path
 
 import httpx
 import pytest
-from deepagents.backends import FilesystemBackend
-from langchain.agents.middleware import ModelRequest, ModelResponse
-from langchain.agents.middleware.types import ExtendedModelResponse
-from langchain_core.messages import (
-    AIMessage,
-    AIMessageChunk,
-    HumanMessage,
-    SystemMessage,
-    message_chunk_to_message,
-)
-
-from app.agents.agent_factory import build_model_from_provider
-from app.agents.summarization.middleware import CachePreservingSummarizationMiddleware
-from app.agents.upstream_request_trace import (
-    begin_upstream_capture,
-    end_upstream_capture,
-)
-from app.core.checkpoint_config import build_checkpoint_config
-from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.rollout_context.checkpoint.boundary.compaction_boundary_adapter import (
-    closed_tool_prefix_cutoffs,
-)
-from app.services.infrastructure.rollout_context.checkpoint.saver import (
-    RolloutCheckpointSaver,
+from tests.support.api_helpers import (
+    read_llm_request_logs,
+    with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
-
-
-class _E2ECompactionPreflight:
-    """e2e 合成装配端口：无 durable Saver，按内存闭合初筛给安全切点。"""
-
-    def safe_compaction_prefix_cutoffs(
-        self,
-        session_id: str,
-        *,
-        checkpoint_ns: str,
-        state_messages: object,
-        cutoff_indexes: object,
-    ) -> frozenset[int]:
-        return closed_tool_prefix_cutoffs(state_messages, cutoff_indexes)  # type: ignore[arg-type]
-
-
-# TODO：缓存命中专项仍需迁为产品消息入口生成历史，手填 checkpoint 不作为完整执行验收。
-def _append_checkpoint_messages(
-    *,
-    workspace_root: str,
-    session_id: str,
-    pair_count: int,
-) -> None:
-    """保留中间件私有状态，仅向现有会话追加用于压缩的历史消息。"""
-    saver = RolloutCheckpointSaver(
-        sessions_dir=Path(workspace_root) / ".boxteam" / "sessions"
-    )
-    checkpoint_tuple = saver.get_tuple(build_checkpoint_config(session_id))
-    assert checkpoint_tuple is not None
-
-    checkpoint = checkpoint_tuple.checkpoint.copy()
-    channel_values = dict(checkpoint.get("channel_values", {}))
-    messages = list(channel_values.get("messages", []))
-    for index in range(pair_count):
-        messages.append(
-            HumanMessage(
-                content=(
-                    f"AGENTS 压缩测试用户消息 {index}。"
-                    + "需要压缩的中段用户背景资料。" * 100
-                )
-            )
-        )
-        messages.append(
-            AIMessage(
-                content=(
-                    f"AGENTS 压缩测试助手消息 {index}。"
-                    + "需要压缩的中段助手处理记录。" * 100
-                )
-            )
-        )
-    channel_values["messages"] = messages
-    checkpoint["channel_values"] = channel_values
-    checkpoint["id"] = str(uuid.uuid4())
-
-    channel_versions = dict(checkpoint.get("channel_versions", {}))
-    messages_version = saver.get_next_version(
-        channel_versions.get("messages"),
-        None,
-    )
-    channel_versions["messages"] = messages_version
-    checkpoint["channel_versions"] = channel_versions
-    checkpoint["updated_channels"] = ["messages"]
-    saver.put(
-        checkpoint_tuple.config,
-        checkpoint,
-        metadata={"source": "e2e_append", "step": -1, "writes": {}},
-        new_versions={"messages": messages_version},
-    )
 
 
 async def _send_message(
@@ -111,10 +20,10 @@ async def _send_message(
 ) -> str:
     response = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
-        json={
+        json=with_message_run_operation_id({
             "message": {"content": content},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        },
+        }),
     )
     assert response.status_code == 200
     job_id = response.json()["data"]["job_id"]
@@ -128,12 +37,9 @@ async def _job_request_log(
     session_id: str,
     job_id: str,
 ) -> dict:
-    response = await client.get(
-        f"/api/v1/sessions/{session_id}/llm-request-logs"
-    )
-    assert response.status_code == 200
+    logs = await read_llm_request_logs(client, session_id)
     matching_logs = [
-        log for log in response.json()["data"] if log.get("job_id") == job_id
+        log for log in logs if log.get("job_id") == job_id
     ]
     assert matching_logs
     return matching_logs[-1]["request"]
@@ -144,10 +50,9 @@ async def _job_llm_log(
     session_id: str,
     job_id: str,
 ) -> dict:
-    response = await client.get(f"/api/v1/sessions/{session_id}/llm-request-logs")
-    assert response.status_code == 200
+    logs = await read_llm_request_logs(client, session_id)
     matching_logs = [
-        log for log in response.json()["data"] if log.get("job_id") == job_id
+        log for log in logs if log.get("job_id") == job_id
     ]
     assert matching_logs
     return matching_logs[-1]
@@ -158,10 +63,9 @@ async def _job_llm_logs(
     session_id: str,
     job_id: str,
 ) -> list[dict]:
-    response = await client.get(f"/api/v1/sessions/{session_id}/llm-request-logs")
-    assert response.status_code == 200
+    logs = await read_llm_request_logs(client, session_id)
     matching_logs = [
-        log for log in response.json()["data"] if log.get("job_id") == job_id
+        log for log in logs if log.get("job_id") == job_id
     ]
     assert matching_logs
     return matching_logs
@@ -177,21 +81,6 @@ def _cache_read_tokens(log: dict) -> int:
     value = details.get("cache_read", 0)
     assert isinstance(value, int) and value >= 0
     return value
-
-
-def _model_response_message(
-    response: ModelResponse | ExtendedModelResponse,
-) -> AIMessage:
-    model_response = (
-        response.model_response
-        if isinstance(response, ExtendedModelResponse)
-        else response
-    )
-    assert isinstance(model_response, ModelResponse)
-    assert model_response.result
-    message = model_response.result[-1]
-    assert isinstance(message, AIMessage)
-    return message
 
 
 def _message_content_text(message: dict) -> str:
@@ -292,11 +181,13 @@ async def test_cache_preserving_compaction_keeps_and_grows_upstream_cache_hit(
     second_cached_tokens = _cache_read_tokens(second_log)
     second_upstream_request = second_log["upstream"]["attempts"][-1]["request"]
 
-    _append_checkpoint_messages(
-        workspace_root=e2e_workspace_root_path,
-        session_id=session_id,
-        pair_count=15,
-    )
+    for index in range(8):
+        await _send_message(
+            client,
+            session_id,
+            f"保留第 {index} 份维护约束，后续仍要检查它。"
+            + f"压缩历史资料-{index:02d}。" * 90,
+        )
     compact_response = await client.post(
         f"/api/v1/sessions/{session_id}/compact",
         timeout=120,
@@ -357,419 +248,3 @@ async def test_cache_preserving_compaction_keeps_and_grows_upstream_cache_hit(
         "first_post_compaction_cached_tokens": third_cached_tokens,
         "next_post_compaction_cached_tokens": fourth_cached_tokens,
     }
-
-
-@pytest.mark.skipif(
-    os.environ.get("OPENCODE_ZEN_API_KEY") is None,
-    reason="需要 OPENCODE_ZEN_API_KEY 才能验证压缩摘要请求的 Prompt Cache",
-)
-@pytest.mark.asyncio
-async def test_cache_preserving_middleware_forked_summary_hits_main_prompt_cache(
-    e2e_workspace_root_path: str,
-):
-    config_service = ConfigService(
-        config_path=(
-            Path.cwd()
-            / "configs"
-            / "tests"
-            / "workspace"
-            / "default.jsonc"
-        ),
-        workspace_root=e2e_workspace_root_path,
-    )
-    provider = config_service.get_llm_provider("primary")
-    assert "prompt_cache_key" not in provider["api_mode"].get("request_features", {})
-    model = build_model_from_provider(provider, {}, invocation_purpose="tool_test")
-    middleware = CachePreservingSummarizationMiddleware(
-        model=model,
-        backend=FilesystemBackend(
-            root_dir=e2e_workspace_root_path,
-            virtual_mode=True,
-        ),
-        trigger=("messages", 7),
-        keep=("messages", 1),
-        trim_tokens_to_summarize=None,
-        compaction_preflight=_E2ECompactionPreflight(),
-    )
-    system_message = SystemMessage(
-        content="\n".join(
-            f"压缩摘要缓存固定系统资料-{index:04d}，所有请求必须保持原样。"
-            for index in range(260)
-        )
-    )
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "read_file",
-                "description": "读取文件；压缩摘要期间不得调用。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"path": {"type": "string"}},
-                    "required": ["path"],
-                },
-            },
-        }
-    ]
-    calls: list[dict] = []
-
-    async def handler(request: ModelRequest) -> ModelResponse:
-        capture_token = begin_upstream_capture()
-        combined: AIMessageChunk | None = None
-        try:
-            input_messages = [request.system_message, *request.messages]
-            bound_model = (
-                request.model.bind_tools(
-                    request.tools,
-                    tool_choice=request.tool_choice,
-                )
-                if request.tools
-                else request.model
-            )
-            async for chunk in bound_model.astream(input_messages):
-                assert isinstance(chunk, AIMessageChunk)
-                combined = chunk if combined is None else combined + chunk
-            attempts = end_upstream_capture(capture_token)
-        except BaseException:
-            end_upstream_capture(capture_token)
-            raise
-        assert combined is not None
-        message = message_chunk_to_message(combined)
-        assert isinstance(message, AIMessage)
-        usage = message.usage_metadata
-        assert usage is not None
-        details = usage.get("input_token_details") or {}
-        calls.append(
-            {
-                "input_tokens": usage.get("input_tokens", 0),
-                "cached_tokens": details.get("cache_read", 0),
-                "upstream_request": attempts[-1]["request"],
-            }
-        )
-        return ModelResponse(result=[message])
-
-    first_user = HumanMessage(
-        content="记住第一轮资料并只回复 FORK-FIRST。" + "甲乙丙丁" * 300
-    )
-    first_response = await middleware.awrap_model_call(
-        ModelRequest(
-            model=model,
-            messages=[first_user],
-            system_message=system_message,
-            tools=tools,
-        ),
-        handler,
-    )
-    first_ai = _model_response_message(first_response)
-
-    second_user = HumanMessage(
-        content="记住第二轮资料并只回复 FORK-SECOND。" + "戊己庚辛" * 300
-    )
-    second_messages = [first_user, first_ai, second_user]
-    second_response = await middleware.awrap_model_call(
-        ModelRequest(
-            model=model,
-            messages=second_messages,
-            system_message=system_message,
-            tools=tools,
-        ),
-        handler,
-    )
-    second_ai = _model_response_message(second_response)
-
-    third_messages = [
-        *second_messages,
-        second_ai,
-        HumanMessage(content="需要压缩的中段问题一：" + "甲乙丙丁" * 300),
-        AIMessage(content="需要压缩的中段回答一：" + "戊己庚辛" * 300),
-        HumanMessage(content="需要压缩的中段问题二：" + "天地玄黄" * 300),
-        AIMessage(content="需要压缩的中段回答二：" + "宇宙洪荒" * 300),
-        HumanMessage(content="压缩后只回复 FORK-THIRD。"),
-    ]
-    third_response = await middleware.awrap_model_call(
-        ModelRequest(
-            model=model,
-            messages=third_messages,
-            system_message=system_message,
-            tools=tools,
-        ),
-        handler,
-    )
-    assert isinstance(third_response, ExtendedModelResponse)
-    await handler(
-        ModelRequest(
-            model=model,
-            messages=third_messages,
-            system_message=system_message,
-            tools=tools,
-        )
-    )
-    assert len(calls) == 5
-
-    second_call = calls[1]
-    summary_call = calls[2]
-    compacted_call = calls[3]
-    uncompacted_call = calls[4]
-    second_upstream_messages = second_call["upstream_request"]["messages"]
-    uncompacted_upstream_messages = uncompacted_call["upstream_request"]["messages"]
-    summary_upstream_messages = summary_call["upstream_request"]["messages"]
-    compacted_upstream_messages = compacted_call["upstream_request"]["messages"]
-    print(
-        "\n[forked-summary-cache] "
-        f"second={second_call['cached_tokens']}, "
-        f"summary={summary_call['cached_tokens']}, "
-        f"compacted={compacted_call['cached_tokens']}; "
-        f"uncompacted_input={uncompacted_call['input_tokens']}, "
-        f"compacted_input={compacted_call['input_tokens']}"
-    )
-    assert summary_upstream_messages[: len(second_upstream_messages)] == (
-        second_upstream_messages
-    )
-    assert len(compacted_upstream_messages) < len(uncompacted_upstream_messages)
-    assert compacted_call["input_tokens"] < uncompacted_call["input_tokens"], {
-        "uncompacted_input_tokens": uncompacted_call["input_tokens"],
-        "compacted_input_tokens": compacted_call["input_tokens"],
-    }
-    assert summary_call["cached_tokens"] >= second_call["cached_tokens"] > 0
-    assert compacted_call["cached_tokens"] > second_call["cached_tokens"]
-    for call in calls:
-        extra_body = call["upstream_request"].get("extra_body") or {}
-        assert "prompt_cache_key" not in extra_body
-
-
-def _luna_test_image_data_url() -> str:
-    image_path = (
-        Path.cwd()
-        / "tests"
-        / "fixtures"
-        / "workspaces"
-        / "default_test_workspace"
-        / "assets"
-        / "test.jpg"
-    )
-    encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
-    return f"data:image/jpeg;base64,{encoded}"
-
-
-def _nested_mapping_values(value: object, key: str) -> list[object]:
-    values: list[object] = []
-    if isinstance(value, dict):
-        if key in value:
-            values.append(value[key])
-        for nested in value.values():
-            values.extend(_nested_mapping_values(nested, key))
-    elif isinstance(value, list):
-        for nested in value:
-            values.extend(_nested_mapping_values(nested, key))
-    return values
-
-
-def _encrypted_reasoning_items(message: AIMessage) -> list[dict]:
-    return [
-        block
-        for block in message.content
-        if isinstance(block, dict)
-        and block.get("type") == "reasoning"
-        and isinstance(block.get("encrypted_content"), str)
-        and bool(block["encrypted_content"])
-    ]
-
-
-@pytest.mark.skipif(
-    os.environ.get("CCTQ_API_KEY") is None,
-    reason="需要 CCTQ_API_KEY 才能验证 Luna 图片压缩 Prompt Cache",
-)
-@pytest.mark.asyncio
-async def test_luna_image_reasoning_compaction_hits_prompt_cache(
-    e2e_workspace_root_path: str,
-) -> None:
-    config_service = ConfigService(
-        config_path=(
-            Path.cwd()
-            / "configs"
-            / "tests"
-            / "workspace"
-            / "default.jsonc"
-        ),
-        workspace_root=e2e_workspace_root_path,
-    )
-    provider = config_service.get_llm_provider("backup_3")
-    assert provider["model"] == "gpt-5.6-luna"
-    assert provider["api_mode"]["protocol"] == "responses"
-    assert provider["api_mode"]["model_info"]["supports_vision"] is True
-
-    cache_key = f"luna-image-compact-e2e-{uuid.uuid4().hex}"
-    model = build_model_from_provider(provider, {}, prompt_cache_key=cache_key, invocation_purpose="tool_test")
-    middleware = CachePreservingSummarizationMiddleware(
-        model=model,
-        backend=FilesystemBackend(
-            root_dir=e2e_workspace_root_path,
-            virtual_mode=True,
-        ),
-        trigger=("messages", 7),
-        keep=("messages", 1),
-        trim_tokens_to_summarize=None,
-        compaction_preflight=_E2ECompactionPreflight(),
-    )
-    stable_nonce = uuid.uuid4().hex
-    system_message = SystemMessage(
-        content="\n".join(
-            f"Luna 图片压缩缓存固定系统资料-{stable_nonce}-{index:04d}，必须逐字保持。"
-            for index in range(260)
-        )
-    )
-    calls: list[dict] = []
-
-    async def handler(request: ModelRequest) -> ModelResponse:
-        capture_token = begin_upstream_capture()
-        combined: AIMessageChunk | None = None
-        try:
-            async for chunk in request.model.astream(
-                [request.system_message, *request.messages]
-            ):
-                assert isinstance(chunk, AIMessageChunk)
-                combined = chunk if combined is None else combined + chunk
-            attempts = end_upstream_capture(capture_token)
-        except BaseException:
-            end_upstream_capture(capture_token)
-            raise
-        assert combined is not None
-        message = message_chunk_to_message(combined)
-        assert isinstance(message, AIMessage)
-        usage = message.usage_metadata
-        assert usage is not None
-        details = usage.get("input_token_details") or {}
-        calls.append(
-            {
-                "input_tokens": usage.get("input_tokens", 0),
-                "cached_tokens": details.get("cache_read", 0),
-                "upstream_request": attempts[-1]["request"],
-                "message": message,
-                "request_messages": list(request.messages),
-            }
-        )
-        return ModelResponse(result=[message])
-
-    first_user = HumanMessage(
-        content=[
-            {
-                "type": "text",
-                "text": (
-                    "识别图片内容，记住第一轮资料并只回复 LUNA-FIRST。"
-                    + "图片缓存资料甲乙丙丁" * 300
-                ),
-            },
-            {
-                "type": "image_url",
-                "image_url": {"url": _luna_test_image_data_url()},
-            },
-        ]
-    )
-    first_response = await middleware.awrap_model_call(
-        ModelRequest(
-            model=model,
-            messages=[first_user],
-            system_message=system_message,
-        ),
-        handler,
-    )
-    first_ai = _model_response_message(first_response)
-
-    second_user = HumanMessage(
-        content="记住第二轮资料并只回复 LUNA-SECOND。" + "戊己庚辛" * 400
-    )
-    second_messages = [first_user, first_ai, second_user]
-    second_response = await middleware.awrap_model_call(
-        ModelRequest(
-            model=model,
-            messages=second_messages,
-            system_message=system_message,
-        ),
-        handler,
-    )
-    second_ai = _model_response_message(second_response)
-
-    third_messages = [
-        *second_messages,
-        second_ai,
-        HumanMessage(content="需要压缩的 Luna 中段问题一：" + "天地玄黄" * 1200),
-        AIMessage(content="需要压缩的 Luna 中段回答一：" + "宇宙洪荒" * 1200),
-        HumanMessage(content="需要压缩的 Luna 中段问题二：" + "日月盈昃" * 1200),
-        AIMessage(content="需要压缩的 Luna 中段回答二：" + "辰宿列张" * 1200),
-        HumanMessage(content="压缩后只回复 LUNA-THIRD。"),
-    ]
-    third_response = await middleware.awrap_model_call(
-        ModelRequest(
-            model=model,
-            messages=third_messages,
-            system_message=system_message,
-        ),
-        handler,
-    )
-    assert isinstance(third_response, ExtendedModelResponse)
-    compacted_request_messages = calls[3]["request_messages"]
-    await handler(
-        ModelRequest(
-            model=model,
-            messages=compacted_request_messages,
-            system_message=system_message,
-        )
-    )
-    await handler(
-        ModelRequest(
-            model=model,
-            messages=third_messages,
-            system_message=system_message,
-        )
-    )
-    assert len(calls) == 6
-
-    second_call = calls[1]
-    summary_call = calls[2]
-    compacted_call = calls[3]
-    compacted_replay_call = calls[4]
-    uncompacted_call = calls[5]
-    second_input = second_call["upstream_request"]["input"]
-    summary_input = summary_call["upstream_request"]["input"]
-    compacted_input = compacted_call["upstream_request"]["input"]
-    uncompacted_input = uncompacted_call["upstream_request"]["input"]
-    print(
-        "\n[luna-image-compaction-cache] "
-        f"second={second_call['cached_tokens']}, "
-        f"summary={summary_call['cached_tokens']}, "
-        f"compacted={compacted_call['cached_tokens']}; "
-        f"compacted_replay={compacted_replay_call['cached_tokens']}; "
-        f"uncompacted_input={uncompacted_call['input_tokens']}, "
-        f"compacted_input={compacted_call['input_tokens']}"
-    )
-
-    assert summary_input[: len(second_input)] == second_input
-    assert compacted_input[: len(second_input)] == second_input
-    assert len(compacted_input) < len(uncompacted_input)
-    assert compacted_call["input_tokens"] < uncompacted_call["input_tokens"]
-    assert compacted_replay_call["upstream_request"]["input"] == compacted_input
-    assert compacted_replay_call["cached_tokens"] > 0
-    assert summary_call["upstream_request"]["prompt_cache_key"] == cache_key
-    assert compacted_replay_call["upstream_request"]["prompt_cache_key"] == cache_key
-    assert "input_image" in _nested_mapping_values(
-        calls[0]["upstream_request"]["input"],
-        "type",
-    )
-    encrypted_replay = _nested_mapping_values(second_input, "encrypted_content")
-    assert encrypted_replay, "Luna 第二轮请求没有回放 encrypted_content"
-    assert _nested_mapping_values(
-        summary_input,
-        "encrypted_content",
-    )[: len(encrypted_replay)] == encrypted_replay
-    assert _nested_mapping_values(
-        compacted_input,
-        "encrypted_content",
-    )[: len(encrypted_replay)] == encrypted_replay
-    encrypted_items = [
-        *_encrypted_reasoning_items(first_ai),
-        *_encrypted_reasoning_items(second_ai),
-        *_encrypted_reasoning_items(calls[3]["message"]),
-        *_encrypted_reasoning_items(calls[4]["message"]),
-    ]
-    assert encrypted_items, "Luna 压缩链路没有返回 encrypted reasoning item"
-    assert all(item.get("encrypted_content") for item in encrypted_items)

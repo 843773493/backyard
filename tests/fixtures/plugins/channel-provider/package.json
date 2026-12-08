@@ -1,0 +1,9 @@
+{
+  "name": "boxteam-channel-provider-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@boxteam/plugin-sdk": "workspace:*"
+  }
+}

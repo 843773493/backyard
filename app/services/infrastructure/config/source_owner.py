@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from uuid import uuid4
 
 from app.core.atomic_fs import native_io_path
+from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import (
     load_sql,
     sqlite_file_uri,
@@ -77,36 +78,19 @@ class WorkspaceSourceOwner:
         return connection
 
     def _initialize(self) -> None:
-        connection = self._connect()
-        try:
+        with closing(sqlite3.connect(sqlite_file_uri(self.path), uri=True, timeout=5)) as connection:
+            connection.execute("BEGIN")
+            columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(config_source_journal)"))
+            if "uri" in columns and "source_path" not in columns:
+                return
+            if connection.execute("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
+                raise ConfigConflictError(
+                    "共享配置来源库格式不支持，原件保持不变。旧 source_path 库须停写后使用 "
+                    "uv run python -m app.services.infrastructure.config.migrations.source_owner_uri_migration "
+                    "准备并核验独立候选。"
+                )
+            connection.rollback()
             connection.executescript(self._SCHEMA)
-            self._migrate_legacy_source_path(connection)
-        finally:
-            connection.close()
-
-    @staticmethod
-    def _migrate_legacy_source_path(connection: sqlite3.Connection) -> None:
-        """把旧库的 ``config_source_journal.source_path`` 重建为 ``uri``。
-
-        真实路径 MUST NOT 持久化（三层分离）：本 owner 只承载用户级 workspace.jsonc，
-        其 URI 由调用方在访问点构造；旧列一律丢弃、不迁移其值，重建后写 ``NULL``。
-        该 owner 的库不自带迁移账本，故用列存在性做幂等判定（旧库只迁移一次）。
-        """
-        columns = {
-            str(row[1])
-            for row in connection.execute(
-                "PRAGMA table_info(config_source_journal)"
-            ).fetchall()
-        }
-        if "source_path" not in columns or "uri" in columns:
-            return
-        connection.executescript(
-            "PRAGMA foreign_keys = OFF;\n"
-            "BEGIN IMMEDIATE;\n"
-            f"{load_sql(__package__, 'migrations/source_owner_uri_migration.sql')}\n"
-            "COMMIT;\n"
-            "PRAGMA foreign_keys = ON;"
-        )
 
     def observe(
         self,
@@ -169,8 +153,8 @@ class WorkspaceSourceOwner:
                 int(owner[1]) if owner is not None else 1
             )
             previous_digest = latest_digest
-            event_id = f"source-event:{source_key}:{uuid4().hex}"
-            fanout_id = f"fanout:{source_key}:generation:{generation}:{uuid4().hex}"
+            event_id = f"source-event:{source_key}:{create_uuid_hex()}"
+            fanout_id = f"fanout:{source_key}:generation:{generation}:{create_uuid_hex()}"
             now = utc_now_text()
             connection.execute(
                 """
@@ -424,49 +408,30 @@ class WorkspaceSourceOwner:
             raise RuntimeError("source owner fanout 提交后无法读取")
         return record
 
-    def summary(
-        self,
-        *,
-        workspace_ids: tuple[str, ...],
-        source_generation: int | None = None,
-        source_key: str = SHARED_USER_WORKSPACE_SOURCE_KEY,
-    ) -> dict[str, object]:
-        if source_generation is None:
-            source_generation = self.high_water_mark(source_key=source_key)
-        records = {
-            workspace_id: self._optional_fanout(
-                source_key=source_key,
-                source_generation=source_generation,
-                workspace_id=workspace_id,
-            )
-            for workspace_id in workspace_ids
-        }
-        missing = tuple(
-            workspace_id for workspace_id, record in records.items() if record is None
-        )
-        pending = tuple(
-            workspace_id
-            for workspace_id, record in records.items()
-            if record is not None and record.status in {"pending", "applying"}
-        )
-        failed = tuple(
-            workspace_id
-            for workspace_id, record in records.items()
-            if record is not None and record.status in {"conflict", "failed", "blocked"}
-        )
-        result = (
-            "fanout_partial"
-            if missing or pending or failed
-            else "applied"
-        )
-        return {
-            "source_key": source_key,
-            "source_generation": source_generation,
-            "result": result,
-            "missing_workspace_ids": missing,
-            "pending_workspace_ids": pending,
-            "failed_workspace_ids": failed,
-        }
+    def list_fanout(self, *, source_generation: int, source_key: str = SHARED_USER_WORKSPACE_SOURCE_KEY) -> tuple[SourceFanoutRecord, ...]:
+        """历史消费者缺本代报告时明确未知；不据 Gateway 登记补造待应用成员。"""
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                """
+                SELECT observed.source_key, ?, observed.workspace_id,
+                       COALESCE(current.status, 'unobserved'), current.layer_revision,
+                       current.layer_digest, current.result, current.error,
+                       COALESCE(current.updated_at, observed.updated_at)
+                FROM (
+                    SELECT source_key, workspace_id, MAX(updated_at) AS updated_at
+                    FROM config_source_fanout WHERE source_key = ? GROUP BY source_key, workspace_id
+                ) AS observed
+                LEFT JOIN config_source_fanout AS current
+                  ON current.source_key = observed.source_key AND current.workspace_id = observed.workspace_id
+                 AND current.source_generation = ?
+                ORDER BY observed.workspace_id
+                """,
+                (source_generation, source_key, source_generation),
+            ).fetchall()
+        finally:
+            connection.close()
+        return tuple(self._fanout_from_row(row) for row in rows)
 
     def _optional_fanout(
         self,
@@ -490,6 +455,10 @@ class WorkspaceSourceOwner:
             connection.close()
         if row is None:
             return None
+        return self._fanout_from_row(row)
+
+    @staticmethod
+    def _fanout_from_row(row: sqlite3.Row) -> SourceFanoutRecord:
         return SourceFanoutRecord(
             source_key=str(row[0]),
             source_generation=int(row[1]),

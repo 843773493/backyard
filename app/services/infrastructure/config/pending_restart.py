@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections.abc import Callable
 
 from app.core.failures import failure_detail
+from app.services.infrastructure.config.apply_settlement import (
+    ConfigApplyOutcomeUnknown,
+    ConfigApplySettlement,
+)
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.snapshot import ConfigReloadStatus
 from app.services.infrastructure.config.state import (
@@ -13,13 +18,14 @@ from app.services.infrastructure.config.state import (
     ConfigLifecycleState,
     ConfigPendingCandidateRecord,
     ConfigResult,
-    build_secret_binding_summary,
+    build_snapshot_secret_binding_summary,
     changed_json_paths,
     dump_json,
     new_config_id,
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs import WORKSPACE_CONFIG_VERSION
 
 
 class PendingRestartCoordinator:
@@ -52,8 +58,8 @@ class PendingRestartCoordinator:
             raise ConfigConflictError(
                 "Workspace pending candidate 缺少 target generation 或 fencing token"
             )
-        secret_bindings = build_secret_binding_summary(
-            pending.payload,
+        secret_bindings = build_snapshot_secret_binding_summary(
+            pending.payload, pending.source_baseline,
             resolve_environment=True,
         )
         secret_binding_digest = hashlib.sha256(
@@ -120,7 +126,7 @@ class PendingRestartCoordinator:
                 source="gateway-runtime-controller",
                 result=result,
                 activation_scope="restart_workspace",
-                deferred_paths=(() if old_runtime_recovered else ()),
+                deferred_paths=(),
                 error=error,
             ),
         )
@@ -138,12 +144,14 @@ class PendingRestartCoordinator:
         claim = self._store.get_config_apply_claim(
             config_domain=self._config_domain
         )
-        if claim is not None and claim.candidate_id == pending.candidate_id:
-            self._store.release_config_apply_claim(
-                config_domain=self._config_domain,
-                apply_id=claim.apply_id,
-                fencing_token=claim.fencing_token,
-            )
+        if (
+            claim is not None
+            and claim.candidate_id == pending.candidate_id
+            and claim.attempt_id == pending.last_attempt_id
+            and claim.apply_id == pending.last_apply_id
+            and claim.fencing_token == pending.fencing_token
+        ):
+            ConfigApplySettlement.adopt(self._store, claim).close_sync()
         return self._reload_status_provider()
 
     def retry_pending_restart(self, *, candidate_ref: str) -> ConfigReloadStatus:
@@ -210,7 +218,8 @@ class PendingRestartCoordinator:
             if pending.state == "recovery_required"
             else "restart_active"
         )
-        claim = self._store.begin_config_apply(
+        settlement = ConfigApplySettlement.begin(
+            self._store,
             config_domain=self._config_domain,
             candidate_id=pending.candidate_id,
             attempt_id=attempt_id,
@@ -223,119 +232,137 @@ class PendingRestartCoordinator:
             active_baseline=active.source_baseline,
             expected_candidate_state=pending.state,
         )
-        baseline = pending.source_baseline
-        layer_revisions: dict[str, int] = {}
-        layer_digests: dict[str, str | None] = {}
-        source_generation = 0
-        for key, raw_detail in baseline.items():
-            if not isinstance(key, str) or not isinstance(raw_detail, dict):
-                raise TypeError("Workspace recovery source baseline 结构无效")
-            raw_revision = raw_detail.get("layer_revision")
-            if raw_revision is not None:
-                layer_revisions[key] = int(raw_revision)
-            raw_digest = raw_detail.get("layer_digest")
-            layer_digests[key] = str(raw_digest) if raw_digest is not None else None
-            raw_generation = raw_detail.get("source_generation")
-            if raw_generation is not None:
-                source_generation = max(source_generation, int(raw_generation))
-        changed_paths = changed_json_paths(active.payload, pending.payload)
+        claim = settlement.claim
         try:
-            self._store.promote_active_config_snapshot(
-                config_domain=self._config_domain,
-                candidate_id=pending.candidate_id,
-                payload=prepare_config_for_persistence(pending.payload),
-                source_baseline=baseline,
-                source_generation=source_generation,
-                layer_revisions=layer_revisions,
-                layer_digests=layer_digests,
-                effective_digest=pending.effective_digest,
-                secret_bindings=build_secret_binding_summary(
-                    pending.payload,
-                    resolve_environment=True,
-                ),
-                schema_version=1,
-                promoted_generation=pending.target_generation,
-                promoted_apply_id=claim.apply_id,
-                expected_active_revision=active.active_revision,
-                expected_source_generation=(
-                    pending.source_generation
-                    if pending.source_generation is not None
-                    else source_generation
-                ),
-                expected_source_baseline=baseline,
-                expected_layer_revisions=layer_revisions,
-                expected_layer_digests=layer_digests,
-                expected_pending_revision=pending.pending_revision,
-                expected_pending_state="applying",
-                expected_fencing_token=claim.fencing_token,
-                event=ConfigEventInput(
-                    event_id=f"config:{pending.candidate_id}:{resolve_event_suffix}",
+            baseline = pending.source_baseline
+            layer_revisions: dict[str, int] = {}
+            layer_digests: dict[str, str | None] = {}
+            source_generation = 0
+            for key, raw_detail in baseline.items():
+                if not isinstance(key, str) or not isinstance(raw_detail, dict):
+                    raise TypeError("Workspace recovery source baseline 结构无效")
+                raw_revision = raw_detail.get("layer_revision")
+                if raw_revision is not None:
+                    layer_revisions[key] = int(raw_revision)
+                raw_digest = raw_detail.get("layer_digest")
+                layer_digests[key] = (
+                    str(raw_digest) if raw_digest is not None else None
+                )
+                raw_generation = raw_detail.get("source_generation")
+                if raw_generation is not None:
+                    source_generation = max(
+                        source_generation, int(raw_generation)
+                    )
+            changed_paths = changed_json_paths(active.payload, pending.payload)
+
+            def promote_pending():
+                return self._store.promote_active_config_snapshot(
                     config_domain=self._config_domain,
                     candidate_id=pending.candidate_id,
-                    attempt_id=attempt_id,
-                    apply_id=apply_id,
-                    idempotency_key=pending.idempotency_key,
-                    commit_revision=None,
-                    active_revision=None,
-                    pending_revision=pending.pending_revision,
-                    source=resolve_source,
-                    result="applied",
-                    activation_scope=workspace_config_policy().activation_scope_for(
-                        changed_paths
+                    payload=prepare_config_for_persistence(pending.payload),
+                    source_baseline=baseline,
+                    source_generation=source_generation,
+                    layer_revisions=layer_revisions,
+                    layer_digests=layer_digests,
+                    effective_digest=pending.effective_digest,
+                    secret_bindings=build_snapshot_secret_binding_summary(
+                        pending.payload,
+                        pending.source_baseline,
+                        resolve_environment=True,
                     ),
-                    changed_paths=changed_paths,
-                    applied_paths=changed_paths,
-                ),
-            )
-        except Exception as error:
-            error_detail = failure_detail(error, stage="pending_resolve", label="Workspace 配置应用失败")
-            self._store.update_config_apply_journal(
-                apply_id=claim.apply_id,
-                expected_state="applying",
-                state="recovery_required",
-                last_error=error_detail,
-            )
-            self._store.update_pending_config_candidate_state(
-                config_domain=self._config_domain,
-                candidate_id=pending.candidate_id,
-                expected_state="applying",
-                state="recovery_required",
-                last_error=error_detail,
-                event=ConfigEventInput(
-                    event_id=f"config:{pending.candidate_id}:recovery_required",
+                    schema_version=WORKSPACE_CONFIG_VERSION,
+                    promoted_generation=pending.target_generation,
+                    promoted_apply_id=claim.apply_id,
+                    expected_active_revision=active.active_revision,
+                    expected_source_generation=(
+                        pending.source_generation
+                        if pending.source_generation is not None
+                        else source_generation
+                    ),
+                    expected_source_baseline=baseline,
+                    expected_layer_revisions=layer_revisions,
+                    expected_layer_digests=layer_digests,
+                    expected_pending_revision=pending.pending_revision,
+                    expected_pending_state="applying",
+                    expected_fencing_token=claim.fencing_token,
+                    event=ConfigEventInput(
+                        event_id=(
+                            f"config:{pending.candidate_id}:"
+                            f"{resolve_event_suffix}"
+                        ),
+                        config_domain=self._config_domain,
+                        candidate_id=pending.candidate_id,
+                        attempt_id=attempt_id,
+                        apply_id=apply_id,
+                        idempotency_key=pending.idempotency_key,
+                        commit_revision=None,
+                        active_revision=None,
+                        pending_revision=pending.pending_revision,
+                        source=resolve_source,
+                        result="applied",
+                        activation_scope=(
+                            workspace_config_policy().activation_scope_for(
+                                changed_paths
+                            )
+                        ),
+                        changed_paths=changed_paths,
+                        applied_paths=changed_paths,
+                    ),
+                )
+
+            try:
+                settlement.commit(promote_pending)
+            except ConfigApplyOutcomeUnknown:
+                raise
+            except Exception as error:
+                # claim 已换代时由新 owner 沿原 journal 结算，旧 attempt 不改写 pending。
+                settlement.assert_identity()
+                error_detail = failure_detail(
+                    error,
+                    stage="pending_resolve",
+                    label="Workspace 配置应用失败",
+                )
+                self._store.update_config_apply_journal(
+                    apply_id=claim.apply_id,
+                    expected_state="applying",
+                    state="recovery_required",
+                    last_error=error_detail,
+                )
+                self._store.update_pending_config_candidate_state(
                     config_domain=self._config_domain,
                     candidate_id=pending.candidate_id,
-                    attempt_id=attempt_id,
-                    apply_id=apply_id,
-                    idempotency_key=pending.idempotency_key,
-                    commit_revision=None,
-                    active_revision=active.active_revision,
-                    pending_revision=pending.pending_revision,
-                    source=resolve_source,
-                    result="recovery_required",
-                    activation_scope=workspace_config_policy().activation_scope_for(
-                        changed_paths
+                    expected_state="applying",
+                    state="recovery_required",
+                    last_error=error_detail,
+                    event=ConfigEventInput(
+                        event_id=(
+                            f"config:{pending.candidate_id}:recovery_required"
+                        ),
+                        config_domain=self._config_domain,
+                        candidate_id=pending.candidate_id,
+                        attempt_id=attempt_id,
+                        apply_id=apply_id,
+                        idempotency_key=pending.idempotency_key,
+                        commit_revision=None,
+                        active_revision=active.active_revision,
+                        pending_revision=pending.pending_revision,
+                        source=resolve_source,
+                        result="recovery_required",
+                        activation_scope=(
+                            workspace_config_policy().activation_scope_for(
+                                changed_paths
+                            )
+                        ),
+                        changed_paths=changed_paths,
+                        deferred_paths=changed_paths,
+                        error=error_detail,
                     ),
-                    changed_paths=changed_paths,
-                    deferred_paths=changed_paths,
-                    error=error_detail,
-                ),
-            )
-            self._store.release_config_apply_claim(
-                config_domain=self._config_domain,
-                apply_id=claim.apply_id,
-                fencing_token=claim.fencing_token,
-            )
-            raise
-        try:
+                )
+                raise
             after_promotion(active.payload)
+            return self._reload_status_provider()
         finally:
-            self._store.release_config_apply_claim(
-                config_domain=self._config_domain,
-                apply_id=claim.apply_id,
-                fencing_token=claim.fencing_token,
-            )
-        return self._reload_status_provider()
+            settlement.close_sync(sys.exception())
 
     def discard_pending_restart(
         self,
@@ -395,8 +422,8 @@ class PendingRestartCoordinator:
             raise ConfigConflictError(
                 "Workspace pending candidate 缺少 target generation 或 fencing token"
             )
-        secret_bindings = build_secret_binding_summary(
-            pending.payload,
+        secret_bindings = build_snapshot_secret_binding_summary(
+            pending.payload, pending.source_baseline,
             resolve_environment=True,
         )
         secret_binding_digest = hashlib.sha256(

@@ -1,0 +1,144 @@
+; 文件占用交给 OS；安装维护通过桌面及 Launcher 自己的退出入口。
+!macro ProcessFunctions PREFIX
+Function ${PREFIX}AcquireInstallationMutex
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\BoxTeam-Installation") p.r0 ?e'
+  Pop $1
+  ${If} $0 == 0
+    MessageBox MB_ICONSTOP|MB_OK "无法取得安装锁，Windows 错误码：$1" /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  ${If} $1 == 183
+    MessageBox MB_ICONSTOP|MB_OK "另一个安装或卸载正在进行，请稍后重试。" /SD IDOK
+    SetErrorLevel 1618
+    Quit
+  ${EndIf}
+  ; 句柄由安装进程持有至退出，异常退出也由 OS 自动释放。
+FunctionEnd
+
+Function ${PREFIX}BeginRestartManager
+  System::Call 'rstrtmgr::RmStartSession(*i .r0, i 0, w .r1) i .r2'
+  ${If} $2 != 0
+    DetailPrint "无法创建 Windows Restart Manager 会话：$2"
+    !insertmacro Fail "${PREFIX}" "无法检查程序文件占用（$2），原程序保留。"
+  ${EndIf}
+  StrCpy $RmSession $0
+FunctionEnd
+
+Function ${PREFIX}CheckDesktopFiles
+  Call ${PREFIX}BeginRestartManager
+  Push "$INSTDIR\runtime\desktop\boxteam.exe"
+  Call ${PREFIX}RegisterExecutable
+  System::Call 'rstrtmgr::RmGetList(i $RmSession, *i .r0, *i 0 r1, p 0, *i .r2) i .r3'
+  System::Call 'rstrtmgr::RmEndSession(i $RmSession) i .r1'
+FunctionEnd
+
+Function ${PREFIX}CloseInstalledDesktop
+  retry:
+    Call ${PREFIX}CheckDesktopFiles
+    ${If} $3 == 0
+    ${AndIf} $0 == 0
+      Return
+    ${EndIf}
+    ${If} $3 != 234
+      !insertmacro Fail "${PREFIX}" "无法检查桌面文件占用（$3），原程序保留。"
+    ${EndIf}
+    nsExec::ExecToStack /TIMEOUT=65000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --close-desktop'
+    Pop $4
+    Pop $1
+    Push "$1"
+    Call ${PREFIX}LogMessage
+    ${If} $4 == 0
+      Call ${PREFIX}CheckDesktopFiles
+      ${If} $3 == 0
+      ${AndIf} $0 == 0
+        Return
+      ${EndIf}
+      Push "退出请求已结束，桌面文件占用检查尚未通过（$3）。"
+      Call ${PREFIX}LogMessage
+    ${EndIf}
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "BoxTeam 客户端未退出。若工作台正在等待保存或关闭确认，请完成后重试。$\r$\n原程序尚未替换。安装日志：$TEMP\BoxTeam-install.log" /SD IDCANCEL IDRETRY retry
+    SetErrorLevel 1
+    Abort
+FunctionEnd
+
+Function ${PREFIX}RequestLauncherStop
+  nsExec::ExecToStack /TIMEOUT=180000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR"'
+  Pop $0
+  Pop $1
+  Push "$1"
+  Call ${PREFIX}LogMessage
+FunctionEnd
+
+Function ${PREFIX}CloseInstalledApplications
+  Call ${PREFIX}CloseInstalledDesktop
+  retry:
+    Call ${PREFIX}RequestLauncherStop
+    ${If} $0 == 0
+      Return
+    ${EndIf}
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "BoxTeam 后台尚未停止（$0）。$\r$\n原程序尚未替换。安装日志：$TEMP\BoxTeam-install.log" /SD IDCANCEL IDRETRY retry
+    SetErrorLevel 1
+    Abort
+FunctionEnd
+
+Function ${PREFIX}CheckProgramFiles
+  Call ${PREFIX}BeginRestartManager
+  Push "$INSTDIR\BoxTeam.exe"
+  Call ${PREFIX}RegisterExecutable
+  Push "$INSTDIR\BoxTeamDoctor.exe"
+  Call ${PREFIX}RegisterExecutable
+  Push "$INSTDIR\runtime\desktop\boxteam.exe"
+  Call ${PREFIX}RegisterExecutable
+  Push "$INSTDIR\runtime\node\node.exe"
+  Call ${PREFIX}RegisterExecutable
+  Push "$INSTDIR\runtime\python\python.exe"
+  Call ${PREFIX}RegisterExecutable
+  Push "$INSTDIR\runtime\chromium\chrome.exe"
+  Call ${PREFIX}RegisterExecutable
+  ; 正常停止后仍被其它进程占用时只拒绝替换，不替其它 Home 终止进程。
+  System::Call 'rstrtmgr::RmGetList(i $RmSession, *i .r0, *i 0 r1, p 0, *i .r2) i .r3'
+  System::Call 'rstrtmgr::RmEndSession(i $RmSession) i .r2'
+  ${If} $3 != 0
+  ${OrIf} $0 != 0
+    DetailPrint "程序资产仍被进程使用，错误码 $3，涉及 $0 个进程。"
+    !insertmacro Fail "${PREFIX}" "请关闭使用该安装目录的程序后重试；未终止其它实例。"
+  ${EndIf}
+FunctionEnd
+
+Function ${PREFIX}RegisterExecutable
+  Exch $0
+  Push $3
+  IfFileExists "$0" 0 done
+  System::Call 'rstrtmgr::RmRegisterResources(i $RmSession, i 1, *w r0, i 0, p 0, i 0, p 0) i .r3'
+  ${If} $3 != 0
+    System::Call 'rstrtmgr::RmEndSession(i $RmSession)'
+    !insertmacro Fail "${PREFIX}" "无法登记程序文件占用：$0，错误码 $3"
+  ${EndIf}
+  done:
+  Pop $3
+  Pop $0
+FunctionEnd
+!macroend
+!insertmacro ProcessFunctions ""
+!insertmacro ProcessFunctions "un."
+
+!ifdef ONLINE_UPDATE
+Function WaitForUpdateDesktopRelease
+  StrCpy $4 90
+  poll:
+    ; Restart Manager 会在同一会话中保留已退出进程的记录，每次重新登记文件。
+    Call CheckDesktopFiles
+    ${If} $3 == 0
+    ${AndIf} $0 == 0
+      Return
+    ${EndIf}
+    ${If} $3 == 234 ; ERROR_MORE_DATA：仍有进程持有桌面程序。
+    ${AndIf} $4 > 0
+      Sleep 500
+      IntOp $4 $4 - 1
+      Goto poll
+    ${EndIf}
+    !insertmacro Fail "" "桌面未释放程序文件（$3）。请保存工作并退出 BoxTeam 后重试。"
+FunctionEnd
+!endif

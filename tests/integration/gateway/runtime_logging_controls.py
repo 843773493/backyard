@@ -11,8 +11,8 @@ from pathlib import Path
 
 import commentjson
 import httpx
+from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
-from app.core.logging_contract import load_runtime_log_contract
 from app.core.workspace_identity import read_workspace_id
 from tests.support.workspaces import prepare_default_test_workspace
 
@@ -37,20 +37,10 @@ def join_runtime_logging_workspaces(gateway_url: str, token: str, workspace_root
         secondary_id = read_workspace_id(secondary_root)
         secondary = next(item for item in added["items"]
                          if item["gateway_id"] == primary["gateway_id"] and item["workspace_id"] == secondary_id)
-        assert secondary["status"] == "ready" and secondary["backend_generation"] != primary["backend_generation"]
-        client.post(f"/api/gateway/workspaces/{secondary['workspace_id']}/runtime/stop").raise_for_status()
-        desired = [primary["workspace_id"], secondary["workspace_id"]]
-        joined = client.post(f"/api/gateway/workspaces/{primary['workspace_id']}/runtime/restart-safe", json={
-            "expected_backend_generation": primary["backend_generation"],
-            "expected_workspace_ids": primary["affected_workspace_ids"], "desired_workspace_ids": desired,
-        }).raise_for_status().json()["data"]
-        assert joined["status"] == "restarted", joined
-        assert set(joined["affected_workspace_ids"]) == set(desired)
-        members = joined["workspaces"]["items"]
-        assert len(members) == 2 and all(item["status"] == "ready" for item in members)
-        assert {item["backend_generation"] for item in members} == {joined["backend_generation"]}
-        assert len({item["services"]["workspace_api"]["local_url"] for item in members}) == 1
-    (artifacts / "runtime-logging-shared-backend.json").write_text(json.dumps(joined, indent=2) + "\n", encoding="utf-8")
+        assert secondary["status"] == "ready" and secondary["backend_generation"] == primary["backend_generation"]
+        assert set(secondary["affected_workspace_ids"]) == {primary["workspace_id"], secondary["workspace_id"]}
+        assert len({item["services"]["workspace_api"]["local_url"] for item in added["items"]}) == 1
+    (artifacts / "runtime-logging-shared-backend.json").write_text(json.dumps(added, indent=2) + "\n", encoding="utf-8")
 
 
 def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, artifacts: Path) -> None:
@@ -101,6 +91,29 @@ def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, a
         assert len([role for role in urls if role.startswith("backend:")]) == 1, urls
         assert len({state["runtime_instance_id"] for state in before.values()}) == len(expected_roles), before
         original_level, original_pretty = before["gateway"]["level"], before["gateway"]["pretty"]
+        workspace_ids = tuple(sorted(target["workspace_id"] for target in targets))
+        configured_plugins = document["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
+        expected_processes = [("gateway", ()), ("launcher", ()), ("backend", workspace_ids)] + [
+            (f"{entry['package_id']}/{entry['plugin_id']}", (workspace_id,))
+            for workspace_id in workspace_ids for entry in configured_plugins if entry["enabled"]
+        ]
+
+        def process_diagnostics():
+            response = client.get(f"{gateway_url}/api/gateway/diagnostics").raise_for_status()
+            envelope = response.json()
+            assert response.headers["X-Request-ID"] == envelope["request_id"]
+            diagnostic = envelope["data"]
+            assert diagnostic["status"] == "ready", diagnostic
+            processes = diagnostic["processes"]
+            assert sorted((process["service"], tuple(sorted(process["workspace_ids"])))
+                          for process in processes) == sorted(expected_processes), processes
+            assert all(process["error"] is None and process["state"] is not None for process in processes), processes
+            assert str(home) not in json.dumps(processes)
+            by_instance = {process["state"]["runtime_instance_id"]: process for process in processes}
+            assert len(by_instance) == len(processes), processes
+            return diagnostic, by_instance
+
+        _, diagnostic_before = process_diagnostics()
 
         def wait_for_settings(level: str, pretty: bool) -> None:
             deadline = time.monotonic() + 20
@@ -116,30 +129,30 @@ def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, a
                 ):
                     for role, state in actual.items():
                         assert state == before[role] | {"applied_revision": last["revision"], "level": level, "pretty": pretty}, role
-                    diagnostic_response = client.get(f"{gateway_url}/api/gateway/diagnostics").raise_for_status()
-                    diagnostic_envelope = diagnostic_response.json()
-                    assert diagnostic_response.headers["X-Request-ID"] == diagnostic_envelope["request_id"]
-                    diagnostic = diagnostic_envelope["data"]
-                    assert diagnostic["status"] == "ready", diagnostic
-                    assert len(diagnostic["processes"]) == len(actual)
+                    diagnostic, by_instance = process_diagnostics()
+                    assert by_instance.keys() == diagnostic_before.keys()
                     actual_by_instance = {state["runtime_instance_id"]: state for state in actual.values()}
-                    for process in diagnostic["processes"]:
-                        assert process["error"] is None
-                        state = actual_by_instance[process["state"]["runtime_instance_id"]]
-                        assert process["state"] | {"log_sink": state["log_sink"]} == state
+                    for instance_id, process in by_instance.items():
+                        current = process["state"]
+                        previous = diagnostic_before[instance_id]
+                        expected_state = previous["state"] | {
+                            "applied_revision": last["revision"], "level": level, "pretty": pretty,
+                        }
+                        assert process == previous | {"state": expected_state}, process
+                        if instance_id not in actual_by_instance:
+                            continue
+                        state = actual_by_instance[instance_id]
+                        assert current | {"log_sink": state["log_sink"]} == state
                         if state["log_sink"] is None:
                             assert process["output_mode"] == "stdout-only"
                         else:
                             assert process["output_mode"] == "file"
-                            sink = process["state"]["log_sink"]
+                            sink = current["log_sink"]
                             assert sink | {"path": state["log_sink"]["path"]} == state["log_sink"] | {"log_id": sink["log_id"]}
                             assert sink["log_id"] in {log["log_id"] for log in diagnostic["logs"]}
-                        if process["service"] == "backend":
-                            assert set(process["workspace_ids"]) == {target["workspace_id"] for target in targets}
                     for workspace_id, resource in resources:
                         snapshot = client.get(f"{gateway_url}/api/v1/resources/{resource['resource_id']}", headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
                         assert resource_identity(snapshot) == resource_identities[resource["resource_id"]]
-                    assert str(home) not in json.dumps(diagnostic["processes"])
                     observed.append({"revision": last["revision"], "processes": actual, "diagnostics": diagnostic["processes"], "resources": resource_identities})
                     return
                 time.sleep(0.05)
@@ -147,12 +160,13 @@ def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, a
 
         try:
             for level, pretty in (("debug", False), ("warning", True)):
-                document["logging"] = {"runtime": {"level": level, "pretty": pretty}}
+                logging = document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("logging", {})
+                logging.setdefault("runtime", {}).update(level=level, pretty=pretty)
                 path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 wait_for_settings(level, pretty)
         finally:
             path.write_text(original, encoding="utf-8")
-            wait_for_settings(original_level, original_pretty)
+        wait_for_settings(original_level, original_pretty)
         assert observed[-1]["revision"] == before["gateway"]["applied_revision"]
         debug_revision = observed[0]["revision"]
         warning_revision = observed[1]["revision"]
@@ -195,7 +209,7 @@ def verify_runtime_logging_diagnostics_ui(gateway_url: str, *, artifacts: Path) 
         ["bun", "tests/integration/clients/web/runtime_logging_diagnostics.mjs"],
         env=os.environ | {"BOXTEAM_BROWSER_BASE_URL": gateway_url, "BOXTEAM_BROWSER_ARTIFACTS": str(artifacts),
                           "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
-        capture_output=True, text=True, timeout=60, check=False,
+        capture_output=True, text=True, timeout=90, check=False,
     )
     (artifacts / "runtime-logging-web.raw").write_text(result.stdout + result.stderr, encoding="utf-8")
     assert result.returncode == 0, result.stdout + result.stderr

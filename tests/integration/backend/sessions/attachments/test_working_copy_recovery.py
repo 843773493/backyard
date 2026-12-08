@@ -62,7 +62,8 @@ async def test_hard_exit_resumes_working_copy_without_changing_resource_or_histo
         import sys
         from contextlib import ExitStack, closing
         from pathlib import Path
-        from app.core.path_utils import build_session_catalog_components, catalog_provider_scope
+        from app.core.path_utils import catalog_provider_scope
+        from app.core.session_catalog_components import build_session_catalog_components
         from app.core.trace_middleware import set_current_gateway_id
         from app.core.workspace_identity import read_workspace_id
         from app.services.infrastructure.attachment_blob_catalog import store as module
@@ -78,7 +79,7 @@ async def test_hard_exit_resumes_working_copy_without_changing_resource_or_histo
             catalog = cleanup.enter_context(closing(build_session_catalog_components(
                 root / ".boxteam/sessions", read_workspace_id(root))))
             cleanup.enter_context(catalog_provider_scope(catalog))
-            ledger = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.json")
+            ledger = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite")
             store = cleanup.enter_context(closing(module.AttachmentBlobStore(
                 root, path_resolver=catalog.resolver, leases=ledger)))
             saver = cleanup.enter_context(RolloutCheckpointSaver(

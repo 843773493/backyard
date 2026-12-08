@@ -1,29 +1,9 @@
-from google.protobuf import descriptor_pb2
-
-from app.protocol.generated.boxteam.gateway.v2 import public_pb2 as gateway_pb2
-from app.protocol.generated.boxteam.workspace.v2 import (
+from boxteam.gateway.v2 import public_pb2 as gateway_pb2
+from boxteam.workspace.v2 import (
     job_pb2,
     public_pb2,
-    session_interaction_pb2,
 )
-
-
-def test_python_binding_preserves_cross_file_import_and_oneof() -> None:
-    event = session_interaction_pb2.SessionExecutionEvent(
-        type="job.updated",
-        header=session_interaction_pb2.SessionExecutionEventHeader(
-            event_id="event_123",
-            session_id="session_123",
-        ),
-        job_updated=job_pb2.JobProgress(
-            job_id="job_123",
-            status=job_pb2.JOB_STATUS_RUNNING,
-            progress=42,
-        ),
-    )
-
-    assert event.WhichOneof("payload") == "job_updated"
-    assert event.job_updated.progress == 42
+from google.protobuf import descriptor_pb2
 
 
 def test_current_job_and_pending_request_owner_fields_keep_distinct_wire_tags() -> None:
@@ -45,7 +25,7 @@ def test_current_job_and_pending_request_owner_fields_keep_distinct_wire_tags() 
 
 
 def test_message_owner_survives_public_binding_round_trip() -> None:
-    for message_type, tag in ((public_pb2.MessageDTO, 9), (session_interaction_pb2.MessageObservation, 8)):
+    for message_type, tag in ((public_pb2.MessageDTO, 9),):
         assert message_type.DESCRIPTOR.fields_by_name["thread_id"].number == tag
         value = message_type(session_id="ses_owner", thread_id="thr_child")
         decoded = message_type.FromString(value.SerializeToString())
@@ -105,7 +85,7 @@ def test_resource_navigation_wire_keeps_bounded_request_and_lightweight_nodes() 
         "node": 1, "entries": 2, "content": 3, "truncated": 4,
         "next_cursor": 5, "truncation_reason": 6, "view": 7,
         "content_encoding": 8, "media_type": 9, "mime_type": 10, "line_offset": 11,
-        "matches": 12, "content_hash": 13, "contexts": 14,
+        "matches": 12, "contexts": 14,
     }
     listing = public_pb2.ResourceNavigationResultDTO(node=root, entries=[file], truncated=True,
         next_cursor="opaque-next", truncation_reason="entry_limit", view="live")
@@ -291,18 +271,16 @@ def test_gateway_complete_backend_group_request_and_results_preserve_wire_contra
 def test_text_mutation_wire_binds_one_command_and_preserves_unknown_observations():
     request = public_pb2.TextMutationRequest(timeout_ms=2700, max_response_bytes=65536)
     request.create.target = "boxteam://workspace/ws/resources/files/root/new.txt"
-    request.create.expected_version = "absent"
     request.create.content = "你好\r\n"
     request.edit.target = "boxteam://workspace/ws/resources/files/root/existing.txt"
     request.edit.old_string = "old"
     request.edit.new_string = "new"
-    request.edit.expected_version = "sha256:" + "a" * 64
     decoded = public_pb2.TextMutationRequest.FromString(request.SerializeToString())
     assert decoded.WhichOneof("command") == "edit" and not decoded.HasField("create")
-    assert decoded.edit.expected_version == "sha256:" + "a" * 64 and decoded.timeout_ms == 2700
+    assert decoded.edit.new_string == "new" and decoded.timeout_ms == 2700
     response = public_pb2.TextMutationTransferDTO()
     response.receipt.status, response.receipt.effect = "error", "unknown"
-    file = response.receipt.files.add(path=decoded.edit.target, state="unknown", expected_version=decoded.edit.expected_version)
+    file = response.receipt.files.add(path=decoded.edit.target, state="unknown")
     assert not file.HasField("exists") and not file.HasField("intended_version")
     parsed = public_pb2.TextMutationTransferDTO.FromString(response.SerializeToString())
     assert parsed.receipt.effect == "unknown" and parsed.snapshots == []

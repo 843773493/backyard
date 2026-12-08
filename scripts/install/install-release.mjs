@@ -35,7 +35,7 @@ function resolveLocalPackagePaths({ projectRoot, targetPlatform, version }) {
       projectRoot,
       "scripts",
       "release",
-      `package-${targetPlatform}.mjs`,
+      "package-runtime.mjs",
     ),
     launcherTarball: path.join(
       outputRoot,

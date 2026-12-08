@@ -104,7 +104,7 @@ async def test_catalog_node_move_supports_session_and_folder_children(
     response = await client.patch(
         f"/api/v1/sessions/{child_id}", json={"parent_session_id": parent_id}
     )
-    assert response.status_code == 422, response.text
+    assert response.status_code == 405, response.text
     folder_id = await _create_folder(client, "拖放文件夹")
     await _move(client, child_id, folder_id)
     await _move(client, folder_id, parent_id)

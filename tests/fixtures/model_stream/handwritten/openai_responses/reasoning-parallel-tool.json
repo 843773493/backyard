@@ -6,17 +6,17 @@
     "asset_id": "responses-reasoning-parallel-tool",
     "protocol": "openai_responses_sse",
     "provider": "openai_compatible",
-    "model": "gpt-5.6-luna"
+    "model": "gpt-6-luna"
   },
   "interactions": [
     {
       "request": {
         "method": "POST",
-        "url": "https://www.cctq.ai/v1/responses",
+        "url": "https://newapi.hyf2333.top/v1/responses",
         "match": {
-          "model": "gpt-5.6-luna",
+          "model": "gpt-6-luna",
           "stream": true,
-          "input_types": ["message", "message"]
+          "input_types": ["message", "message", "message"]
         }
       },
       "response": {
@@ -37,7 +37,7 @@
                 "object": "response",
                 "created_at": 1,
                 "status": "in_progress",
-                "model": "gpt-5.6-luna",
+                "model": "gpt-6-luna",
                 "output": [],
                 "parallel_tool_calls": true,
                 "tool_choice": "auto",
@@ -286,7 +286,7 @@
                 "object": "response",
                 "created_at": 1,
                 "status": "completed",
-                "model": "gpt-5.6-luna",
+                "model": "gpt-6-luna",
                 "output": [
                   {
                     "id": "rs_reasoning_parallel",
@@ -331,11 +331,12 @@
     {
       "request": {
         "method": "POST",
-        "url": "https://www.cctq.ai/v1/responses",
+        "url": "https://newapi.hyf2333.top/v1/responses",
         "match": {
-          "model": "gpt-5.6-luna",
+          "model": "gpt-6-luna",
           "stream": true,
           "input_types": [
+            "message",
             "message",
             "message",
             "reasoning",
@@ -364,7 +365,7 @@
                 "object": "response",
                 "created_at": 2,
                 "status": "in_progress",
-                "model": "gpt-5.6-luna",
+                "model": "gpt-6-luna",
                 "output": [],
                 "parallel_tool_calls": true,
                 "tool_choice": "auto",
@@ -580,7 +581,7 @@
                 "object": "response",
                 "created_at": 2,
                 "status": "completed",
-                "model": "gpt-5.6-luna",
+                "model": "gpt-6-luna",
                 "output": [
                   {
                     "id": "rs_reasoning_parallel_2",

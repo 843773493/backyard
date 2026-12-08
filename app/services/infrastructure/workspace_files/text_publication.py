@@ -9,9 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.atomic_fs import native_io_path
-from app.core.failures import mark_public_failure, public_failure_message
+from app.core.failures import file_access, mark_public_failure, public_failure_message
 from app.core.hashing import sha256_hex
-from app.services.infrastructure.workspace_files.filesystem import file_access
 from app.services.infrastructure.workspace_files.runtime import rename_entry_exclusive
 
 

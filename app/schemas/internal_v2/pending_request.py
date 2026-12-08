@@ -8,9 +8,16 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.domain.itemized.execution_admission import (
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
-from app.domain.itemized.execution_queue import DeliveryBoundary, DeliveryPolicy
+from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
+    QueueDispatchBoundary,
+)
+from app.domain.itemized.execution_queue import (
+    QueueDispatchPolicy as QueueDispatchPolicy,  # noqa: PLC0414 — 原调度合同由现有调用方导入。
+)
+from app.schemas.canonical_params import CanonicalThreadId
 
 from .attachment import AttachmentRef
 
@@ -22,19 +29,20 @@ class PendingRequestControl(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    job_id: str
-    execution_binding: ExecutionBinding
+    job_id: str | None
+    execution_binding: ExecutionBinding | None
+    operation_id: str | None = None
     message_id: str
     session_id: str
     thread_id: str
-    # 用户执行关联真实 turn_id；内部执行显式为 None。必填以区分缺失和空值。
+    # 独立对话任务关联真实 turn_id；无 Turn 的内部执行显式为 None。
     turn_id: str | None
-    delivery_policy: DeliveryPolicy
+    queue_dispatch_policy: ComposerDelivery
     enqueue_sequence: int = Field(ge=1)
     position: int = Field(ge=0)
     status: PendingRequestStatus = "queued"
     waiting_reason: str | None = None
-    last_boundary: DeliveryBoundary | None = None
+    last_dispatch_boundary: QueueDispatchBoundary | None = None
     agent_id: str
     created_at: datetime
     updated_at: datetime
@@ -51,24 +59,31 @@ class PendingRequestControl(BaseModel):
     @model_validator(mode="after")
     def validate_execution_binding(self) -> PendingRequestControl:
         binding = self.execution_binding
+        if binding is None:
+            if self.job_id is not None or self.turn_id is not None or self.operation_id is None:
+                raise ValueError("未领取待发输入必须有原操作身份且不绑定 Job／Turn")
+            return self
         if isinstance(binding, InternalExecutionIntent):
             if binding.message_id != self.message_id:
                 raise ValueError("internal Job execution intent 与消息 identity 不一致")
             if self.turn_id is not None:
                 raise ValueError("internal pending 不得绑定 Turn")
         else:
-            if not isinstance(binding, UserExecutionIdentity):
+            if not isinstance(binding, TurnExecutionIdentity):
                 raise TypeError("pending execution_binding 必须是已知的 typed binding")
             if binding.job_id != self.job_id:
-                raise ValueError("pending Job ID 与 user execution binding 不一致")
+                raise ValueError("pending Job ID 与任务执行绑定不一致")
             if binding.turn_id != self.turn_id:
-                raise ValueError("pending Turn ID 与 user execution binding 不一致")
+                raise ValueError("pending Turn ID 与任务执行绑定不一致")
         return self
 
 
 class PendingRequestDTO(PendingRequestControl):
     """正文与附件只由已提交输入的展示投影提供，不是队列存储事实。"""
 
+    reorderable: bool = False
+    execution_id: str | None = None
+    task_trigger: str | None = None
     content: str
     attachments: list[AttachmentRef] = Field(default_factory=list)
     message_created_at: str
@@ -78,8 +93,15 @@ class PendingRequestDTO(PendingRequestControl):
 class PendingRequestPolicyUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    delivery_policy: DeliveryPolicy
-    expected_snapshot_version: int | None = Field(default=None, ge=0)
+    queue_dispatch_policy: ComposerDelivery
+    thread_id: CanonicalThreadId
+    expected_thread_revision: int = Field(ge=0)
+
+
+class PendingRequestReorderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message_ids: list[str]
+    expected_thread_revision: int = Field(ge=0)
 
 
 class PendingRequestListDTO(BaseModel):
@@ -87,16 +109,17 @@ class PendingRequestListDTO(BaseModel):
     # None 表示整个 Session；精确读取显式返回实际 thread 身份。
     thread_id: str | None = None
     active_job_id: str | None = None
+    thread_revision: int | None = None
     requests: list[PendingRequestDTO] = Field(default_factory=list)
     snapshot_version: int = Field(default=0, ge=0)
 
 
 class PendingRequestSummaryDTO(BaseModel):
-    job_id: str
+    job_id: str | None
     message_id: str
     thread_id: str
     enqueue_sequence: int = Field(ge=1)
-    delivery_policy: DeliveryPolicy
+    queue_dispatch_policy: ComposerDelivery
     status: PendingRequestStatus
     updated_at: datetime
 

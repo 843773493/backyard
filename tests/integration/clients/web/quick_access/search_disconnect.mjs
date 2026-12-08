@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../support/workbench/build.mjs';
 
 const [url, suffix, artifacts] = process.argv.slice(2);
 await build({ stdin: { contents: `

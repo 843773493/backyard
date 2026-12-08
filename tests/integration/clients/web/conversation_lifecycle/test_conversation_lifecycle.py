@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import hashlib
 import json
 import os
@@ -11,8 +10,6 @@ import subprocess
 import sys
 import zipfile
 from collections.abc import AsyncIterator, Iterator
-from contextlib import ExitStack
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,24 +18,28 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.runtime.process_lifecycle import ManagedProcess
-from app.services.business.session_context_resource import session_resource_uri
+from app.services.business.session_context_query.resources import session_resource_uri
+from app.testing.model_stream import load_model_stream_config
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式工作台构建装具
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    _publish as publish_mcp_plugin,
 )
 from tests.support.communication.federation import (
     CommunicationNode,
     open_communication_triad,
 )
-from tests.support.e2e_control.harness import E2EProcessLease, E2ETestControlHarness
+from tests.support.developer_tools import DEVELOPER_TOOLS_PACKAGE_ID
+from tests.support.e2e_control.harness import E2ETestControlHarness
+from tests.support.mcp.plugin_lifecycle import (
+    _publish as publish_mcp_plugin,
+)
 from tests.support.model_stream.config import prepare_e2e_model_stream_config
 from tests.support.plugin_package import install_plugin_async
-from tests.support.ports import TestFilePortBlock, integration_port_block_for_file
+from tests.support.ports import TestFilePorts, integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     reset_gateway_persistent_state,
@@ -46,12 +47,17 @@ from tests.support.processes.gateway import (
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.sealed_request_audit import audit_sealed_requests
 from tests.support.workspaces import (
+    clear_test_provider_api_keys,
     install_test_workspace_config,
     prepare_default_test_workspace,
 )
 
 SECTION8_NODE_PORT_OFFSETS = (0, 10, 40)
-MCP_PLUGIN_VERSION = "0.1.0"
+
+
+@pytest.fixture(scope="module")
+def section8_web_assets(request: pytest.FixtureRequest) -> Path:
+    return source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
 
 
 def _section8_mcp_plugin_package(path: Path, server_id: str, prepared_package: Path) -> str:
@@ -103,39 +109,17 @@ def section8_runtime(request: pytest.FixtureRequest, section8_context: TestRunCo
 
 
 @pytest.fixture(scope="module", autouse=True)
-def section8_ports(request: pytest.FixtureRequest, section8_context: TestRunContext) -> Iterator[TestFilePortBlock]:
-    block = integration_port_block_for_file(Path(request.node.fspath))
-    # 只检查实际服务和 SSH 隧道池；模型回放不再启动独立 HTTP 服务。
-    offsets = (*(
-        offset + step for offset in SECTION8_NODE_PORT_OFFSETS for step in (0, 1, 4, 5, 6)
-    ), 60, *range(70, 80))
-    probes: list[dict[str, object]] = []
-    allocation = section8_context.artifacts_dir / "port-allocation.json"
-    lease_path = section8_context.runtime_root_for_node(request.node.nodeid) / "test-control/process-lease.json"
-    with ExitStack() as reservations:
-        for start in range(block.start, block.end - max(offsets) + 1):
-            selected = replace(block, start=start)
-            lease = E2EProcessLease(lease_path, tuple(selected.port(offset) for offset in offsets))
-            try:
-                lease.acquire()
-            except (RuntimeError, OSError) as error:
-                cause = error if isinstance(error, OSError) else error.__cause__
-                if not isinstance(cause, OSError) or (
-                    cause.errno != errno.EADDRINUSE and getattr(cause, "winerror", None) != 10048
-                ):
-                    raise
-                probes.append({"start": start, "available": False, "error": str(error)})
-            else:
-                reservations.callback(lease.release)
-                probes.append({"start": start, "available": True, "ports": lease.ports})
-            allocation.write_text(json.dumps({
-                "test_file": str(block.test_file), "block_index": block.index,
-                "block": {"start": block.start, "end": block.end}, "probes": probes,
-            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            if probes[-1]["available"]:
-                yield selected
-                return
-        raise RuntimeError(f"会话生命周期测试端口块无可用服务布局: block={block}, allocation={allocation}")
+def section8_ports(request: pytest.FixtureRequest, section8_context: TestRunContext) -> Iterator[TestFilePorts]:
+    ports = integration_ports_for_file(Path(request.node.fspath))
+    keys = (*(offset + step for offset in SECTION8_NODE_PORT_OFFSETS for step in (0, 1, 4, 5, 6)), 60)
+    allocated = {key: ports.port(key) for key in keys}
+    tunnels = ports.port_range("ssh-tunnels", count=10)
+    allocation = section8_context.run_root / "artifacts" / "port-allocation.json"
+    allocation.parent.mkdir(parents=True, exist_ok=True)
+    allocation.write_text(json.dumps({
+        "test_file": str(ports.test_file), "ports": allocated, "ssh_tunnels": tunnels,
+    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    yield ports
 
 
 @pytest.fixture(scope="module")
@@ -192,7 +176,7 @@ def section8_model_stream_runtime_config_path(
     return str(prepare_e2e_model_stream_config(
         section8_model_stream_config_path,
         runtime_root=section8_runtime,
-        artifacts_dir=section8_context.artifacts_dir,
+        artifacts_dir=section8_context.run_root / "artifacts",
         mode="replay", exact_fixture_root=fixture_root,
     ))
 
@@ -227,15 +211,20 @@ async def section8_product_nodes(
     request: pytest.FixtureRequest, section8_context: TestRunContext, section8_runtime: Path,
     section8_control: E2ETestControlHarness, integration_workspace_root_path: str,
     integration_workspace_config_path: str, section8_model_stream_runtime_config_path: str,
-    web_workbench_assets: Path,
+    section8_web_assets: Path,
+    section8_selection_contract: dict[str, object],
     section8_mcp_catalogs: dict[str, dict[str, Path]],
-    section8_ports: TestFilePortBlock,
+    section8_ports: TestFilePorts,
     prepared_developer_tools_package: Path,
     prepared_mcp_stdio_package: Path,
+    prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[dict[str, CommunicationNode]]:
     """唯一产品 owner 的三工作区；真实 SSH/channel，模型沿显式回放 transport。"""
     project = Path.cwd().resolve()
     context = section8_context
+    selected = section8_selection_contract["selected"]
+    assert isinstance(selected, list)
+    transcript_focus = set(selected) <= {"basic_chat", "message_stream_after20"}
     context.artifacts_dir.mkdir(parents=True, exist_ok=True)
     phase_path = section8_context.artifacts_dir / "basic-chat-tool-loop-phases.log"
     with phase_path.open("a") as phase_output:
@@ -257,23 +246,22 @@ async def section8_product_nodes(
             )
         config = commentjson.loads(config_path.read_text())
         # 保留协议资产的 Provider URL；精确回放 transport 隔离网络与个人凭据。
-        for provider in config["llm"]["providers"]:
-            provider["api_key"] = "model-stream-replay-unused-key"
-            provider.pop("auth", None)
-        config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
+        clear_test_provider_api_keys(config)
+        workspace_settings = config["settings"]["workspace"]
+        workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
         if node_context.workspace_root.name == "workspace" and node_context.workspace_root.parent.name in {"a", "c"}:
-            config["runtime"].setdefault("agent", {}).setdefault("run", {})["mode"] = "team"
+            workspace_settings["runtime"].setdefault("agent", {}).setdefault("run", {})["mode"] = "team"
         if node_context.workspace_root == context.workspace_root / "c/workspace":
-            config.setdefault("context", {}).setdefault("resource_activation", {}).setdefault("overrides", {}).update({
+            workspace_settings.setdefault("context", {}).setdefault("resource_activation", {}).setdefault("overrides", {}).update({
                 "team_state": "model_call", "mcp_tool_catalog": "model_call",
             })
-        config["mcp"] = {"servers": {}}
+        workspace_settings["mcp"] = {"servers": {}}
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
         return workspace
 
     async with open_communication_triad(
         context, prepare, ports=section8_ports, node_port_offsets=SECTION8_NODE_PORT_OFFSETS,
-        browser_plugin_nodes=("a", "b", "c"),
+        browser_plugin_nodes=() if transcript_focus else ("a", "b", "c"),
         prepared_developer_tools_package=prepared_developer_tools_package,
         gateway_runtime_root=section8_runtime / "gateways",
         backend_asgi_app="tests.support.e2e_control.backend_app:app",
@@ -284,10 +272,10 @@ async def section8_product_nodes(
             "LITELLM_LOCAL_MODEL_COST_MAP": "true",
         },
         gateway_environment={
-            "BOXTEAM_WEB_ASSETS": str(web_workbench_assets),
+            "BOXTEAM_WEB_ASSETS": str(section8_web_assets),
         },
     ) as nodes:
-        for name in ("a", "c"):
+        for name in (() if transcript_focus else ("a", "c")):
             node = nodes[name]
             node.client.headers.update({
                 "X-BoxTeam-Target-Gateway-Id": node.gateway_id,
@@ -295,7 +283,10 @@ async def section8_product_nodes(
                 "X-BoxTeam-Workspace-Id": node.workspace_id,
             })
             packages: dict[str, str] = {}
-            runtime_entries = []
+            runtime_entries = [{
+                "package_id": DEVELOPER_TOOLS_PACKAGE_ID, "package_version": prepared_developer_tools_package.name,
+                "plugin_id": "browser", "enabled": True,
+            }]
             plugin_values = {}
             mcp_servers = {}
             for server, catalog in section8_mcp_catalogs[name].items():
@@ -305,11 +296,11 @@ async def section8_product_nodes(
                     prepared_mcp_stdio_package,
                 )
                 packages[package_id] = server
-                runtime_entries.append({"package_id": package_id, "package_version": MCP_PLUGIN_VERSION,
+                runtime_entries.append({"package_id": package_id, "package_version": prepared_mcp_stdio_version,
                                         "plugin_id": "stdio", "enabled": True})
                 plugin_values[package_id] = {"stdio": {
                     "command": sys.executable,
-                    "args": [str(project / "tests/support/e2e_control/mcp_stdio_server.py"),
+                    "args": ["-m", "tests.support.e2e_control.mcp_stdio_server",
                              "--catalog", str(catalog), *(["--notifications"] if server == "notify" else [])],
                     "cwd": str(project), "env": section8_control.environment,
                 }}
@@ -319,7 +310,7 @@ async def section8_product_nodes(
                     expected_digest=hashlib.sha256(package.read_bytes()).hexdigest())
                 mcp_servers[server] = {"enabled": True, "transport": "plugin", "service": {
                     "gateway_id": node.gateway_id, "workspace_id": node.workspace_id,
-                    "package_id": package_id, "package_version": MCP_PLUGIN_VERSION,
+                    "package_id": package_id, "package_version": prepared_mcp_stdio_version,
                     "plugin_id": "stdio", "service_id": "mcp",
                 }}
             await publish_mcp_plugin(node, {"plugins": {
@@ -345,6 +336,7 @@ async def test_conversation_lifecycle_through_real_workbench(
     request: pytest.FixtureRequest,
     section8_context: TestRunContext,
     section8_control: E2ETestControlHarness,
+    section8_model_stream_runtime_config_path: str,
     section8_product_nodes: dict[str, CommunicationNode],
     section8_browser_temporary_directory: str,
     section8_mcp_catalogs: dict[str, dict[str, Path]],
@@ -364,6 +356,9 @@ async def test_conversation_lifecycle_through_real_workbench(
     phase_path = section8_context.artifacts_dir / "basic-chat-tool-loop-phases.log"
     node = section8_product_nodes["a"]
     artifacts = section8_context.artifacts_dir
+    model_stream_artifacts = load_model_stream_config(
+        section8_model_stream_runtime_config_path,
+    ).transport.artifact_root
     artifacts.mkdir(parents=True, exist_ok=True)
     sources = (
         "tests/integration/clients/web/conversation_lifecycle/test_conversation_lifecycle.py",
@@ -412,6 +407,7 @@ async def test_conversation_lifecycle_through_real_workbench(
                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
                 "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts),
+                "BOXTEAM_MODEL_STREAM_ARTIFACT_ROOT": str(model_stream_artifacts),
                 "TMPDIR": section8_browser_temporary_directory,
                 "TMP": section8_browser_temporary_directory,
                 "TEMP": section8_browser_temporary_directory,
@@ -511,7 +507,7 @@ async def test_conversation_lifecycle_through_real_workbench(
             and response["messageStreamId"]
             for response in message_stream_responses
             if response["status"] == 200
-        ), "SSE 成功响应只记录 headers 与 target，不读取流 body"
+        ), "有限 NDJSON 续读成功时，诊断观察只记录 headers 与 target"
         assert all(
             response.get("bodyBytes", 0) <= 4096
             for response in message_stream_responses
@@ -523,6 +519,22 @@ async def test_conversation_lifecycle_through_real_workbench(
         assert isinstance(selected, list)
         assert result["focusedScenarios"] == requested
         assert set(result["section8"]) == set(selected)
+        for scenario in ("mcp_turn", "mcp_model_call"):
+            if scenario not in selected:
+                continue
+            discovery = result["section8"][scenario]["recoveredDiscovery"]
+            content = ""
+            revision = None
+            for frame in discovery["guidanceFrames"]:
+                if frame["representation"] == "unified_diff":
+                    assert revision is not None and frame["base_revision"] == revision
+                    content = apply_source_unified_diff(content, frame["body"])
+                else:
+                    assert frame["representation"] == "full"
+                    content = frame["body"]
+                revision = sha256_jcs({"content": content})
+                assert frame["revision"] == revision
+            assert content == discovery["frozenGuidance"], "真实 Provider 请求必须重建同次冻结的完整指引"
         if "navigation_optimism" in selected:
             navigation = result["section8"]["navigation_optimism"]
             isolation = navigation["isolation"]
@@ -569,7 +581,7 @@ async def test_conversation_lifecycle_through_real_workbench(
                 if item["actor"] == "rehydrate":
                     assert len(item["cold"]["graph"]["closed"]) == 1
         captures = {}
-        for path in sorted((artifacts / "model-stream").glob("*.json")):
+        for path in sorted(model_stream_artifacts.glob("*.json")):
             capture = json.loads(path.read_text(encoding="utf-8"))
             call = capture["identity"]["model_call_id"]
             assert call not in captures, f"transport产物包含重复ModelCall: {call}"
@@ -697,9 +709,9 @@ async def test_conversation_lifecycle_through_real_workbench(
                 assert displayed["turnId"] == turn["turn_id"] and displayed["rootOrdinal"] == turn["root_logical_item_ordinal"]
                 assert displayed["activity"] == turn["activity_stats"]
                 assert displayed["userMessages"] == [{"messageId": sent["accepted"]["message_id"], "content": sent["prompt"]}]
-                coordinates = [{"part_id": part["part_id"], "kind": part["kind"], **part["source"]} for part in turn["response_parts"]]
-                assert displayed["parts"] == [{key: part[key] for key in ("part_id", "kind", "item_id", "item_sequence", "logical_item_ordinal", "part_ordinal", "created_at", "elapsed_ms")} for part in coordinates]
-                ordering = [(part["logical_item_ordinal"], part["part_ordinal"]) for part in displayed["parts"]]
+                coordinates = [{"id": part["id"], "kind": part["kind"], **part["source"]} for part in turn["response_items"]]
+                assert displayed["parts"] == [{key: part[key] for key in ("id", "kind", "item_id", "item_sequence", "logical_item_ordinal", "created_at", "elapsed_ms")} for part in coordinates]
+                ordering = [part["logical_item_ordinal"] for part in displayed["parts"]]
                 assert ordering == sorted(ordering)
             assert child["queuedDom"] == [{
                 "stage": stage, "turnId": second["turnId"], "rootOrdinal": str(pending[1]["root_logical_item_ordinal"]),
@@ -777,7 +789,7 @@ async def test_conversation_lifecycle_through_real_workbench(
             for key in ("session_id", "thread_id", "execution_id", "job_id"):
                 assert internal[key] == admission[key]
             assert internal["status"] == "completed"
-            assert [part["text"] for part in internal["response_parts"] if part["kind"] in {"text", "final_text"}] == ["初始化报告的私有正文。"]
+            assert [part["text"] for part in internal["response_items"] if part["kind"] in {"text", "final_text"}] == ["初始化报告的私有正文。"]
             (parent,) = recovery["parentTurn"]
             assert parent["thread_id"] != intent["thread_id"] and parent["session_id"] == intent["session_id"]
             terminal = recovery["parentTerminal"]
@@ -799,7 +811,7 @@ async def test_conversation_lifecycle_through_real_workbench(
             internal = generated["internal"]
             assert internal["execution_id"] == admission["execution_id"] and internal["job_id"] == admission["job_id"]
             assert internal["session_id"] == admission["session_id"] and internal["thread_id"] == admission["thread_id"]
-            (display,) = internal["display_parts"]
+            (display,) = internal["display_items"]
             assert display["item_id"] == notice["item_id"] and display["text"] == notice["payload"]["display_part"]["text"]
             assert display["kind"] == "generated_session_result" and display["provenance"]["source_session_id"] == generated["generated"]
             assert len(generated["membership"]) > 256 and len(generated["pages"]) > 1
@@ -808,12 +820,12 @@ async def test_conversation_lifecycle_through_real_workbench(
                 assert page["items"] == []
                 (entry,) = page["internal_executions"]
                 assert entry["execution_id"] == admission["execution_id"] and entry["status"] == "completed"
-                records = {part["item_id"] for part in entry["display_parts"]}
-                records.update(part["source"]["item_id"] for part in entry["response_parts"])
+                records = {part["item_id"] for part in entry["display_items"]}
+                records.update(part["source"]["item_id"] for part in entry["response_items"])
                 assert len(records) <= 256
-                paged_parts.extend(entry["response_parts"])
-            assert len({part["part_id"] for part in paged_parts}) == len(paged_parts)
-            assert sorted(paged_parts, key=lambda part: part["part_id"]) == sorted(internal["response_parts"], key=lambda part: part["part_id"])
+                paged_parts.extend(entry["response_items"])
+            assert len({part["id"] for part in paged_parts}) == len(paged_parts)
+            assert sorted(paged_parts, key=lambda part: part["id"]) == sorted(internal["response_items"], key=lambda part: part["id"])
             assert generated["snapshot"]["stale"]["status"] == 409
             assert generated["snapshot"]["stale"]["body"]["detail"]["code"] == "stale_turn_cursor"
             assert generated["crossOwner"]["status"] == 400
@@ -852,7 +864,7 @@ async def test_conversation_lifecycle_through_real_workbench(
             assert counts["cold"] == counts["before"] and counts["collected"] == counts["before"] + 1
             assert mailbox["consumptionBefore"]["acknowledged"] == 0
             assert mailbox["consumptionAfter"]["acknowledged"] == 1
-            assert mailbox["consumptionBefore"]["batch_json"] == mailbox["consumptionAfter"]["batch_json"]
+            assert mailbox["consumptionAfter"] == {**mailbox["consumptionBefore"], "acknowledged": 1}
             assert mailbox["canonicalBefore"] == []
             canonical = mailbox["canonicalAfter"]
             carrier_kinds = [bool(json.loads(item["projection_manifest_json"])["projection_identity"].get("projection_message_id"))
@@ -903,7 +915,7 @@ async def test_conversation_lifecycle_through_real_workbench(
         assert len({connection["documentId"] for connection in trace_connections}) == 2
         for connection in trace_connections:
             assert connection["status"] == 200
-            assert connection["requestId"] and connection["cdpRequestId"]
+            assert connection["requestId"] and connection["transportId"]
             assert connection["workspaceHeader"] == workspace_id
             assert connection["targetGatewayHeader"] == gateway_id
             subscription, = (
@@ -913,7 +925,10 @@ async def test_conversation_lifecycle_through_real_workbench(
             assert subscription["kind"] == "session_trace"
             assert subscription["session_id"] == result["sessionId"]
             assert subscription["subscription_id"] in connection["connectedSubscriptions"]
-        for connection in result["basicStreamConnections"]["message"]:
+        transcript_connections = result["basicStreamConnections"]["message"]
+        assert len({connection["documentId"] for connection in transcript_connections}) == 2
+        for connection in transcript_connections:
+            assert connection["requestId"] and connection["transport"] == "websocket"
             assert connection["sessionId"] == result["sessionId"]
             assert connection["threadId"] == result["threadId"]
             assert connection["workspaceHeader"] == workspace_id

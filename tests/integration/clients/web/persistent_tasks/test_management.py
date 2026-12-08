@@ -14,18 +14,19 @@ from app.core.resource_uri import parse_session_thread_uri, thread_resource_uri
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - pytest 显式导入共享构建装具
 )
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 原产品装具依赖
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - 真实Gateway与工作区Backend
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 当前文件正式隔离目录
-)
 from tests.support.api_helpers import create_session
+from tests.support.goal_control import goal_control_payload
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 原产品装具依赖
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 原产品装具依赖
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 真实Gateway与工作区Backend
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 当前文件正式隔离目录
 )
 
 
@@ -80,9 +81,9 @@ async def test_workspace_task_form_controls_trial_delivery_and_conflict_readback
         response = await client.get(f"/api/v1/sessions/{session}/main-thread")
         assert response.status_code == 200, response.text
         thread = response.json()["data"]["thread_id"]
-        response = await client.put(f"/api/v1/sessions/{session}/goal", json={"objective": "同一owner的暂停目标", "status": "paused"})
+        response = await client.put(f"/api/v1/sessions/{session}/goal", json=await goal_control_payload(client, session, {"objective": "同一owner的暂停目标", "status": "paused"}))
         assert response.status_code == 200, response.text
-        goal = response.json()["data"]
+        goal = response.json()["data"]["goal"]
         other_session = await create_session(client, "无关联任务的另一个会话")
         response = await client.get(f"/api/v1/sessions/{other_session}/main-thread")
         assert response.status_code == 200, response.text
@@ -97,7 +98,12 @@ async def test_workspace_task_form_controls_trial_delivery_and_conflict_readback
         assert result["preview"]["physical_location"] == "unallocated"
         after_preview = await client.get("/api/v1/session-catalog/export")
         assert after_preview.status_code == 200, after_preview.text
-        assert after_preview.json()["data"] == before_preview.json()["data"]
+        before_catalog = before_preview.json()["data"]
+        after_catalog = after_preview.json()["data"]
+        # 导出会刷新权威确认时间，任务预览不得改变目录数据或同步归属。
+        before_catalog["sync"].pop("authoritative_confirmed_at")
+        after_catalog["sync"].pop("authoritative_confirmed_at")
+        assert after_catalog == before_catalog
         task_id = result["taskId"]
         response = await client.get(f"/api/v1/persistent-tasks/{task_id}")
         assert response.status_code == 200, response.text
@@ -115,7 +121,7 @@ async def test_workspace_task_form_controls_trial_delivery_and_conflict_readback
         assert trial["phase"] == "checked" and trial["decision"]["decision"] == "proceed" and trial["delivery"] is None
         assert delivered["phase"] == "delivered" and delivered["decision"]["decision"] == "proceed"
         assert delivered["delivery"]["state"] == "saved" and delivered["delivery"]["execution_id"] is None
-        updated_goal = (await client.get(f"/api/v1/sessions/{session}/goal")).json()["data"]
+        updated_goal = (await client.get(f"/api/v1/sessions/{session}/goal")).json()["data"]["goal"]
         assert updated_goal["goal_id"] == goal["goal_id"] and updated_goal["revision"] == goal["revision"] + 1
         assert updated_goal["objective"] == "同一owner的编辑目标" and updated_goal["status"] == "paused"
         # 本次只有上下文发布与纯规则判断，不应出现模型调用或伪用户消息。

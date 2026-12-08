@@ -51,6 +51,7 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const projectRoot = path.join(directories.workspace, "源项目 space");
   const applicationRoot = path.join(directories.workspace, "应用 输出 space");
   const files = [
+    ["LICENSE", Buffer.from("BoxTeam MIT License")],
     ["app/agent.py", Buffer.from("Agent 中文正文\n")],
     ["app/nested/运行逻辑 文件.py", Buffer.from([0, 1, 254, 255])],
     ["app/nested/compiled.pyc", Buffer.from("ignored app bytecode")],
@@ -59,22 +60,30 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
     ["configs/__pycache__/cached.pyc", Buffer.from("ignored config cache")],
     ["resources/模板目录/资源 文件.json", Buffer.from("资源 bytes")],
     ["resources/cache.pyc", Buffer.from("ignored resource bytecode")],
-    ["src/shared/serverRuntimeLogging.mjs", Buffer.from("shared logging")],
-    ["src/workspace-services/terminal/client/index.html", Buffer.from("terminal attach")],
-    ["src/workspace-services/terminal/server/终端 server.js", Buffer.from("terminal")],
-    ["src/workspace-services/terminal/server/__pycache__/cached.pyc", Buffer.from("ignored")],
-    ["src/workspace-services/terminal/protocol/终端 protocol.proto", Buffer.from("terminal protocol")],
-    ["src/workspace-services/terminal/shared/终端 shared.js", Buffer.from("terminal shared")],
-    ["src/workspace-services/browser/server/browser server.js", Buffer.from("插件专属服务端")],
-    ["src/workspace-services/browser/client/index.html", Buffer.from("browser attach")],
-    ["src/workspace-services/browser/client/main.js", Buffer.from("browser entry")],
-    ["src/workspace-services/browser/client/browserInputEvents.js", Buffer.from("browser input")],
-    ["src/workspace-services/browser/protocol/browser protocol.proto", Buffer.from("browser protocol")],
-    ["src/workspace-services/protocol/shared protocol.proto", Buffer.from("shared protocol")],
+    ["src/shared/realtime.js", Buffer.from("shared transport")],
+    ["src/clients/shared/web-ui/attach/terminal/index.html", Buffer.from("terminal attach")],
+    ["plugins/developer-tools/src/terminal/server/终端 server.js", Buffer.from("terminal")],
+    ["plugins/developer-tools/src/terminal/server/__pycache__/cached.pyc", Buffer.from("ignored")],
+    ["plugins/developer-tools/src/terminal/protocol/终端 protocol.proto", Buffer.from("terminal protocol")],
+    ["plugins/developer-tools/src/terminal/shared/终端 shared.js", Buffer.from("terminal shared")],
+    ["plugins/developer-tools/src/browser/server/browser server.js", Buffer.from("插件专属服务端")],
+    ["src/clients/shared/web-ui/attach/browser/index.html", Buffer.from("browser attach")],
+    ["src/clients/shared/web-ui/attach/browser/main.test.js", Buffer.from("attach test 不进入整包")],
+    ["src/clients/shared/web-ui/attach/browser/main.js", Buffer.from("browser entry")],
+    ["src/clients/shared/web-ui/attach/browser/browserInputEvents.js", Buffer.from("browser input")],
+    ["plugins/developer-tools/src/browser/protocol/browser protocol.proto", Buffer.from("browser protocol")],
+    ["plugins/developer-tools/src/protocol/shared protocol.proto", Buffer.from("shared protocol")],
+    ["packages/ui/src/action-button/button.css", Buffer.from("attach action button")],
     ["node_modules/@xterm/xterm/css/xterm.css", Buffer.from("static asset 0")],
     ["node_modules/@xterm/xterm/lib/xterm.js", Buffer.from("static asset 1")],
     ["node_modules/@xterm/addon-fit/lib/addon-fit.js", Buffer.from("static asset 2")],
     ["node_modules/@xterm/addon-search/lib/addon-search.js", Buffer.from("static asset 3")],
+    ["node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js", Buffer.from("unicode11 addon")],
+    ...["xterm", "addon-fit", "addon-search", "addon-unicode11"].map((name) =>
+      [`node_modules/@xterm/${name}/LICENSE`, Buffer.from(`${name} license`)],
+    ),
+    ["src/clients/web/node_modules/@vscode/codicons/LICENSE", Buffer.from("codicon font license")],
+    ["src/clients/web/node_modules/@vscode/codicons/LICENSE-CODE", Buffer.from("codicon code license")],
     ["src/clients/web/node_modules/@vscode/codicons/dist/codicon.css", Buffer.from("static asset 4")],
     ["src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf", Buffer.from("static asset 5")],
     ["pyproject.toml", Buffer.from("[project]\nname = 'fixture'\n")],
@@ -99,14 +108,15 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const expected = files
     .filter(([relative]) =>
       !relative.split("/").includes("__pycache__") && !relative.endsWith(".pyc") &&
-      !/^src\/workspace-services\/(terminal|browser)\/server\//.test(relative),
+      !relative.startsWith("plugins/") && !relative.endsWith(".test.js"),
     )
     .map(([relative, contents]) => ({
       path: relative,
       contents: Buffer.from(contents).toString("base64"),
     }))
     .sort((left, right) => left.path.localeCompare(right.path));
-  expect(stagedFiles).toEqual(expected);
+  // ripgrep 由独立构建入口生成，不属于下面核对的源码复制清单。
+  expect(stagedFiles.filter(({ path: relative }) => !relative.startsWith("out/native/ripgrep/"))).toEqual(expected);
   expect(sourceBefore).toEqual(sourceAfter);
   expect(
     stagedFiles.some(({ path: relative }) => relative.includes("__pycache__")),

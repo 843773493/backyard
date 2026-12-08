@@ -13,11 +13,11 @@ from pathlib import Path
 import httpx
 import portalocker
 import pytest
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 
 from app.api import sessions
 from app.api.deps import (
-    get_request_id,
     get_rollout_checkpoint_saver,
     get_session_service,
     get_team_service,
@@ -54,6 +54,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     _child,
     _session,
 )
+from tests.support.api_helpers import with_message_run_operation_id
 
 
 def _exclusive_available(path: Path) -> bool:
@@ -87,9 +88,9 @@ async def test_cold_history_releases_topology_but_guards_handles_until_delete(
     reading_history: ContextVar[bool] = ContextVar("reading_cold_history", default=False)
     read_task = delete_task = None
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
-        response = await history_client.post(root + "/messages", json={
+        response = await history_client.post(root + "/messages", json=with_message_run_operation_id({
             "message": {"content": "通过消息入口生成需要冷读保护的历史。"}, "run": {},
-        })
+        }))
         assert response.status_code == 200, response.text
         accepted = response.json()["data"]
         message_url = {
@@ -133,7 +134,7 @@ async def test_cold_history_releases_topology_but_guards_handles_until_delete(
             return acquired
 
         close_snapshot = RolloutReadSnapshot.close
-        load_checkpoint = container.message_service._load_checkpoint_tuple
+        load_checkpoint = container.message_service.load_checkpoint_tuple
 
         async def load_guarded(*args, **kwargs):
             if message_url is not None and reading_history.get():
@@ -161,7 +162,7 @@ async def test_cold_history_releases_topology_but_guards_handles_until_delete(
         monkeypatch.setattr("app.core.session_subtree_delete.observe_phase", observe)
         monkeypatch.setattr(RolloutReadSnapshot, "close", close_guarded)
         monkeypatch.setattr(_CrossProcessFileLock, "__aenter__", acquire_observed)
-        monkeypatch.setattr(container.message_service, "_load_checkpoint_tuple", load_guarded)
+        monkeypatch.setattr(container.message_service, "load_checkpoint_tuple", load_guarded)
 
         async def read_history():
             # 作用域标记随 to_thread 传播；同步 close 不查询不存在的事件循环。
@@ -188,7 +189,7 @@ async def test_cold_history_releases_topology_but_guards_handles_until_delete(
             if message_url is not None:
                 rejected = await history_client.get(message_url)
                 assert rejected.status_code == 409, rejected.text
-                assert "session_deletion_pending" in rejected.json()["detail"]
+                assert rejected.json()["detail"]["code"] == "session_deletion_pending"
                 assert "data" not in rejected.json()
             resume_delete.set()
             await asyncio.wait_for(drain_waiting.wait(), 3)
@@ -257,9 +258,9 @@ async def test_cancelled_message_read_guards_worker_handles_until_delete(
     read_task = delete_task = None
     delete_id = f"cancelled-message-delete-{entry}-{reader}"
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
-        response = await history_client.post(root + "/messages", json={
+        response = await history_client.post(root + "/messages", json=with_message_run_operation_id({
             "message": {"content": "取消冷读时，删除必须等待真实读取句柄关闭。"}, "run": {},
-        })
+        }))
         assert response.status_code == 200, response.text
         accepted = response.json()["data"]
         job = container.job_service._jobs[accepted["job_id"]]
@@ -348,7 +349,7 @@ async def test_cancelled_message_read_guards_worker_handles_until_delete(
             await asyncio.wait_for(drain_waiting.wait(), 3)
             rejected = await history_client.get(url)
             assert rejected.status_code == 409, rejected.text
-            assert "session_deletion_pending" in rejected.json()["detail"]
+            assert rejected.json()["detail"]["code"] == "session_deletion_pending"
             # 连续取消也不能使不可取消的同步线程逃逸读准入。
             for _ in range(2):
                 read_task.cancel()

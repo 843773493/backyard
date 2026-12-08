@@ -4,6 +4,8 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as traceStream from "../../api/stream/sessionTraceStream";
 import { TraceCursorGoneError } from "../../api/stream/sessionTraceStream";
+import { HttpRequestError } from "../../api/http";
+import { SseProtocolError } from "../../sse/sseClient";
 import type { AppState } from "../../types/frontend";
 import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS } from "./sessionEventStreamPolicy";
 import { useSessionEventStream } from "./useSessionEventStream";
@@ -14,6 +16,8 @@ import type { Session, SessionStreamEvent } from "../../types/backend";
 import { useSessionLifecycleActions } from "../session/useSessionLifecycleActions";
 import { createSessionHookState } from "../../tests/fixtures/session/appState";
 import { sessionScopeKey } from "../../state/session/sessionScope";
+import * as pendingApi from "../../pendingRequestsApi";
+import { cloneMaps } from "../../state/appStateMaps";
 
 const workspaceKey = (workspaceId: string) => gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: workspaceId });
 
@@ -23,7 +27,8 @@ test("真实 SSE 批次按完整 owner 写附件摘要并排除其它会话的 p
   const otherScope = `gateway_b::${sessionId}`;
   let current: AppState = { ...INITIAL_APP_STATE, currentSession: { session_id: sessionId } as AppState["currentSession"],
     currentSessionWorkspaceId: "gateway_a", eventQueuesBySession: new Map(), pendingConversations: new Map(),
-    sessionAttachmentSummaries: new Map([[otherScope, { count: 1, names: ["B.txt"], latestAt: null }]]), traceEvents: [] };
+    pendingQueueVersions: new Map(),
+    sessionAttachmentSummaries: new Map([[otherScope, { count: 1, names: ["B.txt"], latestAt: null }]]) };
   const event = (payloadSession: string, name: string): SessionStreamEvent => ({
     event_id: `event_${payloadSession}`, session_id: sessionId, thread_id: "thr_00000000700070008000000000000001", job_id: "job_attachment", type: "message_created",
     phase: "message", title: "创建消息", content: "", timestamp: "2026-10-14T00:00:00Z",
@@ -38,7 +43,44 @@ test("真实 SSE 批次按完整 owner 写附件摘要并排除其它会话的 p
   expect(current.sessionAttachmentSummaries.has(sessionId)).toBe(false);
 });
 
+test("Trace保留Goal诊断事件，但不能第二次写入统一任务的Goal镜像", () => {
+  const sessionId = "session-goal-trace";
+  const goal = { goal_id: "goal-one", session_id: sessionId, thread_id: "main", objective: "任务快照的目标", status: "paused" as const,
+    token_budget: null, tokens_used: 7, time_used_seconds: 2, revision: 1, control_revision: 1, sync_version: 3,
+    created_at: "2026-11-15T00:00:00Z", updated_at: "2026-11-15T00:00:00Z" };
+  let current: AppState = { ...INITIAL_APP_STATE, currentSession: { session_id: sessionId, thread_id: "main" } as AppState["currentSession"],
+    currentSessionWorkspaceId: "workspace", currentGoal: goal, currentGoalSyncVersion: 3, currentGoalControlRevision: 1 };
+  flushSessionStreamEventBatch([{ event_id: "trace-goal", session_id: sessionId, thread_id: "main", job_id: "job", type: "goal_cleared",
+    phase: "goal", title: "目标清空", content: "", timestamp: "2026-11-15T00:00:00Z",
+    raw: { payload: { session_id: sessionId, thread_id: "main", control_revision: 2, sync_version: 4 } },
+  }], { apiPort: 8111, sessionId, workspaceId: "workspace", sessionCacheKey: "workspace-session-main", threadId: "main",
+    setState: update => { current = typeof update === "function" ? update(current) : update; } });
+  expect(current.currentGoal).toBe(goal);
+  expect(current.currentGoalSyncVersion).toBe(3);
+  expect(current.eventQueuesBySession.get("workspace-session-main")?.some(item =>
+    item.kind === "trace" && item.event.type === "goal_cleared")).toBe(true);
+});
+
 const originalFetch = globalThis.fetch;
+
+test.each(["enqueued", "pending_policy_updated", "pending_order_updated", "boundary_turn_end"])("队列水位通知 %s 重读精确 Thread 快照", async reason => {
+  const sessionId = "ses_queue_events", threadId = "thr_queue_events", scope = "queue-events";
+  let current: AppState = { ...cloneMaps(INITIAL_APP_STATE), currentSessionWorkspaceId: "workspace",
+    currentSession: { session_id: sessionId, thread_id: threadId } as Session };
+  const snapshot = { session_id: sessionId, thread_id: threadId, active_job_id: null,
+    requests: [], snapshot_version: 12, thread_revision: 12 };
+  const read = spyOn(pendingApi, "listThreadPendingRequests").mockResolvedValue(snapshot);
+  try {
+    flushSessionStreamEventBatch([{ event_id: `evt_${reason}`, session_id: sessionId, thread_id: threadId, job_id: "job_active",
+      type: "status_change", phase: "queue", title: "队列更新", content: "", timestamp: "2026-11-17T00:00:00Z",
+      raw: { payload: { reason, status: "running", queue_snapshot_version: 12 } },
+    }], { apiPort: 8111, sessionId, threadId, workspaceId: "workspace", sessionCacheKey: scope,
+      setState: update => { current = typeof update === "function" ? update(current) : update; } });
+    await flush();
+    expect(read).not.toHaveBeenCalled();
+    expect(current.pendingQueueVersions.get(scope)?.get(threadId)).toBeUndefined();
+  } finally { read.mockRestore(); }
+});
 
 function workspaceRequestTarget(workspaceId: string) {
   const owner = workspaceOwnerFromKey(workspaceId);
@@ -93,7 +135,6 @@ async function mountSessionStream(
       workspaceId: workspaceKey("workspace-reconnect"),
       workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-reconnect")),
       sessionCacheKey: sessionScopeKey(workspaceKey("workspace-reconnect"), "session-reconnect"),
-      activeJobId: null,
       timelineReady: true,
       initialEventCursor: null,
       refreshTurnHistory: () => undefined,
@@ -164,7 +205,7 @@ for (const entry of ["session", "workspace"] as const) {
         apiPort: 49_908, sessionId: current.currentSession?.session_id ?? null,
         workspaceId, workspaceRequestTarget: targets.find((target) => gatewayWorkspaceKey(target) === workspaceId) ?? null,
         sessionCacheKey: current.currentSession ? sessionScopeKey(workspaceId, current.currentSession.session_id) : null,
-        activeJobId: null, timelineReady: true, initialEventCursor: null,
+        timelineReady: true, initialEventCursor: null,
         refreshTurnHistory, loadTerminalJobTurn, setState,
       });
       actions = useSessionLifecycleActions({
@@ -238,8 +279,7 @@ describe("useSessionEventStream readiness", () => {
         workspaceId: workspaceKey("workspace-partial"),
         workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-partial")),
         sessionCacheKey: sessionScopeKey(workspaceKey("workspace-partial"), "session-partial"),
-        activeJobId: null,
-        timelineReady: false,
+          timelineReady: false,
         initialEventCursor: null,
         refreshTurnHistory: () => undefined,
         loadTerminalJobTurn: async () => undefined,
@@ -262,43 +302,71 @@ describe("useSessionEventStream readiness", () => {
 });
 
 describe("useSessionEventStream 有界重连", () => {
-  test("连续建连失败到达上限后停止重连并给出可见终态", async () => {
+  test.each([
+    new HttpRequestError(401, "Unauthorized", "凭据已失效", "/stream", "request-auth"),
+    new HttpRequestError(403, "Forbidden", "禁止观察当前工作区", "/stream", "request-denied"),
+    new SseProtocolError("Trace 归属错误"),
+  ])("协议和鉴权失败不伪装成网络断开并停止重试: %s", async (error) => {
+    installWindow();
+    const streamSpy = spyOn(traceStream, "streamSessionEvents").mockRejectedValue(error);
+    const state = { value: initialAppState() };
+    const renderer = await mountSessionStream(state);
+    try {
+      for (let round = 0; round < 10; round += 1) await flush();
+      expect(streamSpy).toHaveBeenCalledTimes(1);
+      expect(state.value.status).toContain("未确认");
+      expect(state.value.sessionExecutionSyncError).toBe(error.message);
+    } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); }
+  });
+
+  test("Trace 重连和游标失效不重复查询独立执行订阅的快照", async () => {
+    installWindow();
+    const read = spyOn(pendingApi, "listThreadPendingRequests");
+    const streamSpy = spyOn(traceStream, "streamSessionEvents").mockImplementation(async (_port, _session, options) => {
+      options?.onConnected?.("route-new");
+      throw new TraceCursorGoneError("expired");
+    });
+    const state = { value: initialAppState() };
+    const renderer = await mountSessionStream(state);
+    try {
+      await flush();
+      expect(read).not.toHaveBeenCalled();
+    } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); read.mockRestore(); }
+  });
+
+  test("共享入口交付的建连失败只报告一次，不在 Hook 外层重开预算", async () => {
     installWindow();
     const streamSpy = spyOn(traceStream, "streamSessionEvents")
       .mockRejectedValue(new Error("连接被拒绝"));
     const state = { value: initialAppState() };
     const renderer = await mountSessionStream(state);
 
-    // 冲刷远超上限的轮次：若上限判定缺失，重连次数会继续无界增长。
     for (let round = 0; round < SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 10; round += 1) {
       await flush();
     }
 
-    expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.value.status).toContain("已停止自动重连");
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(state.value.status).toContain("事件流已停止");
+    expect(state.value.sessionExecutionSyncError).toBe("连接被拒绝");
     streamSpy.mockRestore();
     act(() => renderer.unmount());
   });
 
-  test("连接建立并持续有心跳活动时不会被上限误判为放弃", async () => {
+  test("共享入口恢复期间通过 onDisconnected 显示状态且不重建 Hook 订阅", async () => {
     installWindow();
-    // 每次建连都立即报告活动（等价于收到心跳注释），随后断开重连；
-    // onActivity 归零计数，因此连续 20 次「先建立后断开」必须一直重连。
     const streamSpy = spyOn(traceStream, "streamSessionEvents")
       .mockImplementation(async (_port, _sessionId, options) => {
-        options?.onActivity?.();
-        throw new Error("断开");
+        options?.onDisconnected?.(new TypeError("连接断开"));
+        await new Promise<void>((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
       });
     const state = { value: initialAppState() };
     const renderer = await mountSessionStream(state);
 
-    for (let round = 0; round < SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 14; round += 1) {
-      await flush();
-    }
-
-    expect(streamSpy.mock.calls.length)
-      .toBeGreaterThan(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.value.status).not.toContain("已停止自动重连");
+    await flush();
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(state.value.status).toContain("正在由共享订阅恢复: 连接断开");
     streamSpy.mockRestore();
     act(() => renderer.unmount());
   });
@@ -328,8 +396,7 @@ describe("useSessionEventStream 有界游标失效恢复", () => {
         workspaceId: workspaceKey("workspace-cursor-gone"),
         workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-cursor-gone")),
         sessionCacheKey: sessionScopeKey(workspaceKey("workspace-cursor-gone"), "session-cursor-gone"),
-        activeJobId: null,
-        timelineReady,
+          timelineReady,
         initialEventCursor: "stale-cursor",
         refreshTurnHistory,
         loadTerminalJobTurn: async () => undefined,
@@ -384,8 +451,7 @@ describe("useSessionEventStream 有界游标失效恢复", () => {
         workspaceId: workspaceKey("workspace-cursor-gone-active"),
         workspaceRequestTarget: workspaceRequestTarget(workspaceKey("workspace-cursor-gone-active")),
         sessionCacheKey: sessionScopeKey(workspaceKey("workspace-cursor-gone-active"), "session-cursor-gone-active"),
-        activeJobId: null,
-        timelineReady,
+          timelineReady,
         initialEventCursor: "stale-cursor",
         refreshTurnHistory,
         loadTerminalJobTurn: async () => undefined,
@@ -432,7 +498,7 @@ test("同源端口 0 的两个 Thread 各自连接并在卸载时取消自身订
   function Thread({ id }: { id: string }) {
     useSessionEventStream({ apiPort: 0, sessionId: "ses_parallel", threadId: id,
       workspaceId: workspace, workspaceRequestTarget: workspaceRequestTarget(workspace), sessionCacheKey: `${sessionScopeKey(workspace, "ses_parallel")}::${id}`,
-      activeJobId: null, timelineReady: true, initialEventCursor: null,
+      timelineReady: true, initialEventCursor: null,
       refreshTurnHistory: refresh, loadTerminalJobTurn: load, setState });
     return null;
   }

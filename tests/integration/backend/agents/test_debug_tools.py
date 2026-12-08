@@ -10,26 +10,25 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from app.agents.graph_tool_adapter import extract_agent_tools_by_name
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
     ToolInvocationContext,
 )
-from app.agents.tools.custom_invocation import (
-    create_extension_tool_invoker_tool,
-    seal_extension_catalog_binding_from_tools,
-)
+from app.agents.tool_node_adapter import extract_agent_tools_by_name
 from app.agents.tools.debugging import create_debugging_tools
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
-    reset_current_request_id,
-    set_current_gateway_id,
-    set_current_request_id,
+from app.agents.tools.extension_invocation import (
+    create_extension_catalog_resolver_from_tools,
+    create_extension_tool_invoker_tool,
 )
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationCreateRequest,
     NodeDebugControlActionRequest,
@@ -42,17 +41,17 @@ from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    debug_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
+    developer_tools_gateway_for_workspace,
 )
+from tests.harness.python.run_context import TestRunContext
 from tests.support.node_debug_dependencies import (
     TEST_THREAD_ID,
     node_debug_file_paths,
     permissive_node_debug_session_admission,
 )
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 
 DEBUG_TARGET_NAMES = frozenset(
     {
@@ -108,20 +107,29 @@ def use_unused_model_provider(integration_workspace_config_path: str) -> None:
     """本文件不调用模型；避免健康检查依赖宿主机 API 凭据。"""
     config_path = Path(integration_workspace_config_path)
     source = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    source["llm"]["providers"] = [{
-        "id": "primary", "endpoint": "http://127.0.0.1:1/v1", "model": "unused-debug-model",
-        "api_key": "unused-debug-test-key", "custom_llm_provider": "openai",
-        "api_mode": {"protocol": "chat_completions",
+    workspace_settings = source["settings"]["workspace"]
+    workspace_settings["llm"]["providers"] = {"primary": {
+        "config_ref": "#/profiles/provider.primary",
+        "models": {"default": {"model": "unused-debug-model", "config_ref": "context:provider/primary"}},
+    }}
+    source["profiles"]["provider.primary"]["settings"]["model_options"] = {
+        "endpoint": "http://127.0.0.1:1/v1",
+        "api_key": "",
+        "custom_llm_provider": "openai",
+        "api_mode": {
+            "protocol": "chat_completions",
             "model_info": {"supports_function_calling": True, "supports_reasoning": False},
-            "supports_reasoning": {"reasoning_content": False}},
-    }]
-    for agent in source["agents"].values():
-        if "model" in agent:
-            agent["model"] = {"primary_provider": "primary", "fallback_providers": []}
+            "supports_reasoning": {"reasoning_content": False},
+        },
+    }
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
+    }}
+    for agent in workspace_settings["agents"].values():
         for tool in agent.get("tools", {}).get("custom", []):
             embedding = tool.get("options", {}).get("embedding")
             if embedding is not None:
-                embedding["provider_id"] = "primary"
+                embedding["model_ref"] = {"provider_id": "primary", "model_id": "default"}
     config_path.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 # 本文件的调试执行经真实 Gateway Debug 插件；工具 factory 仍保留适配器行为断言。
@@ -132,15 +140,16 @@ async def debug_plugin_gateway(
     integration_workspace_root_path: str,
     request: pytest.FixtureRequest,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[TerminalPluginGateway]:
+) -> AsyncIterator[DeveloperToolsGateway]:
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     try:
-        async with debug_plugin_gateway_for_workspace(
+        async with developer_tools_gateway_for_workspace(
             Path(integration_workspace_root_path),
             context.artifacts_dir / "debug-plugin",
-            integration_port_block_for_file(Path(__file__)).port(21),
+            integration_ports_for_file(Path(__file__)).port(21),
             context.boxteam_home_for_node(request.node.nodeid),
-            prepared_developer_tools_package,
+            plugin_id="debugging",
+            prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
             gateway_token = set_current_gateway_id(gateway.gateway_id)
             try:
@@ -164,7 +173,7 @@ def debug_tool_request_context() -> AsyncIterator[None]:
 def _debug_service(
     workspace_root: Path,
     config_service: ConfigService,
-    gateway: TerminalPluginGateway,
+    gateway: DeveloperToolsGateway,
     *,
     session_store: NodeDebugSessionStore | None = None,
 ) -> NodeDebugService:
@@ -363,7 +372,7 @@ def test_provider_model_schema_keeps_only_fixed_extension_envelope(
     )
     envelope = create_extension_tool_invoker_tool(
         debug_tools,
-        catalog_binding_resolver=seal_extension_catalog_binding_from_tools(debug_tools),
+        catalog_binding_resolver=create_extension_catalog_resolver_from_tools(debug_tools),
     )
     provider_agent = create_agent(
         FakeListChatModel(responses=["ok"]),
@@ -387,7 +396,7 @@ def test_provider_model_schema_keeps_only_fixed_extension_envelope(
 async def test_node_inspector_tool_adapter_integration_session(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     fixture_path, breakpoint_line = _write_debug_fixture(workspace_root)
@@ -505,7 +514,7 @@ async def test_node_inspector_tool_adapter_integration_session(
 async def test_node_inspector_tool_adapter_integration_isolation(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     fixture_path, breakpoint_line = _write_debug_fixture(workspace_root)
@@ -679,7 +688,7 @@ async def test_node_inspector_tool_adapter_integration_isolation(
 async def test_node_inspector_hit_count_and_logpoint_runtime_semantics(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     fixture_path, breakpoint_line = _write_special_breakpoint_fixture(workspace_root)
@@ -758,7 +767,7 @@ async def test_node_inspector_hit_count_and_logpoint_runtime_semantics(
 async def test_node_logpoint_reports_invalid_interpolation_without_pausing(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     fixture_path, breakpoint_line = _write_special_breakpoint_fixture(workspace_root)
@@ -820,7 +829,7 @@ async def test_node_logpoint_reports_invalid_interpolation_without_pausing(
 @pytest.mark.asyncio
 async def test_node_debug_rejects_unimplemented_adapter(
     integration_workspace_root_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve() / "adapter-fixture"
     workspace_root.mkdir(parents=True, exist_ok=True)
@@ -911,7 +920,7 @@ async def test_node_debug_rejects_unimplemented_adapter(
 async def test_node_inspector_agent_results_enforce_least_privilege_and_redaction(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     fixture_path, breakpoint_line = _write_secret_debug_fixture(workspace_root)
@@ -976,7 +985,7 @@ async def test_node_inspector_agent_results_enforce_least_privilege_and_redactio
 async def test_human_and_agent_share_cross_file_debug_runtime(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     entry_path, worker_path, entry_line, worker_line = _write_cross_file_debug_fixture(
@@ -1045,7 +1054,7 @@ async def test_human_and_agent_share_cross_file_debug_runtime(
 async def test_active_debug_session_invalidates_changed_source_without_blocking_controls(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     entry_path, worker_path, _entry_line, worker_line = _write_cross_file_debug_fixture(
@@ -1127,7 +1136,7 @@ async def test_active_debug_session_invalidates_changed_source_without_blocking_
 async def test_start_and_finish_report_invalid_breakpoints_at_both_boundaries(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     entry_path, worker_path, entry_line, worker_line = _write_cross_file_debug_fixture(
@@ -1235,7 +1244,7 @@ async def test_start_and_finish_report_invalid_breakpoints_at_both_boundaries(
 async def test_session_launch_configuration_is_restored_after_service_restart(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    debug_plugin_gateway: TerminalPluginGateway,
+    debug_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     workspace_root = Path(integration_workspace_root_path).resolve()
     entry_path, worker_path, _entry_line, worker_line = _write_cross_file_debug_fixture(

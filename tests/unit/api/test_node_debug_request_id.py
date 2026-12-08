@@ -214,6 +214,10 @@ def test_node_debug_state_maps_admission_errors(
     assert response.json()["request_id"] == request_id
     if expected_status == 404:
         assert response.json()["detail"] == message
+    else:
+        assert response.json()["detail"] == {
+            "code": "session_deletion_pending", "message": message,
+        }
 
 
 def test_node_debug_state_keeps_unexpected_runtime_error_as_server_error(

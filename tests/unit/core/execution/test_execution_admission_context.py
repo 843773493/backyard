@@ -20,7 +20,7 @@ def _admission(
     session_id: str = "ses_a",
     thread_id: str = "thr_a",
     execution_id: str = "exe_a",
-    execution_origin: ExecutionOrigin = "user_turn",
+    execution_origin: ExecutionOrigin = "turn",
     turn_id: str | None = "turn_a",
 ) -> ExecutionAdmission:
     return ExecutionAdmission(

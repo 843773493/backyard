@@ -32,7 +32,8 @@ def mutate_view_members(
             for index in range(0, len(members), BLOCK_SIZE):
                 block = store_block(connection, members[index:index + BLOCK_SIZE])
                 connection.execute(
-                    "INSERT INTO context_view_item_blocks VALUES (?,?,?)", (view_id, index // BLOCK_SIZE, block),
+                    "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
+                    (view_id, index // BLOCK_SIZE, block),
                 )
     finally:
         connection.execute("DROP TABLE injected_view_members")

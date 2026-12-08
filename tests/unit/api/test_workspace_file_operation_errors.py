@@ -1,7 +1,7 @@
 """冻结工作区文件写操作四个入口的统一错误映射契约。
 
 create/paste/copy/upload 曾各自逐字重复同一套 except 块，现收敛为唯一
-``_file_operation_error``。这里锁住映射结果不变，防止收敛时改动状态码。
+``file_operation_http_error``。这里锁住映射结果不变，防止收敛时改动状态码。
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api import workspace as workspace_api
-from app.api.workspace import _file_operation_error
+from app.api.workspace_file_response import file_operation_http_error
 from app.schemas.internal_v2.workspace import (
     WorkspaceFileCopyRequest,
     WorkspaceFileCreateRequest,
@@ -32,8 +32,8 @@ from app.schemas.internal_v2.workspace_file_operations import (
         (OSError("x"), 500),
     ],
 )
-def test_shared_file_operation_error_mapping(error: Exception, expected: int) -> None:
-    assert _file_operation_error(error).status_code == expected
+def test_sharedfile_operation_http_error_mapping(error: Exception, expected: int) -> None:
+    assert file_operation_http_error(error).status_code == expected
 
 
 class _FailingWorkspaceService:

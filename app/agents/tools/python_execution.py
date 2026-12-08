@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
 import textwrap
 from pathlib import Path
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 
 from app.core.env import get_project_root
 from app.core.path_utils import get_workspace_root
@@ -60,7 +61,7 @@ def get_python_executable() -> Path:
 
 
 def create_python_execution_tool(
-    session_id: str, agent_id: str = "default"
+    session_id: str | None, agent_id: str = "default"
 ) -> BaseTool:
     """创建用于执行 Python 代码的工具。"""
     del session_id, agent_id
@@ -72,7 +73,7 @@ def create_python_execution_tool(
     ) -> dict[str, str | int | None]:
         """使用工作区 .venv 虚拟环境中的 Python 解释器执行 Python 代码。"""
         if not code.strip():
-            raise ValueError("code 不能为空")
+            raise ToolException("code 不能为空")
 
         workspace_root = get_workspace_root()
         cache_dir = workspace_root / ".boxteam" / "cache" / "python_exec"
@@ -96,6 +97,7 @@ def create_python_execution_tool(
             else [str(workspace_root)]
         )
 
+        timed_out = False
         try:
             process = await asyncio.create_subprocess_exec(
                 str(python_executable),
@@ -106,40 +108,46 @@ def create_python_execution_tool(
                 stderr=asyncio.subprocess.PIPE,
             )
 
+            # 保留同一份管道读取任务，超时后仍能读到已捕获的输出。
+            output = asyncio.create_task(process.communicate())
             try:
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    process.communicate(),
+                    asyncio.shield(output),
                     timeout=timeout_seconds,
                 )
-            except TimeoutError:
-                process.kill()
-                stdout_bytes, stderr_bytes = await process.communicate()
-                raise RuntimeError(
-                    "Python 代码执行超时。\n"
-                    f"超时时间: {timeout_seconds}s\n"
-                    f"STDOUT:\n{stdout_bytes.decode('utf-8', errors='replace')}\n"
-                    f"STDERR:\n{stderr_bytes.decode('utf-8', errors='replace')}"
-                )
+            except (TimeoutError, asyncio.CancelledError) as error:
+                if process.returncode is None:
+                    process.kill()
+                if isinstance(error, asyncio.CancelledError):
+                    output.cancel()
+                    raise
+                stdout_bytes, stderr_bytes = await output
+                timed_out = True
         finally:
             script_path.unlink(missing_ok=True)
 
-        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
-        stderr_text = stderr_bytes.decode("utf-8", errors="replace")
-
-        result = {
-            "returncode": process.returncode,
-            "stdout": stdout_text,
-            "stderr": stderr_text,
+        diagnostics = {
+            "stdout": stdout_bytes.decode("utf-8", errors="replace"),
+            "stderr": stderr_bytes.decode("utf-8", errors="replace"),
         }
 
-        if process.returncode != 0:
-            raise RuntimeError(
-                "Python 代码执行失败。\n"
-                f"退出码: {process.returncode}\n"
-                f"STDOUT:\n{stdout_text}\n"
-                f"STDERR:\n{stderr_text}"
-            )
+        if timed_out or process.returncode != 0:
+            if timed_out:
+                summary = f"Python 代码执行超时（{timeout_seconds}s）"
+            else:
+                _, marker, traceback = diagnostics["stderr"].rpartition("Traceback (most recent call last):\n")
+                # 标准 traceback 的帧和源码均有缩进，异常正文从首个顶格行开始。
+                reason = next((
+                    line for line in traceback.splitlines() if line and not line[0].isspace()
+                ), "") if marker else ""
+                summary = f"{reason or 'Python 代码执行失败'}（退出码 {process.returncode}）"
+            # 复用工具卡片的 result 摘要字段，双流诊断留在展开的结果里。
+            raise ToolException(json.dumps({
+                "result": summary,
+                "returncode": process.returncode,
+                "diagnostics": diagnostics,
+            }, ensure_ascii=False, indent=2))
 
-        return result
+        return {"returncode": process.returncode, **diagnostics}
 
     return python_exec

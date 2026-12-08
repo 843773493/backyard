@@ -1,24 +1,22 @@
 import { isTransientNetworkError } from "../../api/http";
-import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
 import { hasSessionOwner } from "../../state/session/sessions";
 import { updateAttachmentSummariesFromTraces } from "../../state/attachments";
 import {
   appendTraceEventsToPendingConversations,
-  writePendingSnapshot,
+  writeDispatchActiveJob,
 } from "../../state/conversations";
-import { goalStreamMutation } from "../../state/sessionGoal";
 import {
-  appendBoundedLiveTraceEvents,
   appendReceivedEvents,
   buildTraceEvent,
   tracePayloadString,
+  rawTracePayload,
 } from "../../state/traceEvents";
 import {
   dispatchWorkspaceFileChanges,
   fileChangesFromTraceEvents,
 } from "../../state/workspaceFileTreeEvents";
-import type { SessionStreamEvent } from "../../types/backend";
+import type { JobDispatchSnapshot, SessionStreamEvent, TraceEvent } from "../../types/backend";
 import {
   refreshSessionMetadata,
 } from "./sessionRefresh";
@@ -33,6 +31,18 @@ export interface SessionStreamBatchContext {
   sessionCacheKey: string;
   setState: SetAppState;
   signal?: AbortSignal;
+}
+
+/** 同一 Job 的结束事件复用已保留正文，字段和原始 payload 保持不变。 */
+function shareCompletedTraceText(event: TraceEvent, retained: readonly TraceEvent[]): TraceEvent {
+  if (event.type !== "text_end" && event.type !== "agent_end" && event.type !== "job_completed") return event;
+  const content = retained.find(candidate => candidate.session_id === event.session_id
+    && candidate.thread_id === event.thread_id && candidate.job_id === event.job_id
+    && candidate.content === event.content)?.content ?? event.content;
+  const payload = Object.fromEntries(Object.entries(rawTracePayload(event)).map(([key, value]) =>
+    [key, typeof value === "string" && value === content ? content : value]));
+  return { ...event, content, payload,
+    raw: event.raw ? { ...event.raw, payload } : event.raw };
 }
 
 function updateCurrentSessionFromEvents(
@@ -54,44 +64,41 @@ function updateCurrentSessionFromEvents(
     ) {
       return previous;
     }
-    const owner = {
-      session_id: context.sessionId, thread_id: previous.currentSession.thread_id ?? "",
-    };
-    const goalMutations = events.map((event) => goalStreamMutation(event, owner));
     const next = cloneMaps(previous);
-    next.traceEvents = appendBoundedLiveTraceEvents(next.traceEvents, traceEvents);
+    const retained = (previous.eventQueuesBySession.get(context.sessionCacheKey) ?? [])
+      .flatMap(item => item.kind === "trace" ? [item.event] : []);
+    const sharedTraceEvents = traceEvents.map(event => {
+      const shared = shareCompletedTraceText(event, retained);
+      retained.push(shared);
+      return shared;
+    });
     updateAttachmentSummariesFromTraces(
       next.sessionAttachmentSummaries,
       context.sessionId,
       context.sessionCacheKey,
-      traceEvents,
+      sharedTraceEvents,
     );
     appendReceivedEvents(
       next.eventQueuesBySession,
       context.sessionId,
-      traceEvents,
+      sharedTraceEvents,
       "sse",
       context.sessionCacheKey,
     );
     appendTraceEventsToPendingConversations(
       next.pendingConversations,
       context.sessionId,
-      traceEvents,
+      sharedTraceEvents,
       context.sessionCacheKey,
       true,
     );
-    for (const mutation of goalMutations) {
-      if (mutation?.kind === "updated") {
-        next.currentGoal = mutation.goal;
-        next.currentGoalSessionId = context.sessionId;
-        next.goalLoading = false;
-        next.goalError = null;
-      } else if (mutation?.kind === "cleared") {
-        next.currentGoal = null;
-        next.currentGoalSessionId = context.sessionId;
-        next.goalLoading = false;
-        next.goalError = null;
+    for (const event of sharedTraceEvents) {
+      if (event.type !== "job_started") continue;
+      const dispatch = rawTracePayload(event).dispatch as JobDispatchSnapshot | undefined;
+      if (!dispatch || dispatch.session_id !== context.sessionId || dispatch.thread_id !== (context.threadId ?? previous.currentSession.thread_id) || dispatch.job_id !== event.job_id) {
+        throw new Error("Job 开始事件缺少同归属的队列水位");
       }
+      writeDispatchActiveJob(next.activeJobIdsBySession, dispatch, context.sessionCacheKey, next.pendingQueueVersions);
     }
     return next;
   });
@@ -137,36 +144,6 @@ export function flushSessionStreamEventBatch(
       context.signal,
     ).catch((error: unknown) => {
       setRefreshError(context, "刷新会话标题失败", error);
-    });
-  }
-  const pendingQueueChanged = events.some(
-    (event, index) =>
-      event.type === "status_change"
-      && tracePayloadString(traceEvents[index], "reason").startsWith(
-        "pending_request",
-      ),
-  );
-  if (pendingQueueChanged) {
-    void listThreadPendingRequests(
-      context.apiPort,
-      context.sessionId,
-      context.workspaceId,
-      context.signal,
-      context.threadId,
-    ).then((snapshot) => {
-      context.setState((latest) => {
-        if (context.signal?.aborted || !hasSessionOwner(latest, context.sessionId, context.workspaceId)) return latest;
-        const next = cloneMaps(latest);
-        writePendingSnapshot(
-          next.pendingConversations,
-          next.activeJobIdsBySession,
-          snapshot,
-          context.sessionCacheKey,
-        );
-        return next;
-      });
-    }).catch((error: unknown) => {
-      setRefreshError(context, "刷新待处理消息失败", error);
     });
   }
 }

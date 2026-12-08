@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.gateway.config import load_gateway_config
+from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.ssh_config import (
     UserSshHost,
@@ -23,9 +23,11 @@ class ResolvedSshConnection:
     remote_pair_command: str | None = None
 
 
-def _configured_pairing_command(host: UserSshHost) -> str | None:
-    """只从已安装的 Gateway 配置中读取目标专用配对命令。"""
-    for configured in load_gateway_config().workspaces:
+def _configured_pairing_command(host: UserSshHost, configured_connections: tuple[ConfiguredRemoteGateway, ...], remote_gateway_port: int) -> str | None:
+    """只使用调用方已取得的 active 配置，不在解析连接时重新加载配置图。"""
+    for configured in configured_connections:
+        if configured.remote_gateway_port != remote_gateway_port:
+            continue
         if configured.ssh_config_host == host.alias:
             return configured.remote_pair_command
         if (
@@ -42,27 +44,19 @@ def list_ssh_connection_options(
     registry: GatewayWorkspaceRegistry,
 ) -> list[SshConnectionOptionDTO]:
     options: list[SshConnectionOptionDTO] = []
-    seen_boxteam_connections: set[tuple[str, int, str, str | None]] = set()
     for connection in registry.remote_gateway_connections():
-        signature = (connection.host, connection.port, connection.username, connection.ssh_config_host)
-        if signature in seen_boxteam_connections:
-            continue
-        seen_boxteam_connections.add(signature)
         options.append(SshConnectionOptionDTO(
             connection_id=connection.connection_id, source="boxteam", label=connection.name,
             host=connection.host, port=connection.port, username=connection.username,
             ssh_config_host=connection.ssh_config_host,
         ))
-    for host in list_user_ssh_hosts():
+    for alias in list_user_ssh_hosts():
         options.append(
             SshConnectionOptionDTO(
-                connection_id=f"ssh-config:{host.alias}",
+                connection_id=f"ssh-config:{alias}",
                 source="ssh_config",
-                label=host.alias,
-                host=host.hostname,
-                port=host.port,
-                username=host.username,
-                ssh_config_host=host.alias,
+                label=alias,
+                ssh_config_host=alias,
             )
         )
     return options
@@ -71,6 +65,7 @@ def list_ssh_connection_options(
 def resolve_ssh_connection_request(
     payload: AddRemoteGatewayRequest,
     registry: GatewayWorkspaceRegistry,
+    configured_connections: tuple[ConfiguredRemoteGateway, ...],
 ) -> ResolvedSshConnection:
     if payload.connection_id:
         connection = registry.remote_gateway_connection(payload.connection_id)
@@ -92,7 +87,7 @@ def resolve_ssh_connection_request(
             private_key_path=None,
             ssh_config_host=host.alias,
             remote_gateway_port=payload.remote_gateway_port,
-            remote_pair_command=_configured_pairing_command(host),
+            remote_pair_command=_configured_pairing_command(host, configured_connections, payload.remote_gateway_port),
         )
     if payload.host and payload.username and payload.private_key_path:
         return ResolvedSshConnection(

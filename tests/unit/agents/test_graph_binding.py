@@ -1,19 +1,16 @@
 """OpenSpec 8.4 GraphBinding 基础设施的单元测试。
 
 覆盖：VO 四元组校验、hash 口径确定性、registry 注册/解析与四种不匹配、
-不回退红线、持久化往返与重启重建、AgentFactory 集成、组合绑定辅助。
+不回退红线、持久化往返与重启重建、AgentFactory 集成。
 """
 
 from __future__ import annotations
 
 import dataclasses
 import re
-from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
-from app.agents import agent_factory
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
@@ -22,20 +19,13 @@ from app.agents.graph_binding import (
     DEEP_AGENT_TOOL_FACE,
     GRAPH_FACTORY_REGISTRY,
     GraphBinding,
-    GraphBindingOwnerKey,
     GraphBindingUnavailableError,
     GraphFactoryRegistrationConflictError,
     GraphFactoryRegistry,
-    InvocationGraphBinding,
-    SessionControlGraphBindingStore,
-    binding_for,
     compute_capability_profile_hash,
     compute_graph_schema_hash,
-    resolve_graph_binding,
 )
-from app.agents.tool_invocation_context import ThreadRuntimeBinding
-from app.core.session_control_store import SessionControlStore, ThreadGraphBindingRecord
-from tests.support.canonical_id_at import thread_id_at
+from app.runtime.graph_factory import assemble_deep_agent
 
 _DIGEST_A = "sha256:" + "a" * 64
 _DIGEST_B = "sha256:" + "b" * 64
@@ -62,13 +52,6 @@ def _make_builder(name: str):
         return name
 
     return builder
-
-
-def _owner(
-    session_id: str = "ses_graph",
-    thread_id: str = "main",
-) -> GraphBindingOwnerKey:
-    return GraphBindingOwnerKey(session_id=session_id, thread_id=thread_id)
 
 
 @pytest.fixture()
@@ -162,15 +145,6 @@ def test_graph_binding_is_frozen_and_exposes_selector_fields() -> None:
     )
     with pytest.raises(dataclasses.FrozenInstanceError):
         binding.graph_id = "other"  # type: ignore[misc]
-
-
-def test_owner_key_rejects_empty_identity() -> None:
-    with pytest.raises(ValueError, match="session_id"):
-        GraphBindingOwnerKey(session_id="", thread_id="main")
-    with pytest.raises(ValueError, match="session_id"):
-        GraphBindingOwnerKey(session_id=None, thread_id="main")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="thread_id"):
-        GraphBindingOwnerKey(session_id="ses_graph", thread_id="")
 
 
 # ---------------------------------------------------------------------------
@@ -396,11 +370,11 @@ def test_resolve_fails_on_capability_hash_drift(
 def test_deep_agent_graph_binding_is_descriptor_stable() -> None:
     binding = DEEP_AGENT_GRAPH_BINDING
     assert binding.graph_id == DEEP_AGENT_GRAPH_ID == "deep-agent"
-    assert binding.graph_revision == 16
+    assert binding.graph_revision == 19
     assert "PatchToolCallsMiddleware" not in DEEP_AGENT_MIDDLEWARE_STACK
     assert (
         binding.graph_schema_hash
-        == "sha256:3109a704671adb831b066130fcf8c62ec9629d5ecb6bb5d874b70504fe654636"
+        == "sha256:8f30989b43be4afa2270e94e611aefb62726e50736eb506e2a5a0dbc362fec3a"
     )
     assert (
         binding.capability_profile_hash
@@ -417,141 +391,15 @@ def test_deep_agent_graph_binding_is_descriptor_stable() -> None:
 
 
 def test_deep_agent_graph_binding_is_registered_in_process_registry() -> None:
-    # import app.agents.agent_factory 已触发模块级闭集注册。
     assert "deep-agent" in GRAPH_FACTORY_REGISTRY.registered_graph_ids()
     assert (
         GRAPH_FACTORY_REGISTRY.resolve(DEEP_AGENT_GRAPH_BINDING)
-        is agent_factory.create_my_deep_agent
+        is assemble_deep_agent
     )
 
 
-@pytest.mark.parametrize("revision", [4, 10, 11, 12, 13, 14])
+@pytest.mark.parametrize("revision", [4, 10, 11, 12, 13, 14, 16, 17])
 def test_previous_graph_revisions_are_unavailable(revision: int) -> None:
     previous = dataclasses.replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=revision)
     with pytest.raises(GraphBindingUnavailableError, match="graph_revision"):
         GRAPH_FACTORY_REGISTRY.resolve(previous)
-
-
-# ---------------------------------------------------------------------------
-# session-control thread_catalog 只读 authority
-# ---------------------------------------------------------------------------
-
-
-def test_session_control_adapter_loads_catalog_binding_without_json_store(
-    tmp_path: Path,
-) -> None:
-    from datetime import UTC, datetime
-
-    database_path = tmp_path / "session-control.sqlite"
-    thread_id = thread_id_at(datetime(2026, 6, 1, tzinfo=UTC))
-    expected = _binding()
-    record = ThreadGraphBindingRecord(*expected.selector_fields())
-    control = SessionControlStore(database_path)
-    control.initialize_main_thread(
-        thread_id,
-        datetime(2026, 6, 1, tzinfo=UTC),
-        record,
-    )
-    control.close()
-
-    reader = SessionControlGraphBindingStore(
-        lambda _session_id: SessionControlStore(database_path)
-    )
-    loaded = reader.load_graph_binding(_owner(thread_id=thread_id))
-
-    assert loaded == expected
-    assert not hasattr(reader, "save_graph_binding")
-    assert not (tmp_path / "graph-bindings.json").exists()
-
-
-def test_session_control_adapter_returns_none_for_unbound_catalog_row(
-    tmp_path: Path,
-) -> None:
-    from datetime import UTC, datetime
-
-    database_path = tmp_path / "session-control.sqlite"
-    thread_id = thread_id_at(datetime(2026, 6, 1, tzinfo=UTC))
-    control = SessionControlStore(database_path)
-    control.connection.execute(
-        "INSERT INTO thread_catalog (thread_id, kind, created_at) "
-        "VALUES (?, 'main', ?)",
-        (thread_id, datetime(2026, 6, 1, tzinfo=UTC).isoformat()),
-    )
-    control.close()
-
-    reader = SessionControlGraphBindingStore(
-        lambda _session_id: SessionControlStore(database_path)
-    )
-    assert reader.load_graph_binding(_owner(thread_id=thread_id)) is None
-
-
-def test_resolve_graph_binding_requires_persisted_selector() -> None:
-    from unittest.mock import MagicMock
-
-    from app.agents.graph_binding import GraphBindingStorePort
-
-    store = MagicMock(spec=GraphBindingStorePort)
-    store.load_graph_binding.return_value = None
-    with pytest.raises(GraphBindingUnavailableError, match="graph_binding_unavailable"):
-        resolve_graph_binding(store=store, owner=_owner())
-    store.load_graph_binding.assert_called_once_with(_owner())
-
-
-def test_resolve_graph_binding_returns_exact_registered_selector() -> None:
-    from unittest.mock import MagicMock
-
-    from app.agents.graph_binding import GraphBindingStorePort
-
-    binding = _binding()
-    graph_factory_registry = GraphFactoryRegistry()
-    graph_factory_registry.register(binding, _make_builder("exact"))
-    store = MagicMock(spec=GraphBindingStorePort)
-    store.load_graph_binding.return_value = binding
-
-    assert (
-        resolve_graph_binding(
-            store=store,
-            owner=_owner(),
-            registry=graph_factory_registry,
-        )
-        is binding
-    )
-
-
-def test_resolve_graph_binding_rejects_revision_drift_without_fallback() -> None:
-    from unittest.mock import MagicMock
-
-    from app.agents.graph_binding import GraphBindingStorePort
-
-    registered = _binding()
-    graph_factory_registry = GraphFactoryRegistry()
-    graph_factory_registry.register(registered, _make_builder("exact"))
-    store = MagicMock(spec=GraphBindingStorePort)
-    store.load_graph_binding.return_value = _binding(graph_revision=2)
-
-    with pytest.raises(GraphBindingUnavailableError, match="不回退"):
-        resolve_graph_binding(
-            store=store,
-            owner=_owner(),
-            registry=graph_factory_registry,
-        )
-
-
-# ---------------------------------------------------------------------------
-# P2：组合绑定辅助
-# ---------------------------------------------------------------------------
-
-
-def test_binding_for_combines_graph_and_thread_bindings() -> None:
-    thread_binding = ThreadRuntimeBinding(
-        session_id="ses_graph",
-        thread_id=thread_id_at(datetime(2026, 6, 1, tzinfo=UTC)),
-    )
-    combined = binding_for(DEEP_AGENT_GRAPH_BINDING, thread_binding)
-    assert isinstance(combined, InvocationGraphBinding)
-    assert combined.graph is DEEP_AGENT_GRAPH_BINDING
-    assert combined.thread is thread_binding
-    with pytest.raises(TypeError, match="GraphBinding"):
-        binding_for("not-graph", thread_binding)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="ThreadRuntimeBinding"):
-        binding_for(DEEP_AGENT_GRAPH_BINDING, "not-thread")  # type: ignore[arg-type]

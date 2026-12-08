@@ -12,10 +12,16 @@ if TYPE_CHECKING:
 RetentionScope = Literal["thread", "workspace"]
 ResourceKind = Literal["terminal", "browser"]
 ResourceSnapshot = dict[str, object]
+# None 表示首次读取、重连或通知缺口，需要重读当前范围；集合只使指定资源失效。
+ResourceChanges = frozenset[str] | None
 
 
 class ResourceAssociationMissing(ValueError):
     """调用的精确 Thread 已不再关联该资源；原操作未派发。"""
+
+
+class ResourceRequestNotDispatched(ValueError):
+    """原传输在发出外部请求前明确拒绝了本次操作。"""
 
 
 class ResourceRequestError(RuntimeError):
@@ -32,11 +38,15 @@ class ResourceTransportGrantRejected(RuntimeError):
         super().__init__(message)
 
 
-class ResourceSessionReader(Protocol):
+class ResourceSessionAccess(Protocol):
+    """资源 owner 核定 Session 归属及取得写准入所需的能力。"""
+
     @property
     def workspace_id(self) -> str: ...
 
-    def session_write_admission(self, session_id: str) -> AbstractAsyncContextManager[None]: ...
+    def session_write_admission(
+        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
+    ) -> AbstractAsyncContextManager[None]: ...
 
     async def get(self, session_id: str) -> SessionDTO: ...
 
@@ -52,7 +62,7 @@ class ResourceTransport(Protocol):
 
     async def get_resource(self, resource_id: str) -> ResourceSnapshot: ...
 
-    async def list_resources(self) -> list[ResourceSnapshot]: ...
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[ResourceSnapshot]: ...
 
     async def stop_resource(self, resource_id: str, *, reason: str | None = None) -> ResourceSnapshot: ...
 

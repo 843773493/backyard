@@ -7,15 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from app.gateway.federation.errors import (
+from app.gateway.federation.store import (
+    FederationControlStore,
+    federation_control_database,
+)
+from app.protocol.federation import (
     FEDERATION_CHANNEL_EPOCH_STALE,
     FEDERATION_GRANT_REPLAY,
     FEDERATION_GRANT_REPLAY_CONFLICT,
     FederationError,
-)
-from app.gateway.federation.store import (
-    FederationControlStore,
-    federation_control_database,
 )
 
 

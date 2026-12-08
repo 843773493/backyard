@@ -45,6 +45,7 @@ export function mountSessionLifecycleActions(options: {
     actions = useSessionLifecycleActions({
       apiPort,
       currentSession,
+      threadSelection: options.state.threadSelection,
       activeGatewayWorkspaceId: workspaceId,
       currentSessionGatewayWorkspaceId: workspaceId,
       workspaceRequestTargets: options.workspaceRequestTargets ?? testWorkspaceRequestTargetsFor(workspaceId),

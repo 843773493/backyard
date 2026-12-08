@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from contextlib import aclosing
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -16,7 +18,10 @@ from app.schemas.internal_v2.mcp import (
     McpServerDTO,
 )
 from app.services.infrastructure.mcp import connection_service
-from app.services.infrastructure.mcp.catalog_owner import McpCatalogOwner
+from app.services.infrastructure.mcp.catalog_owner import (
+    McpCatalogOwner,
+    McpManagementSnapshot,
+)
 from app.services.infrastructure.mcp.config import McpOAuthConfig, McpServerConfig
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
@@ -114,4 +119,32 @@ def test_restart_reconciles_operation_against_current_server_configuration(
         status="succeeded",
         stage="reconcile",
         error_code=None,
+        error_message=None,
     )
+
+
+async def test_management_observers_share_baseline_and_read_only_changed_connection(
+    connection_case: ConnectionCase,
+) -> None:
+    case = connection_case
+    case.owner.server_ids.return_value = ("remote",)
+    catalog = McpManagementSnapshot("initial", 1, tuple(case.owner.list_servers()))
+    case.owner.management_snapshot.return_value = catalog
+    case.operations.latest.return_value = [case.operation]
+    async with (
+        aclosing(case.service.changes()) as left,
+        aclosing(case.service.changes()) as right,
+    ):
+        assert await asyncio.gather(anext(left), anext(right)) == [catalog, catalog]
+        assert await asyncio.gather(anext(left), anext(right)) == [[case.operation], [case.operation]]
+        case.owner.management_snapshot.assert_called_once_with()
+        case.operations.latest.assert_called_once()
+        assert tuple(case.operations.latest.call_args.args[0]) == (case.operation.connection_id,)
+        case.operations.latest.reset_mock()
+
+        advanced = case.operation.model_copy(update={"status": "succeeded", "stage": "complete"})
+        case.operations.latest.return_value = [advanced]
+        case.service._operation_changed(advanced)
+        assert await asyncio.gather(anext(left), anext(right)) == [advanced, advanced]
+        case.owner.management_snapshot.assert_called_once_with()
+        case.operations.latest.assert_called_once_with((advanced.connection_id,))

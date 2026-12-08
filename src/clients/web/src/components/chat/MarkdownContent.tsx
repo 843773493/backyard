@@ -1,41 +1,88 @@
+import { t, formatNumber } from "../../../../shared/core/i18n/index.js";
 import React, {
   startTransition,
+  useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import rehypeSanitize from "rehype-sanitize";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import TooltipButton from "../overlays/TooltipButton";
+import { copyTextToClipboard } from "../../utils/clipboard";
+import { errorMessage } from "../../utils/errorMessage";
 import {
   isLikelyWorkspaceFileReference,
+  parseWorkspaceFileReference,
   remarkWorkspaceFileReferences,
+  unwrapWorkspaceFileReferenceHref,
 } from "../../utils/workspaceFileReferences";
-import WorkspaceFileReferenceLink from "./WorkspaceFileReferenceLink";
+import WorkspaceFileReferenceLink, { workspaceReferenceActions } from "./WorkspaceFileReferenceLink";
+import { truncateDisplayText } from "../../utils/displayText";
+import { TranscriptEditorContext, useChatItemMenu, type ChatItemMenuHandlers } from "./itemContextMenu";
+import { TranscriptMedia } from "./TranscriptMedia";
+import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
+import { WorkspaceFileMarkdownImage } from "../workspace/preview/WorkspaceMarkdownImage";
 
 function isExternalHref(href: string): boolean {
   return /^(https?:|mailto:|tel:)/i.test(href);
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkWorkspaceFileReferences];
-const REHYPE_PLUGINS = [rehypeSanitize];
-const MARKDOWN_COMPONENTS: Components = {
+const workspaceImageProtocol = /^(?:boxteam|file):\/\//i;
+const REHYPE_PLUGINS = [[rehypeSanitize, {
+  ...defaultSchema,
+  protocols: { ...defaultSchema.protocols, src: [...(defaultSchema.protocols?.src ?? []), "boxteam", "file"] },
+}]] satisfies NonNullable<React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
+
+function TranscriptExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const menu = useChatItemMenu(() => [{
+    id: "openLink", label: t("chat.itemMenu.openLink"), tooltip: href,
+    run: () => { window.open(href, "_blank", "noopener,noreferrer"); },
+  }, {
+    id: "copyLink", label: t("chat.itemMenu.copyLink"), tooltip: t("chat.itemMenu.copyLinkHint"),
+    run: () => copyTextToClipboard(href),
+  }]);
+  return <a {...menu} href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+}
+
+function TranscriptMarkdownImage({ src, alt, title }: { src: string; alt?: string; title?: string }) {
+  const context = useWorkspaceFileReferenceContext();
+  const name = alt || t("chat.output.image");
+  if (/^https?:\/\//i.test(src) || src.startsWith("//")) return <TranscriptMedia source={src} name={name} title={title} />;
+  const hash = src.indexOf("#");
+  try {
+    const path = hash < 0 ? src : src.slice(0, hash);
+    const reference = parseWorkspaceFileReference(workspaceImageProtocol.test(path) ? path : decodeURIComponent(path));
+    if (context?.workspaceId && reference) return <WorkspaceFileMarkdownImage
+      key={JSON.stringify([context.workspaceId, src])} apiPort={context.apiPort} workspaceId={context.workspaceId}
+      target={{ kind: "workspace", path: reference.path, fragment: hash < 0 ? "" : src.slice(hash) }}
+      alt={name} title={title}
+      renderImage={source => <TranscriptMedia source={source} name={name} title={title}
+        actions={workspaceReferenceActions(context, reference.path, true)} />} />;
+  } catch (error) {
+    return <span role="alert">{errorMessage(error)}</span>;
+  }
+  return <span>{name}</span>;
+}
+
+const INLINE_MARKDOWN_COMPONENTS: Components = {
   a: ({ children, href }) => {
     if (href && isExternalHref(href)) {
-      return (
-        <a href={href} target="_blank" rel="noopener noreferrer">
-          {children}
-        </a>
-      );
+      return <TranscriptExternalLink href={href}>{children}</TranscriptExternalLink>;
     }
     return href ? (
-      <WorkspaceFileReferenceLink target={href}>
+      <WorkspaceFileReferenceLink target={unwrapWorkspaceFileReferenceHref(href)} explicitLink>
         {children}
       </WorkspaceFileReferenceLink>
     ) : (
       <span>{children}</span>
     );
   },
+  img: ({ src, alt, title }) => src
+    ? <TranscriptMarkdownImage src={src} alt={alt} title={title ?? undefined} />
+    : <span>{alt}</span>,
   code: ({ children, className }) => {
     const codeValue = String(children).replace(/\n$/, "");
     if (className || String(children).endsWith("\n")) {
@@ -51,6 +98,53 @@ const MARKDOWN_COMPONENTS: Components = {
     );
   },
 };
+
+const MarkdownCodeBlock: NonNullable<Components["pre"]> = ({ node, children }) => {
+  const [wrap, setWrap] = useState(false);
+  const [copyResult, setCopyResult] = useState({ text: "", error: false });
+  const editor = useContext(TranscriptEditorContext);
+  const code = node?.children[0];
+  const isCode = code?.type === "element" && code.tagName === "code";
+  const source = isCode ? code.children.map(child => child.type === "text" ? child.value : "").join("") : "";
+  const classNames = isCode ? code.properties.className : undefined;
+  const languageClass = Array.isArray(classNames)
+    ? classNames.find((name): name is string => typeof name === "string" && name.startsWith("language-"))
+    : undefined;
+  const language = languageClass?.slice(9);
+  const copy = async () => {
+    try {
+      await copyTextToClipboard(source);
+      setCopyResult({ text: t("chat.markdown.codeCopied"), error: false });
+    } catch (error) {
+      setCopyResult({ text: t("chat.markdown.codeCopyFailed", errorMessage(error)), error: true });
+    }
+  };
+  const menu = useChatItemMenu(() => [
+    ...(editor ? [{ id: "openCodeInEditor", label: t("chat.itemMenu.openInEditor"),
+      tooltip: t("chat.itemMenu.openCodeHint"), run: () => editor.openCode(source, language) }] : []),
+    { id: "copyCode", label: t("chat.markdown.codeCopy"), tooltip: t("chat.markdown.codeCopy"), run: copy },
+    { id: "wrapCode", label: t(wrap ? "chat.markdown.codeUnwrap" : "chat.markdown.codeWrap"),
+      tooltip: t(wrap ? "chat.markdown.codeUnwrap" : "chat.markdown.codeWrap"), run: () => setWrap(!wrap) },
+  ], isCode);
+  if (!isCode) return <pre>{children}</pre>;
+  return <div className="chat-code-block" {...menu}>
+    <div className="chat-code-toolbar">
+      <span className="chat-code-language">{language ?? t("chat.markdown.code")}</span>
+      <TooltipButton type="button" className="button-with-icon" aria-label={t("chat.markdown.codeWrap")}
+        tooltip={t("chat.markdown.codeWrap")} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
+        <span className="codicon codicon-word-wrap" aria-hidden="true" />
+      </TooltipButton>
+      <TooltipButton type="button" className="button-with-icon" aria-label={t("chat.markdown.codeCopy")}
+        tooltip={copyResult.text && !copyResult.error ? copyResult.text : t("chat.markdown.codeCopy")} onClick={() => void copy()}>
+        <span className={`codicon ${copyResult.text && !copyResult.error ? "codicon-check" : "codicon-copy"}`} aria-hidden="true" />
+      </TooltipButton>
+    </div>
+    <pre className={wrap ? "chat-code-wrap" : undefined}>{children}</pre>
+    <div className={copyResult.error ? "chat-code-copy-error" : "chat-code-copy-status"} role="status">{copyResult.text}</div>
+  </div>;
+};
+
+const MARKDOWN_COMPONENTS: Components = { ...INLINE_MARKDOWN_COMPONENTS, pre: MarkdownCodeBlock };
 const STREAMING_MARKDOWN_RENDER_INTERVAL_MS = 80;
 const MARKDOWN_ENHANCEMENT_QUIET_MS = 600;
 export const LARGE_MARKDOWN_DEFER_THRESHOLD = 6_000;
@@ -58,14 +152,17 @@ export const LARGE_MARKDOWN_PREVIEW_LENGTH = 6_000;
 
 const MemoizedMarkdown = React.memo(function MemoizedMarkdown({
   value,
+  codeToolbar,
 }: {
   value: string;
+  codeToolbar: boolean;
 }): React.ReactNode {
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={REHYPE_PLUGINS}
-      components={MARKDOWN_COMPONENTS}
+      urlTransform={(url, key) => key === "src" && workspaceImageProtocol.test(url) ? url : defaultUrlTransform(url)}
+      components={codeToolbar ? MARKDOWN_COMPONENTS : INLINE_MARKDOWN_COMPONENTS}
     >
       {value}
     </ReactMarkdown>
@@ -209,54 +306,70 @@ export interface MarkdownContentProps {
   value: string;
   className?: string;
   streaming?: boolean;
+  preview?: "head" | "tail";
   renderMode?: MarkdownRenderMode;
   responseSources?: string;
+  contextMenu?: ChatItemMenuHandlers;
+  rootRef?: React.Ref<HTMLDivElement>;
+  description?: string;
 }
 
 function MarkdownContent({
   value,
   className = "",
   streaming = false,
+  preview = "head",
   renderMode = "progressive",
   responseSources,
+  contextMenu,
+  rootRef,
+  description,
 }: MarkdownContentProps): React.ReactNode {
   const renderedValue = useStreamingMarkdownValue(value, streaming);
-  const [fullyRenderedValue, setFullyRenderedValue] = useState<string | null>(null);
-  const renderMarkdown = useProgressiveMarkdown(
-    renderedValue,
-    streaming,
-    renderMode,
-  );
-  const boundedMarkdown = renderMarkdown
-    && renderedValue.length >= LARGE_MARKDOWN_DEFER_THRESHOLD
-    && fullyRenderedValue !== renderedValue;
-  const markdownValue = boundedMarkdown
-    ? renderedValue.slice(0, LARGE_MARKDOWN_PREVIEW_LENGTH)
+  const [expanded, setExpanded] = useState(false);
+  const showTail = streaming || preview === "tail";
+  const large = renderedValue.length >= LARGE_MARKDOWN_DEFER_THRESHOLD;
+  const bounded = large && !expanded;
+  const displayValue = bounded
+    ? showTail
+      ? renderedValue.slice(-LARGE_MARKDOWN_PREVIEW_LENGTH).replace(/^[\uDC00-\uDFFF]/, "")
+      : truncateDisplayText(renderedValue, LARGE_MARKDOWN_PREVIEW_LENGTH)
     : renderedValue;
-  const markdown = <MemoizedMarkdown value={markdownValue} />;
+  const renderMarkdown = useProgressiveMarkdown(displayValue, streaming, renderMode);
+  const content = renderMarkdown
+    ? <MemoizedMarkdown value={displayValue} codeToolbar={!bounded && !streaming} />
+    : <div className="chat-markdown-lightweight">{displayValue}</div>;
   return (
     <div
+      ref={rootRef}
       className={`chat-markdown ${className}`.trim()}
       data-response-sources={responseSources}
       data-markdown-rendering={renderMarkdown ? "enhanced" : "lightweight"}
       aria-busy={!renderMarkdown}
+      aria-description={description}
+      {...contextMenu}
     >
-      {renderMarkdown ? (
-        boundedMarkdown ? (
-          <>
-            <div className="chat-markdown-bounded">{markdown}</div>
-            <button
-              type="button"
-              className="chat-markdown-show-full"
-              onClick={() => setFullyRenderedValue(renderedValue)}
-            >
-              渲染完整 Markdown（{renderedValue.length.toLocaleString()} 字符）
-            </button>
-          </>
-        ) : markdown
-      ) : (
-        <div className="chat-markdown-lightweight">{renderedValue}</div>
-      )}
+      {large ? (
+        <>
+          {bounded && showTail ? (
+            <div className="chat-markdown-preview-note">{t("chat.markdown.tail")}</div>
+          ) : null}
+          <div className={bounded
+            ? `chat-markdown-bounded${showTail ? " chat-markdown-tail" : ""}`
+            : undefined}>
+            {content}
+          </div>
+          <button
+            type="button"
+            className="chat-markdown-show-full"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? t("chat.markdown.collapse")
+              : t("chat.markdown.full", formatNumber(renderedValue.length))}
+          </button>
+        </>
+      ) : content}
     </div>
   );
 }
@@ -265,6 +378,10 @@ export default React.memo(MarkdownContent, (previous, next) =>
   previous.value === next.value
   && previous.className === next.className
   && previous.streaming === next.streaming
+  && previous.preview === next.preview
   && previous.renderMode === next.renderMode
-  && previous.responseSources === next.responseSources,
+  && previous.responseSources === next.responseSources
+  && previous.rootRef === next.rootRef
+  && previous.description === next.description
+  && previous.contextMenu === next.contextMenu,
 );

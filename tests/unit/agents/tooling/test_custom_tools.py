@@ -11,7 +11,7 @@ from app.agents.custom_tools import (
     CustomToolFactoryContext,
     build_custom_tools,
 )
-from app.agents.policy import custom_tool_spec_names, parse_custom_tool_specs
+from app.agents.policy import parse_custom_tool_specs
 from app.agents.tool_invocation_context import ToolInvocationContext
 
 TEST_TOOL_SPEC = {
@@ -22,7 +22,7 @@ TEST_TOOL_SPEC = {
 
 def _context() -> CustomToolFactoryContext:
     return CustomToolFactoryContext(
-        session_id="ses_test",
+
         agent_id="default",
         sender_agent_id="default",
         workspace_root=Path.cwd(),
@@ -33,15 +33,15 @@ def _context() -> CustomToolFactoryContext:
         session_context_query_service=MagicMock(),
         workspace_session_context_client=MagicMock(),
         session_orchestrator=MagicMock(),
-        config_service=MagicMock(),
+        config_service=MagicMock(get_plugin_tool_ui=MagicMock(return_value=None)),
         terminal_resource_owner=MagicMock(),
         browser_resource_owner=MagicMock(),
         invocation_context=ToolInvocationContext(),
     )
 
 
-def test_build_custom_tools_loads_factory_from_config_spec() -> None:
-    tools = build_custom_tools([TEST_TOOL_SPEC], context=_context())
+def test_build_custom_tools_loads_factory_from_parsed_spec() -> None:
+    tools = build_custom_tools(parse_custom_tool_specs([TEST_TOOL_SPEC]), context=_context())
 
     assert [tool.name for tool in tools] == ["test_tool_2"]
     assert tools[0].invoke({}) == "4568"
@@ -57,11 +57,11 @@ def test_product_skill_associations_require_actual_browser_or_debug_producer() -
         definition_from_tool,
     )
 
-    tools = build_custom_tools([
+    tools = build_custom_tools(parse_custom_tool_specs([
         {"tool_id": "openBrowserPage"},
         {"name": "evaluate_expression", "factory": "app.agents.tools.debugging:create_debugging_tool",
          "options": {"tool_name": "evaluate_expression"}},
-    ], context=replace(_context(), node_debug_service=MagicMock()))
+    ]), context=replace(_context(), node_debug_service=MagicMock()))
     for tool, plugin_id in zip(tools, ("browser", "debugging"), strict=True):
         source = SkillToolSource(
             name=f"{plugin_id}-guide", source_id="gateway-source", entry_identity=f"plugin:{plugin_id}",
@@ -107,88 +107,11 @@ def test_build_custom_tools_passes_each_spec_options_to_factory(
     )
 
     build_custom_tools(
-        [{**TEST_TOOL_SPEC, "options": {"mode": "strict"}}],
+        parse_custom_tool_specs([{**TEST_TOOL_SPEC, "options": {"mode": "strict"}}]),
         context=_context(),
     )
 
     assert received_options == [{"mode": "strict"}]
-
-
-def test_custom_tool_spec_names_reads_names_from_config_spec() -> None:
-    assert custom_tool_spec_names([TEST_TOOL_SPEC]) == {"test_tool_2"}
-
-
-def test_builtin_tool_id_resolves_current_factory_and_preserves_stable_config() -> None:
-    specs = parse_custom_tool_specs([{"tool_id": "read_context"}])
-
-    assert specs[0].name == "read_context"
-    assert specs[0].factory_path.endswith(":create_read_context_tool")
-    assert specs[0].to_config() == {"tool_id": "read_context"}
-
-
-def test_custom_tool_spec_parser_strips_fields_and_copies_options() -> None:
-    options = {"mode": "strict"}
-
-    specs = parse_custom_tool_specs(
-        [
-            {
-                "name": "  test_tool_2  ",
-                "factory": "  app.agents.tools.testing:create_test_tool_2  ",
-                "options": options,
-                "description": "  测试工具  ",
-            }
-        ]
-    )
-    options["mode"] = "changed"
-
-    assert specs[0].name == "test_tool_2"
-    assert specs[0].factory_path == ("app.agents.tools.testing:create_test_tool_2")
-    assert specs[0].options == {"mode": "strict"}
-    assert specs[0].description == "测试工具"
-
-
-def test_custom_tool_spec_parser_rejects_duplicate_normalized_names() -> None:
-    with pytest.raises(ValueError, match="重复扩展工具名: test_tool_2"):
-        parse_custom_tool_specs(
-            [
-                TEST_TOOL_SPEC,
-                {
-                    **TEST_TOOL_SPEC,
-                    "name": " test_tool_2 ",
-                },
-            ]
-        )
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
-        ("name", "   ", r"\.name 必须是非空字符串"),
-        ("factory", "   ", r"\.factory 必须是非空字符串"),
-        ("factory", "missing_colon", "必须使用"),
-        ("options", [], "options 必须是对象"),
-    ],
-)
-def test_custom_tool_spec_parser_rejects_invalid_fields(
-    field: str,
-    value: object,
-    message: str,
-) -> None:
-    with pytest.raises((TypeError, ValueError), match=message):
-        parse_custom_tool_specs([{**TEST_TOOL_SPEC, field: value}])
-
-
-def test_build_custom_tools_rejects_name_only_config() -> None:
-    with pytest.raises(ValueError, match="不支持只写工具名"):
-        build_custom_tools(["test_tool_2"], context=_context())
-
-
-def test_build_custom_tools_rejects_non_object_options() -> None:
-    with pytest.raises(TypeError, match="options 必须是对象"):
-        build_custom_tools(
-            [{**TEST_TOOL_SPEC, "options": "invalid"}],
-            context=_context(),
-        )
 
 
 def test_build_custom_tools_rejects_hidden_runtime_injection(
@@ -211,4 +134,25 @@ def test_build_custom_tools_rejects_hidden_runtime_injection(
         TypeError,
         match="必须由 CustomToolFactoryContext 容器注入",
     ):
-        build_custom_tools([TEST_TOOL_SPEC], context=_context())
+        build_custom_tools(parse_custom_tool_specs([TEST_TOOL_SPEC]), context=_context())
+
+
+def test_declared_activity_ui_reaches_catalog_without_changing_execution_contract() -> None:
+    from app.agents.policy.tool_capability import metadata_for_tool
+    from app.services.infrastructure.mcp.tool_definitions import definition_from_tool
+    from app.services.mapping.tool_catalog import tools_to_catalog_definitions
+
+    plain, = build_custom_tools(parse_custom_tool_specs([TEST_TOOL_SPEC]), context=_context())
+    spec, = parse_custom_tool_specs([{**TEST_TOOL_SPEC, "ui": {
+        "activity": {"running": {"zh-cn": "正在读取文件", "en": "Reading files"}},
+    }}])
+    described, = build_custom_tools([spec], context=_context())
+    original = definition_from_tool(plain, metadata_for_tool(plain, origin="custom"))
+    current = definition_from_tool(described, metadata_for_tool(described, origin="custom"))
+    assert current.ui.activity.running["zh-cn"] == "正在读取文件"
+    assert (current.resource_payload, current.contract_payload, current.schema_hash) == (
+        original.resource_payload, original.contract_payload, original.schema_hash,
+    )
+    catalog, = tools_to_catalog_definitions([described], custom_specs=[spec])
+    assert catalog["ui"] == spec.ui.model_dump(mode="json", exclude_none=True)
+    assert plain.invoke({}) == described.invoke({}) == "4568"

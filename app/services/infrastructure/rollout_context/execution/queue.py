@@ -4,28 +4,55 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Collection, Mapping
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from app.core.identifier import create_prefixed_id
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
+    ComposerPendingRecord,
     ExecutionCompletion,
     ExecutionCompletionPage,
+    ExecutionQueueDispatch,
     ExecutionQueueInput,
+    ExecutionQueuePause,
+    ExecutionQueuePhase,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
+    InterruptDependency,
+    QueueOrderConflictError,
+    TurnExecutionState,
 )
 from app.domain.itemized.hashing import sha256_jcs
+from app.services.infrastructure.rollout_context.execution.steering import (
+    _has_queued_user_input,
+)
+from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
+    has_execution_preparation,
+    read_terminal_result,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
+    RolloutReadSnapshot,
 )
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
+)
+
+# 用户输入先于内部完成通知，后台任务最后；沿用原冻结输入，不新增优先级账本。
+# 负位置只由显式继续分配，保证恢复原执行先于保留输入。活动执行始终不被抢占。
+_QUEUE_ORDER = (
+    "CASE phase WHEN 'queued' THEN 1 ELSE 0 END,"
+    "CASE WHEN queue_position<0 THEN -1 WHEN priority=1 THEN 2 "
+    "WHEN composer_operation_id IS NOT NULL OR EXISTS (SELECT 1 FROM executions e WHERE e.execution_id=execution_queue.execution_id "
+    "AND e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL) THEN 0 ELSE 1 END,"
+    "queue_position,admission_commit_id"
 )
 
 if TYPE_CHECKING:
@@ -34,8 +61,118 @@ if TYPE_CHECKING:
     )
 
 
+def _interrupt_dependency_satisfied(connection: sqlite3.Connection, dependency: InterruptDependency) -> bool:
+    boundary = read_terminal_result(connection, execution_id=dependency.execution_id, turn_id=dependency.turn_id)
+    return (boundary is not None and boundary.interrupt_request_id == dependency.request_id
+            and boundary.outcome in {"cancelled", "interrupted"})
+
+
 class RolloutExecutionQueueMixin:
     _storage: RolloutStorage
+
+    def execution_queue_activity(self, session_id: str, thread_id: str, *, limit: int) -> dict[str, object]:
+        """只投影活动记录；不加载冻结输入、不打开 rollout JSONL。"""
+        try:
+            with self._storage.read_connection(session_id, thread_id) as connection:
+                active = connection.execute(
+                    "SELECT q.job_id,q.execution_id,q.phase,e.turn_id,a.task_trigger,w.source_id "
+                    "FROM execution_queue q JOIN executions e USING(execution_id) "
+                    "LEFT JOIN turn_acceptances a USING(session_id,thread_id,turn_id) "
+                    "LEFT JOIN runtime_execution_wakeups w ON w.job_id=q.job_id "
+                    "WHERE q.checkpoint_ns='' AND q.phase IN ('claimed','started')",
+                ).fetchone()
+                pause = self._read_queue_pause(connection, session_id, thread_id, "")
+                rows = connection.execute(
+                    "SELECT execution_queue.job_id,execution_queue.execution_id,e.turn_id,execution_queue.queue_dispatch_policy,"
+                    "a.task_trigger,execution_queue.idle_eligible,execution_queue.admission_commit_id,w.source_id,"
+                    "execution_queue.composer_message_id,"
+                    "json_extract(execution_queue.input_json,'$.interrupt_dependency') "
+                    "FROM execution_queue LEFT JOIN executions e USING(execution_id) "
+                    "LEFT JOIN turn_acceptances a USING(session_id,thread_id,turn_id) "
+                    "LEFT JOIN runtime_execution_wakeups w ON w.job_id=execution_queue.job_id "
+                    "WHERE execution_queue.checkpoint_ns='' AND execution_queue.phase='queued' "
+                    f"ORDER BY {_QUEUE_ORDER} LIMIT ?", (limit + 1,),
+                ).fetchall()
+                current = None if active is None else dict(zip(
+                    ("job_id", "execution_id", "phase", "turn_id", "source", "source_id"), active, strict=True,
+                ))
+                head_wait = "dispatch_gate"
+                if rows and active is None and pause is None:
+                    _job, _execution, _turn, policy, _trigger, idle, commit, _source, _message_id, raw_dependency = rows[0]
+                    if raw_dependency is not None:
+                        dependency = InterruptDependency(**json.loads(raw_dependency))
+                        if not _interrupt_dependency_satisfied(connection, dependency):
+                            head_wait = "directed_interrupt"
+                    elif policy == "after_execution_interrupt":
+                        previous = self._previous_dispatch(connection, "")
+                        terminal = None if previous is None else read_terminal_result(connection, execution_id=previous[0], turn_id=previous[1])
+                        if (previous is None and not idle) or (
+                            terminal is not None and not terminal.after_interrupt_requested and not (idle and terminal.commit_id < commit)
+                        ):
+                            head_wait = "execution_interrupt"
+                queue = [
+                    {"job_id": job, "execution_id": execution, "turn_id": turn, "source": trigger, "source_id": source_id,
+                     **({"message_id": message_id} if message_id is not None else {}),
+                     "queue_dispatch_policy": policy,
+                     "waiting_for": "paused" if pause is not None else "active_execution" if active is not None else
+                     "earlier_queue_item" if index else head_wait}
+                    for index, (job, execution, turn, policy, trigger, _, _, source_id, message_id, _) in enumerate(rows[:limit])
+                ]
+                return {"revision": self._read_queue_revision(connection), "execution": current,
+                        "paused": pause is not None, "queued_user_input": _has_queued_user_input(connection, ""),
+                        "queue": queue, "queue_truncated": len(rows) > limit}
+        except RolloutNotMaterializedError:
+            return {"revision": 0, "execution": None, "paused": False, "queued_user_input": False,
+                    "queue": [], "queue_truncated": False}
+
+    def execution_queue_phase(self, session_id: str, thread_id: str, job_id: str) -> str:
+        with self._storage.read_connection(session_id, thread_id) as connection:
+            row = connection.execute(
+                "SELECT phase FROM execution_queue WHERE checkpoint_ns='' AND job_id=?", (job_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"执行队列引用不存在: job_id={job_id}")
+        return row[0]
+
+    @staticmethod
+    def _previous_dispatch(connection: sqlite3.Connection, checkpoint_ns: str) -> tuple[str, str | None] | None:
+        return connection.execute(
+            "SELECT q.execution_id,e.turn_id FROM execution_queue q JOIN executions e USING(execution_id) "
+            "WHERE q.checkpoint_ns=? AND q.dispatch_order IS NOT NULL ORDER BY q.dispatch_order DESC LIMIT 1",
+            (checkpoint_ns,),
+        ).fetchone()
+
+    def turn_execution_states(
+        self, session_id: str, thread_id: str, turn_ids: Collection[str],
+    ) -> dict[str, TurnExecutionState]:
+        """按 Turn 索引读取最近一次执行和暂停意图，不读取队列输入。"""
+        with self._storage.read_connection(session_id, thread_id) as connection:
+            return {
+                turn_id: TurnExecutionState(*row)
+                for turn_id in turn_ids
+                if (row := connection.execute(
+                    "SELECT e.job_id,e.execution_id,q.phase,e.outcome,p.execution_id "
+                    "FROM turn_records t JOIN executions e "
+                    "ON e.execution_id=COALESCE(t.last_execution_id,t.initial_execution_id) "
+                    "JOIN execution_queue q ON q.execution_id=e.execution_id AND q.checkpoint_ns='' "
+                    "LEFT JOIN execution_queue_pause p ON p.checkpoint_ns=q.checkpoint_ns "
+                    "AND p.execution_id IN (e.execution_id,e.resumed_from_execution_id) "
+                    "WHERE t.session_id=? AND t.thread_id=? AND t.turn_id=?",
+                    (session_id, thread_id, turn_id),
+                ).fetchone()) is not None
+            }
+
+    def turn_initial_queue_input(self, session_id: str, thread_id: str, turn_id: str) -> ExecutionQueueInput:
+        """外部操作回报沿用来源 Turn 冻结的路由，不读取当前活动执行。"""
+        with self._storage.read_connection(session_id, thread_id) as connection:
+            row = connection.execute(
+                "SELECT e.job_id FROM turn_records t JOIN executions e ON e.execution_id=t.initial_execution_id "
+                "WHERE t.session_id=? AND t.thread_id=? AND t.turn_id=?",
+                (session_id, thread_id, turn_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"来源 Turn 缺少原 execution: {turn_id}")
+            return self._execution_queue_record(connection, session_id, thread_id, "", row[0]).input
 
     def execution_completions(self, session_id: str, thread_id: str, *,
                               after_commit_id: int | None, limit: int = 100) -> ExecutionCompletionPage:
@@ -55,7 +192,7 @@ class RolloutExecutionQueueMixin:
                     "WITH page AS MATERIALIZED (SELECT c.commit_id AS first_commit_id,e.execution_id,e.job_id,e.execution_origin,e.turn_id "
                     "FROM storage_commits c NOT INDEXED CROSS JOIN executions e ON e.execution_id IN ("
                     "SELECT execution_id FROM executions WHERE execution_id=c.subject_id AND execution_origin='internal' "
-                    "UNION ALL SELECT execution_id FROM executions WHERE turn_id=c.subject_id AND execution_origin='user_turn' "
+                    "UNION ALL SELECT execution_id FROM executions WHERE turn_id=c.subject_id AND execution_origin='turn' "
                     "AND c.idempotency_key IN ('terminal:'||turn_id||':'||execution_id||':'||c.outcome,"
                     "'execution-lost:'||turn_id||':'||execution_id)) "
                     "WHERE c.commit_id>? AND c.status='committed' AND c.commit_kind='terminal_convergence' "
@@ -92,6 +229,9 @@ class RolloutExecutionQueueMixin:
         self._validate_execution_queue_input(connection, admission, queue_input)
         cursor = self.execution_admission_cursor(admission, connection=connection, checkpoint_ns=checkpoint_ns)
         payload = asdict(queue_input)
+        # 旧队列的准入 hash 不因新增可选因果引用而变化。
+        if queue_input.interrupt_dependency is None:
+            del payload["interrupt_dependency"]
         digest = sha256_jcs(payload)
         row = connection.execute(
             "SELECT input_hash FROM execution_queue WHERE checkpoint_ns=? AND job_id=?",
@@ -101,13 +241,33 @@ class RolloutExecutionQueueMixin:
             if row != (digest,):
                 raise ValueError(f"执行队列输入冲突: job_id={admission.job_id}")
         else:
+            promoted = connection.execute(
+                "UPDATE execution_queue SET job_id=?,execution_id=?,admission_commit_id=?,input_json=?,input_hash=?,"
+                "queue_dispatch_policy=?,composer_result='opened',updated_at=? "
+                "WHERE checkpoint_ns=? AND composer_operation_id=? AND composer_submission_hash=? "
+                "AND composer_message_id=? AND composer_result IS NULL AND phase='queued' RETURNING composer_received_commit_id",
+                (admission.job_id, admission.execution_id, cursor.commit_id, canonical_json_text(payload), digest,
+                 queue_input.queue_dispatch_policy, utc_now_text(), checkpoint_ns,
+                 admission.admission_idempotency_key, queue_input.submission_hash, queue_input.message_id),
+            ).fetchone()
+            if promoted is not None:
+                connection.execute("DELETE FROM composer_input_payloads WHERE received_commit_id=?", promoted)
+                return self._execution_queue_record(connection, admission.session_id, admission.thread_id, checkpoint_ns, admission.job_id)
             outcome = connection.execute("SELECT outcome FROM executions WHERE execution_id=?", (admission.execution_id,)).fetchone()[0]
+            idle_eligible = (
+                connection.execute(
+                    "SELECT 1 FROM execution_queue WHERE checkpoint_ns=? AND phase<>'terminal' LIMIT 1",
+                    (checkpoint_ns,),
+                ).fetchone() is None
+                and self._read_queue_pause(connection, admission.session_id, admission.thread_id, checkpoint_ns) is None
+            )
             connection.execute(
                 "INSERT INTO execution_queue(checkpoint_ns,job_id,execution_id,admission_commit_id,input_json,input_hash,"
-                "delivery_policy,phase,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "queue_dispatch_policy,phase,created_at,updated_at,queue_position,priority,idle_eligible) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (checkpoint_ns, admission.job_id, admission.execution_id, cursor.commit_id,
-                 canonical_json_text(payload), digest, queue_input.delivery_policy,
-                 "queued" if outcome == "unknown" else "terminal", queue_input.created_at, queue_input.created_at),
+                 canonical_json_text(payload), digest, queue_input.queue_dispatch_policy,
+                 "queued" if outcome == "unknown" else "terminal", queue_input.created_at, queue_input.created_at,
+                 cursor.commit_id, int(queue_input.background), int(idle_eligible)),
             )
         return self._execution_queue_record(connection, admission.session_id, admission.thread_id, checkpoint_ns, admission.job_id)
 
@@ -115,26 +275,44 @@ class RolloutExecutionQueueMixin:
         binding = queue_input.execution_binding
         if binding.admission_idempotency_key != admission.admission_idempotency_key:
             raise ValueError("队列输入与 admission key 不一致")
-        if isinstance(binding, UserExecutionIdentity):
-            ingress = connection.execute(
-                "SELECT accepted_ingress_id FROM turn_acceptances WHERE session_id=? AND thread_id=? AND turn_id=?",
+        if isinstance(binding, TurnExecutionIdentity):
+            root = connection.execute(
+                "SELECT message.message_id FROM turn_records turn JOIN turns projection ON projection.turn_id=turn.turn_id "
+                "JOIN messages message ON message.message_sequence=projection.user_message_sequence "
+                "WHERE turn.session_id=? AND turn.thread_id=? AND turn.turn_id=?",
                 (admission.session_id, admission.thread_id, admission.turn_id),
             ).fetchone()
             if (admission.execution_origin, admission.job_id, admission.turn_id) != (
-                "user_turn", binding.job_id, binding.turn_id,
-            ) or ingress != (queue_input.message_id,):
-                raise ValueError("队列输入与 user admission identity 不一致")
+                "turn", binding.job_id, binding.turn_id,
+            ) or root != (queue_input.message_id,):
+                raise ValueError("队列输入与任务根 identity 不一致")
         elif isinstance(binding, InternalExecutionIntent):
             if admission.execution_origin != "internal" or binding.execution_id != admission.execution_id:
                 raise ValueError("队列输入与 internal admission identity 不一致")
+            # 以原准入事实隔离派生请求，不能仅相信调用方换掉 reference 后的 binding。
+            kind = connection.execute(
+                "SELECT json_extract(metadata_json,'$.request_input.kind') FROM storage_commits "
+                "WHERE commit_kind='execution_admission' AND subject_id=? AND idempotency_key=?",
+                (admission.execution_id, f"internal-admission:{admission.admission_idempotency_key}"),
+            ).fetchone()
+            if kind == ("derived_reference",):
+                raise ValueError("摘要派生 execution 不得进入普通 Agent Job 队列")
 
     def _execution_queue_record(
         self, connection: sqlite3.Connection, session_id: str, thread_id: str,
         checkpoint_ns: str, job_id: str,
     ) -> ExecutionQueueRecord:
         row = connection.execute(
-            "SELECT execution_id,admission_commit_id,input_json,input_hash,delivery_policy,phase,"
-            "claim_owner,claim_generation,updated_at,(SELECT outcome FROM executions WHERE execution_id=execution_queue.execution_id) "
+            "SELECT execution_id,admission_commit_id,input_json,input_hash,queue_dispatch_policy,phase,"
+            "claim_owner,claim_generation,updated_at,(SELECT outcome FROM executions WHERE execution_id=execution_queue.execution_id),queue_position,priority,idle_eligible,"
+            "(SELECT MIN(attempt.started_at) FROM executions execution JOIN executions attempt "
+            "ON attempt.session_id=execution.session_id AND attempt.thread_id=execution.thread_id AND attempt.turn_id=execution.turn_id "
+            "WHERE execution.execution_id=execution_queue.execution_id),"
+            "(SELECT acceptance.task_trigger FROM executions execution "
+            "JOIN turn_acceptances acceptance USING(session_id,thread_id,turn_id) "
+            "WHERE execution.execution_id=execution_queue.execution_id),"
+            "(SELECT accepted_ingress_id IS NOT NULL AND resumed_from_execution_id IS NULL "
+            "FROM executions WHERE execution_id=execution_queue.execution_id) "
             "FROM execution_queue WHERE checkpoint_ns=? AND job_id=?",
             (checkpoint_ns, job_id),
         ).fetchone()
@@ -143,6 +321,15 @@ class RolloutExecutionQueueMixin:
         admission = self._read_execution_admission_connection(
             connection, session_id=session_id, thread_id=thread_id, execution_id=row[0], checkpoint_ns=checkpoint_ns,
         )
+        # TODO：旧开发版仅保留历史读取；待退役其 rollout 格式后移除这个切换检查。
+        if admission.turn_id is None and row[5] != "terminal" and connection.execute(
+            "SELECT 1 FROM runtime_execution_wakeups WHERE admission_idempotency_key=?",
+            (admission.admission_idempotency_key,),
+        ).fetchone() is not None:
+            raise RuntimeError(
+                "旧无 Turn 运行时任务须在旧 runtime 结算后再升级: "
+                f"session_id={session_id}, thread_id={thread_id}, job_id={job_id}"
+            )
         cursor = self.execution_admission_cursor(admission, connection=connection, checkpoint_ns=checkpoint_ns)
         payload = json.loads(row[2])
         if row[1] != cursor.commit_id or sha256_jcs(payload) != row[3]:
@@ -151,49 +338,150 @@ class RolloutExecutionQueueMixin:
         self._validate_execution_queue_input(connection, admission, queue_input)
         if admission.job_id != job_id:
             raise RuntimeError("执行队列与 admission Job identity 不一致")
-        return ExecutionQueueRecord(cursor, queue_input, row[4], row[5], row[6], row[7], row[8], row[9])
+        return ExecutionQueueRecord(cursor, queue_input, row[4], row[5], row[6], row[7], row[8], row[9], bool(row[12]), row[10], row[11], row[13], row[14], row[11] == 0 and bool(row[15]))
 
-    def validate_execution_queue(self, session_id: str, thread_id: str) -> None:
-        """正常调度拒绝缺失冻结输入；历史和迁移可独立读取尚未导入的投影。"""
+    def execution_queue_revision(self, session_id: str, thread_id: str) -> int:
+        """版本通知只读原事务递增的计数，不物化或校验未消费的队列输入。"""
         try:
             with self._storage.read_connection(session_id, thread_id) as connection:
-                # 旧版 active 已从 v5 pending 移出；缺冻结调度输入时不能伪装空队列。
-                missing = connection.execute(
-                    "SELECT execution.job_id FROM executions execution LEFT JOIN execution_queue queued "
-                    "ON queued.execution_id=execution.execution_id AND queued.checkpoint_ns=? "
-                    "WHERE execution.session_id=? AND execution.thread_id=? AND execution.outcome='unknown' "
-                    "AND queued.execution_id IS NULL LIMIT 1", ("", session_id, thread_id),
-                ).fetchone()
-                if missing is not None:
-                    raise RuntimeError(
-                        "执行缺少冻结队列输入；旧 active 须在旧 runtime 结算后再升级，不能从 Trace 猜测重建: "
-                        f"session_id={session_id}, thread_id={thread_id}, job_id={missing[0]}"
-                    )
+                return self._read_queue_revision(connection)
         except RolloutNotMaterializedError:
-            return
+            return 0
 
     def execution_queue_snapshot(
-        self, session_id: str, thread_id: str, *, checkpoint_ns: str = "",
+        self, session_id: str, thread_id: str, *, checkpoint_ns: str = "", validate_inputs: bool = False,
+        include_composer_payloads: bool = False,
     ) -> ExecutionQueueSnapshot:
+        """运行编排在同一快照校验冻结输入；历史和迁移可独立读取未导入投影。"""
         try:
             with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
-                revision = connection.execute("SELECT revision FROM execution_queue_revision WHERE singleton_id=1").fetchone()
-                if revision is None:
-                    raise RuntimeError("执行队列 revision 缺失")
-                ids = connection.execute(
-                    "SELECT job_id FROM execution_queue WHERE checkpoint_ns=? AND phase<>'terminal' ORDER BY admission_commit_id",
-                    (checkpoint_ns,),
-                ).fetchall()
-                records = tuple(self._execution_queue_record(connection, session_id, thread_id, checkpoint_ns, row[0]) for row in ids)
-                return ExecutionQueueSnapshot(records, revision[0])
+                if validate_inputs:
+                    # 派生执行由后台任务调度，不属于普通队列；通知和 seed 执行仍须有冻结输入。
+                    missing = connection.execute(
+                        "SELECT execution.job_id FROM executions execution LEFT JOIN execution_queue queued "
+                        "ON queued.execution_id=execution.execution_id AND queued.checkpoint_ns=? "
+                        "WHERE execution.session_id=? AND execution.thread_id=? AND execution.outcome='unknown' "
+                        "AND queued.execution_id IS NULL AND NOT EXISTS ("
+                        "SELECT 1 FROM storage_commits admission WHERE execution.execution_origin='internal' "
+                        "AND admission.commit_kind='execution_admission' AND admission.subject_id=execution.execution_id "
+                        "AND admission.idempotency_key='internal-admission:'||execution.admission_idempotency_key "
+                        "AND json_extract(admission.metadata_json,'$.request_input.kind')='derived_reference') LIMIT 1",
+                        (checkpoint_ns, session_id, thread_id),
+                    ).fetchone()
+                    if missing is not None:
+                        raise RuntimeError(
+                            "执行缺少冻结队列输入；旧 active 须在旧 runtime 结算后再升级，不能从 Trace 猜测重建: "
+                            f"session_id={session_id}, thread_id={thread_id}, job_id={missing[0]}"
+                        )
+                return self._read_queue_snapshot(
+                    connection, session_id, thread_id, checkpoint_ns, include_composer_payloads=include_composer_payloads,
+                )
         except RolloutNotMaterializedError:
             return ExecutionQueueSnapshot((), 0)
+
+    @staticmethod
+    def _live_queue_rows(connection: sqlite3.Connection, checkpoint_ns: str) -> list[tuple[str, ExecutionQueuePhase]]:
+        return connection.execute(
+            "SELECT job_id,phase FROM execution_queue WHERE checkpoint_ns=? AND job_id IS NOT NULL AND phase<>'terminal' "
+            f"ORDER BY {_QUEUE_ORDER}", (checkpoint_ns,),
+        ).fetchall()
+
+    @staticmethod
+    def _read_queue_revision(connection: sqlite3.Connection) -> int:
+        row = connection.execute("SELECT revision FROM execution_queue_revision WHERE singleton_id=1").fetchone()
+        if row is None:
+            raise RuntimeError("执行队列 revision 缺失")
+        return row[0]
+
+    def _read_queue_snapshot(self, connection: sqlite3.Connection, session_id: str, thread_id: str,
+                             checkpoint_ns: str, *, include_composer_payloads: bool = False) -> ExecutionQueueSnapshot:
+        entries = tuple(
+            self._execution_queue_record(connection, session_id, thread_id, checkpoint_ns, job_id)
+            if job_id is not None else ComposerPendingRecord(
+                session_id, thread_id, *composer,
+                projection_input=self._composer_input(connection, composer[2]) if include_composer_payloads else None,
+            )
+            for job_id, *composer in connection.execute(
+                "SELECT job_id,composer_operation_id,composer_message_id,composer_received_commit_id,"
+                "queue_dispatch_policy,created_at,updated_at FROM execution_queue WHERE checkpoint_ns=? AND phase<>'terminal' "
+                f"ORDER BY {_QUEUE_ORDER}", (checkpoint_ns,),
+            )
+        )
+        return ExecutionQueueSnapshot(entries, self._read_queue_revision(connection),
+                                      self._read_queue_pause(connection, session_id, thread_id, checkpoint_ns))
+
+    def execution_queue_dispatch(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueDispatch:
+        """只消费已核验准入的可变状态、当前队列位置和同一事务的 revision。"""
+        with self._storage.read_connection(session_id, thread_id) as connection:
+            target = connection.execute(
+                "SELECT q.phase,e.outcome,q.queue_dispatch_policy FROM execution_queue q JOIN executions e "
+                "ON e.execution_id=q.execution_id WHERE q.checkpoint_ns='' AND q.job_id=?",
+                (job_id,),
+            ).fetchone()
+            if target is None:
+                raise KeyError(f"执行队列引用不存在: job_id={job_id}")
+            rows = self._live_queue_rows(connection, "")
+            active = next((candidate for candidate, phase in rows if phase in {"claimed", "started"}), None)
+            return ExecutionQueueDispatch(*target, active,
+                tuple(candidate for candidate, phase in rows if phase == "queued"), self._read_queue_revision(connection))
+
+    @staticmethod
+    def _read_queue_pause(connection: sqlite3.Connection, session_id: str, thread_id: str,
+                          checkpoint_ns: str) -> ExecutionQueuePause | None:
+        row = connection.execute(
+            "SELECT p.pause_id,p.execution_id,e.outcome FROM execution_queue_pause p "
+            "LEFT JOIN executions e ON e.execution_id=p.execution_id WHERE p.checkpoint_ns=?",
+            (checkpoint_ns,),
+        ).fetchone()
+        return None if row is None else ExecutionQueuePause(session_id, thread_id, *row)
+
+    def execution_queue_pause(self, session_id: str, thread_id: str) -> ExecutionQueuePause | None:
+        try:
+            with self._storage.read_connection(session_id, thread_id) as connection:
+                return self._read_queue_pause(connection, session_id, thread_id, "")
+        except RolloutNotMaterializedError:
+            return None
+
+    def pause_execution_queue(self, session_id: str, thread_id: str, *,
+                              execution_id: str | None) -> ExecutionQueuePause:
+        with self._storage.write_connection(session_id, thread_id) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "INSERT INTO execution_queue_pause(checkpoint_ns,pause_id,execution_id) VALUES('',?,?) "
+                "ON CONFLICT(checkpoint_ns) DO UPDATE SET execution_id=excluded.execution_id",
+                (create_prefixed_id("pause"), execution_id),
+            )
+            pause = self._read_queue_pause(connection, session_id, thread_id, "")
+            if execution_id is not None:
+                self.settle_pending_steers(connection, execution_id, reason="paused")
+            self._storage._commit_connection(connection)
+        self._storage.notify_thread_task_changed(session_id, thread_id)
+        return pause
+
+    def resume_execution_queue(self, session_id: str, thread_id: str, *, pause_id: str,
+                               continuation_job_id: str | None = None) -> None:
+        with self._storage.write_connection(session_id, thread_id) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("DELETE FROM execution_queue_pause WHERE checkpoint_ns='' AND pause_id=?", (pause_id,)).rowcount != 1:
+                raise QueueOrderConflictError("Thread 暂停意图已变化")
+            if continuation_job_id is not None:
+                # 恢复原任务先于旧排队输入；不改原接受身份和其余项的相对顺序。
+                changed = connection.execute(
+                    "UPDATE execution_queue SET queue_position=(SELECT MIN(COALESCE(MIN(queue_position),0),0)-1 "
+                    "FROM execution_queue WHERE checkpoint_ns='' AND phase='queued' AND priority=0) "
+                    "WHERE checkpoint_ns='' AND job_id=? AND phase='queued'",
+                    (continuation_job_id,),
+                ).rowcount
+                if changed != 1:
+                    raise QueueOrderConflictError("继续执行尚未进入原 Thread 等待队列")
+            self._storage._commit_connection(connection)
+        self._storage.notify_thread_task_changed(session_id, thread_id)
 
     def update_execution_queue_policy(
         self, session_id: str, thread_id: str, *, job_id: str, policy: str,
         expected_revision: int, checkpoint_ns: str = "",
-    ) -> ExecutionQueueSnapshot:
-        if policy not in {"after_turn", "after_tool_result", "after_interrupt"}:
+    ) -> None:
+        if policy not in {"after_execution", "after_execution_interrupt"}:
             raise ValueError("执行队列 policy 非法")
         with (
             self._storage._lock(thread_id, checkpoint_ns, session_id=session_id),
@@ -204,25 +492,83 @@ class RolloutExecutionQueueMixin:
             if revision != (expected_revision,):
                 raise RuntimeError("执行队列快照已过期")
             changed = connection.execute(
-                "UPDATE execution_queue SET delivery_policy=?,updated_at=? WHERE checkpoint_ns=? AND job_id=? AND phase='queued'",
+                "UPDATE execution_queue SET queue_dispatch_policy=?,updated_at=? WHERE checkpoint_ns=? AND job_id=? AND phase='queued'",
                 (policy, utc_now_text(), checkpoint_ns, job_id),
             ).rowcount
             if changed != 1:
                 raise RuntimeError("执行队列项已不再等待")
             self._storage._commit_connection(connection)
-        return self.execution_queue_snapshot(session_id, thread_id, checkpoint_ns=checkpoint_ns)
+
+    def reorder_execution_queue(self, session_id: str, thread_id: str, *,
+                                message_ids: tuple[str, ...], expected_revision: int) -> ExecutionQueueSnapshot:
+        """只重排完整的待处理用户子序列；领取、准入与重排由同一 SQLite writer 裁决。"""
+        with self._storage.write_connection(session_id, thread_id) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            revision = self._read_queue_revision(connection)
+            if revision != expected_revision:
+                raise QueueOrderConflictError("队列快照已过期")
+            rows = connection.execute(
+                "SELECT q.rowid,COALESCE(q.composer_message_id,json_extract(q.input_json,'$.message_id')),q.queue_position "
+                "FROM execution_queue q LEFT JOIN executions e ON e.execution_id=q.execution_id "
+                "WHERE q.checkpoint_ns='' AND q.phase='queued' AND q.priority=0 AND "
+                "((q.composer_operation_id IS NOT NULL AND q.composer_result IS NULL) OR "
+                "(e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL)) "
+                "ORDER BY q.queue_position,q.admission_commit_id",
+            ).fetchall()
+            by_message = {row[1]: row[0] for row in rows}
+            if len(message_ids) != len(set(message_ids)) or set(message_ids) != set(by_message):
+                raise QueueOrderConflictError("只能重排仍在等待的完整用户消息队列")
+            if tuple(row[1] for row in rows) != message_ids:
+                # 使用原用户槽位，不移动系统消息或改写原接收身份。
+                connection.executemany(
+                    "UPDATE execution_queue SET queue_position=?,updated_at=? WHERE rowid=? AND phase='queued'",
+                    ((row[2], utc_now_text(), by_message[message_id]) for row, message_id in zip(rows, message_ids, strict=True)),
+                )
+            snapshot = self._read_queue_snapshot(connection, session_id, thread_id, "", include_composer_payloads=True)
+            self._storage._commit_connection(connection)
+            return snapshot
 
     def execution_queue_record(
         self, session_id: str, thread_id: str, job_id: str, *, checkpoint_ns: str = "",
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> ExecutionQueueRecord:
-        with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.read_connection(session_id, thread_id, checkpoint_ns, snapshot=snapshot) as connection:
             return self._execution_queue_record(connection, session_id, thread_id, checkpoint_ns, job_id)
+
+    def execution_model_plan(
+        self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
+        binding: Mapping[str, object] | None = None,
+    ) -> dict[str, object] | None:
+        """只在首次准入写入冻结配置，恢复只读同一事实。"""
+        owner = (admission.session_id, admission.thread_id, admission.execution_id, admission.job_id)
+        query = ("SELECT model_plan_binding_json FROM executions "
+                 "WHERE session_id=? AND thread_id=? AND execution_id=? AND job_id=?")
+        if binding is None:
+            with self._storage.read_connection(admission.session_id, admission.thread_id, checkpoint_ns) as connection:
+                row = connection.execute(query, owner).fetchone()
+                return json.loads(row[0]) if row is not None and row[0] is not None else None
+        with (
+            self._storage._lock(admission.thread_id, checkpoint_ns, session_id=admission.session_id),
+            self._storage._connect(admission.thread_id, checkpoint_ns, session_id=admission.session_id) as connection,
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "UPDATE executions SET model_plan_binding_json=? "
+                "WHERE session_id=? AND thread_id=? AND execution_id=? AND job_id=? "
+                "AND model_plan_binding_json IS NULL AND outcome='unknown'",
+                (canonical_json_text(dict(binding)), *owner),
+            )
+            row = connection.execute(query, owner).fetchone()
+            if row is None or row[0] is None:
+                raise RuntimeError("无法绑定已准入 Execution 的模型方案")
+            self._storage._commit_connection(connection)
+            return json.loads(row[0])
 
     def claim_execution_queue(
         self, session_id: str, thread_id: str, *, job_id: str, claim_owner: str,
-        previous_generation: int, checkpoint_ns: str = "",
+        previous_generation: int, checkpoint_ns: str = "", completed_execution_id: str | None = None,
     ) -> ExecutionQueueRecord:
-        """调用方已独占精确 Thread holder；同事务核验 FIFO 与旧 generation。"""
+        """调用方已独占精确 Thread holder；同事务核验 FIFO、暂停门、当前执行终态及旧 generation。"""
         if not isinstance(claim_owner, str) or not claim_owner:
             raise ValueError("claim_owner 必须是非空字符串")
         with (
@@ -237,10 +583,21 @@ class RolloutExecutionQueueMixin:
                 raise RuntimeError(f"执行领取 generation 冲突: job_id={job_id}")
             head = connection.execute(
                 "SELECT job_id FROM execution_queue WHERE checkpoint_ns=? AND phase<>'terminal' "
-                "ORDER BY admission_commit_id LIMIT 1", (checkpoint_ns,),
+                f"ORDER BY {_QUEUE_ORDER} LIMIT 1", (checkpoint_ns,),
             ).fetchone()
             if head != (job_id,):
-                raise RuntimeError(f"只能领取同 Thread 的原始 FIFO 队首: job_id={job_id}")
+                raise QueueOrderConflictError(f"调度队首已变化: job_id={job_id}")
+            if record.phase == "queued":
+                if self._read_queue_pause(connection, session_id, thread_id, checkpoint_ns) is not None:
+                    raise QueueOrderConflictError(f"Thread 已暂停，不能领取新执行: job_id={job_id}")
+                self._require_dispatch_boundary(
+                    connection, checkpoint_ns=checkpoint_ns, completed_execution_id=completed_execution_id,
+                    accepted_commit_id=record.cursor.commit_id, policy=record.queue_dispatch_policy, idle_eligible=record.idle_eligible,
+                )
+                dependency = record.input.interrupt_dependency
+                if dependency is not None and not _interrupt_dependency_satisfied(connection, dependency):
+                    raise QueueOrderConflictError(f"队首等待原打断完成: job_id={job_id}")
+                self._activate_queued_context(connection, record, checkpoint_ns=checkpoint_ns)
             connection.execute(
                 "UPDATE execution_queue SET phase='claimed',claim_owner=?,claim_generation=claim_generation+1,updated_at=? "
                 "WHERE checkpoint_ns=? AND job_id=? AND claim_generation=?",
@@ -250,9 +607,56 @@ class RolloutExecutionQueueMixin:
             self._storage._commit_connection(connection)
             return claimed
 
+    def _require_dispatch_boundary(
+        self, connection: sqlite3.Connection, *, checkpoint_ns: str, completed_execution_id: str | None,
+        accepted_commit_id: int, policy: str, idle_eligible: bool,
+    ) -> None:
+        # 以最近实际领取者为准，不能借更早的打断或后来获得的空闲资格越过队首。
+        previous = self._previous_dispatch(connection, checkpoint_ns)
+        if completed_execution_id is not None and (previous is None or previous[0] != completed_execution_id):
+            raise QueueOrderConflictError(f"执行边界通知已过期: execution_id={completed_execution_id}")
+        if previous is None and policy == "after_execution_interrupt" and not idle_eligible:
+            raise QueueOrderConflictError("队首仍等待 execution interrupt")
+        if previous is not None:
+            terminal = read_terminal_result(connection, execution_id=previous[0], turn_id=previous[1])
+            if terminal is None:
+                raise QueueOrderConflictError("前序执行尚未收敛")
+            idle_admission = idle_eligible and terminal.commit_id < accepted_commit_id
+            if policy == "after_execution_interrupt" and not terminal.after_interrupt_requested and not idle_admission:
+                raise QueueOrderConflictError("队首仍等待 execution interrupt")
+
+    def _activate_queued_context(self, connection: sqlite3.Connection, record: ExecutionQueueRecord, *, checkpoint_ns: str) -> None:
+        """首次领取发布任务根和消费顺序；恢复保留原顺序。"""
+        admission = record.cursor.admission
+        if record.cursor.commit_kind == "acceptance":
+            self._publish_queued_turn(connection, admission, checkpoint_ns=checkpoint_ns)
+        order = connection.execute("SELECT COALESCE(MAX(dispatch_order),0)+1 FROM execution_queue").fetchone()[0]
+        connection.execute(
+            "UPDATE execution_queue SET dispatch_order=? WHERE job_id=?", (order, admission.job_id),
+        )
+
+    def _publish_queued_turn(self, connection: sqlite3.Connection, admission: ExecutionAdmission, *, checkpoint_ns: str) -> None:
+        """首次消费或撤回时使输入进入可读历史；未消费项仍由因果边界排除。"""
+        branch_id = connection.execute(
+            "SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns=?", (checkpoint_ns,),
+        ).fetchone()[0]
+        root_id, _root_sequence = connection.execute(
+            "SELECT root_input_item_id,root_input_item_sequence FROM turn_records WHERE turn_id=?", (admission.turn_id,),
+        ).fetchone()
+        self._storage._append_context_view_items(connection, checkpoint_ns=checkpoint_ns, item_ids=(root_id,), branch_id=branch_id)
+        view_id = self._storage._active_context_view_id(connection, checkpoint_ns, branch_id)
+        message_sequence = connection.execute("SELECT user_message_sequence FROM turns WHERE turn_id=?", (admission.turn_id,)).fetchone()[0]
+        ordinal = connection.execute("SELECT COALESCE(MAX(logical_turn_ordinal),0)+1 FROM context_view_turns WHERE view_id=?", (view_id,)).fetchone()[0]
+        connection.execute(
+            "INSERT INTO context_view_turns(view_id,turn_id,logical_turn_ordinal,user_message_sequence,root_input_item_id,fork_lineage_json) "
+            "VALUES(?,?,?,?,?,?)", (view_id, admission.turn_id, ordinal, message_sequence, root_id, '{"source":"dispatch"}'),
+        )
+        connection.execute("UPDATE context_views SET head_turn_id=?,logical_turn_count=? WHERE view_id=?", (admission.turn_id, ordinal, view_id))
+        connection.execute("UPDATE database_meta SET history_view_revision=history_view_revision+1 WHERE singleton_id=1")
+
     def start_execution_queue(
         self, session_id: str, thread_id: str, *, job_id: str, claim_owner: str,
-        claim_generation: int, checkpoint_ns: str = "",
+        claim_generation: int, checkpoint_ns: str = "", completed_execution_id: str | None = None,
     ) -> None:
         """保留 claim 到任务/终态结算；旧 owner 的迟到启动必须失败。"""
         with (
@@ -260,14 +664,40 @@ class RolloutExecutionQueueMixin:
             self._storage._connect(thread_id, checkpoint_ns, session_id=session_id) as connection,
         ):
             connection.execute("BEGIN IMMEDIATE")
+            if completed_execution_id is not None:
+                # 已领取但任务创建失败的重试，也只能由其真实前序执行唤醒。
+                previous = connection.execute(
+                    "SELECT q.execution_id FROM execution_queue q JOIN execution_queue target "
+                    "ON target.checkpoint_ns=q.checkpoint_ns "
+                    "WHERE target.checkpoint_ns=? AND target.job_id=? AND q.dispatch_order<target.dispatch_order "
+                    "ORDER BY q.dispatch_order DESC LIMIT 1", (checkpoint_ns, job_id),
+                ).fetchone()
+                if previous != (completed_execution_id,):
+                    raise QueueOrderConflictError(f"执行启动边界通知已过期: execution_id={completed_execution_id}")
+            started_at = utc_now_text()
             changed = connection.execute(
                 "UPDATE execution_queue SET phase='started',updated_at=? WHERE checkpoint_ns=? AND job_id=? "
                 "AND phase IN ('claimed','started') AND claim_owner=? AND claim_generation=?",
-                (utc_now_text(), checkpoint_ns, job_id, claim_owner, claim_generation),
+                (started_at, checkpoint_ns, job_id, claim_owner, claim_generation),
             ).rowcount
             if changed != 1:
                 raise RuntimeError(f"执行启动 claim 已失效: job_id={job_id}")
+            started = connection.execute(
+                "UPDATE executions SET started_at=? WHERE started_at IS NULL "
+                "AND execution_id=(SELECT execution_id FROM execution_queue WHERE checkpoint_ns=? AND job_id=?) "
+                "RETURNING execution_id,turn_id",
+                (started_at, checkpoint_ns, job_id),
+            ).fetchone()
+            if started is not None and started[1] is not None:
+                connection.execute(
+                    "UPDATE turn_records SET status='active',updated_at=? "
+                    "WHERE turn_id=? AND last_execution_id=? AND status IN ('open','active')",
+                    (started_at, started[1], started[0]),
+                )
+                connection.execute("UPDATE database_meta SET history_view_revision=history_view_revision+1 WHERE singleton_id=1")
             self._storage._commit_connection(connection)
+        if started is not None and started[1] is not None:
+            self._storage.notify_thread_task_changed(session_id, thread_id)
 
     def import_execution_queue(self, session_id: str, thread_id: str,
                                inputs: tuple[tuple[str, ExecutionQueueInput], ...]) -> None:
@@ -295,8 +725,4 @@ class RolloutExecutionQueueMixin:
             current = self._execution_queue_record(connection, admission.session_id, admission.thread_id, "", admission.job_id)
             if current.claim_owner != record.claim_owner or current.claim_generation != record.claim_generation:
                 raise RuntimeError("恢复检查的 execution claim 已失效")
-            return connection.execute(
-                "SELECT 1 FROM model_calls WHERE execution_id=? UNION ALL "
-                "SELECT 1 FROM context_assemblies WHERE execution_id=? LIMIT 1",
-                (admission.execution_id, admission.execution_id),
-            ).fetchone() is None
+            return not has_execution_preparation(connection, admission.execution_id)

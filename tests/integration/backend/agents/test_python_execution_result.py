@@ -1,4 +1,4 @@
-"""真实 Agent 调用 Python 后，Provider 与冷读历史不携带解释器位置。"""
+"""核验真实 Agent 的 Python 工具结果、失败后续跑及冷读历史。"""
 
 from __future__ import annotations
 
@@ -6,15 +6,15 @@ import json
 
 import pytest
 
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - fixture 沿当前文件隔离
 )
-from tests.support.api_helpers import create_session
 
 
 @pytest.fixture(autouse=True)
@@ -34,9 +34,9 @@ async def test_python_tool_result_preserves_streams_without_interpreter_locator(
             "print('python stdout Ω')\nprint('python stderr Ω', file=sys.stderr)"
         )}, "call_python_result"), {"content": "Python 结果验证完成"},
     ])
-    accepted = await case.client.post(f"/api/v1/sessions/{session}/messages", json={
+    accepted = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "python-result-trigger"}, "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert accepted.status_code == 200, accepted.text
     accepted_data = accepted.json()["data"]
     job_id = accepted_data["job_id"]
@@ -69,7 +69,7 @@ async def test_python_tool_result_preserves_streams_without_interpreter_locator(
         assert response.status_code == 200, response.text
         payload = response.json()["data"]
         detail, = payload["items"]
-        result, = [part for part in detail["response_parts"] if part["kind"] == "tool_result"]
+        result, = [part for part in detail["response_items"] if part["kind"] == "tool_result"]
         assert result["source"]["item_id"] and result["tool_call_id"] == canonical_tool_call_id
         assert json.loads(result["result"]) == json.loads(tool_results[0]["content"])
         assert "python_executable" not in json.dumps(payload)
@@ -86,3 +86,73 @@ async def test_python_tool_result_preserves_streams_without_interpreter_locator(
     case.record("python-tool-result", {
         "provider_tool_results": tool_results, "events": before, "history": before_history,
     })
+
+
+async def test_python_script_failures_return_to_model_without_ending_turn(
+    communication_case: CommunicationCase,
+) -> None:
+    case = communication_case
+    session = await create_session(case.client, "Python 工具失败后续跑")
+    missing_module = "boxteam_python_test_missing_module"
+    calls = await case.plan(session, [
+        _tool("python_exec", {"code": (
+            "import sys\n"
+            "print('Debugger warning', file=sys.stderr)\n"
+            f"import {missing_module}\n"
+        )}, "call_python_import_failure"),
+        _tool("python_exec", {
+            "code": "import time\nprint('before timeout', flush=True)\ntime.sleep(30)",
+            "timeout_seconds": 1,
+        }, "call_python_timeout"),
+        _tool("python_exec", {"code": (
+            "from math import isqrt\n"
+            "n = 789135489\n"
+            "def prime(k):\n"
+            "    return all(k % d for d in range(2, isqrt(k) + 1))\n"
+            "print(next(k for delta in range(n) for k in (n - delta, n + delta) if prime(k)))"
+        )}, "call_python_stdlib"),
+        {"content": "最近的质数是 789135509。"},
+    ])
+    accepted = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+        "message": {"content": "找出 789135489 最近的质数"},
+        "run": {"mode": "single_agent", "agent_id": "default"},
+    }))
+    assert accepted.status_code == 200, accepted.text
+    data = accepted.json()["data"]
+    await _completed(case.client, data["job_id"])
+
+    provider_results = []
+    for call in calls[1:]:
+        message = [m for m in case.request(call)["messages"] if m["role"] == "tool"][-1]
+        provider_results.append(json.loads(message["content"]))
+    import_failure, timeout, success = provider_results
+    cause = f"ModuleNotFoundError: No module named '{missing_module}'"
+    assert import_failure["result"] == f"{cause}（退出码 1）"
+    assert import_failure["returncode"] == 1
+    stderr = import_failure["diagnostics"]["stderr"]
+    assert "Debugger warning\nTraceback (most recent call last):" in stderr
+    assert cause in stderr
+    assert timeout["result"] == "Python 代码执行超时（1s）"
+    assert timeout["returncode"] != 0
+    assert timeout["diagnostics"]["stdout"] == "before timeout\n"
+    assert success == {"returncode": 0, "stdout": "789135509\n", "stderr": ""}
+
+    turn_id = data["turn_id"]
+    response = await case.client.get(f"/api/v1/sessions/{session}/turns/{turn_id}/message-stream/events")
+    assert response.status_code == 200, response.text
+    events = response.json()["data"]
+    assert not any(event["type"] == "stream.failed" for event in events)
+    completed = [event["payload"] for event in events if event["type"] == "tool.completed"]
+    assert [entry["status"] for entry in completed] == ["failed", "failed", "completed"]
+    assert [json.loads(entry["result"]) for entry in completed] == provider_results
+    history = await case.client.post(f"/api/v1/sessions/{session}/history", json={
+        "turn_ids": [turn_id], "tool_call_ids": [entry["tool_call_id"] for entry in completed],
+        "include": ["tool_call", "tool_result", "final_response"],
+    })
+    assert history.status_code == 200, history.text
+    detail, = history.json()["data"]["items"]
+    results = [item for item in detail["response_items"] if item["kind"] == "tool_result"]
+    assert [item["tool_outcome"] for item in results] == ["failure", "failure", "success"]
+    assert [json.loads(item["result"]) for item in results] == provider_results
+    assert "789135509" in detail["final_response"]
+    case.record("python-script-failure-recovery", {"provider_results": provider_results, "events": events})

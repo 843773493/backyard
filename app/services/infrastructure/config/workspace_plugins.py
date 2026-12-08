@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.gateway.service_plugin import PluginBinding
+from configs.plugin_versions import resolve_plugin_version
 
 
 def workspace_plugin_entries(config: Mapping[str, object]) -> list[object]:
@@ -37,7 +38,7 @@ def workspace_plugin_bindings(
             raise TypeError("Workspace 插件绑定条目必须是对象")
         if "workspace_id" in entry:
             raise ValueError("Workspace 插件绑定不得自行填写 workspace_id")
-        binding = PluginBinding.model_validate({**entry, "workspace_id": workspace_id})
+        binding = PluginBinding.model_validate({**resolve_plugin_version(entry), "workspace_id": workspace_id})
         key = (binding.package_id, binding.plugin_id)
         if key in seen:
             raise ValueError("同一 Workspace 插件绑定不得重复")

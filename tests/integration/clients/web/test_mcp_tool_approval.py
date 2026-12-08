@@ -17,22 +17,22 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
 )
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    approval_plan as approval_plan,  # noqa: PLC0414 - 同一模型响应资产
-)
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 同一未授权兄弟 Server
-)
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    product_case as product_case,  # noqa: PLC0414 - 同一产品进程装具
-)
-from tests.integration.backend.agents.test_mcp_tool_approval import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 当前文件正式隔离工作区
-)
 from tests.support.api_helpers import create_session
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.approvals import (
+    approval_plan as approval_plan,  # noqa: PLC0414 - 同一模型响应资产
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 同一真实 HTTP MCP
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 同一未授权兄弟 Server
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 同一产品进程装具
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 当前文件正式隔离工作区
 )
 from tests.support.paths import chromium_temporary_environment
 

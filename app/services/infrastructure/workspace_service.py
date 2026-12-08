@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import codecs
 import heapq
-import mimetypes
 import os
 import shutil
 import stat
@@ -13,13 +12,11 @@ import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO
 
 from app.core.atomic_fs import native_io_path
-from app.core.failures import mark_public_failure
+from app.core.failures import file_access, mark_public_failure
 from app.core.hashing import sha256_hex
 from app.core.path_utils import (
-    get_user_workspace_root,
     get_workspace_root,
 )
 from app.core.resource_uri import file_uri_child, file_uri_root
@@ -43,9 +40,11 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileOperationReceiptDTO,
 )
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.workspace_files.attachment_transfers import (
+    AttachmentUploadOwner,
+)
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
-    file_access,
 )
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
@@ -106,15 +105,16 @@ class WorkspaceService:
         workspace_root: Path | None = None,
         native_directories: NativeDirectoryBindings | None = None,
         attachments: AttachmentDirectoryPaths | None = None,
+        attachment_uploads: AttachmentUploadOwner | None = None,
     ):
         self._workspace_root = (
             workspace_root or get_workspace_root()
         ).expanduser().resolve()
         self._workspace_id: str | None = None
         self.root_path = str(self._workspace_root)
-        self.user_workspace_root = str(get_user_workspace_root())
         self.name = os.path.basename(self.root_path)
         self._config_service = config_service
+        self._attachment_uploads = attachment_uploads
         self._file_operations: WorkspaceFileOperations | None = None
         self.file_paths = WorkspaceFilePaths(workspace=self._workspace_root, workspace_id=self.workspace_id, bindings=native_directories, attachments=attachments)
 
@@ -125,7 +125,8 @@ class WorkspaceService:
                 workspace=self._workspace_root, workspace_id=self.workspace_id,
                 resolve=self.file_paths.resolve,
                 validate_name=self._validate_entry_name, observe=self._directory_observation,
-                paths=self.file_paths,
+                paths=self.file_paths, gateway_url=self._config_service.get_gateway_connection_url,
+                attachment_uploads=self._attachment_uploads,
             )
         return self._file_operations
 
@@ -150,6 +151,7 @@ class WorkspaceService:
         return WorkspaceDTO(
             workspace_id=self.workspace_id,
             name=self.name,
+            data_directory=str(self._workspace_root / ".boxteam"),
             project_type="python",
             git={
                 "enabled": False,
@@ -191,8 +193,11 @@ class WorkspaceService:
         scope: WorkspaceFileScope = "workspace",
         limit: int | None = None,
         cursor: str | None = None,
+        complete: bool = False,
     ) -> WorkspaceFileListDTO:
-        resolved_limit = (
+        if complete and (limit is not None or cursor is not None):
+            raise ValueError("完整目录读取不能同时指定分页上限或游标")
+        resolved_limit = None if complete else (
             self._config_service.get_workspace_file_default_limit()
             if limit is None
             else limit
@@ -228,7 +233,7 @@ class WorkspaceService:
             path=display_path,
             items=items,
             truncated=next_cursor is not None,
-            limit=resolved_limit,
+            limit=len(items) if resolved_limit is None else resolved_limit,
             next_cursor=next_cursor,
             directory_key=key,
             directory_revision=revision,
@@ -249,7 +254,7 @@ class WorkspaceService:
         target_path: Path,
         display_path: str,
         scope: WorkspaceFileScope,
-        limit: int,
+        limit: int | None,
         cursor_key: tuple[bool, str, str] | None,
     ) -> tuple[list[WorkspaceFileNodeDTO], tuple[bool, str, str] | None, str]:
         def entry_key(entry: dict) -> tuple[bool, str, str]:
@@ -261,12 +266,14 @@ class WorkspaceService:
 
         fingerprint = 0
         count = 0
-        staging = self._file_operations.staging_roots() if self._file_operations is not None else set()
         def observed_entries(directory_entries):
             nonlocal fingerprint, count
             for entry in directory_entries:
                 child = target_path / entry.name
-                if child in staging or is_private(child):
+                if (self._file_operations is not None and self._file_operations.is_staging_change(child)) or is_private(
+                    child, Path(os.path.realpath(child))
+                    if os.name == "nt" or entry.is_symlink() else resolved_directory / entry.name,
+                ):
                     continue
                 node = self._entry_to_file_node(entry, display_path, scope=scope)
                 fingerprint ^= int(digest({field: node[field] for field in ("name", "kind", "size", "modified_at")}), 16)
@@ -276,16 +283,17 @@ class WorkspaceService:
         with (file_access(display_path, "目录扫描"),
               self.file_paths.private_path_filter(root_uri=display_path) as is_private,
               os.scandir(native_io_path(target_path)) as directory_entries):
+            # 普通 POSIX 成员只拼接本次已解析的父目录；链接及 Windows reparse point 仍完整解析。
+            resolved_directory = Path(os.path.realpath(target_path))
             # 分页 revision 仍消费全部公开成员；响应模型只为当前页构造。
-            entries = heapq.nsmallest(
-                limit + 1,
-                observed_entries(directory_entries),
-                key=entry_key,
-            )
+            entries = (sorted(observed_entries(directory_entries), key=entry_key) if limit is None
+                       else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=entry_key))
+            if Path(os.path.realpath(target_path)) != resolved_directory:
+                raise WorkspaceFileOperationConflictError("目录扫描期间路径发生改变，请重新读取目录")
         page = entries[:limit]
         next_cursor = (
             entry_key(page[-1])
-            if len(entries) > limit and page
+            if limit is not None and len(entries) > limit and page
             else None
         )
         return (
@@ -423,12 +431,6 @@ class WorkspaceService:
                                                   intent=intent, actor=actor,
                                                   data={"source_path": source_path, "source_scope": source_scope})
 
-    async def upload_file_entries(self, *, directory_path: str, scope: WorkspaceFileScope,
-                                  entries: list[tuple[str, BinaryIO]], intent: WorkspaceFileMutationIntentDTO,
-                                  actor: str) -> WorkspaceFileOperationReceiptDTO:
-        return await self.file_operations.enqueue(kind="upload", directory_path=directory_path, scope=scope,
-                                                  intent=intent, actor=actor, data={}, uploads=entries)
-
     def prepare_file_download(
         self,
         *,
@@ -441,6 +443,28 @@ class WorkspaceService:
 
     def _prepare_file_download(self, *, path: str, scope: WorkspaceFileScope,
                                archive_directory: bool) -> PreparedFileDownload:
+        target, display_path, metadata = self._download_source(path, scope)
+        if stat.S_ISREG(metadata.st_mode):
+            filename, media_type = self.file_paths.file_metadata(display_path)
+            return PreparedFileDownload(target, display_path, filename, media_type, metadata,
+                                        admission=lambda: self.file_paths.admit(display_path))
+        if not archive_directory:
+            error = IsADirectoryError(f"工作区路径不是文件: {display_path}")
+            raise mark_public_failure(error, str(error))
+        return self._prepare_directory_download(target, display_path)
+
+    def check_file_download(self, *, path: str, scope: WorkspaceFileScope) -> None:
+        with self.file_paths.access(path):
+            target, display_path, metadata = self._download_source(path, scope)
+            with file_access(display_path, "下载源读取检查"):
+                if stat.S_ISREG(metadata.st_mode):
+                    with native_io_path(target).open("rb"):
+                        pass
+                else:
+                    with os.scandir(native_io_path(target)):
+                        pass
+
+    def _download_source(self, path: str, scope: WorkspaceFileScope) -> tuple[Path, str, os.stat_result]:
         with file_access(None, "目标解析"):
             target, display_path = self.file_paths.resolve(
                 path,
@@ -452,17 +476,11 @@ class WorkspaceService:
             if physical.is_symlink():
                 raise ValueError(f"暂不支持下载符号链接: {display_path}")
             metadata = physical.stat()
-        if stat.S_ISREG(metadata.st_mode):
-            media_type, _ = mimetypes.guess_type(target.name)
-            return PreparedFileDownload(target, display_path, target.name,
-                                        media_type or "application/octet-stream", metadata,
-                                        admission=lambda: self.file_paths.admit(display_path))
-        if not archive_directory:
-            error = IsADirectoryError(f"工作区路径不是文件: {display_path}")
-            raise mark_public_failure(error, str(error))
-        if not stat.S_ISDIR(metadata.st_mode):
+        if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)):
             raise ValueError(f"下载路径不是文件或目录: {display_path}")
+        return target, display_path, metadata
 
+    def _prepare_directory_download(self, target: Path, display_path: str) -> PreparedFileDownload:
         with file_access(display_path, "临时文件创建"):
             temporary_fd, temporary_name = tempfile.mkstemp(
                 prefix=f"{target.name or 'workspace'}-",

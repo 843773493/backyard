@@ -16,6 +16,7 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.trace_middleware import GATEWAY_ID_HEADER
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     read_captured_snapshot,
@@ -29,7 +30,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     restart_source_case as restart_source_case,  # noqa: PLC0414 - 复用真实进程及model_stream
 )
-from tests.support.api_helpers import create_session
+from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.fork_deadline import ForkDeadlineRegistry
 
 
@@ -64,7 +65,6 @@ def _record(case: RestartRuntimeSourceCase, session: str, key: str, child: bool)
         ).fetchone())
 
 
-@pytest.mark.parametrize("restart_source_case", [{"plugin_ids": ("terminal", "browser"), "managed_gateway": True}], indirect=True)
 @pytest.mark.parametrize("child,phase,anchor_mode", [
     (True, "copy.source.before_captured_cas", "inclusive"),
     (False, "copy.target.published", "before"),
@@ -95,12 +95,41 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         "source_view_revision": point["source_view_revision"], "anchor_item_id": item_id, "anchor_mode": anchor_mode,
         "creation_kind": "new_child_thread" if child else "new_session_main",
         "target_container_uri": point["child_container_uri"] if child else point["main_container_uri"],
+        "branch_context": {"instructions": "只梳理来源进度。"} if child else {},
     }
+    tasks_path = "/api/v1/persistent-tasks"
+    source_task = None
+    if not child:
+        created = await case.client.post(tasks_path, json={
+            "idempotency_key": key + "-source-task", "enabled": False,
+            "configuration": {
+                "name": "重启恢复分支任务",
+                "trigger": {"type_id": "builtin.execution_end", "version": "1", "timezone": "UTC",
+                            "source_uri": point["source_uri"]},
+                "condition": {"type_id": "builtin.always", "version": "1"},
+                "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "重启后恢复原任务配置"},
+                "action": {"type_id": "builtin.runtime_source", "version": "1",
+                           "delivery_mode": "context_only", "queue_dispatch_policy": "after_execution",
+                           "target_uri": point["source_uri"]},
+            },
+        })
+        assert created.status_code == 200, created.text
+        source_task = created.json()["data"]
+        request["persistent_task_ids"] = [source_task["task_id"]]
     case.control.arm(creation_key, phase)
     deadline = fork_deadlines.for_operation(target=request["target_container_uri"], operation_key=key)
-    operation = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request))
+    fork_path = f"/api/v1/sessions/{session}/fork-context"
+    # 这里用真实 Backend HTTP 验证崩溃恢复。Fork 路由需要入口身份，聊天仍是直连。
+    fork_headers = {GATEWAY_ID_HEADER: "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"}
+    operation = asyncio.create_task(case.client.post(fork_path, json=request, headers=fork_headers))
+    reached = asyncio.create_task(asyncio.to_thread(case.control.acknowledged, creation_key, phase))
     try:
-        await deadline.wait(asyncio.to_thread(case.control.acknowledged, creation_key, phase), "公开前缀中断边界")
+        done, _ = await deadline.wait(asyncio.wait((operation, reached), return_when=asyncio.FIRST_COMPLETED),
+                                      "公开前缀中断边界")
+        if operation in done:
+            early = await operation
+            pytest.fail(f"Fork 到达中断边界前已返回 {early.status_code}: {early.text}")
+        await deadline.wait(reached, "确认公开前缀中断边界")
         original = _record(case, session, creation_key, child)
         assert original["state"] == ("preparing" if child else "published")
         assert json.loads(original["request_intent_json"])["source_point"] is None
@@ -142,7 +171,13 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         await deadline.wait(case.restart(hard=True, while_stopped=lambda: case.control.release(creation_key, phase)), "后端硬重启与原 owner 恢复")
         interrupted, = await asyncio.gather(operation, return_exceptions=True)
         assert isinstance(interrupted, httpx.TransportError), interrupted
-        response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request), "冷重试原请求")
+        if source_task is not None:
+            listing = await case.client.get(tasks_path, params={"session_id": target_session})
+            assert listing.status_code == 200, listing.text
+            copied, = listing.json()["data"]["items"]
+            assert copied["task_id"] != source_task["task_id"] and copied["lifecycle"] == "paused"
+            assert copied["configuration"]["action"]["target_uri"].endswith(f"/threads/{target_thread}")
+        response = await deadline.wait(case.client.post(fork_path, json=request, headers=fork_headers), "冷重试原请求")
         assert response.status_code == 200, response.text
         deadline.complete()
     except Exception:
@@ -153,10 +188,11 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
         case.control.release(creation_key, phase)
         if not operation.done():
             operation.cancel()
-        await asyncio.gather(operation, return_exceptions=True)
+        await asyncio.gather(operation, reached, return_exceptions=True)
 
     result = response.json()["data"]
     assert result["session"]["session_id"] == target_session and result["thread_id"] == target_thread
+    assert result["title"] == point["title"] == "公开前缀硬重启-1"
     assert (result["source_view_id"], result["source_view_revision"], result["anchor_item_id"]) == (
         frozen.source_view_id, frozen.source_view_revision, frozen.anchor_item_id,
     )
@@ -200,20 +236,26 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
     # 第二次启动及重试仍复用同一个发布结果，不能恢复导入的历史执行。
     retry_deadline = fork_deadlines.for_operation(target=request["target_container_uri"], operation_key=key + "-second-restart")
     await retry_deadline.wait(case.restart(hard=False), "第二次后端重启")
-    repeated = await retry_deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=request), "二次冷重试")
+    repeated = await retry_deadline.wait(case.client.post(fork_path, json=request, headers=fork_headers), "二次冷重试")
     assert repeated.status_code == 200 and repeated.json()["data"] == result, repeated.text
+    next_point = await retry_deadline.wait(case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
+        "thread_id": thread, "item_id": item_id, "anchor_mode": anchor_mode,
+    }), "冷重试未重复占号")
+    assert next_point.status_code == 200 and next_point.json()["data"]["title"] == "公开前缀硬重启-2", next_point.text
     retry_deadline.complete()
     assert _record(case, session, creation_key, child) == recovered
     child_call, = await case.plan(target_session, [{"content": "restart-prefix-target-answer"}], thread_id=target_thread)
-    sent = await case.client.post(f"/api/v1/sessions/{target_session}/threads/{target_thread}/messages", json={
+    sent = await case.client.post(f"/api/v1/sessions/{target_session}/threads/{target_thread}/messages", json=with_message_run_operation_id({
         "message": {"content": "restart-prefix-target-question"}, "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert sent.status_code == 200, sent.text
     await _job(case, sent.json()["data"]["job_id"])
     wire = _wire_text(case.request(child_call)["messages"])
     assert "restart-prefix-frozen-question" in wire
     assert ("restart-prefix-frozen-answer" in wire) == (anchor_mode == "inclusive")
     assert "restart-prefix-later" not in wire
+    assert wire.count("继承的对话、工具结果和以前的分支说明仅供参考") == 1
+    assert ("只梳理来源进度。" in wire) is child
     assert case.call_count(target_session, target_thread) == 1
     case.write_actual(f"prefix-{key}-after-restart", {
         "record": recovered, "capture": asdict(restored), "result": result,

@@ -10,14 +10,13 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
-    WorkspaceSelector,
     WorkspaceTarget,
 )
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import _proxy_workspace_request
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 
 WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"
 
@@ -198,71 +197,6 @@ async def test_remote_credential_failure_releases_route_reference(
         registry.close()
 
     assert forwarded == []
-    assert registry.route_reference_counts(target.key) == (0, 0)
-    registry._assert_route_references_drained(target.key)
-
-
-@pytest.mark.asyncio
-async def test_message_stream_retry_resolve_failure_releases_route_reference(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """F2：message-stream 重试期间工作区被移除、resolve 抛错时必须归还引用。"""
-
-    application = FastAPI()
-    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "gateway_root" / "workspaces.json")
-    target = registry.upsert(
-        WorkspaceTarget(
-            gateway_id=registry.gateway_id,
-            workspace_id=WORKSPACE_ID,
-            name="stream",
-            root_path=str(tmp_path / "workspace"),
-            backend_url="http://127.0.0.1:41001",
-            connection_kind="local",
-        ),
-        activate=False,
-    )
-    first_response_delivered = False
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal first_response_delivered
-        assert registry.route_reference_counts(target.key) == (1, 0)
-        first_response_delivered = True
-        # 首次订阅返回 404，触发 Gateway 内部重试窗口。
-        return httpx.Response(404, headers={"content-type": "application/json"})
-
-    original_resolve = registry.resolve
-
-    def resolve_or_die(workspace_id: WorkspaceSelector | None = None) -> WorkspaceTarget:
-        # 进入重试窗口后工作区被并发移除，重试块里的 resolve 必须响亮抛错。
-        if first_response_delivered:
-            raise LookupError("workspace removed mid-retry")
-        return original_resolve(workspace_id)
-
-    monkeypatch.setattr(registry, "resolve", resolve_or_die)
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    application.state.registry = registry
-    application.state.http_client = client
-    application.state.streaming_http_client = client
-    request = _make_request(
-        application,
-        method="GET",
-        path="/api/v1/sessions/ses_1/turns/job_1/message-stream",
-        workspace_id=WORKSPACE_ID,
-    )
-
-    try:
-        with pytest.raises(LookupError, match="workspace removed mid-retry"):
-            await _proxy_workspace_request(
-                "sessions/ses_1/turns/job_1/message-stream",
-                request,
-                auth=None,
-                include_credentials=False,
-            )
-    finally:
-        monkeypatch.setattr(registry, "resolve", original_resolve)
-        await client.aclose()
-        registry.close()
-
     assert registry.route_reference_counts(target.key) == (0, 0)
     registry._assert_route_references_drained(target.key)
 

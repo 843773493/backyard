@@ -1,6 +1,6 @@
 # 目录用途
 
-`storage/` 负责 v2 JSONL、catalog、commit 和恢复边界的基础持久化适配。
+`storage/` 负责格式3 canonical JSONL、catalog、commit 和恢复边界的基础持久化适配；SQLite 结构版本独立由原迁移清单登记。当前结构35在未发布的32语义 Item、33压缩候选／直接前序结果引用／原文行范围、34手动采用意图基础上冻结队列空闲准入资格；不为开发中间库自动迁移。
 
 # 可修改内容
 
@@ -17,6 +17,7 @@
 - JSONL item 必须不可变、使用 RFC 8785 JCS；offset/length 必须与唯一权威 commit 状态一致。
 - 失败必须明确报错，不得静默跳过损坏记录。
 - 静态结构与迁移SQL唯一定义在 `migrations/`；Python显式加载并保留事务、条件、版本与参数协调。
+- 新库的 DDL、activation marker 与 owner metadata 沿同一初始化事务发布；后续 schema 片段复用 `execute_atomic_schema_sql`，避免 `executescript` 隐式提交外层事务及逐项落盘。
 
 - 附件引用与系统生成块的消息投影归 checkpoint/projection；基础 storage 不持有附件 projector 或提供转发方法。
 

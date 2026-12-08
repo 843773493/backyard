@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from app.services.infrastructure.config.migrations import source_owner_uri_migration
 from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
+from app.services.infrastructure.config.state import ConfigConflictError
 
 
 @pytest.fixture
@@ -50,14 +52,20 @@ def legacy_source_database(tmp_path: Path) -> Path:
 def test_source_uri_migration_preserves_journal_and_fanout_on_cold_reopen(
     legacy_source_database: Path,
 ) -> None:
+    before = legacy_source_database.read_bytes()
+    with pytest.raises(ConfigConflictError, match="旧 source_path"):
+        WorkspaceSourceOwner(path=legacy_source_database)
+    candidate = legacy_source_database.with_suffix(".converted.sqlite")
+    source_owner_uri_migration.prepare_source_owner_uri(legacy_source_database, candidate)
+    assert legacy_source_database.read_bytes() == before
     for _ in range(2):
-        owner = WorkspaceSourceOwner(path=legacy_source_database)
+        owner = WorkspaceSourceOwner(path=candidate)
         assert owner.get(source_key="workspace:user", source_generation=7).uri is None
         assert owner.get_fanout(
             source_key="workspace:user", source_generation=7, workspace_id="workspace-a",
         ).status == "applied"
         owner.close()
-        with sqlite3.connect(legacy_source_database) as connection:
+        with sqlite3.connect(candidate) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(config_source_journal)")}
             assert "uri" in columns and "source_path" not in columns
             assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -70,21 +78,19 @@ def test_source_uri_migration_preserves_journal_and_fanout_on_cold_reopen(
 def test_source_uri_migration_failure_rolls_back_schema_and_data(
     legacy_source_database: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connect = WorkspaceSourceOwner._connect
+    load_sql = source_owner_uri_migration.load_sql
+    candidate = legacy_source_database.with_suffix(".converted.sqlite")
 
-    def connect_with_failed_drop(owner):
-        connection = connect(owner)
-        connection.set_authorizer(lambda action, table, *_: (
-            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_DROP_TABLE
-            and table == "config_source_journal" else sqlite3.SQLITE_OK
-        ))
-        return connection
+    def fail_rebuild(package, name):
+        script = load_sql(package, name)
+        return script + "\nDROP TABLE absent_expected_table;" if name.endswith("_migration.sql") else script
 
     with monkeypatch.context() as patch:
-        patch.setattr(WorkspaceSourceOwner, "_connect", connect_with_failed_drop)
-        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
-            WorkspaceSourceOwner(path=legacy_source_database)
+        patch.setattr(source_owner_uri_migration, "load_sql", fail_rebuild)
+        with pytest.raises(sqlite3.DatabaseError, match="no such table"):
+            source_owner_uri_migration.prepare_source_owner_uri(legacy_source_database, candidate)
 
+    assert not candidate.exists()
     with sqlite3.connect(legacy_source_database) as connection:
         assert connection.execute("SELECT source_path FROM config_source_journal").fetchall() == [
             ("/legacy/private/workspace.jsonc",),
@@ -96,6 +102,7 @@ def test_source_uri_migration_failure_rolls_back_schema_and_data(
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE name = 'config_source_journal_path_idx'",
         ).fetchone() == ("config_source_journal_path_idx",)
-    owner = WorkspaceSourceOwner(path=legacy_source_database)
+    source_owner_uri_migration.prepare_source_owner_uri(legacy_source_database, candidate)
+    owner = WorkspaceSourceOwner(path=candidate)
     assert owner.get(source_key="workspace:user", source_generation=7).layer_digest == "digest-7"
     owner.close()

@@ -1,39 +1,51 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from boxteam_plugin_sdk.http import get_request_id
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+)
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import (
-    get_request_id,
     get_workspace_file_watch_service,
     get_workspace_service,
     verify_local_token,
 )
 from app.api.errors import forbidden_http_error, state_conflict_http_error
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
+from app.api.workspace_file_response import (
+    WorkspaceFileResponse,
+    file_operation_http_error,
 )
-from app.api.workspace_file_response import WorkspaceFileResponse
 from app.core.exceptions import ForbiddenError
-from app.core.failures import failure_detail, report_failure
+from app.core.failures import failure_detail, file_access_error_detail, report_failure
 from app.core.resource_uri import parse_resource_uri
+from app.core.shielded_cleanup import run_sync_shielded
+from app.core.trace_middleware import get_current_navigation_actor
 from app.protocol.codecs.workspace_events import (
     file_change_batch_to_json,
     file_change_batch_to_proto,
     sse_error_to_json,
     sse_error_to_proto,
 )
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.sse import SseErrorDTO, sse_responses
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.schemas.internal_v2.workspace import (
     WorkspaceContextDTO,
     WorkspaceDTO,
@@ -54,7 +66,6 @@ from app.schemas.internal_v2.workspace import (
 )
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileListDTO,
-    WorkspaceFileMutationIntentDTO,
     WorkspaceFileOperationReceiptDTO,
     WorkspaceFileOperationStatusDTO,
 )
@@ -62,11 +73,16 @@ from app.services.business.session_navigation.operations_service import (
     local_navigation_scope,
 )
 from app.services.infrastructure.workspace_file_watch_service import (
+    WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
 )
-from app.services.infrastructure.workspace_files.events import file_events
-from app.services.infrastructure.workspace_files.filesystem import (
-    file_access_error_detail,
+from app.services.infrastructure.workspace_files.browser_captures import (
+    list_browser_captures,
+    resolve_browser_capture,
+)
+from app.services.infrastructure.workspace_files.events import (
+    file_events,
+    file_operation_events,
 )
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,
@@ -77,30 +93,6 @@ from app.services.infrastructure.workspace_service import (
 )
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
-
-
-def _file_operation_error(error: Exception) -> HTTPException:
-    """工作区文件写操作的统一异常翻译。
-
-    create/paste/copy/upload 四个入口逐字重复同一套映射，这里收敛为唯一实现；
-    判定顺序与原有 except 子句顺序一致（子类优先，OSError 兜底落 500）。
-    """
-    if isinstance(error, ValidationError):
-        # 内部结构损坏不能落成参数400或将input_value复制到普通错误。
-        raise error
-    if isinstance(error, FileNotFoundError):
-        return HTTPException(status_code=404, detail=file_access_error_detail(error))
-    if isinstance(error, FileExistsError):
-        return HTTPException(status_code=409, detail=file_access_error_detail(error))
-    if isinstance(error, WorkspaceFileOperationConflictError):
-        return state_conflict_http_error(error)
-    if isinstance(error, ForbiddenError):
-        return forbidden_http_error(error)
-    if isinstance(error, PermissionError):
-        return HTTPException(status_code=403, detail=file_access_error_detail(error))
-    if isinstance(error, (NotADirectoryError, ValueError)):
-        return HTTPException(status_code=400, detail=file_access_error_detail(error))
-    return HTTPException(status_code=500, detail=file_access_error_detail(error))
 
 
 @router.get("/files/roots", response_model=APIResponse[WorkspaceFileRootsDTO])
@@ -122,16 +114,17 @@ async def resolve_workspace_file_references(
     try:
         return APIResponse(data=await workspace_service.file_references(payload.paths), request_id=request_id)
     except (ValueError, OSError, ForbiddenError) as error:
-        raise _file_operation_error(error) from error
+        raise file_operation_http_error(error) from error
 
 
 @router.post(
     "/files/events",
     response_class=StreamingResponse,
     summary="订阅工作区和快捷路径文件变更",
-    responses=sse_responses(
-        "SSE 文件变更事件流",
+    responses=event_responses(
+        "文件变更事件流",
         {
+            "ready": WorkspaceFileChangeBatchDTO,
             "changes": WorkspaceFileChangeBatchDTO,
             "error": SseErrorDTO,
         },
@@ -146,29 +139,57 @@ async def stream_workspace_file_events(
     *,
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
 ):
-    source = await asyncio.to_thread(open_workspace_file_sse, payload, watch_service, workspace_service)
+    try:
+        source = await asyncio.to_thread(open_workspace_file_events, payload, watch_service, workspace_service)
+    except (OSError, RuntimeError) as error:
+        detail = report_failure(error, detail=failure_detail(error, stage="workspace-files-open", label="文件订阅失败"))
+        raise HTTPException(500, detail=detail) from error
     return StreamingResponse(
         source,
-        media_type="text/event-stream",
-        headers=SSE_NO_CACHE_HEADERS,
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
     )
 
 
-def open_workspace_file_sse(
+def open_workspace_file_events(
     payload: WorkspaceFileWatchRequest,
     watch_service: WorkspaceFileWatchService,
     workspace_service: WorkspaceService,
 ) -> AsyncIterator[str]:
+    if payload.operation_ids:
+        if payload.paths or payload.expected_workspace_id != workspace_service.workspace_id:
+            raise HTTPException(409, "文件操作观察必须指定原工作区及操作 ID")
+        source = file_operation_events(
+            workspace_service.file_operations, _file_operation_actor(workspace_service),
+            payload.operation_ids,
+        )
+    else:
+        source = _directory_event_source(payload.paths, watch_service, workspace_service)
+    return _encode_file_event_source(source)
+
+
+def _file_operation_actor(workspace_service: WorkspaceService) -> str:
+    return get_current_navigation_actor() or local_navigation_scope(workspace_service.workspace_id).actor
+
+
+def _directory_event_source(
+    paths: list[str], watch_service: WorkspaceFileWatchService, workspace_service: WorkspaceService,
+) -> AsyncIterator[WorkspaceFileChangeBatch]:
     try:
-        references = {workspace_service.file_paths.workspace: workspace_service.file_paths.workspace_uri}
+        references = {}
         watch_paths = []
-        for value in payload.paths:
-            native, uri = workspace_service.file_paths.resolve(value, materialize=False, require_directory=True)
+        include_workspace = False
+        for value in paths or [""]:
+            native, uri = workspace_service.file_paths.resolve(value, allow_empty=True, materialize=False, require_directory=True)
             references[native] = uri
             # 附件 locator 位于原工作区 watcher 内；工作副本释放不使订阅失效。
             if parse_resource_uri(uri).kind != "attachments":
                 watch_paths.append(str(native))
-        roots = watch_service.resolve_watch_roots(watch_paths)
+            else:
+                include_workspace = True
+        roots = watch_service.resolve_watch_roots(
+            watch_paths, include_workspace=include_workspace,
+        )
     except ValidationError:
         raise
     except FileNotFoundError as error:
@@ -177,47 +198,49 @@ def open_workspace_file_sse(
         raise HTTPException(status_code=403, detail=file_access_error_detail(error)) from error
     except (NotADirectoryError, ValueError) as error:
         raise HTTPException(status_code=400, detail=file_access_error_detail(error)) from error
+    return file_events(workspace_service.file_operations, watch_service, roots, references)
+
+
+def _encode_file_event_source(source: AsyncIterator[WorkspaceFileChangeBatch]) -> AsyncIterator[str]:
+    def encode_changes(batch: WorkspaceFileChangeBatch) -> str:
+        data = file_change_batch_to_json(
+            file_change_batch_to_proto(
+                {
+                    "overflow": batch.overflow,
+                    "directories": [item.model_dump() for item in batch.directories],
+                    "invalidated_roots": list(batch.invalidated_roots),
+                    "operation_ids": list(batch.operation_ids),
+                    "changes": [
+                        {"kind": change.kind, "path": change.path}
+                        for change in batch.changes
+                    ],
+                }
+            )
+        )
+        return encode_event("ready" if batch.ready else "changes", data)
 
     async def generate():
-        async with aclosing(
-            stream_sse_with_heartbeat(
-                file_events(workspace_service.file_operations, watch_service, roots, payload.after_event_id, references),
-                heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
-                close_source_on_exit=True,
-            )
-        ) as stream:
-            async for batch in stream:
-                if isinstance(batch, str):
-                    yield batch
-                    continue
-                if batch.error is not None:
-                    data = json.dumps(
-                        sse_error_to_json(sse_error_to_proto(batch.error)),
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    )
-                    yield f"event: error\ndata: {data}\n\n"
-                    return
-                data = json.dumps(
-                    file_change_batch_to_json(
-                        file_change_batch_to_proto(
-                            {
-                                "overflow": batch.overflow,
-                                "directories": [item.model_dump() for item in batch.directories],
-                                "event_id": batch.event_id,
-                                "invalidated_roots": list(batch.invalidated_roots),
-                                "snapshots": [item.model_dump() for item in batch.snapshots],
-                                "changes": [
-                                    {"kind": change.kind, "path": change.path}
-                                    for change in batch.changes
-                                ],
-                            }
-                        )
-                    ),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
+        try:
+            async with aclosing(
+                stream_events_with_heartbeat(
+                    source,
+                    heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
+                    close_source_on_exit=True,
                 )
-                yield f"event: changes\ndata: {data}\n\n"
+            ) as stream:
+                async for batch in stream:
+                    if isinstance(batch, str):
+                        yield batch
+                        continue
+                    if batch.error is not None:
+                        data = sse_error_to_json(sse_error_to_proto(batch.error))
+                        yield encode_event("error", data)
+                        return
+                    yield await run_sync_shielded(encode_changes, batch)
+        except (OSError, RuntimeError) as error:
+            message = report_failure(error, detail=failure_detail(error, stage="workspace-files-stream", label="文件订阅失败"))
+            data = sse_error_to_json(sse_error_to_proto(message))
+            yield encode_event("error", data)
 
     return generate()
 
@@ -294,6 +317,7 @@ async def list_workspace_files(
         max_length=2048,
         description="继续读取同一目录下一页的游标",
     ),
+    complete: bool = Query(default=False, description="完整读取单层目录；不能与 limit 或 cursor 同时使用"),
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
     workspace_service: WorkspaceService = Depends(get_workspace_service),
@@ -304,6 +328,7 @@ async def list_workspace_files(
             scope=scope,
             limit=limit,
             cursor=cursor,
+            complete=complete,
         )
     except WorkspaceFileOperationConflictError as error:
         raise state_conflict_http_error(error) from error
@@ -345,6 +370,11 @@ async def get_workspace_file_content(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.head(
+    "/files/raw",
+    response_class=FileResponse,
+    summary="读取工作区原始文件响应头，不传输正文",
+)
 @router.get(
     "/files/raw",
     response_class=FileResponse,
@@ -383,10 +413,21 @@ async def get_workspace_raw_file(
 async def download_workspace_file_entry(
     path: str = Query(description="需要下载的文件或目录路径"),
     scope: WorkspaceFileScope = Query(default="workspace"),
+    check_only: bool = Query(default=False, include_in_schema=False),
     _: str = Depends(verify_local_token),
     workspace_service: WorkspaceService = Depends(get_workspace_service),
 ):
     try:
+        if path.startswith("browser-capture:"):
+            if scope != "workspace":
+                raise ForbiddenError("浏览器产物只属于其目标工作区")
+            capture = await asyncio.to_thread(
+                resolve_browser_capture, Path(workspace_service.root_path), path.removeprefix("browser-capture:"),
+            )
+            return Response(status_code=204) if check_only else WorkspaceFileResponse(capture, disposition="attachment")
+        if check_only:
+            await asyncio.to_thread(workspace_service.check_file_download, path=path, scope=scope)
+            return Response(status_code=204)
         download = await asyncio.to_thread(workspace_service.prepare_file_download, path=path, scope=scope)
     except ValidationError:
         raise
@@ -397,6 +438,38 @@ async def download_workspace_file_entry(
     except (IsADirectoryError, ValueError) as error:
         raise HTTPException(status_code=400, detail=file_access_error_detail(error)) from error
     return WorkspaceFileResponse(download, disposition="attachment")
+
+
+@router.get("/files/browser-captures", response_model=APIResponse[list[str]])
+async def get_browser_captures(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    before: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> APIResponse[list[str]]:
+    try:
+        items = await asyncio.to_thread(list_browser_captures, Path(workspace_service.root_path), before, limit)
+    except ForbiddenError as error:
+        raise forbidden_http_error(error) from error
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+    return APIResponse(data=items, request_id=request_id)
+
+
+@router.delete("/files/browser-captures/{capture_id}", status_code=204)
+async def delete_browser_capture(
+    capture_id: str,
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+) -> Response:
+    try:
+        download = await asyncio.to_thread(resolve_browser_capture, Path(workspace_service.root_path), capture_id)
+        await asyncio.to_thread(download.path.unlink)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="已发布的浏览器产物不存在") from error
+    except ForbiddenError as error:
+        raise forbidden_http_error(error) from error
+    return Response(status_code=204)
 
 
 @router.put(
@@ -453,10 +526,10 @@ async def create_workspace_file_entry(
             name=payload.name,
             kind=payload.kind,
             intent=payload.intent,
-            actor=local_navigation_scope(workspace_service.workspace_id).actor,
+            actor=_file_operation_actor(workspace_service),
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
-        raise _file_operation_error(error) from error
+        raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -480,10 +553,10 @@ async def paste_workspace_file_entries(
             scope=scope,
             source_paths=payload.source_paths,
             intent=payload.intent,
-            actor=local_navigation_scope(workspace_service.workspace_id).actor,
+            actor=_file_operation_actor(workspace_service),
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
-        raise _file_operation_error(error) from error
+        raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -508,53 +581,10 @@ async def copy_workspace_file_entry(
             source_path=payload.source_path,
             source_scope=payload.source_scope,
             intent=payload.intent,
-            actor=local_navigation_scope(workspace_service.workspace_id).actor,
+            actor=_file_operation_actor(workspace_service),
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
-        raise _file_operation_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/files/upload",
-    response_model=APIResponse[WorkspaceFileOperationReceiptDTO],
-    status_code=202,
-    summary="上传本地文件到工作区目录",
-)
-async def upload_workspace_file_entries(
-    files: list[UploadFile] = File(min_length=1, max_length=100),
-    relative_paths: list[str] = Form(min_length=1, max_length=100),
-    intent: str = Form(description="与其它文件入口相同的 JSON mutation intent"),
-    path: str = Query(default="", description="目标目录路径"),
-    scope: WorkspaceFileScope = Query(default="workspace"),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    workspace_service: WorkspaceService = Depends(get_workspace_service),
-):
-    if len(files) != len(relative_paths):
-        raise HTTPException(status_code=400, detail="上传文件与相对路径数量不一致")
-    try:
-        parsed_intent = WorkspaceFileMutationIntentDTO.model_validate_json(intent)
-    except ValidationError as error:
-        detail = failure_detail(error, stage="file-upload-intent", label="上传文件操作意图无效")
-        # extra字段名及validator上下文也可能是原生位置；只公布固定规则类别。
-        rules = ",".join(sorted({item["type"] for item in error.errors(
-            include_input=False, include_context=False, include_url=False,
-        )}))
-        raise HTTPException(status_code=400, detail=f"{detail}, rules={rules}") from error
-    try:
-        result = await workspace_service.upload_file_entries(
-            directory_path=path,
-            scope=scope,
-            intent=parsed_intent,
-            actor=local_navigation_scope(workspace_service.workspace_id).actor,
-            entries=[
-                (relative_path, upload.file)
-                for upload, relative_path in zip(files, relative_paths, strict=True)
-            ],
-        )
-    except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
-        raise _file_operation_error(error) from error
+        raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -569,7 +599,7 @@ async def get_workspace_file_operations(
     if expected_workspace_id != workspace_service.workspace_id:
         raise HTTPException(status_code=409, detail="原文件 operation 的工作区 owner 与当前 route 不一致，禁止改投")
     try:
-        result = workspace_service.file_operations.status(operation_id, actor=local_navigation_scope(workspace_service.workspace_id).actor)
+        result = workspace_service.file_operations.status(operation_id, actor=_file_operation_actor(workspace_service))
     except ValidationError:
         raise
     except KeyError as error:

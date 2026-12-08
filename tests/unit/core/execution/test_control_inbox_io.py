@@ -91,7 +91,7 @@ async def test_control_io_keeps_original_commit_and_cancellation(
         if phase == "load":
             return await AgentControlInbox.open("stream", session_id="session", state_path=path)
         if phase == "accept":
-            return await inbox.accept(command_id="new", kind="steer", idempotency_key="new")
+            return await inbox.accept(command_id="new", kind="resume", idempotency_key="new")
         if phase == "mark":
             return await inbox.mark("original", "consumed")
         return await inbox.close()
@@ -193,7 +193,7 @@ async def test_close_serializes_with_interrupt_and_does_not_recreate_control_fil
 ) -> None:
     path = tmp_path / "control.json"
     inbox = await AgentControlInbox.open("stream", state_path=path)
-    await inbox.accept(command_id="first", kind="steer", idempotency_key="first")
+    await inbox.accept(command_id="first", kind="resume", idempotency_key="first")
     scope, writer = TurnExecutionScope("stream"), AsyncMock()
     native_gate.target, native_gate.phase = path, "close"
     closing = asyncio.create_task(inbox.close())

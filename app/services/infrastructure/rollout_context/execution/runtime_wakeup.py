@@ -5,18 +5,17 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import utc_now_text
+from app.domain.itemized.execution_admission import TaskTrigger, TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.domain.itemized.records import CanonicalItemRecord, InternalDisplayProvenance
 from app.domain.itemized.runtime_wakeup import (
     RuntimeExecutionProgress,
     RuntimeExecutionWakeup,
-)
-from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
-    project_annotations,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -27,6 +26,8 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
 
 if TYPE_CHECKING:
+    from sqlite3 import Connection
+
     from app.services.infrastructure.rollout_context.storage.service import (
         RolloutStorage,
     )
@@ -43,27 +44,23 @@ class RuntimeWakeupStorageMixin:
 
     def commit_runtime_source_wakeup(
         self,
-        decision: ApplySourceLifecycleDecision,
         item: CanonicalItemRecord,
         wakeup: RuntimeExecutionWakeup,
         *, queue_input: ExecutionQueueInput,
         state_decision: ApplySourceLifecycleDecision | None = None,
         state_item: CanonicalItemRecord | None = None,
+        task_trigger: TaskTrigger,
     ) -> RuntimeExecutionWakeup:
         if (
-            wakeup.session_id != decision.owner.session_id
-            or wakeup.thread_id != decision.owner.thread_id
-            or wakeup.source_item_id != item.item_id
-            or wakeup.source_id != decision.source_id
-            or decision.execution_id != wakeup.execution_id
-            or decision.decision_kind != "observe_pending"
-            or not decision.pending_only
+            wakeup.source_item_id != item.item_id
+            or wakeup.admission_idempotency_key != queue_input.execution_binding.admission_idempotency_key
         ):
             raise ValueError("runtime source/wakeup owner、input 或 execution identity 不一致")
         if (state_decision is None) != (state_item is None):
             raise ValueError("runtime state 必须同时提供来源决策与canonical正文")
         if state_decision is not None and (
-            state_decision.owner != decision.owner or state_decision.source_id != wakeup.source_id
+            (state_decision.owner.session_id, state_decision.owner.thread_id) != (wakeup.session_id, wakeup.thread_id)
+            or state_decision.source_id != wakeup.source_id
             or state_decision.source_kind != "runtime_state" or state_decision.execution_id is not None
         ):
             raise ValueError("runtime state 与wakeup来源归属不一致")
@@ -79,27 +76,24 @@ class RuntimeWakeupStorageMixin:
                 for column in _COLUMNS:
                     if column not in {"gateway_id", "request_id", "agent_id"} and getattr(frozen, column) != values[column]:
                         raise ValueError("runtime wakeup 幂等请求 identity 漂移")
-                admission = self._admit_internal_execution_transaction(
-                    connection, wakeup.session_id, thread_id=wakeup.thread_id,
-                    execution_id=wakeup.execution_id, job_id=wakeup.job_id,
-                    admission_idempotency_key=wakeup.admission_idempotency_key,
-                    runtime_notice_item=item,
-                    request_input={"kind": "runtime_notice", "payload": item.payload},
-                )
-                self.publish_execution_queue_input(connection, admission, replace(
-                    queue_input, agent_id=frozen.agent_id, gateway_id=frozen.gateway_id,
-                    request_id=frozen.request_id,
-                ), checkpoint_ns="")
-                return frozen
-            admission = self._admit_internal_execution_transaction(
-                connection, wakeup.session_id, thread_id=wakeup.thread_id,
-                execution_id=wakeup.execution_id, job_id=wakeup.job_id,
-                admission_idempotency_key=wakeup.admission_idempotency_key,
-                runtime_notice_item=item,
-                request_input={"kind": "runtime_notice", "payload": item.payload},
+                queue_input = replace(queue_input, agent_id=frozen.agent_id,
+                                      gateway_id=frozen.gateway_id, request_id=frozen.request_id)
+            turn_binding = TurnExecutionIdentity(
+                wakeup.job_id, f"turn-{wakeup.execution_id}", wakeup.admission_idempotency_key,
             )
-            self.publish_execution_queue_input(connection, admission, queue_input, checkpoint_ns="")
-            self._context.checkpoints._apply_source_lifecycle_decision_transaction(connection, decision, item)
+            self.accept_turn(
+                wakeup.session_id, thread_id=wakeup.thread_id, accepted_ingress_id=None,
+                acceptance_idempotency_key=wakeup.admission_idempotency_key, job_id=wakeup.job_id,
+                admission_idempotency_key=wakeup.admission_idempotency_key,
+                turn_id=turn_binding.turn_id, root_item_id=item.item_id, initial_execution_id=wakeup.execution_id,
+                payload_kind="structured_content",
+                payload={"trigger": task_trigger, "source_id": wakeup.source_id, "input": item.payload},
+                extensions=item.extensions, provenance_relations=item.provenance_relations,
+                queue_input=replace(queue_input, execution_binding=turn_binding),
+                writer_connection=connection,
+            )
+            if existing is not None:
+                return frozen
             if state_decision is not None:
                 self._context.checkpoints._apply_source_lifecycle_decision_transaction(connection, state_decision, state_item)
             expected = tuple(values[column] for column in _COLUMNS)
@@ -108,7 +102,8 @@ class RuntimeWakeupStorageMixin:
                 f"VALUES ({','.join('?' for _ in _COLUMNS)},'pending',?)",
                 (*expected, utc_now_text()),
             )
-            return wakeup
+        self._storage.notify_thread_task_changed(wakeup.session_id, wakeup.thread_id)
+        return wakeup
 
     def runtime_wakeup_for_admission(
         self, session_id: str, thread_id: str, admission_idempotency_key: str,
@@ -116,7 +111,7 @@ class RuntimeWakeupStorageMixin:
         """按准入键读取首次冻结的 wakeup，不从当前配置补造执行参数。"""
         try:
             with self._storage.read_connection(session_id, thread_id, "") as connection:
-                self._storage._require_v2_runtime(connection)
+                self._storage._require_current_rollout_format(connection)
                 row = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
                     "WHERE session_id=? AND thread_id=? AND admission_idempotency_key=?",
@@ -156,7 +151,7 @@ class RuntimeWakeupStorageMixin:
 
     def runtime_wakeup_input(self, wakeup: RuntimeExecutionWakeup) -> CanonicalItemRecord:
         with self._storage.read_connection(wakeup.session_id, wakeup.thread_id, "") as connection:
-            self._storage._require_v2_runtime(connection)
+            self._storage._require_current_rollout_format(connection)
             return self._storage._read_canonical_item_from_catalog(
                 connection, session_id=wakeup.session_id, thread_id=wakeup.thread_id,
                 checkpoint_ns="", item_id=wakeup.source_item_id,
@@ -181,61 +176,45 @@ class RuntimeWakeupStorageMixin:
 
     def execution_output(self, session_id: str, thread_id: str, execution_id: str, *, final_only: bool = False) -> tuple[str, InternalDisplayProvenance]:
         with self._storage.read_connection(session_id, thread_id, "") as connection:
-            self._storage._require_v2_runtime(connection)
+            self._storage._require_current_rollout_format(connection)
             execution = connection.execute(
-                "SELECT last_model_call_id FROM executions WHERE session_id=? AND thread_id=? AND execution_id=?",
+                "SELECT last_model_call_id, turn_id FROM executions WHERE session_id=? AND thread_id=? AND execution_id=?",
                 (session_id, thread_id, execution_id),
             ).fetchone()
             if execution is None:
                 raise KeyError(f"execution 输出来源不存在: {execution_id}")
-            rows = connection.execute(
-                "SELECT item_id FROM item_catalog WHERE execution_id = ? "
-                "AND semantic_kind = 'assistant_output' ORDER BY item_sequence", (execution_id,),
-            ).fetchall()
+            sql = "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output'"
+            args = (execution_id,)
+            if final_only:
+                sql += " AND status='completed' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=?"
+                args = (execution_id, execution[0])
+            rows = connection.execute(sql + " ORDER BY item_sequence", args).fetchall()
             # 同一执行的输出共用 JSONL 流与本次提交/归属校验，不逐块重开和重复核验。
             items = tuple(self._storage.read_items(
                 session_id, thread_id, item_ids=(row[0] for row in rows), connection=connection,
             )) if rows else ()
-            if final_only:
-                items = tuple(item for item in items if execution[0] is not None and item.projection_identity is not None
-                              and item.projection_identity.model_call_id == execution[0] and item.status == "completed")
         superseded = superseded_item_ids(items)
         items = tuple(item for item in items if item.item_id not in superseded)
         codec = self._storage._codec()
         return (
-            "\n".join(codec.visible_text(codec.project_message((item,))) for item in items),
+            # 只投影所选输出的正文；组内单项不作为完整消息重建，也不补读思考／工具。
+            "\n".join(codec.visible_text({"data": {"content":
+                item.payload["content"] if isinstance(item.payload, Mapping) and "invalid_tool_calls" in item.payload
+                else item.payload}}) for item in items),
             InternalDisplayProvenance(
                 source_session_id=session_id, source_thread_id=thread_id,
                 source_execution_id=execution_id,
+                source_turn_id=execution[1],
                 source_item_id=items[-1].item_id if items else None,
             ),
         )
 
     def cold_execution_observations(self, session_id: str, thread_id: str, *, job_ids: list[str] | None = None, turn_id: str | None = None) -> list[dict[str, str]]:
-        """只读当前 owner 的可观察执行；显式导入的合成历史不伪装成待运行 Job。"""
+        """只读当前 owner 的可观察执行。"""
         root = self._storage.root(session_id, thread_id=thread_id)
         if not (root / "index.sqlite").is_file():
             return []
-        clauses = [
-            "execution.session_id=?", "execution.thread_id=?",
-            (
-                "NOT EXISTS(SELECT 1 FROM turn_acceptances acceptance "
-                "JOIN turn_records turn ON turn.session_id=acceptance.session_id "
-                "AND turn.thread_id=acceptance.thread_id AND turn.turn_id=acceptance.turn_id "
-                "WHERE acceptance.session_id=execution.session_id "
-                "AND acceptance.thread_id=execution.thread_id "
-                "AND acceptance.identity_origin='legacy_synthetic' "
-                "AND turn.initial_execution_id=execution.execution_id)"
-            ),
-            (
-                "NOT EXISTS(SELECT 1 FROM item_catalog notice "
-                "JOIN json_each(notice.projection_manifest_json,'$.provenance_relations') source "
-                "WHERE execution.execution_origin='internal' "
-                "AND notice.execution_id=execution.execution_id AND notice.semantic_kind='runtime_notice' "
-                "AND json_extract(source.value,'$.relation')='derived_from' "
-                "AND json_extract(source.value,'$.target_kind')='legacy_message')"
-            ),
-        ]
+        clauses = ["execution.session_id=?", "execution.thread_id=?"]
         params: list[object] = [session_id, thread_id]
         if job_ids is not None:
             if not job_ids:
@@ -246,7 +225,7 @@ class RuntimeWakeupStorageMixin:
             clauses.append("execution.turn_id=?")
             params.append(turn_id)
         with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
-            self._storage._require_v2_runtime(connection)
+            self._storage._require_current_rollout_format(connection)
             rows = connection.execute(
                 "SELECT execution.job_id,execution.execution_id,execution.outcome,"
                 "execution.updated_at,execution.last_model_call_id FROM executions execution WHERE "
@@ -269,42 +248,67 @@ class RuntimeWakeupStorageMixin:
         return result
 
     def runtime_execution_outcome(self, session_id: str, thread_id: str, execution_id: str) -> str:
-        with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
-            row = connection.execute(
-                "SELECT outcome FROM executions WHERE session_id = ? AND thread_id = ? AND execution_id = ?",
-                (session_id, thread_id, execution_id),
-            ).fetchone()
-            if row is None:
-                raise KeyError(f"runtime execution admission 不存在: {execution_id}")
-            return str(row[0])
+        return self.runtime_execution_state(session_id, thread_id, execution_id)[0]
 
-    def runtime_execution_progress(self, wakeup: RuntimeExecutionWakeup) -> RuntimeExecutionProgress:
-        """核对原准入，读取最终消息已保存的整轮用量；不从当前 checkpoint 猜测。"""
-        with self._storage.read_connection(wakeup.session_id, wakeup.thread_id) as connection:
-            record = self._context.executions._execution_queue_record(connection, wakeup.session_id, wakeup.thread_id, "", wakeup.job_id)
+    def runtime_execution_state(self, session_id: str, thread_id: str, execution_id: str) -> tuple[str, str | None]:
+        with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
+            return self._execution_outcome_row(connection, session_id, thread_id, execution_id)
+
+    @staticmethod
+    def _execution_outcome_row(connection: Connection, session_id: str, thread_id: str, execution_id: str) -> tuple[str, str | None]:
+        row = connection.execute(
+            "SELECT outcome,turn_id FROM executions WHERE session_id = ? AND thread_id = ? AND execution_id = ?",
+            (session_id, thread_id, execution_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"runtime execution admission 不存在: {execution_id}")
+        return row[0], row[1]
+
+    def child_thread_list_state(
+        self, session_id: str, thread_id: str, report_id: str | None,
+    ) -> tuple[datetime | None, tuple[str, str | None] | None]:
+        """用原 Turn 索引定位本地准入。Fork 继承的 acceptance 保留来源 owner。"""
+        try:
+            with self._storage.read_connection(session_id, thread_id) as connection:
+                row = connection.execute(
+                    "SELECT acceptance.created_at FROM turn_records turn "
+                    "JOIN turn_acceptances acceptance USING(session_id,thread_id,turn_id) "
+                    "WHERE turn.session_id=? AND turn.thread_id=? "
+                    "ORDER BY turn.turn_ordinal DESC LIMIT 1",
+                    (session_id, thread_id),
+                ).fetchone()
+                report = self._execution_outcome_row(connection, session_id, thread_id, report_id) if report_id else None
+        except RolloutNotMaterializedError:
+            if report_id is not None:
+                raise
+            return None, None
+        return (None if row is None else datetime.fromisoformat(row[0])), report
+
+    def execution_progress(self, session_id: str, thread_id: str, *, job_id: str, execution_id: str) -> RuntimeExecutionProgress:
+        """核对原准入，累计各 ModelCall 的 canonical 用量；失败也保留已发生的调用。"""
+        with self._storage.read_connection(session_id, thread_id) as connection:
+            record = self._context.executions._execution_queue_record(connection, session_id, thread_id, "", job_id)
             admission = record.cursor.admission
-            if (admission.execution_id, admission.admission_idempotency_key) != (
-                wakeup.execution_id, wakeup.admission_idempotency_key,
-            ):
+            if admission.execution_id != execution_id:
                 raise RuntimeError("runtime 进度与原准入 identity 不一致")
-            rows = connection.execute(
-                "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output' "
-                "AND status='completed' ORDER BY item_sequence DESC", (wakeup.execution_id,),
-            ).fetchall()
-            tokens = 0
-            for row in rows:
-                item = self._storage._read_canonical_item_from_catalog(
-                    connection, session_id=wakeup.session_id, thread_id=wakeup.thread_id,
-                    checkpoint_ns="", item_id=row[0],
-                )
-                metadata = project_annotations(item)
-                usage = metadata.get("token_usage")
-                if usage is not None:
-                    if not isinstance(usage, dict) or type(usage.get("total_tokens")) is not int or usage["total_tokens"] < 0:
-                        raise ValueError("canonical 最终消息 token_usage 非法")
-                    tokens = usage["total_tokens"]
-                    break
-            return RuntimeExecutionProgress(record.outcome, record.updated_at, tokens)
+            return RuntimeExecutionProgress(record.outcome, record.updated_at, self.execution_tokens(connection, execution_id))
+
+    @staticmethod
+    def execution_tokens(connection: Connection, execution_id: str) -> int:
+        """按原 canonical ModelCall 累计，同一调用的多条投影只计一次。"""
+        usage_path = '$.extensions."boxteam.checkpoint.annotations".value.model_token_usage'
+        rows = connection.execute(
+            "SELECT json_extract(projection_manifest_json,'$.projection_identity.model_call_id'),"
+            "json_extract(projection_manifest_json,?),json_type(projection_manifest_json,?) "
+            "FROM item_catalog WHERE execution_id=? AND json_type(projection_manifest_json,?) IS NOT NULL",
+            (usage_path, usage_path, execution_id, usage_path),
+        ).fetchall()
+        usage_by_call: dict[str, int] = {}
+        for model_call_id, usage, usage_type in rows:
+            if usage_type != "integer" or usage < 0 or not model_call_id:
+                raise ValueError("canonical ModelCall 用量非法")
+            usage_by_call[model_call_id] = max(usage_by_call.get(model_call_id, 0), usage)
+        return sum(usage_by_call.values())
 
     def claim_runtime_wakeup(self, wakeup: RuntimeExecutionWakeup) -> int:
         with self._execution_input_transaction(wakeup.session_id, wakeup.thread_id) as connection:

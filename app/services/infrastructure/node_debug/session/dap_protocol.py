@@ -2,34 +2,75 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+import asyncio
+from collections.abc import AsyncIterator
+from types import TracebackType
+from typing import TYPE_CHECKING, Literal, Self
+
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugClearBreakpointActionRequest,
-    NodeDebugClearBreakpointParams,
     NodeDebugControlActionRequest,
     NodeDebugEvaluateActionRequest,
     NodeDebugEvaluateParams,
-    NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
 )
-from app.services.infrastructure.node_debug.runtime_state import publish_dap_event
+from app.services.infrastructure.node_debug.runtime_state import (
+    DebugDelivery,
+    dap_breakpoint_state,
+    dap_stopped_body,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
     from app.services.infrastructure.node_debug.service import NodeDebugService
 
 
+class NodeDebugDAPUnavailable(PermissionError):
+    """请求身份与当前可订阅的调试 owner 不匹配。"""
+
+
 class NodeDebugDAPSession:
     def __init__(self, service: NodeDebugService, runtime: NodeDebugRuntime) -> None:
         self._service = service
         self._runtime = runtime
-        self._owner = (runtime.session_id, runtime.thread_id)
+        self._owner = runtime.owner
         self._sequence = 1
         self._frames: dict[int, tuple[str, int]] = {}
         self._scopes: dict[int, tuple[str, int, int]] = {}
         self._reference = 1
         self._request_pause_generation = runtime.pause_generation
+        self._delivery = DebugDelivery()
+        self._attached = False
+        self._configured = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, _type: type[BaseException] | None, _error: BaseException | None,
+                 _traceback: TracebackType | None) -> None:
+        self._runtime.dap_subscribers.discard(self._delivery)
+        self._delivery.close(discard=True)
+
+    @property
+    def overloaded(self) -> bool:
+        return self._delivery.closed.is_set()
+
+    async def wait_overloaded(self) -> None:
+        await self._delivery.closed.wait()
+
+    async def events(self) -> AsyncIterator[dict[str, object]]:
+        while True:
+            dropped, event = await self._delivery.read()
+            if dropped:
+                yield self.event("output", {"category": "console", "output": f"[调试输出缺口：省略 {dropped} 条]\n"})
+            if event is None:
+                if self.overloaded:
+                    return
+                continue
+            name, body = event.get("event"), event.get("body")
+            if isinstance(name, str) and isinstance(body, dict):
+                yield self.event(name, body)
 
     async def dispatch(self, message: object) -> dict[str, object]:
         if not isinstance(message, dict) or message.get("type") != "request":
@@ -42,11 +83,10 @@ class NodeDebugDAPSession:
         success = True
         body: dict[str, object] = {}
         error_message: str | None = None
-        # 在等待 owner 锁前冻结本次暂停；不能把排队的旧操作改投到新暂停。
-        pause_generation = self._runtime.pause_generation
         try:
             async with (
-                self._service._admit_mutation(*self._owner),
+                (self._service._admit_mutation(*self._owner) if self._owner[0] is not None
+                 else self._service._admit_run(self._owner)),
                 self._service._owner_lock(self._owner),
             ):
                 if self._service._runtimes.get(self._owner) is not self._runtime:
@@ -55,7 +95,7 @@ class NodeDebugDAPSession:
                     self._frames.clear()
                     self._scopes.clear()
                 self._request_pause_generation = self._runtime.pause_generation
-                body = await self._dispatch(command, arguments, pause_generation)
+                body = await self._dispatch(command, arguments)
         except (KeyError, TypeError, ValueError, RuntimeError) as error:
             success = False
             error_message = str(error)
@@ -71,7 +111,7 @@ class NodeDebugDAPSession:
         return response
 
     async def _dispatch(
-        self, command: str, args: dict[str, object], pause_generation: int,
+        self, command: str, args: dict[str, object],
     ) -> dict[str, object]:
         if command == "initialize":
             return {
@@ -81,45 +121,58 @@ class NodeDebugDAPSession:
                 "supportsLogPoints": True,
                 "supportsEvaluateForHovers": True,
                 "supportsTerminateRequest": True,
+                "supportTerminateDebuggee": True,
             }
-        if command == "launch":
+        if command == "attach":
+            if self._attached:
+                raise ValueError("DAP 已附加到原调试运行")
+            if not self._runtime.configuration_done:
+                raise ValueError("当前调试运行尚未就绪，不能附加")
+            self._attached = True
             return {}
         if command == "configurationDone":
-            # --inspect-brk 的启动暂停不是用户断点；先让原 Inspector owner
-            # 结清启动握手，再继续到同一套断点，不能把第1行冒充用户断点。
-            await self._service._inspector.command(self._runtime, "Runtime.runIfWaitingForDebugger")
-            await self._service._inspector.wait_for_execution_state(self._runtime)
-            if (self._runtime.status == "paused"
-                    and not self._service._observer.paused_at_breakpoint(self._runtime)):
-                await self._service._inspector.debugger_command(
-                    self._runtime, "continue", actor="system", tool_name=None, tool_call_id=None,
-                )
-            self._runtime.configuration_done = True
+            if self._configured:
+                return {}
+            if not self._attached:
+                raise ValueError("DAP 必须先附加")
+            # 同一事件循环内先放入当前快照，再登记实时订阅；快照不广播。
             if self._runtime.status == "paused":
-                publish_dap_event(self._runtime, "stopped", {
-                    "reason": "breakpoint", "threadId": 1, "allThreadsStopped": True,
-                })
-            return {}
+                self._delivery.offer(
+                    {"event": "stopped", "body": dap_stopped_body(self._runtime)}, 256,
+                )
+            elif self._runtime.target_exited:
+                if self._runtime.target_exit_code is not None:
+                    self._delivery.offer(
+                        {"event": "exited", "body": {"exitCode": self._runtime.target_exit_code}}, 128,
+                    )
+                self._delivery.offer({"event": "terminated", "body": {}}, 128)
+            self._runtime.dap_subscribers.add(self._delivery)
+            self._configured = True
+            return {"boxteamBreakpoints": [dap_breakpoint_state(point) for point in self._runtime.breakpoints.values()]}
+        if not self._attached:
+            if command == "disconnect" and args.get("terminateDebuggee") is not True:
+                return {}
+            raise ValueError("DAP 必须先附加")
         if command == "source":
             raise ValueError("当前调试器不提供 sourceReference；请通过源码资源 URI 读取文件")
         if command == "threads":
             return {"threads": [{"id": 1, "name": "Node.js"}]}
         if command == "stackTrace":
-            state = await self._service._get_state_admitted(*self._owner)
             frame_ids = {binding[0]: frame_id for frame_id, binding in self._frames.items()}
             frames = []
-            for frame in state.call_stack:
+            for frame in self._runtime.call_stack:
                 frame_id = frame_ids.get(frame.call_frame_id)
                 if frame_id is None:
                     frame_id = self._next_reference()
                 self._frames[frame_id] = (frame.call_frame_id, self._runtime.pause_generation)
-                source: dict[str, object] = {"name": frame.function_name, "sourceReference": 0}
-                if frame.url.startswith("boxteam://"):
-                    source["path"] = frame.url
-                frames.append({
+                item: dict[str, object] = {
                     "id": frame_id, "name": frame.function_name, "line": frame.line,
-                    "column": frame.column, "source": source,
-                })
+                    "column": frame.column,
+                }
+                if frame.url.startswith("boxteam://"):
+                    # 原生调用栈从 URI 派生源码名；函数名只属于栈帧。
+                    item["source"] = {"path": frame.url, "sourceReference": 0}
+                frames.append(item)
             return {"stackFrames": frames, "totalFrames": len(frames)}
         if command == "scopes":
             frame_id = self._int(args, "frameId")
@@ -127,8 +180,7 @@ class NodeDebugDAPSession:
             if frame_binding is None or frame_binding[1] != self._runtime.pause_generation:
                 raise ValueError("DAP frameId 已失效")
             call_frame_id = frame_binding[0]
-            state = await self._service._get_state_admitted(*self._owner)
-            frame = next((item for item in state.call_stack if item.call_frame_id == call_frame_id), None)
+            frame = next((item for item in self._runtime.call_stack if item.call_frame_id == call_frame_id), None)
             if frame is None:
                 raise ValueError("DAP frameId 已不属于当前暂停")
             scopes = []
@@ -160,7 +212,7 @@ class NodeDebugDAPSession:
                 for item in variables
             ]}
         if command == "setBreakpoints":
-            return await self._set_breakpoints(args)
+            return self._project_breakpoints(args)
         if command == "setExceptionBreakpoints":
             filters = args.get("filters", [])
             if not isinstance(filters, list):
@@ -169,23 +221,31 @@ class NodeDebugDAPSession:
                 raise ValueError("当前 Node Debug 插件不支持异常断点过滤器")
             return {}
         if command in {"continue", "next", "stepIn", "stepOut", "pause"}:
+            if not self._configured:
+                raise ValueError("DAP 附加尚未完成")
             action_by_command: dict[str, Literal[
                 "continue", "pause", "step_over", "step_into", "step_out",
             ]] = {
                 "continue": "continue", "next": "step_over", "stepIn": "step_into",
                 "stepOut": "step_out", "pause": "pause",
             }
-            await self._service._apply_action_admitted(self._owner, command=NodeDebugControlActionRequest(
-                session_id=self._owner[0], thread_id=self._owner[1], action=action_by_command[command],
-            ), _expected_runtime=self._runtime,
-                _expected_pause_generation=(
-                    pause_generation if command != "pause" else None
-                ))
+            generation = self._int(args, "boxteamPauseGeneration") if command != "pause" else None
+            if self._owner[0] is None:
+                await self._service._reconcile_run_sources(self._owner, self._runtime)
+                await self._service._control_run(
+                    self._runtime, action_by_command[command], expected_pause_generation=generation,
+                )
+            else:
+                await self._service._apply_action_admitted(self._owner, command=NodeDebugControlActionRequest(
+                    session_id=self._owner[0], thread_id=self._owner[1], action=action_by_command[command],
+                ), _expected_runtime=self._runtime, _expected_pause_generation=generation)
             if command in {"continue", "next", "stepIn", "stepOut"}:
                 self._frames.clear()
                 self._scopes.clear()
             return {"allThreadsContinued": True} if command != "pause" else {}
         if command == "evaluate":
+            if not self._configured:
+                raise ValueError("DAP 附加尚未完成")
             frame_id = args.get("frameId")
             if frame_id is not None and type(frame_id) is not int:
                 raise ValueError("DAP evaluate frameId 必须是整数")
@@ -197,12 +257,19 @@ class NodeDebugDAPSession:
             expression = args.get("expression")
             if not isinstance(expression, str) or not expression:
                 raise ValueError("DAP evaluate 缺少 expression")
-            state = await self._service._apply_action_admitted(self._owner, command=NodeDebugEvaluateActionRequest(
-                action="evaluate", session_id=self._owner[0], thread_id=self._owner[1],
-                params=NodeDebugEvaluateParams(expression=expression, call_frame_id=call_frame_id),
-            ), _expected_runtime=self._runtime,
-                _expected_pause_generation=pause_generation)
-            result = state.last_evaluation
+            evaluation = NodeDebugEvaluateParams(expression=expression, call_frame_id=call_frame_id)
+            generation = self._int(args, "boxteamPauseGeneration")
+            if self._owner[0] is None:
+                await self._service._reconcile_run_sources(self._owner, self._runtime)
+                await self._service._control_run(
+                    self._runtime, "evaluate", evaluation=evaluation, expected_pause_generation=generation,
+                )
+                result = self._runtime.last_evaluation
+            else:
+                state = await self._service._apply_action_admitted(self._owner, command=NodeDebugEvaluateActionRequest(
+                    action="evaluate", session_id=self._owner[0], thread_id=self._owner[1], params=evaluation,
+                ), _expected_runtime=self._runtime, _expected_pause_generation=generation)
+                result = state.last_evaluation
             if result is None:
                 raise RuntimeError("Node Debug owner 没有返回 evaluate 结果")
             if result.error:
@@ -210,17 +277,47 @@ class NodeDebugDAPSession:
             return {"result": result.value or "undefined", "variablesReference": 0,
                     "type": result.type or ""}
         if command in {"disconnect", "terminate"}:
-            terminate = command == "terminate" or args.get("terminateDebuggee") is True
-            if terminate:
-                state = await self._service._apply_action_admitted(self._owner, command=NodeDebugControlActionRequest(
-                    session_id=self._owner[0], thread_id=self._owner[1], action="stop",
-                ), _expected_runtime=self._runtime)
-                if state.status != "exited":
-                    raise RuntimeError(state.error_message or "尚未核实调试目标退出，不能报告终止成功")
+            if command == "terminate" or args.get("terminateDebuggee") is True:
+                # 已准入的停止必须由 run owner 结算。关闭 UI 或原生 disconnect 超时
+                # 不能取消原停止，也不能提前释放 owner 锁或重新发起操作。
+                stopping = asyncio.create_task(self._stop_admitted())
+                try:
+                    await asyncio.shield(stopping)
+                except asyncio.CancelledError:
+                    async def settle() -> None:
+                        await stopping
+
+                    await run_cleanup_shielded(settle)
+                    raise
             return {}
         raise ValueError(f"当前 Node Debug DAP 不支持请求: {command}")
 
-    async def _set_breakpoints(self, args: dict[str, object]) -> dict[str, object]:
+    async def _stop_admitted(self) -> None:
+        if self._owner[0] is None:
+            await self._service._control_run(self._runtime, "stop")
+            state = self._runtime
+        else:
+            state = await self._service._apply_action_admitted(self._owner, command=NodeDebugControlActionRequest(
+                session_id=self._owner[0], thread_id=self._owner[1], action="stop",
+            ), _expected_runtime=self._runtime)
+        if state.status != "exited":
+            raise RuntimeError(state.error_message or "尚未核实调试目标退出，不能报告终止成功")
+
+    def _project_breakpoints(self, args: dict[str, object]) -> dict[str, object]:
+        path, requested = self._source_breakpoints(args)
+        if not requested:
+            return {"breakpoints": []}
+        by_line = {item.line: item for item in self._runtime.breakpoints.values() if item.path == path}
+        result = []
+        for request in requested:
+            saved = by_line.get(request.line)
+            result.append({
+                "verified": saved is not None and saved.verified,
+                "line": (saved.actual_line or saved.line) if saved is not None else request.line,
+            })
+        return {"breakpoints": result}
+
+    def _source_breakpoints(self, args: dict[str, object]) -> tuple[str, list[NodeDebugSetBreakpointParams]]:
         source = args.get("source")
         raw_path = source.get("path") if isinstance(source, dict) else None
         if not isinstance(raw_path, str) or not raw_path.startswith("boxteam://"):
@@ -256,26 +353,7 @@ class NodeDebugDAPSession:
                 hit_condition=hit_condition, log_message=log_message,
             ))
 
-        state = await self._service._get_state_admitted(*self._owner)
-        for breakpoint in state.breakpoints:
-            if breakpoint.path == path:
-                await self._service._apply_action_admitted(self._owner, command=NodeDebugClearBreakpointActionRequest(
-                    action="clear_breakpoint", session_id=self._owner[0], thread_id=self._owner[1],
-                    params=NodeDebugClearBreakpointParams(breakpoint_id=breakpoint.breakpoint_id),
-                ), _expected_runtime=self._runtime)
-        results = []
-        for params in requested:
-            state = await self._service._apply_action_admitted(self._owner, command=NodeDebugSetBreakpointActionRequest(
-                action="set_breakpoint", session_id=self._owner[0], thread_id=self._owner[1],
-                params=params,
-            ), _expected_runtime=self._runtime)
-            breakpoint = next((item for item in state.breakpoints
-                               if item.path == path and item.line == params.line), None)
-            if breakpoint is None:
-                raise RuntimeError("Node Debug owner 未保存请求的源码断点")
-            dap_id = self._next_reference()
-            results.append({"id": dap_id, "verified": breakpoint.verified, "line": breakpoint.actual_line or params.line})
-        return {"breakpoints": results}
+        return path, requested
 
     def _next_seq(self) -> int:
         value = self._sequence

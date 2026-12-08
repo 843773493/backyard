@@ -13,6 +13,7 @@ from app.services.infrastructure.node_debug.process.observation import (
     NodeDebugRuntimeObserver,
 )
 from app.services.infrastructure.node_debug.runtime_state import (
+    DebugDelivery,
     NodeDebugPluginRuntimeProtocol,
     NodeDebugRuntime,
     confirm_target_exit,
@@ -21,6 +22,21 @@ from tests.support.node_debug_dependencies import (
     TEST_THREAD_ID,
     node_debug_binding_snapshot,
 )
+
+
+async def test_control_burst_waits_for_delivery_space_without_losing_order():
+    delivery = DebugDelivery(max_items=2, max_bytes=8)
+    first = {"id": 1}
+    second = {"id": 2}
+    assert await delivery.send_control(first, 8)
+    queued = asyncio.create_task(delivery.send_control(second, 8))
+    await asyncio.sleep(0)
+    assert not queued.done() and delivery.pending_bytes == 8
+    assert await delivery.read() == (0, first)
+    async with asyncio.timeout(1):
+        assert await queued
+        assert await delivery.read() == (0, second)
+    assert delivery.pending_bytes == 0
 
 
 class PluginEvents:
@@ -86,7 +102,7 @@ async def test_plugin_output_is_bounded_and_exit_settles_run(
         {"event": "process.exited", "payload": {"exit_code": 0}},
     ])
     target = runtime(tmp_path, plugin)
-    events: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    events = DebugDelivery()
     target.dap_subscribers.add(events)
     if stop_already_confirmed:
         confirm_target_exit(target, 0)
@@ -100,11 +116,27 @@ async def test_plugin_output_is_bounded_and_exit_settles_run(
     assert target.plugin_runtime is plugin
     assert plugin.closed == 0
     assert recorder.phases == [("settled", "Debug 插件已确认目标进程退出")]
-    published = [events.get_nowait() for _ in range(events.qsize())]
+    published = [(await events.read())[1] for _ in range(events.pending_count)]
     assert [event for event in published if event["event"] in {"exited", "terminated"}] == [
         {"event": "exited", "body": {"exitCode": 0}},
         {"event": "terminated", "body": {}},
     ]
+
+
+async def test_signal_from_explicit_stop_does_not_publish_program_failure(tmp_path: Path) -> None:
+    recorder = Recorder()
+    target = runtime(tmp_path, PluginEvents([
+        {"event": "process.exited", "payload": {"exit_code": None, "signal": "SIGTERM"}},
+    ]))
+    target.closing = True
+    target.status = "stopping"
+    events = DebugDelivery()
+    target.dap_subscribers.add(events)
+
+    await observer(recorder).monitor_process(target)
+
+    assert target.status == "stopping" and target.error_message is None
+    assert recorder.phases == [] and events.pending_count == 0
 
 
 @pytest.mark.asyncio

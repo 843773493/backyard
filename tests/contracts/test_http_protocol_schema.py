@@ -10,6 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from boxteam.workspace.v2 import public_pb2
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from jsonschema import ValidationError as SchemaValidationError
 from jsonschema import validate
@@ -17,7 +18,6 @@ from pydantic import ValidationError
 from pydantic.json_schema import JsonSchemaValue
 
 from app.core.identifier import create_prefixed_id
-from app.protocol.generated.boxteam.workspace.v2 import public_pb2
 from app.protocol.openapi import HTTP_JSON_DESCRIPTORS, assert_public_http_schemas
 from app.schemas.internal_v2.goal import SessionGoalSetRequest
 from app.schemas.internal_v2.job import JobControlRequest, JobDispatchSnapshotDTO
@@ -126,11 +126,11 @@ def test_http_schema_requires_registered_root_in_real_openapi(http_openapi: Json
     ("ResourceNavigationNodeDTO", "operations", {"type": "object"}),
     ("ResourceNavigationMatchDTO", "line", {"type": "string"}),
     ("AgentDTO", "tools", {"type": "object"}),
-    ("AgentDTO", "providers", {"type": "object"}),
-    ("AgentProviderDTO", "available", {"type": "string"}),
-    ("AgentProviderDTO", "configuration_error", {"type": "integer"}),
+    ("AgentDTO", "default_model_plan_id", {"type": "object"}),
+    ("ModelPlanDTO", "name", {"type": "integer"}),
+    ("ConfiguredModelDTO", "model_ref", {"type": "integer"}),
     ("WorkspaceDefaultAgentUpdateRequest", "agent_id", {"type": "integer"}),
-    ("WorkspaceDefaultProviderUpdateRequest", "provider_id", {"type": "integer"}),
+    ("WorkspaceDefaultModelPlanUpdateRequest", "model_plan_id", {"type": "integer"}),
 ])
 def test_http_schema_recursively_rejects_real_component_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -150,7 +150,7 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
         (prefix, "get", None),
         (prefix + "/{agent_id}", "get", None),
         (prefix + "/workspace-default", "put", "WorkspaceDefaultAgentUpdateRequest"),
-        (prefix + "/{agent_id}/workspace-default-provider", "put", "WorkspaceDefaultProviderUpdateRequest"),
+        (prefix + "/{agent_id}/workspace-default-model-plan", "put", "WorkspaceDefaultModelPlanUpdateRequest"),
     ):
         operation = http_openapi["paths"][path][method]
         if request_model is not None:
@@ -163,7 +163,7 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
         assert (data if path.endswith("/{agent_id}") else data["items"])["$ref"].endswith("/AgentDTO")
         pending.append(response)
     roots = _public_roots(http_openapi, pending)
-    assert roots == {"AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultProviderUpdateRequest"}
+    assert roots == {"AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"Agent 入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
     assert http_openapi == original
@@ -172,8 +172,12 @@ def test_agent_http_routes_register_their_actual_public_json_roots(http_openapi:
 def test_file_http_routes_register_their_actual_public_json_roots(http_openapi: JsonSchemaValue) -> None:
     schemas = http_openapi["components"]["schemas"]
     roots: set[str] = set()
+    prefix = "/api/v1/workspaces/{workspace_id}/workspace/files"
     for path, operations in http_openapi["paths"].items():
-        if not (path.startswith("/api/v1/workspaces/{workspace_id}/workspace/files") or "file-tree-" in path):
+        if not (path.startswith(prefix) or "file-tree-" in path):
+            continue
+        # /transfers 是 Gateway 与 Backend 之间单独授权的传输协议，不是公共文件操作 JSON 链。
+        if path == prefix + "/transfers" or path.startswith(prefix + "/transfers/"):
             continue
         for operation in operations.values():
             request = operation.get("requestBody", {}).get("content", {}).get("application/json")
@@ -233,7 +237,7 @@ def test_resource_routes_register_their_actual_requests_and_response_roots(http_
                 envelope = schemas[body["schema"]["$ref"].rsplit("/", 1)[1]]
                 roots.update(branch["$ref"].rsplit("/", 1)[1]
                              for branch in envelope["properties"]["data"]["anyOf"] if "$ref" in branch)
-    assert {"WorkspaceResourceDTO", "ResourceTransportGrantDTO", "SessionResourceListDTO"} <= roots
+    assert {"WorkspaceResourceDTO", "ResourceTransportGrantDTO", "SessionResourceListDTO", "SessionResourceDTO"} <= roots
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"资源入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
 
@@ -280,8 +284,8 @@ def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: Jso
     schemas = http_openapi["components"]["schemas"]
     pending: list[JsonSchemaValue] = []
     prefix = "/api/v1/workspaces/{workspace_id}"
-    for path in ("/jobs/{job_id}", "/jobs/{job_id}/steps",
-                 "/jobs/{job_id}/control", "/sessions/{session_id}/goal"):
+    for path in ("/jobs/{job_id}", "/jobs/{job_id}/steps", "/jobs/{job_id}/control",
+                 "/sessions/{session_id}/goal", "/sessions/{session_id}/goal-operations/{operation_id}"):
         for operation in http_openapi["paths"][prefix + path].values():
             request = operation.get("requestBody", {}).get("content", {}).get("application/json")
             if request is not None:
@@ -294,7 +298,8 @@ def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: Jso
     pending.append(schemas["MessageRunAccepted"]["properties"]["dispatch"])
     roots = _public_roots(http_openapi, pending)
     assert roots == {"JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO", "JobDispatchSnapshotDTO",
-                     "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearResultDTO"}
+                     "SessionGoalSetRequest", "SessionGoalClearRequest",
+                     "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"执行入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
 
@@ -307,7 +312,10 @@ def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: Jso
     ("JobControlResponseDTO", "session_id", {"type": "integer"}),
     ("JobDispatchSnapshotDTO", "queued_job_count", {"type": "string"}),
     ("SessionGoalDTO", "token_budget", {"type": "string"}),
-    ("SessionGoalClearResultDTO", "cleared", {"type": "string"}),
+    ("SessionGoalSetRequest", "expected_control_revision", {"type": "string"}),
+    ("SessionGoalClearRequest", "operation_id", {"type": "integer"}),
+    ("SessionGoalSnapshotDTO", "sync_version", {"type": "string"}),
+    ("SessionGoalOperationResultDTO", "control_revision", {"type": "string"}),
 ])
 def test_execution_http_schema_rejects_identity_time_control_queue_and_budget_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -334,10 +342,10 @@ def test_execution_structure_checks_preserve_pydantic_control_queue_and_goal_rul
             "queued_jobs_ahead": 0, "queued_job_count": -1, "pending_job_count": 0,
         })
     with pytest.raises(ValidationError, match="token_budget"):
-        SessionGoalSetRequest(token_budget=0)
+        SessionGoalSetRequest(token_budget=0, operation_id="goal-control", expected_control_revision=0)
     with pytest.raises(ValidationError, match="objective"):
-        SessionGoalSetRequest(objective="")
-    assert SessionGoalSetRequest(token_budget=None).token_budget is None
+        SessionGoalSetRequest(objective="", operation_id="goal-control", expected_control_revision=0)
+    assert SessionGoalSetRequest(token_budget=None, operation_id="goal-control", expected_control_revision=0).token_budget is None
 
 
 def test_session_http_routes_check_create_update_list_detail_and_information_roots(
@@ -345,7 +353,8 @@ def test_session_http_routes_check_create_update_list_detail_and_information_roo
 ) -> None:
     prefix = "/api/v1/workspaces/{workspace_id}/sessions"
     pending: list[JsonSchemaValue] = []
-    for path, methods in ((prefix, ("post", "get")), (prefix + "/{session_id}", ("get", "patch")),
+    for path, methods in ((prefix, ("post", "get")), (prefix + "/{session_id}", ("get",)),
+                          (prefix + "/{session_id}/threads/{thread_id}/selection", ("get", "patch")),
                           (prefix + "/{session_id}/information", ("get",))):
         for method in methods:
             operation = http_openapi["paths"][path][method]
@@ -354,14 +363,15 @@ def test_session_http_routes_check_create_update_list_detail_and_information_roo
                 pending.append(request["schema"])
             pending.append(operation["responses"]["200"]["content"]["application/json"]["schema"])
     roots = _public_roots(http_openapi, pending)
-    assert roots == {"SessionCreateRequest", "SessionUpdateRequest", "SessionDTO", "SessionInformationSnapshotDTO"}
+    assert roots == {"SessionCreateRequest", "SessionCreatedDTO", "SessionDTO",
+                     "SessionInformationSnapshotDTO", "ThreadSelectionDTO", "ThreadSelectionUpdateRequest"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"会话入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
 
 
 @pytest.mark.parametrize(("model", "field", "shape"), [
     ("SessionCreateRequest", "folder_id", {"type": "integer"}),
-    ("SessionUpdateRequest", "provider_id", {"type": "integer"}),
+    ("ThreadSelectionUpdateRequest", "agent_id", {"type": "integer"}),
     ("SessionDTO", "created_at", {"type": "integer"}),
     ("SessionGenerationOriginDTO", "generator_id", {"type": "integer"}),
     ("SessionInformationResourceSummaryDTO", "active", {"type": "object"}),
@@ -385,7 +395,7 @@ def test_session_structure_checks_keep_pydantic_uri_origin_and_length_rules(http
     session = {
         "session_id": create_prefixed_id("ses"), "workspace_id": "workspace", "resource_identity": "session:identity",
         "uri": "boxteam://workspace/workspace/resources/session/session", "scope": "workspace", "title": "会话",
-        "current_agent_id": "agent", "created_at": "2026-10-31T00:00:00Z", "updated_at": "2026-10-31T00:00:00Z",
+        "created_at": "2026-10-31T00:00:00Z", "updated_at": "2026-10-31T00:00:00Z",
     }
     assert SessionDTO.model_validate(session).uri == session["uri"]
     with pytest.raises(ValidationError, match="context_fork 会话缺少 context_source_session_id"):
@@ -417,6 +427,7 @@ def test_tool_http_routes_check_catalog_selection_test_and_connection_management
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
         "McpConnectionRequestDTO", "McpAuthorizationResponseDTO", "McpAuthorizationCallbackDTO", "ToolDTO", "ToolSelectionPatchRequest",
         "ToolTestStartRequest", "ToolTestRunDTO", "ToolTestRunListDTO",
+        "McpPrivateHeaderWriteRequestDTO", "McpPrivateHeaderWriteResponseDTO",
     }
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"工具入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
     assert_public_http_schemas(http_openapi)
@@ -431,10 +442,10 @@ def test_tool_http_routes_check_catalog_selection_test_and_connection_management
     ("McpAuthorizationCallbackDTO", "state", {"type": "integer"}),
     ("ToolDTO", "parameters", {"type": "array", "items": {}}),
     ("ToolSelectionChange", "model_visible", {"type": "string"}),
-    ("ToolTestStartRequest", "provider_ids", {"type": "object"}),
+    ("ToolTestStartRequest", "model_refs", {"type": "object"}),
     ("ToolTestRunDTO", "created_at", {"type": "integer"}),
     ("ToolTestAttemptDTO", "execution_succeeded", {"type": "integer"}),
-    ("ToolTestProviderResultDTO", "success_rate", {"type": "string"}),
+    ("ToolTestModelResultDTO", "success_rate", {"type": "string"}),
 ])
 def test_tool_http_schema_rejects_catalog_selection_authorization_and_nested_test_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -598,7 +609,7 @@ def test_text_mutation_http_route_checks_actual_command_and_transfer_roots(http_
     ("TextMutationRequest", "timeout_ms", {"type": "string"}),
     ("CreateText", "content", {"type": "integer"}),
     ("EditText", "replace_all", {"type": "string"}),
-    ("PatchText", "expected_versions", {"type": "object", "additionalProperties": {"type": "integer"}}),
+    ("PatchText", "input", {"type": "integer"}),
     ("TextMutationTransferDTO", "snapshots", {"type": "object"}),
     ("TextMutationReceiptDTO", "retryable", {"type": "integer"}),
     ("TextMutationFileDTO", "exists", {"type": "string"}),
@@ -613,27 +624,25 @@ def test_text_mutation_http_schema_rejects_command_map_receipt_and_snapshot_drif
     assert f"/{field}" in str(error.value)
 
 
-def test_text_mutation_structure_checks_preserve_command_uri_version_and_postcondition_rules(
+def test_text_mutation_structure_checks_preserve_command_uri_and_postcondition_rules(
     http_openapi: JsonSchemaValue,
 ) -> None:
     original = deepcopy(http_openapi)
     assert_public_http_schemas(http_openapi)
     assert http_openapi == original
     uri = "boxteam://workspace/ws-1/resources/files/root/result.txt"
-    command = CreateText(target=uri, content="/etc/hosts", expected_version="absent")
+    command = CreateText(target=uri, content="/etc/hosts")
     assert TextMutationRequest(create=command).command == command
     with pytest.raises(ValidationError, match="恰好提供"):
         TextMutationRequest()
     with pytest.raises(ValidationError, match="恰好提供"):
         TextMutationRequest.model_validate({"create": command.model_dump(), "patch": {
-            "target": uri, "input": "patch", "expected_versions": {}, "explanation": "修改",
+            "target": uri, "input": "patch", "explanation": "修改",
         }})
     # 普通工具接受原生目标；传输封套仍要求目标owner已解析的固定URI。
-    native = CreateText(target="/etc/hosts", content="正文", expected_version="absent")
+    native = CreateText(target="/etc/hosts", content="正文")
     with pytest.raises(ValidationError, match="URI"):
         TextMutationRequest(create=native)
-    with pytest.raises(ValidationError, match="expected_version"):
-        CreateText(target=uri, content="正文", expected_version="latest")
     with pytest.raises(ValidationError, match="timeout_ms"):
         TextMutationRequest(create=command, timeout_ms=30001)
     with pytest.raises(ValidationError, match="URI"):
@@ -737,9 +746,11 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "NodeDebugStateDTO", "NodeDebugConfigurationDTO", "NodeDebugVariableDTO", "NodeDebugSetBreakpointParams",
     "WorkspaceResourceDTO", "ResourceThreadRef", "TerminalResourceCreateRequest",
     "BrowserResourceOperationRequest", "SessionResourceControlResultDTO",
-    "JobDTO", "JobDispatchSnapshotDTO", "SessionGoalDTO",
+    "JobDTO", "JobDispatchSnapshotDTO", "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
+    "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
     "SessionForkRequest", "SessionForkResultDTO", "ForkSourceCaptureDTO", "SessionForkOwnerReference",
-    "SessionCreateRequest", "SessionUpdateRequest", "SessionDTO", "SessionInformationSnapshotDTO",
+    "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
+    "ThreadSelectionDTO", "ThreadSelectionUpdateRequest",
     "SessionGenerationOriginDTO", "SessionInformationResourceDTO",
     "McpToolDTO", "ToolTestAttemptDTO",
     "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO", "SessionGeneratorImportRequest",
@@ -747,7 +758,7 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO", "TextMutationSnapshotDTO",
     "SessionContextReadRequest", "SessionContextResourceDTO", "SessionContextProvenanceRefDTO",
     "SessionContextSearchMatchDTO", "SessionSkillUntrackResultDTO",
-    "AgentDTO", "AgentProviderDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultProviderUpdateRequest",
+    "AgentDTO", "ConfiguredModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
 ])
 def test_export_rejects_fresh_http_proto_drift_without_overwriting_snapshots(
     tmp_path: Path, http_descriptor_bundle: FileDescriptorSet, message_name: str,

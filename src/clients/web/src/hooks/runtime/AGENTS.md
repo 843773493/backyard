@@ -12,7 +12,8 @@ runtime/
 │   ├── useTraceNavigation.ts           按精确 Session／Thread 核验单条原事件，原文仅用于本次定位
 │   └── useAgentStateSnapshot.ts        Agent State 快照及按 message_id 取正文
 ├── 请求状态动作
-│   └── usePendingRequestActions.ts     待处理请求接受、拒绝和清理
+│   └── usePendingRequestActions.ts     待处理请求策略、撤回与精确 Thread 重排
+│   └── useUserQuestions.ts             留言数量订阅、按需分页与逐条删除
 ├── 并发原语
 │   ├── inFlightRequests.ts             按请求身份登记与注销在途任务
 │   └── serialTaskQueue.ts              FIFO 串行队列与 latest-only 队列
@@ -23,7 +24,7 @@ runtime/
 
 serialTaskQueue 是跨子包复用的基础原语，用于把异步任务串行化并支持 latest-only 短路；`hooks/session/`、`hooks/workspace/`、`hooks/gatewayWorkspace/` 等子包直接引用它，修改其对外语义会影响这些调用方。
 
-inFlightRequests 是跨子包复用的在途请求登记原语：`hooks/session/`、`hooks/workspace/`、`hooks/nodeDebug/`、`hooks/sessionResourceExplorer/` 等子包用它在结算后按身份注销登记，避免被顶替的旧请求清掉新请求。
+inFlightRequests 是跨子包复用的在途请求登记原语：`hooks/session/`、`hooks/workspace/`、`hooks/sessionResourceExplorer/` 等子包用它在结算后按身份注销登记，避免被顶替的旧请求清掉新请求。
 
 # 可修改内容
 

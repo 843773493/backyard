@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -46,7 +45,7 @@ from app.gateway.runtime.logging_consumer import (
     RuntimeLoggingConsumer,
     logging_progress_recorder,
 )
-from app.gateway.runtime.port_forwarding import SshPortForwardManager
+from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 
 logger = logging.getLogger(__name__)
@@ -97,23 +96,6 @@ def _refresh_federation_workspace_ports(
     projected = tuple(local_workspaces)
     service.catalog.project_workspaces(projected)
     service.session_main.project_workspaces(projected)
-
-
-
-
-def _report_managed_runtime_restore_task(task: asyncio.Task[None]) -> None:
-    """记录后台恢复任务的取消或未处理异常，避免列表静默显示 offline。"""
-    if task.cancelled():
-        logger.error("Gateway 托管 Workspace 恢复任务被取消")
-        return
-    error = task.exception()
-    if error is not None:
-        logger.error(
-            "Gateway 托管 Workspace 恢复任务未处理异常",
-            exc_info=(type(error), error, error.__traceback__),
-        )
-
-
 async def _apply_gateway_runtime_config(
     app: FastAPI,
     candidate: GatewayConfig,
@@ -146,6 +128,11 @@ def _gateway_runtime_consumer_stages(
     generation = f"gateway-runtime:{candidate.revision}:{uuid4().hex}"
     fencing_token_digest = runtime_fencing_token_digest(fencing_token)
     stages: list[GatewayRuntimeConsumerStage] = []
+    if candidate.payload.get("network") != previous.payload.get("network"):
+        stages.append(app.state.external_http_transport.stage(
+            payload=candidate.payload["network"], generation=generation,
+            fencing_token_digest=fencing_token_digest, fence_check=fence_check,
+        ))
     if candidate.payload.get("plugins") != previous.payload.get("plugins"):
         # 无副作用准入在 active 提交前完成；实例应用由 committed 回调消费。
         app.state.service_plugins.validate(candidate.payload)
@@ -153,6 +140,7 @@ def _gateway_runtime_consumer_stages(
         stages.append(app.state.skill_source_owner.sources_stage(
             sources=candidate.skill_sources, generation=generation,
             fencing_token_digest=fencing_token_digest, fence_check=fence_check,
+            prepare_http_client=lambda: app.state.external_http_transport.candidate_client(candidate.payload["network"]),
         ))
     if candidate.local_skill_updates != previous.local_skill_updates:
         skill_sources = app.state.skill_source_owner
@@ -359,7 +347,7 @@ def _gateway_pending_consumer_health_digests(
     if not isinstance(controller, GatewayWorkspaceRuntimeController):
         raise RuntimeError("Gateway pending proof 缺少 health controller consumer")
     port_forward_manager = getattr(app.state, "port_forward_manager", None)
-    if not isinstance(port_forward_manager, SshPortForwardManager):
+    if not isinstance(port_forward_manager, PortForwardManager):
         raise RuntimeError("Gateway pending proof 缺少 SSH tunnel consumer")
 
     catalog_proof = catalog.runtime_health_proof(
@@ -436,7 +424,7 @@ def _gateway_pending_runtime_consumer_stages(
     if not isinstance(registry, GatewayWorkspaceRegistry):
         raise RuntimeError("Gateway pending consumer protocol 缺少 registry")
     port_forward_manager = getattr(app.state, "port_forward_manager", None)
-    if not isinstance(port_forward_manager, SshPortForwardManager):
+    if not isinstance(port_forward_manager, PortForwardManager):
         raise RuntimeError("Gateway pending consumer protocol 缺少 SSH tunnel consumer")
 
     previous_registry_generation: str | None = None

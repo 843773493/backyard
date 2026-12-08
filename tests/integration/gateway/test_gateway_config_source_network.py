@@ -10,13 +10,10 @@ import httpx
 
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.ports import principal_ref_for_gateway
-from tests.integration.gateway.test_target_gateway_routing import (
+from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
-    _observations,
-    target_gateway_network,
+    read_http_observations,
 )
-
-__all__ = ["target_gateway_network"]
 
 
 def test_paired_gateway_principal_edits_only_native_gateway_source(
@@ -51,7 +48,7 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
         assert current.status_code == 200, current.text
         document = current.json()["data"]
         config = commentjson.loads(document["jsonc"])
-        config.setdefault("permissions", {})["federation"] = {"default_effect": "allow", "rules": rules}
+        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"default_effect": "allow", "rules": rules}
         text = "// 原生来源网络验收\n" + json.dumps(config, ensure_ascii=False, indent=2) + "\n"
         saved = exchange(native, "PUT", source_path, f"{label}-save", body=edit_request(document, text, label))
         assert saved.status_code == 200, saved.text
@@ -100,7 +97,7 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
             assert baseline.status_code == 200, baseline.text
             document = baseline.json()["data"]
             config = commentjson.loads(document["jsonc"])
-            config["permissions"]["federation"]["default_effect"] = "deny"
+            config["settings"]["gateway"]["permissions"]["federation"]["default_effect"] = "deny"
             text = "// 原生来源网络验收\n" + json.dumps(config, ensure_ascii=False, indent=2) + "\n"
             request = edit_request(document, text, "gateway-source-concurrent-save")
             before = tuple(path.read_bytes() for path in network.gateway_config_paths)
@@ -138,11 +135,11 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
             assert len(accepted) == 1 and accepted[0]["result"] == "applied"
             assert accepted[0]["candidate_id"] == result["edit"]["candidate_id"]
             for request_id in ("gateway-source-preview", "gateway-source-save", "gateway-source-misbound"):
-                observed, = _observations(network.observation_paths["gateway-b"], request_id)
+                observed, = read_http_observations(network.observation_paths["gateway-b"], request_id)
                 assert observed["sender_gateway_id"] == gateway_a
-                assert _observations(network.observation_paths["gateway-a"], request_id) == []
-                assert _observations(network.observation_paths["backend-a"], request_id) == []
-                assert _observations(network.observation_paths["backend-b"], request_id) == []
+                assert read_http_observations(network.observation_paths["gateway-a"], request_id) == []
+                assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
+                assert read_http_observations(network.observation_paths["backend-b"], request_id) == []
             publish_policy([], "gateway-source-revoke")
             revoked = exchange(peer, "GET", source_path, "gateway-source-revoked")
             assert revoked.status_code == 403, revoked.text

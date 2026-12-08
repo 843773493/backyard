@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import datetime
 
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
@@ -18,6 +18,8 @@ from app.core.thread_creation import (
 )
 from app.schemas.internal_v2.team import TeamBoardDTO
 from app.services.business.session_service import SessionService
+from app.services.business.team.board_manager import TeamBoardManager
+from app.services.infrastructure.team.store import TeamStore
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
@@ -217,34 +219,15 @@ async def _create_real_delegated_child(
     )
 
 
-class _TeamBoardStore:
-    def __init__(self, board: TeamBoardDTO) -> None:
-        self.board = board
-
-    def get(self, session_id: str, team_id: str) -> TeamBoardDTO:
-        assert (session_id, team_id) == (self.board.session_id, self.board.team_id)
-        return self.board
-
-    def list(self, session_id: str) -> list[TeamBoardDTO]:
-        assert session_id == self.board.session_id
-        return [self.board]
-
-    def recent_events(self, session_id: str, team_id: str, *, limit: int = 20):
-        assert (session_id, team_id) == (self.board.session_id, self.board.team_id)
-        return []
-
-
-def _team_board(session_id: str, coordinator_thread_id: str) -> TeamBoardDTO:
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-    return TeamBoardDTO(
-        team_id="team_consumer_projection",
-        name="Consumer projection",
-        session_id=session_id,
-        coordinator_thread_id=coordinator_thread_id,
-        version=1,
-        created_at=now,
-        updated_at=now,
+async def _create_team(session_service: SessionService, session_id: str,
+                       coordinator_thread_id: str) -> tuple[TeamBoardManager, TeamBoardDTO]:
+    factory = _owner_thread_factory(session_service)
+    manager = TeamBoardManager(
+        store=TeamStore(factory=factory, write_admission=session_service.session_write_admission),
+        factory=factory,
     )
+    board = await manager.create(session_id=session_id, coordinator_thread_id=coordinator_thread_id, name="成员发布验证")
+    return manager, board
 
 
 async def _start_real_child_creation_before_publish(

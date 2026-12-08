@@ -6,7 +6,7 @@ import type { ConversationView } from "../../types/frontend";
 import * as jobs from "../../api/jobs";
 import type { MessageStreamActivity } from "../../state/messageStream/types";
 
-function emptyPanelProps(onRetryHistory: () => void) {
+function emptyPanelProps() {
   return {
     apiPort: 8014,
     workspaceId: "workspace-long",
@@ -24,36 +24,29 @@ function emptyPanelProps(onRetryHistory: () => void) {
     historyError: "Turn 投影索引损坏：manifest ordinal 不连续",
     onLoadAroundTurn: async () => {},
     onLoadNewerMessages: async () => {},
+    onLoadLatestMessages: async () => {},
     onLoadOlderMessages: async () => {},
     onLoadTurnDetails: async () => {},
     onLoadAgentStateMessageRawContent: async () => "",
-    onRetryHistory,
     onReplayTurn: async () => {},
-    onRemovePending: async () => {},
-    onChangePendingPolicy: async () => {},
   };
 }
 
 describe("ChatPanel 历史错误", () => {
-  test("空时间线不会伪装成暂无历史，并提供明确重试", () => {
-    let retries = 0;
+  test("读取失败时聊天区不重复显示错误，也不伪装成暂无历史", () => {
     let renderer: ReactTestRenderer;
     act(() => {
       renderer = create(
-        <ChatPanel {...emptyPanelProps(() => { retries += 1; })} />,
+        <ChatPanel {...emptyPanelProps()} />,
       );
     });
 
     const alerts = renderer!.root.findAllByProps({ role: "alert" });
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0].children.join("")).toContain("manifest ordinal 不连续");
+    expect(alerts).toHaveLength(0);
     expect(renderer!.root.findAll(
       (node) => node.children.includes("该会话暂无历史消息"),
     )).toHaveLength(0);
 
-    const retryButton = renderer!.root.findByProps({ children: "重试加载" });
-    act(() => retryButton.props.onClick());
-    expect(retries).toBe(1);
     act(() => renderer!.unmount());
   });
 
@@ -62,7 +55,7 @@ describe("ChatPanel 历史错误", () => {
     act(() => {
       renderer = create(
         <ChatPanel
-          {...emptyPanelProps(() => undefined)}
+          {...emptyPanelProps()}
           historyError={null}
           projectionState="partial"
         />,
@@ -99,7 +92,7 @@ test("只有当前线程的活动确认等待才读取，终态与历史不触�
   let renderer: ReactTestRenderer | undefined;
   async function render(conversations: ConversationView[], threadId = "thread-main") {
     await act(async () => {
-      const element = <ChatPanel {...emptyPanelProps(() => {})} historyError={null}
+      const element = <ChatPanel {...emptyPanelProps()} historyError={null}
         conversations={conversations} threadId={threadId} />;
       if (renderer) renderer.update(element);
       else renderer = create(element);
@@ -164,10 +157,10 @@ describe("ChatPanel transcript 投影", () => {
 
   test("空历史保留显式 owner，切换线程不显示轮次跳转表单", () => {
     let renderer: ReactTestRenderer;
-    act(() => { renderer = create(<ChatPanel {...emptyPanelProps(() => undefined)} />); });
+    act(() => { renderer = create(<ChatPanel {...emptyPanelProps()} historyError={null} />); });
     expect(renderer!.root.findAllByType("form")).toHaveLength(0);
     expect(renderer!.root.findAllByType("datalist")).toHaveLength(0);
-    act(() => renderer!.update(<ChatPanel {...emptyPanelProps(() => undefined)} threadId="thread-next" />));
+    act(() => renderer!.update(<ChatPanel {...emptyPanelProps()} historyError={null} threadId="thread-next" />));
     expect(renderer!.root.findAllByType("form")).toHaveLength(0);
     const shell = renderer!.root.findByProps({ className: "chat-stream-virtual-shell" });
     expect(shell.props["data-owner-session-id"]).toBe("session-long");

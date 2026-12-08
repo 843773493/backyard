@@ -3,14 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
 from datetime import timedelta
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from app.core.resource_uri import parse_resource_uri, resource_display_uri
+from app.core.resource_uri import parse_resource_uri
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.business.workspace_resources.records import ThreadRef
 from tests.support.resource_owners.sessions import (
@@ -19,30 +16,56 @@ from tests.support.resource_owners.sessions import (
     SESSION_B,
     THREAD_A,
     THREAD_B,
-    WORKSPACE_ID,
 )
 from tests.support.resource_owners.terminal import (
     TerminalOwnerFixture,
-    build_terminal_owner_fixture,
+)
+from tests.support.resource_owners.terminal import (
+    managed_directory as managed_directory,  # noqa: PLC0414
+)
+from tests.support.resource_owners.terminal import (
+    terminal_owner as terminal_owner,  # noqa: PLC0414
 )
 
 
-@pytest.fixture
-def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
-    return build_terminal_owner_fixture(tmp_path)
+async def test_association_changes_preserve_only_previously_authorized_surviving_connections(
+    terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resource = await terminal_owner.create()
+    rid = str(resource["resource_id"])
+    original = terminal_owner.transport.sync_owner_revision
+    retained: list[list[str | None] | None] = []
+
+    async def sync(resource_id: str, revision: int, *, for_stop: bool, retained_associations=None) -> None:
+        retained.append(retained_associations)
+        await original(resource_id, revision, for_stop=for_stop, retained_associations=retained_associations)
+
+    monkeypatch.setattr(terminal_owner.transport, "sync_owner_revision", sync)
+    await terminal_owner.command(rid, action="promote", expected_revision=1)
+    assert retained[-1] == [f"{SESSION_A}/{THREAD_A}"]
+    await terminal_owner.command(rid, action="attach", expected_revision=2, thread=ThreadRef(SESSION_B, THREAD_B))
+    assert retained[-1] == [f"{SESSION_A}/{THREAD_A}", None]
+    await terminal_owner.command(rid, action="detach", expected_revision=3, thread=ThreadRef(SESSION_A, THREAD_A))
+    assert retained[-1] == [f"{SESSION_B}/{THREAD_B}", None]
+    await terminal_owner.owner.cleanup_session(SESSION_B)
+    assert retained[-1] == [None]
+    current = await terminal_owner.owner.get_resource(rid)
+    await terminal_owner.command(rid, action="stop", expected_revision=current["owner_revision"])
+    assert retained[-1] is None
 
 
-@pytest.fixture
-def managed_directory(terminal_owner: TerminalOwnerFixture) -> str:
-    """仅替换目录准入端口；Terminal owner、记录及持久 lease 均用真实实现。"""
-    uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="attachments", tail_segments=("att_" + "a" * 32,))
-
-    @asynccontextmanager
-    async def admit(_target: Path) -> AsyncIterator[str | None]:
-        yield uri
-
-    terminal_owner.owner._working_directories = SimpleNamespace(admit_working_directory=admit)
-    return uri
+async def test_list_has_command_summary_and_detail_has_selected_output(terminal_owner: TerminalOwnerFixture) -> None:
+    first, second = await terminal_owner.create(), await terminal_owner.create()
+    for item, text in ((first, "第一个终端输出"), (second, "第二个终端输出")):
+        terminal_owner.transport.records[item["resource_id"]].update(
+            buffer=text, display_buffer=text, last_command="printf output", sequence=7,
+        )
+    listed = await terminal_owner.owner.list_resources()
+    assert len(listed) == 2
+    assert all("buffer" not in item and "display_buffer" not in item for item in listed)
+    assert all(item["last_command"] == "printf output" and item["sequence"] == 7 for item in listed)
+    detail = await terminal_owner.owner.get_resource(first["resource_id"])
+    assert detail["buffer"] == detail["display_buffer"] == "第一个终端输出"
 
 
 @pytest.mark.parametrize("status,reconciliation,settled", [
@@ -347,11 +370,11 @@ async def test_management_and_grant_have_real_request_leases_and_do_not_add_asso
         assert len(leases) == 1
         observed.append((leases[0].turn_stream_id, leases[0].operation_id))
 
-    async def sync_checked(terminal_id: str, revision: int, *, for_stop: bool) -> None:
+    async def sync_checked(terminal_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         record_lease()
         saved = json.loads((terminal_owner.root / ".boxteam" / "terminal-resources.json").read_text())
         assert saved["records"][0]["owner_revision"] == revision
-        await sync(terminal_id, revision, for_stop=for_stop)
+        await sync(terminal_id, revision, for_stop=for_stop, **revision_options)
 
     async def grant_checked(terminal_id: str, **arguments: object) -> dict[str, object]:
         record_lease()
@@ -506,8 +529,9 @@ async def test_running_crashed_operation_stays_pending_until_verified_stopped_re
     recovered = await terminal_owner.owner.get_resource(rid)
     assert recovered["reconciliation_status"] == "reconcile_required"
     assert terminal_owner.leases.get_lease("crashed-running").status == "reconcile_required"
-    with pytest.raises(ResourceConflict):
-        await terminal_owner.owner.cleanup_session(SESSION_A)
+    # 普通查询不结清旧占用；显式清理则可沿管理停止链核实。
+    assert (await terminal_owner.owner.get_resource(rid))["reconciliation_status"] == "reconcile_required"
+    assert terminal_owner.leases.get_lease("crashed-running").status == "reconcile_required"
     terminal_owner.transport.records[rid]["status"] = "terminated"
     recovered = await terminal_owner.owner.get_resource(rid)
     assert recovered["reconciliation_status"] == "reconcile_required"
@@ -528,8 +552,11 @@ async def test_stopped_unknown_identity_never_settles_crashed_operation(terminal
     recovered = await terminal_owner.owner.get_resource(rid)
     assert recovered["reconciliation_status"] == "reconcile_required"
     assert terminal_owner.leases.get_lease("crashed-unknown").status == "reconcile_required"
-    with pytest.raises(ResourceConflict):
+    with pytest.raises(RuntimeError, match="结果尚未核实"):
         await terminal_owner.owner.cleanup_session(SESSION_A)
+
+    assert terminal_owner.leases.get_lease("crashed-unknown").status == "reconcile_required"
+    assert terminal_owner.owner._store.get(rid).reconciliation_status == "unknown"
 
 
 @pytest.mark.asyncio
@@ -650,7 +677,7 @@ async def test_same_generation_cleanup_recovers_lost_delete_receipt_without_repl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,reconciliation,revision_delta", [("running", "verified", 0), ("deleted", "unknown", 0), ("deleted", "verified", -1)])
-async def test_same_generation_cleanup_never_replays_unconfirmed_or_stale_delete(terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch, status: str, reconciliation: str, revision_delta: int) -> None:
+async def test_cleanup_new_management_attempt_preserves_unknown_or_stale_delete(terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch, status: str, reconciliation: str, revision_delta: int) -> None:
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     calls = []
@@ -663,9 +690,15 @@ async def test_same_generation_cleanup_never_replays_unconfirmed_or_stale_delete
     runtime = terminal_owner.transport.records[rid]
     runtime.update(status=status, reconciliation_status=reconciliation)
     runtime["transport_owner_revision"] += revision_delta
-    with pytest.raises(ResourceConflict):
+    prior, = terminal_owner.leases.leases_for_resource(rid)
+    with pytest.raises(ResourceConflict if revision_delta else ConnectionError):
         await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
-    assert calls == [rid]
+    assert calls == [rid] * (1 if revision_delta else 2)
+    assert terminal_owner.leases.get_lease(prior.lease_id).status == "reconcile_required"
+    if not revision_delta:
+        attempts = terminal_owner.leases.leases_for_resource(rid)
+        assert len(attempts) == 2
+        assert len({attempt.operation_id for attempt in attempts}) == 2
     assert (await terminal_owner.owner.list_resources())[0]["reconciliation_status"] == "unknown"
 
 
@@ -677,11 +710,11 @@ def revision_barrier(
         entered, release = asyncio.Event(), asyncio.Event()
         sync = terminal_owner.transport.sync_owner_revision
 
-        async def blocked(resource_id: str, revision: int, *, for_stop: bool) -> None:
+        async def blocked(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
             # 真实 owner 已持锁并落盘新 revision，传输同步回执在此挂起。
             entered.set()
             await release.wait()
-            await sync(resource_id, revision, for_stop=for_stop)
+            await sync(resource_id, revision, for_stop=for_stop, **revision_options)
 
         monkeypatch.setattr(terminal_owner.transport, "sync_owner_revision", blocked)
         return entered, release
@@ -861,10 +894,10 @@ async def test_fork_dispatching_marker_does_not_replay_after_lost_transport_rece
     original = terminal_owner.transport.sync_owner_revision
     calls = 0
 
-    async def sync_then_lose(resource_id: str, revision: int, *, for_stop: bool) -> None:
+    async def sync_then_lose(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         nonlocal calls
         calls += 1
-        await original(resource_id, revision, for_stop=for_stop)
+        await original(resource_id, revision, for_stop=for_stop, **revision_options)
         raise ConnectionError("传输已更新但响应丢失")
 
     monkeypatch.setattr(terminal_owner.transport, "sync_owner_revision", sync_then_lose)
@@ -881,3 +914,127 @@ async def test_fork_dispatching_marker_does_not_replay_after_lost_transport_rece
     assert cold["reconciliation_status"] == "unknown"
     assert target not in terminal_owner.owner._store.get(rid).thread_associations
     assert terminal_owner.transport.creates == 1
+
+
+async def test_resource_changes_follow_committed_owner_records_without_read_feedback(
+    terminal_owner: TerminalOwnerFixture,
+) -> None:
+    owner = terminal_owner.owner
+    changes = owner.changes()
+    assert await anext(changes) is None
+    created = await terminal_owner.create(scope="workspace")
+    assert await asyncio.wait_for(anext(changes), 0.5) == frozenset({created["resource_id"]})
+    # 查询相同事实不能自己制造下一轮失效通知。
+    await owner.list_resources()
+    waiting = asyncio.create_task(anext(changes))
+    done, _ = await asyncio.wait((waiting,), timeout=0.03)
+    assert not done
+    record = owner._store.get(created["resource_id"])
+    record.title = "已修改标题"
+    await owner._store.save(record)
+    assert await asyncio.wait_for(waiting, 0.5) == frozenset({created["resource_id"]})
+    await changes.aclose()
+    assert not owner._observations.subscriber_ids
+
+
+async def test_selected_reads_only_request_selected_summaries_and_keep_missing_resource_unknown(
+    terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = await terminal_owner.create(scope="workspace")
+    second = await terminal_owner.create(scope="workspace")
+    selected = frozenset({first["resource_id"]})
+    calls: list[frozenset[str] | None] = []
+    listing = terminal_owner.transport.list_resources
+
+    async def read(*, resource_ids: frozenset[str] | None = None):
+        calls.append(resource_ids)
+        return await listing(resource_ids=resource_ids)
+
+    def forbid_full_record_scan():
+        raise AssertionError("局部观察不能复制整份 owner 资源记录")
+
+    monkeypatch.setattr(terminal_owner.transport, "list_resources", read)
+    monkeypatch.setattr(terminal_owner.owner._store, "all", forbid_full_record_scan)
+    detail = await terminal_owner.owner.get_resource(first["resource_id"], include_output=False)
+    assert detail["resource_id"] == first["resource_id"] and "buffer" not in detail
+    rows = await terminal_owner.owner.list_resources(resource_ids=selected)
+    assert [row["resource_id"] for row in rows] == [first["resource_id"]]
+    assert calls == [selected, selected]
+    assert terminal_owner.owner._store.get(second["resource_id"]).status == "running"
+    del terminal_owner.transport.records[first["resource_id"]]
+    missing = await terminal_owner.owner.get_resource(first["resource_id"], include_output=False)
+    assert missing["reconciliation_status"] == "unknown"
+    assert missing["status"] != "deleted"
+
+
+async def test_runtime_disconnect_invalidates_resource_view_and_keeps_original_error(
+    terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disconnected = asyncio.Event()
+    failure = ConnectionError("终端插件连接已断开")
+
+    async def runtime_changes() -> AsyncIterator[None]:
+        yield None
+        await disconnected.wait()
+        raise failure
+
+    monkeypatch.setattr(terminal_owner.transport, "changes", runtime_changes)
+    owner = terminal_owner.owner
+    changes, runtime = owner.changes(), owner.runtime_changes()
+    try:
+        await anext(changes)
+        await anext(runtime)
+        await anext(changes)
+        disconnected.set()
+        with pytest.raises(ConnectionError) as caught:
+            await anext(runtime)
+        assert caught.value is failure
+        assert await asyncio.wait_for(anext(changes), 0.5) is None
+    finally:
+        await runtime.aclose()
+        await changes.aclose()
+    assert not owner._observations.subscriber_ids
+
+
+async def test_unconnected_runtime_retries_do_not_invalidate_resources(
+    terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failure = ConnectionError("插件未启用")
+
+    async def unavailable() -> AsyncIterator[None]:
+        raise failure
+        yield None
+
+    monkeypatch.setattr(terminal_owner.transport, "changes", unavailable)
+    owner = terminal_owner.owner
+    changes = owner.changes()
+    await anext(changes)
+    waiting = asyncio.create_task(anext(changes))
+    try:
+        for _ in range(3):
+            with pytest.raises(ConnectionError) as caught:
+                await anext(owner.runtime_changes())
+            assert caught.value is failure
+        done, _ = await asyncio.wait((waiting,), timeout=0.03)
+        assert not done
+    finally:
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        await changes.aclose()
+
+
+async def test_resource_notifications_merge_ids_and_overflow_to_scope(
+    terminal_owner: TerminalOwnerFixture,
+) -> None:
+    owner = terminal_owner.owner
+    changes = owner.changes()
+    try:
+        assert await anext(changes) is None
+        owner.notify_changed(frozenset({"a"}))
+        owner.notify_changed(frozenset({"b"}))
+        assert await anext(changes) == frozenset({"a", "b"})
+        for index in range(70):
+            owner.notify_changed(frozenset({str(index)}))
+        assert await anext(changes) is None
+    finally:
+        await changes.aclose()

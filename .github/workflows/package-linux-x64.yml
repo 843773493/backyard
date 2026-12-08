@@ -2,6 +2,11 @@ name: package-linux-x64
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
   push:
     tags:
       - "v*"
@@ -14,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -25,9 +31,12 @@ jobs:
         with:
           node-version: "22"
 
+      - run: bun scripts/plugins/prepare-product-sdk.mjs --check node python
+      - run: uv sync --frozen --no-editable
       - run: bun install --frozen-lockfile
+      - run: bun run check:protocol:application
       - run: bun run worktree create release HEAD
-      - run: bun run package:linux-x64
+      - run: bun run package:runtime --platform linux-x64
         working-directory: out/worktrees/release
 
       - uses: actions/upload-artifact@v4
@@ -35,7 +44,7 @@ jobs:
           name: boxteam-linux-x64-unsigned
           path: |
             out/worktrees/release/out/packaging/linux-x64/tarballs/*.tgz
-            out/worktrees/release/out/packaging/linux-x64/release-assets/*.tgz
+            out/worktrees/release/out/packaging/linux-x64/component-release/
             out/worktrees/release/out/packaging/linux-x64/build-result.json
             out/worktrees/release/out/packaging/linux-x64/size-report.json
           if-no-files-found: error

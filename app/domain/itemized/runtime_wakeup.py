@@ -21,7 +21,7 @@ class RuntimeExecutionWakeup:
     lease_id: str
     lifecycle_generation: int
     lease_fencing_token: int
-    delivery_policy: str = "after_turn"
+    queue_dispatch_policy: str = "after_execution"
 
     def __post_init__(self) -> None:
         for name in (
@@ -32,8 +32,8 @@ class RuntimeExecutionWakeup:
                 raise ValueError(f"RuntimeExecutionWakeup.{name} 必须是非空字符串")
         if self.lifecycle_generation < 1 or self.lease_fencing_token < 1:
             raise ValueError("runtime wakeup lifecycle/fencing generation 必须为正数")
-        if self.delivery_policy not in {"after_turn", "after_tool_result", "after_interrupt"}:
-            raise ValueError("runtime wakeup delivery_policy 非法")
+        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt"}:
+            raise ValueError("runtime wakeup queue_dispatch_policy 非法")
 
 
 @dataclass(frozen=True, slots=True)

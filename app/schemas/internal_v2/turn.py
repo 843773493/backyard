@@ -3,13 +3,20 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+
+from app.schemas.event import ModelTokenUsagePayload
 
 from .attachment import AttachmentDirectoryURI, AttachmentFileURI
-from .common import JobStatus
-from .session import SessionDTO
+from .common import JobStatus, PublicErrorDTO
+from .message import ExecutionSteerReceiptDTO
+from .message_stream import ToolExecutionOutcome, ToolExecutionStatus
+from .session import SessionDTO, ThreadSelectionDTO
 from .trace import TraceEventDTO
 from .turn_search import (
+    ContextContentReference,
+    ThreadItemLocationDTO,
     TurnMessageLocationDTO,
     TurnMessageReferenceDTO,
     TurnToolResultDTO,
@@ -30,11 +37,12 @@ TurnInclude = Literal[
     "internal",
     "metadata",
     "final_response",
+    "activity_outline",
 ]
 # 上限直接从闭集派生，避免闭集与计数两份清单漂移。
 MAX_TURN_INCLUDE_FIELDS = len(get_args(TurnInclude))
 TurnCursorDirection = Literal["head", "tail", "before", "after", "around", "older"]
-TurnCursorQueryMode = Literal["tail", "linear", "window", "execution"]
+TurnCursorQueryMode = Literal["tail", "linear", "window", "execution", "activity"]
 TurnProjectionState = Literal["ready", "partial"]
 
 
@@ -61,6 +69,9 @@ class TurnUserMessageDTO(BaseModel):
     """一次执行 Turn 所消费的用户可见消息。"""
 
     message_id: str
+    steer: ExecutionSteerReceiptDTO | None = None
+    supplement_item_id: str | None = None
+    logical_item_ordinal: int | None = Field(default=None, ge=0)
     content: str
     content_truncated: bool = False
     attachments: list[TurnAttachmentDTO] = Field(default_factory=list)
@@ -70,6 +81,9 @@ class TurnUserMessageDTO(BaseModel):
 
 class TurnUserMessageSummaryDTO(BaseModel):
     message_id: str
+    steer: ExecutionSteerReceiptDTO | None = None
+    supplement_item_id: str | None = None
+    logical_item_ordinal: int | None = Field(default=None, ge=0)
     preview: str = Field(default="", max_length=500)
     content_truncated: bool = False
     attachment_count: int = Field(default=0, ge=0)
@@ -89,16 +103,30 @@ class TurnThinkingBlockDTO(BaseModel):
     text: str = Field(default="", max_length=4096)
 
 
+class TurnMessageGroupSourceDTO(BaseModel):
+    """原消息的轻量来源，不参与当前 view 排序或独立阅读定位。"""
+
+    message_group_id: str = Field(min_length=1)
+    ordinal: int = Field(ge=0)
+    size: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def validate_member(self) -> TurnMessageGroupSourceDTO:
+        if self.ordinal >= self.size:
+            raise ValueError("消息组 ordinal 必须小于 size")
+        return self
+
+
 class TurnResponseSourceDTO(BaseModel):
-    """响应部件在 canonical rollout 中的稳定来源坐标。
+    """响应 Item在 canonical rollout 中的稳定来源坐标。
 
     ``assistant_message_sequence`` 只用于把 ToolMessage 结果关联回产生它的
-    assistant；它不是新的全局 part 序号。``call_index`` 仍然只表示同一
+    assistant；它不是新的全局内容序号。``call_index`` 仍然只表示同一
     assistant 的 tool_calls 列表顺序。
 
     历史 activity 的 ``created_at`` 沿原 item 创建时刻；``elapsed_ms`` 为逻辑
     activity 列表相邻项的整数毫秒差，首项从 Turn projection.created_at 起算。
-    final 使用 final_item_created_at，elapsed_ms 固定为 0。standalone internal
+    final 使用各个原输出 Item 的创建时刻，elapsed_ms 固定为 0。standalone internal
     则沿同 view、同 execution 的前一 visible/display_only 逻辑成员，首项从
     execution.created_at 起算；runtime notice 自身为输入锚点，elapsed_ms 为 0。
     历史时间缺少时区或倒退时明确拒绝；streaming 可缺省这两个时间字段。
@@ -113,15 +141,45 @@ class TurnResponseSourceDTO(BaseModel):
     item_id: str | None = Field(default=None, min_length=1, max_length=256)
     item_sequence: int | None = Field(default=None, ge=1)
     logical_item_ordinal: int | None = Field(default=None, ge=0)
-    part_ordinal: int | None = Field(default=None, ge=0)
+    model_call_id: str | None = None
+    message_group: TurnMessageGroupSourceDTO | None = None
     created_at: datetime | None = None
     elapsed_ms: int | None = Field(default=None, ge=0)
+    turn_id: str | None = None
+    execution_id: str | None = None
+    process_segment_item_id: str | None = None
+    activity_group_item_id: str | None = None
 
 
-class TurnResponsePartDTO(BaseModel):
-    """历史和 live 共用的响应部件语义模型。"""
+class ToolExecutionSummaryDTO(BaseModel):
+    """历史只读的执行证据；时间和 scope 始终来自原执行 owner。"""
 
-    part_id: str = Field(min_length=1, max_length=256, description="历史部件由 canonical item_id 与 part_ordinal 生成唯一引用；streaming 为临时部件 ID，不代表 canonical item 身份。")
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    session_id: str = Field(min_length=1)
+    thread_id: str = Field(min_length=1)
+    turn_stream_id: str = Field(min_length=1)
+    tool_invocation_id: str = Field(min_length=1)
+    tool_attempt_id: str = Field(min_length=1)
+    tool_execution_id: str = Field(min_length=1)
+    started_seq: int = Field(ge=0)
+    started_at: datetime | None = None
+    execution_completed_at: datetime | None = None
+    status: ToolExecutionStatus
+    outcome: ToolExecutionOutcome | None = None
+
+    @property
+    def activity_timing(self) -> ActivityTiming | None:
+        if self.started_at is None or self.execution_completed_at is None:
+            return None
+        elapsed = (self.execution_completed_at - self.started_at).total_seconds() * 1000
+        return ActivityTiming(elapsed_ms=int(elapsed)) if elapsed >= 0 else None
+
+
+class TurnResponseItemDTO(BaseModel):
+    """历史和 live 共用的响应 Item语义模型。"""
+
+    id: str = Field(min_length=1, max_length=256, description="已提交内容等于 source.item_id；未提交和上下文标记沿原来源使用临时／标记 ID。")
     kind: Literal[
         "text",
         "reasoning",
@@ -131,43 +189,75 @@ class TurnResponsePartDTO(BaseModel):
         "tool_call",
         "tool_result",
         "final_text",
+        "content",
+        "context_notice",
     ]
     projection: Literal["summary", "detail", "streaming"]
-    status: Literal["pending", "running", "completed", "failed", "cancelled"] = Field(default="completed", description="响应部件的归一化状态；历史值由 canonical/消息投影映射，streaming 值随部件更新。completed 仅表示该部件完成，可与工具拒绝、Job 或 Execution 失败并存，不证明工具执行成功。")
+    status: Literal["pending", "running", "completed", "failed", "cancelled"] = Field(default="completed", description="响应 Item的归一化状态；历史值由 canonical/消息投影映射，streaming 值随部件更新。completed 仅表示该部件完成，可与工具拒绝、Job 或 Execution 失败并存，不证明工具执行成功。")
     outcome_unknown: bool = Field(default=False, description="历史 terminal Turn 的本次 mapper 输入缺少同一 ModelCall 与 Provider call ID 的匹配结果；不证明底层工具未执行或执行失败。")
     source: TurnResponseSourceDTO
     text: str = Field(default="", max_length=65536)
     carrier_type: str | None = Field(default=None, max_length=64)
-    tool_call_id: str | None = Field(default=None, max_length=256, description="保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 part_id。")
+    content: dict[str, JsonValue] | None = None
+    tool_call_id: str | None = Field(default=None, max_length=256, description="保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 id。")
     tool_name: str | None = Field(default=None, max_length=256)
+    ui: ToolUi | None = None
+    activity_timing: ActivityTiming | None = None
+    started_at: datetime | None = None
+    tool_execution: ToolExecutionSummaryDTO | None = None
+    tool_outcome: Literal["success", "failure", "cancelled", "unknown"] | None = None
     arguments: str | None = Field(default=None, max_length=65536)
     result: str | None = Field(default=None, max_length=65536)
     truncated: bool = False
     final: bool = False
     completion_reason: str | None = Field(default=None, max_length=64)
     partial: bool = False
+    context_kind: str | None = None
+    context_source_id: str | None = None
+    context_model_call_id: str | None = None
+    context_before_item_id: str | None = None
+    context_content_ref: ContextContentReference | None = None
+    context_source_revision: str | None = None
+    context_content_length: int | None = Field(default=None, ge=0)
+    context_availability: str | None = None
+    context_anchor: Literal["before_user_message", "before_model_call"] | None = None
+    context_anchor_ordinal: int | None = Field(default=None, ge=0)
+    context_plan_ordinal: int | None = Field(default=None, ge=0)
+    context_cursor: str | None = None
 
     @model_validator(mode="after")
-    def validate_source_identity(self) -> TurnResponsePartDTO:
-        """历史 part 必须携带 canonical identity；live 只使用临时 part_id。"""
+    def project_tool_elapsed(self) -> TurnResponseItemDTO:
+        execution = self.tool_execution
+        if self.activity_timing is None and execution is not None:
+            self.activity_timing = execution.activity_timing
+        return self
+
+    @model_validator(mode="after")
+    def validate_source_identity(self) -> TurnResponseItemDTO:
+        """历史 Item 必须携带 canonical identity；live 只使用临时 id。"""
         if self.projection == "streaming":
             if self.source.item_id is not None or self.source.item_sequence is not None:
-                raise ValueError("live streaming part 不得伪造 canonical item identity")
+                raise ValueError("live streaming Item 不得伪造 canonical item identity")
+            return self
+        if self.kind == "context_notice":
+            if self.context_content_ref is None or self.context_anchor is None:
+                raise ValueError("上下文标记缺少冻结引用或展示锚点")
             return self
         if self.source.item_id is None or self.source.item_sequence is None:
-            raise ValueError("历史 response part 缺少 canonical item identity")
+            raise ValueError("历史 response Item 缺少 canonical item identity")
+        if self.id != self.source.item_id:
+            raise ValueError("历史 response Item id 必须等于 canonical item_id")
         if self.source.created_at is None:
-            raise ValueError("历史 response part 缺少 canonical created_at")
+            raise ValueError("历史 response Item 缺少 canonical created_at")
         return self
 
 
 class TurnActivityStatsDTO(BaseModel):
     """Turn 折叠行使用的可展开中间 item 统计，不包含 Item 正文。
 
-    历史 duration_ms 取 Turn projection.created_at 到 updated_at 的整数毫秒差。
-    已有历史投影的起止时刻必须合法、带时区且不倒退；无统计投影时为 None。
-    这些是历史投影起止时刻，不能统一解释为 acceptance 到 terminal，
-    也不同于 Web live 计时。
+    duration_ms 由历史 owner 按 Turn 首次实际开始到 terminal 计算整数毫秒，
+    进行中或无统计投影时为 None，不使用消息投影时间或累计工具耗时。
+    生命周期时刻必须合法、带时区且不倒退；Web live 计时沿原展示规则。
     """
 
     duration_ms: int | None = Field(default=None, ge=0)
@@ -188,6 +278,11 @@ class TurnActivityStatsDTO(BaseModel):
         return self
 
 
+class TurnModelRequestDTO(BaseModel):
+    model: str | None = Field(default=None, min_length=1)
+    usage: ModelTokenUsagePayload | None = None
+
+
 class TurnBaseDTO(BaseModel):
     """Turn summary 与 detail 共享的稳定身份和状态。
 
@@ -195,11 +290,17 @@ class TurnBaseDTO(BaseModel):
     独立创建时刻；此处按 history 已加载消息投影，不把两种事件时间混同。
     """
 
+    failure: PublicErrorDTO | None = None
     turn_id: str = Field(min_length=1)
     job_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
     ordinal: int = Field(ge=1)
-    root_logical_item_ordinal: int = Field(ge=0)
+    root_logical_item_ordinal: int | None = Field(default=None, ge=0)
+    root_input_item_id: str | None = None
+    execution_id: str | None = None
+    started_at: datetime | None = None
+    task_trigger: str | None = None
+    last_model_request: TurnModelRequestDTO | None = None
     # revision 精确绑定 Session/thread rollout 的 database_meta.history_view_revision；不是单 view、Turn 或 projection_epoch。
     # 同一 owner 的 COW 换 view 仍可比较，跨 owner 不可比；逐行冻结绑定，接受新页不会改写旧行。
     source_view_id: str = Field(min_length=1, description="实际历史读取快照的 view；消息操作原样携带。")
@@ -218,6 +319,8 @@ class TurnBaseDTO(BaseModel):
             raise ValueError("Turn 与实际执行 Job ID 不能为空")
         if self.turn_id == self.job_id:
             raise ValueError("Turn ID 与实际执行 Job ID 必须独立")
+        if self.root_logical_item_ordinal is None and self.status not in {JobStatus.accepted, JobStatus.queued}:
+            raise ValueError("已领取的 Turn 缺少 view root 位置")
         return self
 
 
@@ -242,7 +345,8 @@ class TurnSummaryDTO(TurnBaseDTO):
     thinking_blocks: list[TurnThinkingBlockDTO] = Field(default_factory=list)
     tool_summary: list[TurnToolSummaryDTO] = Field(default_factory=list, max_length=64)
     tool_summary_truncated: bool = False
-    response_parts: list[TurnResponsePartDTO] = Field(default_factory=list, max_length=128)
+    # 普通摘要仍由 mapper 限为 128 项；另有同页最多 128 个无正文来源标记。
+    response_items: list[TurnResponseItemDTO] = Field(default_factory=list, max_length=256)
     activity_stats: TurnActivityStatsDTO = Field(default_factory=TurnActivityStatsDTO)
 
 
@@ -259,9 +363,9 @@ class TurnDetailDTO(TurnBaseDTO):
     thinking_blocks: list[TurnThinkingBlockDTO] = Field(default_factory=list)
     tool_summary: list[TurnToolSummaryDTO] = Field(default_factory=list, max_length=64)
     tool_summary_truncated: bool = False
-    response_parts: list[TurnResponsePartDTO] = Field(
+    response_items: list[TurnResponseItemDTO] = Field(
         default_factory=list,
-        max_length=512,
+        max_length=640,
     )
     final_response: str = ""
     items: list[TraceEventDTO] = Field(default_factory=list)
@@ -344,6 +448,15 @@ class TurnDetailCursorDTO(BaseModel):
     include_hash: str = Field(min_length=1, max_length=64)
 
 
+class ContextNoticeAnchorDTO(BaseModel):
+    """定位消费请求产生的一组标记，不将其伪造为 canonical Item。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model_call_id: str = Field(min_length=1, max_length=256)
+    anchor: Literal["before_user_message", "before_model_call"]
+
+
 class TurnHistoryLoadRequest(BaseModel):
     """语义化历史读取请求；客户端不能通过它绕过服务端硬上限。"""
 
@@ -351,11 +464,17 @@ class TurnHistoryLoadRequest(BaseModel):
 
     direction: TurnCursorDirection = "tail"
     cursor: str | None = None
+    context_cursor: str | None = Field(default=None, min_length=1, max_length=65536)
+    anchor_context: ContextNoticeAnchorDTO | None = None
     anchor_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
     anchor_message: TurnMessageReferenceDTO | None = None
     anchor_tool_result: str | None = Field(default=None, min_length=1, max_length=256)
     turn_ids: list[str] | None = Field(default=None, min_length=1, max_length=4)
     execution_id: str | None = Field(default=None, min_length=1, max_length=256)
+    item_ids: list[str] | None = Field(default=None, min_length=1, max_length=4)
+    anchor_item_id: str | None = Field(default=None, min_length=1, max_length=256)
+    source_view_id: str | None = Field(default=None, min_length=1)
+    source_view_revision: int | None = Field(default=None, ge=0)
     # 只用于单个 Turn 内的 ToolRow 定点补载；不允许退化成整轮工具详情读取。
     tool_call_ids: list[str] | None = Field(default=None, min_length=1, max_length=4)
     turns: int | None = Field(default=None, ge=1, le=256)
@@ -368,6 +487,57 @@ class TurnHistoryLoadRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_around_budget(self) -> TurnHistoryLoadRequest:
+        if (self.source_view_id is None) != (self.source_view_revision is None):
+            raise ValueError("历史来源 view/revision 必须成对提供")
+        outline = self.include is not None and "activity_outline" in self.include
+        if self.anchor_context is not None and (
+            any(value is not None for value in (
+                self.cursor, self.context_cursor, self.anchor_item_id, self.anchor_message,
+                self.anchor_tool_result, self.turn_ids, self.item_ids, self.tool_call_ids,
+            )) or outline or not (
+                self.direction == "around" and self.anchor_turn_id is not None and self.execution_id is None
+                or self.direction == "tail" and self.execution_id is not None and self.anchor_turn_id is None
+            )
+        ):
+            raise ValueError("上下文标记定位必须绑定一个 Turn around 或 execution tail，不能混用其它选择器")
+        if outline or self.item_ids is not None:
+            if self.cursor is None and (self.execution_id is None) == (self.turn_ids is None):
+                raise ValueError("过程详情要求一个 Turn 或 execution")
+            if self.turn_ids is not None and len(self.turn_ids) != 1:
+                raise ValueError("过程详情只能选择一个 Turn")
+            if self.direction not in {"tail", "before"} or any(value is not None for value in (
+                self.context_cursor, self.anchor_turn_id, self.anchor_item_id,
+                self.anchor_message, self.anchor_tool_result, self.tool_call_ids,
+                self.turns, self.before_turns, self.after_turns,
+            )):
+                raise ValueError("过程详情不能混用窗口或其它定位选择器")
+            if self.cursor is None and self.source_view_id is None:
+                raise ValueError("过程详情必须携带原 source_view_id/source_view_revision")
+            if self.execution_id is not None and self.include is not None and "internal" not in self.include:
+                raise ValueError("execution 详情必须包含 internal")
+            if self.item_ids is not None:
+                if outline or self.cursor is not None or self.direction != "tail":
+                    raise ValueError("item_ids 定点读取不能混用轮廓或分页游标")
+                if len(set(self.item_ids)) != len(self.item_ids) or any(not value.strip() or len(value) > 256 for value in self.item_ids):
+                    raise ValueError("item_ids 必须为一到四个唯一 canonical Item")
+            if outline and set(self.include or ()) - {"activity_outline", "assistant_text", "internal"}:
+                raise ValueError("活动轮廓不能携带思考或工具正文 include")
+            return self
+        if self.anchor_item_id is not None:
+            if self.direction != "around" or any(value is not None for value in (
+                self.cursor, self.context_cursor, self.anchor_turn_id, self.anchor_message,
+                self.anchor_tool_result, self.turn_ids, self.execution_id, self.tool_call_ids,
+            )):
+                raise ValueError("anchor_item_id 只用于独立 around 定位")
+            return self
+        if self.context_cursor is not None:
+            if self.direction != "tail" or any(value is not None for value in (
+                self.cursor, self.anchor_turn_id, self.anchor_message, self.anchor_tool_result,
+                self.turn_ids, self.execution_id, self.item_ids, self.tool_call_ids, self.turns,
+                self.before_turns, self.after_turns, self.include, self.source_view_id,
+            )):
+                raise ValueError("上下文元数据续读不能混用历史页选择器")
+            return self
         if self.anchor_message is not None and self.anchor_tool_result is not None:
             raise ValueError("消息位置与工具结果定位不能混用")
         if (self.anchor_message is not None or self.anchor_tool_result is not None) and (
@@ -429,10 +599,11 @@ class InternalDisplayProvenanceDTO(BaseModel):
     source_thread_id: str | None = Field(default=None, min_length=1, max_length=256)
     delegation_id: str | None = Field(default=None, min_length=1, max_length=256)
     source_execution_id: str | None = Field(default=None, min_length=1, max_length=256)
+    source_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
     source_item_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
-class InternalExecutionDisplayPartDTO(BaseModel):
+class InternalExecutionDisplayItemDTO(BaseModel):
     """独立 internal execution 的安全展示文本和 canonical 定位。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -446,7 +617,7 @@ class InternalExecutionDisplayPartDTO(BaseModel):
     provenance: InternalDisplayProvenanceDTO
 
     @model_validator(mode="after")
-    def validate_safe_text(self) -> InternalExecutionDisplayPartDTO:
+    def validate_safe_text(self) -> InternalExecutionDisplayItemDTO:
         if not self.text.strip():
             raise ValueError("internal display text 不能为空")
         return self
@@ -458,6 +629,8 @@ class InternalExecutionHistoryDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     execution_id: str = Field(min_length=1, max_length=256)
+    terminal_commit_id: int | None = Field(default=None, ge=1, description="同一快照中原 terminal convergence 的提交；缺失表示尚无权威终态，不按 Job 或 outcome 猜测。")
+    failure: PublicErrorDTO | None = None
     job_id: str = Field(min_length=1, max_length=256)
     session_id: str = Field(
         min_length=1,
@@ -480,23 +653,29 @@ class InternalExecutionHistoryDTO(BaseModel):
     ] = Field(description="对应 executions.outcome 的独立 internal execution 历史结果，不是 Job 或 Turn 状态。")
     created_at: datetime = Field(description="对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。")
     updated_at: datetime = Field(description="对应 executions.updated_at 的来源更新时刻，接口按 ISO8601 表达；fork 保留全部历史行的原始时间，不用目标安装、发布或取消时间覆盖。")
-    display_parts: list[InternalExecutionDisplayPartDTO] = Field(
+    display_items: list[InternalExecutionDisplayItemDTO] = Field(
         max_length=256,
     )
-    response_parts: list[TurnResponsePartDTO] = Field(default_factory=list, max_length=512)
+    response_items: list[TurnResponseItemDTO] = Field(default_factory=list, max_length=640)
 
     @model_validator(mode="after")
-    def validate_response_part_identity(self) -> InternalExecutionHistoryDTO:
-        for part in self.response_parts:
-            if part.source.part_ordinal is None:
-                raise ValueError(
-                    "internal execution response part 缺少 canonical part_ordinal"
-                )
+    def validate_response_item_identity(self) -> InternalExecutionHistoryDTO:
+        for part in self.response_items:
+            if part.kind == "context_notice":
+                continue
             if part.source.logical_item_ordinal is None:
                 raise ValueError(
-                    "internal execution response part 缺少 membership ordinal"
+                    "internal execution response Item 缺少 membership ordinal"
                 )
         return self
+
+
+class ContextNoticeBatchDTO(BaseModel):
+    """元数据续页只更新已有历史成员，不拆分或重新加载 Turn 正文。"""
+
+    owner_id: str
+    owner_kind: Literal["turn", "execution"]
+    items: list[TurnResponseItemDTO] = Field(max_length=128)
 
 
 class TurnHistoryPageDTO(BaseModel):
@@ -519,8 +698,10 @@ class TurnHistoryPageDTO(BaseModel):
     has_before: bool = False
     has_after: bool = False
     projection_epoch: int = Field(ge=1)
+    located_item: ThreadItemLocationDTO | None = None
     located_message: TurnMessageLocationDTO | None = None
     located_tool_result: TurnToolResultDTO | None = None
+    context_notices: list[ContextNoticeBatchDTO] = Field(default_factory=list, max_length=128)
 
     @model_validator(mode="after")
     def validate_internal_execution_identity(self) -> TurnHistoryPageDTO:
@@ -532,17 +713,17 @@ class TurnHistoryPageDTO(BaseModel):
         item_ids = [
             part.item_id
             for entry in self.internal_executions
-            for part in entry.display_parts
+            for part in entry.display_items
         ]
         if len(item_ids) != len(set(item_ids)):
             raise ValueError("internal_executions 中 display item_id 不能重复")
         response_item_ids = [
-            part.part_id
+            part.id
             for entry in self.internal_executions
-            for part in entry.response_parts
+            for part in entry.response_items
         ]
         if len(response_item_ids) != len(set(response_item_ids)):
-            raise ValueError("internal_executions 中 response part_id 不能重复")
+            raise ValueError("internal_executions 中 response id 不能重复")
         return self
 
 
@@ -555,6 +736,7 @@ class TurnJobSummaryDTO(BaseModel):
 
 class SessionTurnBootstrapDTO(BaseModel):
     session: SessionDTO
+    thread_selection: ThreadSelectionDTO
     # 历史/实时事件实际读取的 thread 身份；普通入口恒为权威 main thread。
     thread_id: str = Field(min_length=1)
     latest_turn: TurnSummaryDTO | None = None
@@ -573,7 +755,7 @@ class TurnCursorDTO(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    version: Literal[2] = 2
+    version: Literal[3] = 3
     session_id: str
     thread_id: str
     checkpoint_ns: str
@@ -590,25 +772,25 @@ class TurnCursorDTO(BaseModel):
     window_before_turns: int | None = Field(default=None, ge=0, le=256, strict=True)
     window_after_turns: int | None = Field(default=None, ge=0, le=256, strict=True)
     execution_id: str | None = Field(default=None, min_length=1, max_length=256)
+    activity_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
+    anchor_item_id: str | None = Field(default=None, min_length=1, max_length=256)
     stage: int = Field(default=0, ge=0, strict=True)
     turn_ordinal: int | None = Field(default=None, ge=1, strict=True)
     logical_item_ordinal: int | None = Field(default=None, ge=0, strict=True)
 
     @model_validator(mode="after")
     def validate_query_binding(self) -> TurnCursorDTO:
-        if (self.query_mode == "execution") != (self.execution_id is not None):
+        if self.query_mode != "activity" and (self.query_mode == "execution") != (self.execution_id is not None):
             raise ValueError("execution 历史游标必须冻结精确 execution_id")
         if self.effective_include != tuple(sorted(set(self.effective_include))):
             raise ValueError("历史游标 effective_include 必须排序且唯一")
-        window_values = (
-            self.anchor_turn_id,
-            self.window_before_turns,
-            self.window_after_turns,
-        )
+        if self.query_mode == "activity" and ((self.execution_id is None) == (self.activity_turn_id is None)):
+            raise ValueError("activity 游标必须冻结一个真实过程")
+        window_values = (self.window_before_turns, self.window_after_turns)
         if self.query_mode == "window":
-            if any(value is None for value in window_values):
+            if (self.anchor_turn_id is None) == (self.anchor_item_id is None) or any(value is None for value in window_values):
                 raise ValueError("window 历史游标必须冻结 anchor 与两侧窗口")
-        elif any(value is not None for value in window_values):
+        elif self.anchor_turn_id is not None or self.anchor_item_id is not None or any(value is not None for value in window_values):
             raise ValueError("非 window 历史游标不得携带 around 窗口")
         if (
             self.turn_ordinal is not None
@@ -629,7 +811,7 @@ class TurnCursorDTO(BaseModel):
             and self.logical_item_ordinal is not None
         ):
             raise ValueError("空 internal snapshot 不得携带 item anchor")
-        if "internal" not in self.effective_include and self.logical_item_ordinal is not None:
+        if self.query_mode != "activity" and "internal" not in self.effective_include and self.logical_item_ordinal is not None:
             raise ValueError("effective_include 排除 internal 时不得携带 item anchor")
         if self.turn_ordinal is None and self.logical_item_ordinal is None:
             raise ValueError("已耗尽的历史 cursor 不得继续发行")

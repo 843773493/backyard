@@ -6,7 +6,178 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from configs.runtime import validate_config
+from app.agents.policy.custom_tool_spec import resolve_agent_custom_tool_specs
+from app.agents.policy.tool_capability import ToolMetadata, metadata_for_custom_tool
+from app.services.infrastructure.config.source_uri import config_file_uri
+from app.services.infrastructure.config_service import ConfigService
+from configs import WORKSPACE_CONFIG_VERSION
+from configs.inheritance import ConfigGraph
+from configs.installer import ConfigProfile, install_user_configuration
+from configs.runtime import (
+    merge_json_objects,
+    read_jsonc_object,
+    validate_config,
+    validate_config_document_payload,
+    validate_config_payload,
+)
+
+
+@pytest.fixture(scope="module")
+def workspace_schema() -> dict[str, object]:
+    return read_jsonc_object(Path.cwd() / "configs/workspace_schema.jsonc")
+
+
+@pytest.fixture
+def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object]) -> ConfigGraph:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config_root = tmp_path / "home/config"
+    install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    entry = workspace / ".boxteam/workspace.jsonc"
+    aliases = {
+        "builtin:workspace": Path.cwd() / "configs/workspace_inline.jsonc",
+        "user:workspace": config_root / "workspace.jsonc",
+        "user:workspace_local": config_root / "workspace_local.jsonc",
+    }
+    names = {path: alias.replace(":", "_") for alias, path in aliases.items()}
+    names[entry] = "workspace_root"
+    return ConfigGraph(
+        domain="workspace", version=WORKSPACE_CONFIG_VERSION, owner_id="workspace-test", entry=entry, aliases=aliases,
+        settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": workspace_schema["$defs"]},
+        options_schema={"$ref": "#/$defs/effectiveOptions", "$defs": workspace_schema["$defs"]},
+        source_key=lambda path: names[path],
+        source_uri=lambda path: config_file_uri(scope="user", scope_id="local", logical_name=names[path]),
+        authorize_source=lambda path: path in names,
+    )
+
+
+def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes(workspace_graph: ConfigGraph) -> None:
+    scope = workspace_graph.resolve_scope()
+    assert len(scope.chain) == 4
+    assert scope.settings["model_options"]["api_mode"]["streaming"] is True
+    for provider_id, provider in scope.settings["workspace"]["llm"]["providers"].items():
+        workspace_graph.resolve_provider(provider_id)
+        for model_id in provider["models"]:
+            options = workspace_graph.resolve_model(provider_id, model_id).settings
+            assert options["model_options"]["api_mode"]["streaming"] is True
+    assert workspace_graph.resolve_provider("DeepSeek-V4.1-Flash").settings["network"]["proxy"]["mode"] == "direct"
+
+
+@pytest.mark.parametrize("profile", ["default", "development"])
+def test_installed_builtin_agents_share_defaults_and_enforce_role_tools(
+    tmp_path: Path, profile: ConfigProfile,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config_root = tmp_path / "home/config"
+    install_user_configuration(config_root=config_root, profile=profile, workspace_root=workspace)
+    service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc", workspace_root=workspace)
+    service.validate_workspace_config()
+
+    assert {agent_id: agent["model_plan_id"] for agent_id, agent in service.list_agents().items()} == dict.fromkeys(
+        ("default", "coder", "reviewer", "researcher"), "default",
+    )
+    assert service.get_default_agent_id() == "default"
+    assert service.development_test_tools_enabled() == (profile == "development")
+    assert {"start_debugging", "connections.manage", "send_channel_message"} <= service.resolve_agent_tool_policy("default").enabled_names
+    assert "edit_file" in service.resolve_agent_tool_policy("coder").enabled_names
+
+    local_reads = {"read_file", "glob", "grep", "search_tools"}
+    web_tools = {"web_search", "fetch_webpage"}
+    for agent_id, expected in (("reviewer", local_reads), ("researcher", local_reads | web_tools)):
+        assert service.resolve_agent_tool_policy(agent_id).enabled_names == expected
+        resolver = service.get_tool_policy_resolver(agent_id)
+        for name in ("write_file", "exec_command", "python_exec", "task", "ask_user_async", "manage_task", "skill_load"):
+            policy = resolver.resolve(ToolMetadata(name, "builtin", "default", "default"), execution_override=True)
+            assert not policy.execution_enabled and policy.execution_locked, name
+        mcp = resolver.resolve(
+            ToolMetadata("mcp__new__tool", "mcp", "extension", "mcp:new"),
+            execution_override=True,
+        )
+        assert not mcp.execution_enabled and mcp.execution_locked
+
+    researcher = service.get_tool_policy_resolver("researcher")
+    specs = resolve_agent_custom_tool_specs(service.get_agent_tool_config("researcher")["custom"], context="researcher")
+    extension_policies = {spec.name: researcher.resolve(metadata_for_custom_tool(spec)) for spec in specs}
+    assert {name for name, policy in extension_policies.items() if policy.execution_enabled} == web_tools
+    for name in web_tools:
+        policy = extension_policies[name]
+        assert not policy.model_visibility_locked
+        assert not policy.model_visible  # 通过 search_tools 发现，不额外改写固定工具面。
+
+
+def test_workspace_document_and_flat_payload_require_their_explicit_validation_port(
+    workspace_schema: dict[str, object],
+) -> None:
+    document = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    payload = {**document["settings"]["workspace"], "network": document["settings"]["network"], "config_version": WORKSPACE_CONFIG_VERSION}
+    assert validate_config_document_payload(document, schema=workspace_schema) is document
+    assert validate_config_payload(payload, schema=workspace_schema) is payload
+    with pytest.raises(ValueError, match="配置验证失败"):
+        validate_config_payload(document, schema=workspace_schema)
+    with pytest.raises(ValueError, match="配置验证失败"):
+        validate_config_document_payload(payload, schema=workspace_schema)
+
+
+@pytest.mark.parametrize(
+    ("sources", "message"),
+    [
+        (
+            [{"source_id": "insecure", "url": "http://catalog.example.test/catalog.json"}],
+            "绝对 HTTPS URL",
+        ),
+        (
+            [
+                {"source_id": " duplicate ", "url": "https://one.example.test/catalog.json"},
+                {"source_id": "duplicate", "url": "https://two.example.test/catalog.json"},
+            ],
+            "source_id 必须唯一",
+        ),
+    ],
+)
+def test_workspace_payload_validation_rejects_untrusted_compaction_catalog_sources(
+    workspace_schema: dict[str, object],
+    sources: list[dict[str, object]],
+    message: str,
+) -> None:
+    document = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    payload = {
+        **document["settings"]["workspace"],
+        "network": document["settings"]["network"],
+        "config_version": WORKSPACE_CONFIG_VERSION,
+    }
+    payload["runtime"]["compaction"]["catalog"]["trusted_sources"] = sources
+    with pytest.raises(ValueError, match=message):
+        validate_config_payload(payload, schema=workspace_schema)
+
+
+def test_connection_options_allow_metadata_to_be_filled_before_final_validation(workspace_schema: dict[str, object]) -> None:
+    options = {"endpoint": "https://example.test/v1", "api_key": "", "custom_llm_provider": "openai",
+               "api_mode": {"protocol": "chat_completions"}}
+    definitions = workspace_schema["$defs"]
+    jsonschema.validate(options, {"$ref": "#/$defs/connectionModelOptions", "$defs": definitions})
+    final = {"$ref": "#/$defs/resolvedModelOptions", "$defs": definitions}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(options, final)
+    options["api_mode"].update(model_info={}, supports_reasoning={})
+    jsonschema.validate(options, final)
+    options["request_options"] = {"no_proxy": True}
+    with pytest.raises(jsonschema.ValidationError, match="no_proxy"):
+        jsonschema.validate(options, final)
+
+
+def test_workspace_schema_replaces_parameter_objects_and_keeps_header_merge(workspace_schema: dict[str, object]) -> None:
+    schema = {"$ref": "#/$defs/effectiveSettings", "$defs": workspace_schema["$defs"]}
+    merged = merge_json_objects(
+        {"model_options": {"request_options": {"parameters": {"extra_body": {"parent": True, "keep": 1}},
+                                               "default_headers": {"X-Parent": "kept"}}}},
+        {"model_options": {"request_options": {"parameters": {"extra_body": {"keep": 0}},
+                                               "default_headers": {"X-Child": "added"}}}},
+        schema=schema,
+    )
+    assert merged["model_options"]["request_options"] == {
+        "parameters": {"extra_body": {"keep": 0}}, "default_headers": {"X-Parent": "kept", "X-Child": "added"},
+    }
 
 
 @pytest.mark.parametrize("native", ["/private/config/secret-marker", r"C:\private\config\secret-marker"])

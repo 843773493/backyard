@@ -14,6 +14,7 @@ import pytest
 from app.core.atomic_fs import native_io_path
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.terminal_state import read_terminal_state
 from tests.integration.backend.sessions.attachments.process_lifecycle import (
     directory_snapshot,
 )
@@ -21,20 +22,20 @@ from tests.integration.backend.sessions.attachments.test_process_retention_resta
     directory_lease,
     resource_leases,
 )
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup import (
+from tests.support.terminal_runtime.startup_failure import (
     is_executing,
     wait_observed,
     workload,
 )
-from tests.support.api_helpers import create_session
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux PTY与Backend硬退出；不代替Windows")
 
@@ -51,8 +52,7 @@ def startup_fault_environment(request: pytest.FixtureRequest, monkeypatch: pytes
         (control / marker).touch()
     (control / "mode").write_text("late-native-identity")
     monkeypatch.setenv("SHELL", str(shell))
-    monkeypatch.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/integration/workspace_services/terminal/terminal_startup_failure.mjs').as_uri()}")
-    monkeypatch.setenv("BOXTEAM_TEST_PROJECT_ROOT", str(Path.cwd()))
+    monkeypatch.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/support/terminal_runtime/terminal_startup_failure.mjs').as_uri()}")
     monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
     try:
         yield control
@@ -71,10 +71,10 @@ async def test_startup_unknown_survives_backend_loss_until_management_proof(
     case, control = communication_case, startup_fault_environment
     session = await create_session(case.client, "启动未知占用跨Backend恢复")
     await case.plan(session, [{"content": "原件已接受"}])
-    response = await case.client.post(f"/api/v1/sessions/{session}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "保存原件", "attachments": [upload(b"startup-recovery-original").model_dump(mode="json")]},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
     response = await case.client.post(f"/api/v1/sessions/{session}/history", json={"direction": "head", "turns": 10})
@@ -93,8 +93,8 @@ async def test_startup_unknown_survives_backend_loss_until_management_proof(
     assert response.status_code == 500, response.text
     observed = await wait_observed(control)
     assert all(not is_executing(identity) for identity in observed.values())
-    state_file = case.workspace / ".boxteam/terminal-manager/terminals.json"
-    native, = json.loads(state_file.read_bytes())["terminals"]
+    state_file = case.workspace / ".boxteam/terminal-manager/terminals.sqlite"
+    native, = read_terminal_state(state_file)["terminals"]
     rid = native["terminal_id"]
     assert native["status"] == "created" and native["reconciliation_status"] == "unknown"
     for field, system_field in (("os_pid", "pid"), ("process_group_id", "processGroupId"),
@@ -141,7 +141,7 @@ async def test_startup_unknown_survives_backend_loss_until_management_proof(
     assert settled_operation == {**operation, "status": "settled", "updated_at": settled_operation["updated_at"]}
     settled_directory = directory_lease(case, attachment_id)
     assert settled_directory == {**directory_use, "status": "settled", "updated_at": settled_directory["updated_at"]}
-    final, = json.loads(state_file.read_bytes())["terminals"]
+    final, = read_terminal_state(state_file)["terminals"]
     for field in ("os_pid", "process_group_id", "process_session_id", "process_start_time", "created_at"):
         assert final[field] == native[field]
     assert final["transport_owner_revision"] == stopped["owner_revision"]

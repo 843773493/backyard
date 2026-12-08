@@ -21,9 +21,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import cast
 
 from app.core.sqlite_state import utc_now_text
+from app.services.infrastructure.config.event_cursor import ConfigEventNotifications
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventCursorGoneError,
@@ -54,6 +56,11 @@ FROM config_events
 
 
 class GatewayConfigEventMixin:
+    @cached_property
+    def config_event_notifications(self) -> ConfigEventNotifications:
+        return ConfigEventNotifications()
+
+
     @staticmethod
     def _event_from_row(row: sqlite3.Row) -> ConfigEventRecord:
         # 行投影的唯一实现。路径列是本系统写入的 JSON 数组；若反序列化失败只可能是
@@ -189,6 +196,7 @@ class GatewayConfigEventMixin:
             connection.execute("BEGIN IMMEDIATE")
             record = self._insert_config_event(connection, event)
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
             return record
         except Exception:
             connection.rollback()

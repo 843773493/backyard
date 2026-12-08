@@ -10,6 +10,7 @@ import { chromium } from "playwright";
 
 import { configureChromiumTemporaryDirectory } from "./chromium-temporary-directory.mjs";
 import { TestRunContext } from "../../../../harness/js/run-context.mjs";
+import { countFileIntentReads, observeRealtime } from "../../../../support/workbench/realtime.mjs";
 
 const root = process.cwd();
 const mode = process.argv[2] ?? "full";
@@ -18,7 +19,7 @@ const scope = await TestRunContext.fromTestFile("tests/integration/clients/web/w
 const output = scope.outputRoot;
 const artifacts = scope.artifactsDir;
 const bundle = path.join(artifacts, "bundle");
-const runtime = path.join(scope.runRoot, "runtime");
+const runtime = scope.runtimeDir;
 const browserTemporary = path.join(runtime, "browser-temporary");
 const downloads = path.join(artifacts, "downloads");
 await mkdir(bundle, { recursive: true });
@@ -37,16 +38,26 @@ import { useWorkspaceFileOperations } from ${modulePath("components/workspace/fi
 import { useWorkspaceFileTreeDirectories } from ${modulePath("components/workspace/fileTree/useWorkspaceFileTreeDirectories.ts")};
 import * as storage from ${modulePath("state/workspaceFiles/intentStore.ts")};
 import * as api from ${modulePath("api.ts")};
+import { sendWorkspaceUpload } from ${modulePath("api/workspaceFileTransfers.ts")};
 import { gatewayWorkspaceKey } from ${modulePath("api/workspaceIdentity.ts")};
+import { useWorkspaceFileWatch } from ${modulePath("hooks/workspace/useWorkspaceFileWatch.ts")};
+import { WORKSPACE_FILE_CHANGES_EVENT } from ${modulePath("state/workspaceFileTreeEvents.ts")};
+import { setLocaleResources } from ${JSON.stringify(path.join(root, "src/clients/shared/core/i18n/index.ts"))};
+import chinese from ${JSON.stringify(path.join(root, "src/clients/shared/core/i18n/messages/zh-cn.json"))};
+setLocaleResources("zh-cn", chinese);
 const fixtures = await (await fetch("/control/info")).json();
 window.owners = Object.fromEntries(Object.entries(fixtures).map(([label, fixture]) =>
   [label, { gatewayId: fixture.gateway_id, workspaceId: fixture.workspace_id }]));
 window.workspaceSelection = (label) => gatewayWorkspaceKey(window.owners[label]);
 window.storage = storage;
 window.api = api;
+window.resumeUpload = sendWorkspaceUpload;
 window.statuses = [];
 window.errors = [];
 window.committed = [];
+const watchPaths = [];
+const ignoreOverflow = () => {};
+const reportStatus = (message) => window.statuses.push(message);
 function Harness({ label }) {
   const route = window.workspaceSelection(label);
   const expanded = useRef(new Set());
@@ -60,6 +71,17 @@ function Harness({ label }) {
     directoryVersion: directories.directoryVersion, onStatusChange: (message) => window.statuses.push(message),
     onError: (message) => window.errors.push(message),
     onCommitted: (parent) => { expanded.current.add(parent); window.committed.push({ route: label, parent }); } });
+  useWorkspaceFileWatch({ active: true, port: Number(location.port), workspaceId: route,
+    paths: watchPaths, onOverflow: ignoreOverflow, onStatusChange: reportStatus });
+  useEffect(() => {
+    const onFilesChanged = ({ detail }) => {
+      if (detail.workspaceId !== route) return;
+      directories.acceptSnapshots(detail.snapshots);
+      void directories.reconcileDirectories(detail.directories);
+    };
+    window.addEventListener(WORKSPACE_FILE_CHANGES_EVENT, onFilesChanged);
+    return () => window.removeEventListener(WORKSPACE_FILE_CHANGES_EVENT, onFilesChanged);
+  }, [route, directories.acceptSnapshots, directories.reconcileDirectories]);
   useEffect(() => {
     let cancelled = false;
     void api.getWorkspaceFiles(Number(location.port), "", route).then((result) => {
@@ -95,8 +117,12 @@ const backendStarted = performance.now();
 const python = path.join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 const backend = spawn(python, ["-u",
   "-m", "tests.integration.clients.web.workspace_files.workspace_file_operations_backend",
-  "--port", String(backendPort), "--output-root", output], {
-    cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: ["ignore", "pipe", "pipe"],
+  "--port", String(backendPort), "--output-root", output, "--runtime-root", runtime], {
+    cwd: root, env: {
+      ...process.env,
+      BOXTEAM_HOME: path.join(runtime, "boxteam-home"),
+      PYTHONPATH: [root, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+    }, stdio: ["ignore", "pipe", "pipe"],
   });
 backend.stdout.pipe(backendLog, { end: false });
 backend.stderr.pipe(backendLog, { end: false });
@@ -131,7 +157,8 @@ const server = createServer(async (request, response) => {
       };
       const upstream = proxyRequest(new URL(request.url, backendUrl), {
         method: request.method, agent: false,
-        headers: { ...request.headers, host: new URL(backendUrl).host },
+        headers: { ...request.headers, host: new URL(backendUrl).host,
+          "x-boxteam-navigation-actor": "local", "x-boxteam-gateway-id": "gateway_01900000000070008000000000000001" },
       }, (received) => {
         incoming = received;
         proxyResponses.add(incoming);
@@ -181,6 +208,18 @@ async function launchBrowser() {
 }
 async function openContext() {
   const value = await browser.newContext();
+  await value.addInitScript(countFileIntentReads);
+  // HTTP 装具使用受控代理。实时订阅直接连接测试后端的生产 WS 路由。
+  await value.addInitScript(({ websocketOrigin }) => {
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(url, protocols) {
+        const endpoint = new URL(url, location.href);
+        if (endpoint.pathname === "/api/gateway/realtime") url = websocketOrigin + endpoint.pathname;
+        super(url, protocols);
+      }
+    };
+  }, { websocketOrigin: backendUrl.replace("http:", "ws:") });
   await value.tracing.start({ screenshots: true, snapshots: true, sources: true });
   return value;
 }
@@ -196,6 +235,33 @@ async function loadPage(page, base) {
 function lists(inspection, route, directory) {
   return inspection.requests.filter((value) => value.route === route && value.path === "/api/v1/workspace/files"
     && (new URLSearchParams(value.query).get("path") || "") === evidence.backend.owners[route].uri + (directory ? "/" + directory : "")).length;
+}
+async function fileIdle(pages) {
+  const observations = pages.map(page => {
+    const requests = [], subscriptions = [];
+    const record = request => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/v1/workspace/files")) requests.push([request.method(), pathname]);
+    };
+    page.on("request", record);
+    const monitor = observeRealtime(page, { subscribe(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname.startsWith("/api/v1/workspace/files")) subscriptions.push(pathname);
+    } });
+    return { page, requests, subscriptions, stop: () => { page.off("request", record); monitor.dispose(); } };
+  });
+  try {
+    const counts = () => Promise.all(pages.map(page => page.evaluate(() => window.fileIntentReads)));
+    const first = await counts();
+    const started = performance.now();
+    await new Promise(resolve => setTimeout(resolve, 61_000));
+    const last = await counts();
+    return { durationMs: performance.now() - started, pages: observations.map(({ requests, subscriptions }, index) => ({
+      requests, subscriptions, intentReads: last[index] - first[index],
+    })) };
+  } finally {
+    for (const observation of observations) observation.stop();
+  }
 }
 try {
   let ready = false;
@@ -232,7 +298,7 @@ try {
       const response = await fetch("/api/v1/workspace/files/events", {
         method: "POST", headers: { "X-BoxTeam-Workspace-Id": owner.workspace_id,
           "X-BoxTeam-Target-Gateway-Id": owner.gateway_id, "Content-Type": "application/json" },
-        body: JSON.stringify({ paths: [], after_event_id: 0 }), signal: controller.signal,
+        body: JSON.stringify({ paths: [] }), signal: controller.signal,
       });
       // 真正消费首个 keepalive，确保 Chromium 已持有流，再取消同一 response。
       const reader = response.body.getReader();
@@ -267,7 +333,11 @@ try {
     { name: "smoke-upload.bin", command: { kind: "upload" } },
   ];
   const sampleStart = await control("/control/gw-files-a/inspect");
+  let directoryReadsBeforeUpload;
   for (const sample of samples) {
+    if (sample.command.kind === "upload") {
+      directoryReadsBeforeUpload = lists(await control("/control/gw-files-a/inspect"), "gw-files-a", "target");
+    }
     const hasSource = ["copy", "paste"].includes(sample.command.kind);
     if (hasSource) await control("/control/gw-files-a/gate/pause", "POST");
     await page.evaluate(async ({ name, command }) => {
@@ -286,61 +356,69 @@ try {
   }
   const sampleEnd = await control("/control/gw-files-a/inspect");
   assert(sampleEnd.operations.length === 5 && sampleEnd.operations.every((value) => value.state === "committed"), "五类入口必须真实提交");
-  assert(lists(sampleEnd, "gw-files-a", "target") === lists(sampleStart, "gw-files-a", "target"), "warm入口样本成功不能重拉父目录");
+  assert(directoryReadsBeforeUpload === lists(sampleStart, "gw-files-a", "target"), "通过原回执取得快照的操作不得重拉父目录");
+  assert(lists(sampleEnd, "gw-files-a", "target") <= directoryReadsBeforeUpload + 1,
+    "异步发布的上传最多按受影响目录补读一次");
   evidence.samples = sampleEnd;
-  console.log("五类生产入口单样本通过：create file/directory、copy、paste、upload，warm父目录0GET");
+  console.log("五类生产入口单样本通过：创建、复制和粘贴复用原回执，上传只核对受影响目录");
   if (mode === "full") {
   await control("/control/gw-files-a/gate/pause", "POST");
-  let uploadAccepted = false;
-  await page.route("**/api/v1/workspace/files/upload?*", async (route) => {
+  let confirmedChunk = false;
+  await page.route("**/api/v1/workspace/files/transfers/*/parts/0/chunk", async (route) => {
     const response = await route.fetch();
-    assert(response.status() === 202, "真实上传路由未返回202");
-    uploadAccepted = true;
+    assert(response.ok(), "真实分片入口未确认字节");
+    confirmedChunk = true;
     await route.abort("failed");
   });
-  await page.route("**/api/v1/workspace/files/operations?*", async (route) => {
-    if (uploadAccepted) await route.abort("failed"); else await route.continue();
-  });
-  const originalUpload = await page.evaluate(async () => {
+  const originalUploadError = await page.evaluate(async () => {
     const bytes = Uint8Array.from({ length: 65536 }, (_, index) => index % 251);
-    await window.driver.submit(window.filePath("target"), { kind: "upload", entries: [
-      { file: new Blob([bytes]), name: "上传.bin", relativePath: "上传.bin" },
-    ] });
-    const records = await (await window.storage.openWorkspaceFileIntentStore()).loadForWorkspace(window.owners["gw-files-a"]);
-    return { id: records[0].intent.client_operation_id, sequence: records[0].intent.client_sequence,
-      size: records[0].command.entries[0].file.size, errors: window.errors };
+    try {
+      await window.driver.submit(window.filePath("target"), { kind: "upload", entries: [
+        { file: new Blob([bytes]), name: "上传.bin", relativePath: "上传.bin" },
+      ] });
+    } catch (error) {
+      return String(error);
+    }
+    return null;
   });
-  assert(uploadAccepted && originalUpload.size === 65536 && originalUpload.errors.length, "未知响应必须保存原intent和Blob并可见报错");
-  await page.unroute("**/api/v1/workspace/files/upload?*");
-  await page.unroute("**/api/v1/workspace/files/operations?*");
+  assert(confirmedChunk && originalUploadError, "分片确认响应丢失应保留服务端任务并显示发送失败");
+  const beforeReload = await control("/control/gw-files-a/inspect");
+  const originalUpload = beforeReload.operations.at(-1);
+  assert(originalUpload.state === "paused" && originalUpload.effect === "none",
+    "目标确认分片后源端断开应暂停原任务，且文件尚未发布");
+  await page.unroute("**/api/v1/workspace/files/transfers/*/parts/0/chunk");
   await loadPage(page, base);
-  const restored = await page.evaluate(async () => {
-    const record = (await (await window.storage.openWorkspaceFileIntentStore()).loadForWorkspace(window.owners["gw-files-a"]))[0];
-    return { id: record.intent.client_operation_id, bytes: Array.from(new Uint8Array(await record.command.entries[0].file.arrayBuffer())),
-      owner: { gatewayId: record.scope.gatewayId, workspaceId: record.scope.workspaceId } };
-  });
-  assert(restored.id === originalUpload.id && restored.owner.workspaceId === owners["gw-files-a"].workspace_id
-    && restored.owner.gatewayId === owners["gw-files-a"].gateway_id, "刷新不得改原身份/目标");
-  assert(restored.bytes.every((byte, index) => byte === index % 251) && restored.bytes.length === 65536, "真实IDB刷新后Blob正文必须完整");
+  assert(await page.evaluate(async () => !(await (await window.storage.openWorkspaceFileIntentStore())
+    .loadForWorkspace(window.owners["gw-files-a"])).length), "刷新后不能由 IndexedDB 中的 Blob 自动续发");
+  await page.evaluate(async (operation_id) => {
+    const bytes = Uint8Array.from({ length: 65536 }, (_, index) => index % 251);
+    await window.resumeUpload(Number(location.port), window.workspaceSelection("gw-files-a"),
+      [{ file: new Blob([bytes]), name: "上传.bin", relativePath: "上传.bin" }], { client_operation_id: operation_id });
+  }, originalUpload.operation_id);
   const beforeFinish = await control("/control/gw-files-a/inspect");
   await control("/control/gw-files-a/gate/release", "POST");
-  await page.waitForFunction(() => window.driver.directoriesRef.current[window.filePath("target")]?.items.some((item) => item.name === "上传.bin")
-    && window.statuses.includes("文件操作已完成"));
+  await page.waitForFunction(() => window.driver.directoriesRef.current[window.filePath("target")]?.items.some((item) => item.name === "上传.bin"));
   const afterFinish = await control("/control/gw-files-a/inspect");
-  assert(afterFinish.operations.length === 6 && afterFinish.operations[5].operation_id === originalUpload.id, "响应丢失后必须查询原受理");
-  assert(afterFinish.requests.filter((value) => value.path.endsWith("/upload")).length === 2, "已受理上传不得重发");
-  assert(lists(afterFinish, "gw-files-a", "target") === lists(beforeFinish, "gw-files-a", "target")
-    && lists(afterFinish, "gw-files-a", "other") === lists(beforeFinish, "gw-files-a", "other"), "warm成功快照不得重拉父/兄弟目录");
+  assert(afterFinish.operations.length === 6 && afterFinish.operations[5].operation_id === originalUpload.operation_id,
+    "重新选择源文件必须使用原受理");
+  assert(afterFinish.requests.filter((value) => value.path.includes(originalUpload.operation_id)
+    && value.path.endsWith("/chunk")).length === 1, "重新握手后不重发已确认分片");
+  assert(lists(afterFinish, "gw-files-a", "target") <= lists(beforeFinish, "gw-files-a", "target") + 1
+    && lists(afterFinish, "gw-files-a", "other") === lists(beforeFinish, "gw-files-a", "other"),
+    "上传发布最多核对一次受影响目录，兄弟目录不读");
   const bytes = await readFile(path.join(owners["gw-files-a"].root_path, "target/上传.bin"));
-  assert(bytes.length === 65536 && [...bytes].every((byte, index) => byte === index % 251), "真实文件效果必须等于原持久Blob");
-  evidence.upload = { ...originalUpload, blobSha256: createHash("sha256").update(bytes).digest("hex"),
+  assert(bytes.length === 65536 && [...bytes].every((byte, index) => byte === index % 251), "发布文件必须等于经过核验的原内容");
+  evidence.upload = { originalUpload, originalUploadError, sha256: createHash("sha256").update(bytes).digest("hex"),
     before: beforeFinish, after: afterFinish };
 
   await page.route("**/api/v1/workspace/files/entries?*", (route) => route.abort("failed"));
+  const failedAcceptance = page.waitForEvent("requestfailed", request =>
+    request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/workspace/files/entries");
   const unknown = await page.evaluate(async () => {
     await window.driver.submit(window.filePath("target"), { kind: "create", name: "未受理.txt", entryKind: "file" });
     return (await (await window.storage.openWorkspaceFileIntentStore()).loadForWorkspace(window.owners["gw-files-a"]))[0].intent;
   });
+  await failedAcceptance;
   await page.unroute("**/api/v1/workspace/files/entries?*");
   await loadPage(page, base);
   await page.waitForFunction(() => window.driver.directoriesRef.current[window.filePath("target")]?.items.some((item) => item.name === "未受理.txt"));
@@ -359,7 +437,7 @@ try {
   await page.waitForTimeout(600);
   const b = await control("/control/gw-files-b/inspect");
   assert(b.operations.length === 0 && !b.requests.some((value) => value.route === "gw-files-b"
-    && ["/entries", "/copy", "/paste", "/upload"].some((suffix) => value.path.endsWith(suffix))), "切换不得把原操作改投B");
+    && ["/entries", "/copy", "/paste", "/transfers"].some((suffix) => value.path.endsWith(suffix))), "切换不得把原操作改投B");
   await page.evaluate(() => window.mount("gw-files-a"));
   await page.waitForFunction(() => window.driver.route === "gw-files-a"
     && window.driver.directoriesRef.current[window.filePath("target")]?.items.some((item) => item.name === "原目标.txt"));
@@ -375,24 +453,123 @@ try {
   assert(lists(afterCold, "gw-files-a", "cold/未展开子树") === 0, "成功不能请求cold子树");
   evidence.cold = { before: beforeCold, after: afterCold };
 
-  const batch = await page.evaluate(async () => {
+  const readyRoots = await page.evaluate(async () => {
     const controller = new AbortController();
-    let result;
+    let roots;
     try {
       await window.api.streamWorkspaceFileEvents(Number(location.port), [], {
-        workspaceId: window.workspaceSelection("gw-files-a"), afterEventId: 0, signal: controller.signal,
-        onBatch: (value) => { result = value; controller.abort(); },
+        workspaceId: window.workspaceSelection("gw-files-a"), signal: controller.signal,
+        onReady: (value) => { roots = value; controller.abort(); },
       });
     } catch (error) { if (error.name !== "AbortError") throw error; }
-    return result;
+    return roots;
   });
-  assert(batch?.event_id > 0 && batch.snapshots.length > 0 && batch.snapshots.every((snapshot) => batch.directories.some((revision) =>
-    JSON.stringify(snapshot.directory_key) === JSON.stringify(revision.directory_key)
-    && snapshot.directory_revision === revision.directory_revision)), "真实SSE必须保留配对父目录快照和durable cursor");
-  evidence.sse = batch;
+  assert(readyRoots?.length === 1 && readyRoots[0] === owners["gw-files-a"].uri,
+    "重新观察只失效当前授权根");
+  evidence.fileWatchReady = readyRoots;
 
-  const second = await context.newPage();
+  let second = await context.newPage();
   await loadPage(second, base);
+  await control("/control/gw-files-a/gate/pause", "POST");
+  await second.route("**/api/v1/workspace/files/entries?*", (route) => route.abort("failed"));
+  const handedOff = await second.evaluate(async () => {
+    await window.driver.submit(window.filePath("target"), { kind: "create", name: "同源接力.txt", entryKind: "file" });
+    const pending = await (await window.storage.openWorkspaceFileIntentStore()).loadForWorkspace(window.owners["gw-files-a"]);
+    return pending.find((record) => record.command.name === "同源接力.txt").intent;
+  });
+  await second.close();
+  await control("/control/gw-files-a/gate/release", "POST");
+  await page.waitForFunction(() => window.driver.directoriesRef.current[window.filePath("target")]?.items.some((item) => item.name === "同源接力.txt"));
+  const handoff = await control("/control/gw-files-a/inspect");
+  const matching = handoff.operations.filter((value) => value.operation_id === handedOff.client_operation_id);
+  assert(matching.length === 1 && matching[0].state === "committed", "先监听的同源标签必须沿原操作 ID 完成接力");
+  evidence.sameOriginHandoff = { intent: handedOff, receipt: matching[0] };
+
+  const connections = [];
+  const recoveryReady = Promise.withResolvers();
+  const delayedQuery = Promise.withResolvers();
+  const releaseQuery = Promise.withResolvers();
+  let recoveringId;
+  let acceptanceCount = 0;
+  let lostFirstQuery = false;
+  await page.routeWebSocket("**/api/gateway/realtime", socket => {
+    connections.push(socket);
+    socket.connectToServer();
+  });
+  const observation = observeRealtime(page, { data(request, frame) {
+    if (connections.length > 1 && recoveringId && frame.event === "ready"
+      && JSON.parse(request.body ?? "{}").operation_ids?.includes(recoveringId)) recoveryReady.resolve();
+  } });
+  await loadPage(page, base);
+  const entriesPattern = "**/api/v1/workspace/files/entries?*";
+  const receiptPattern = "**/api/v1/workspace/files/operations?*";
+  await page.route(entriesPattern, async route => {
+    const intent = route.request().postDataJSON().intent;
+    recoveringId = intent.client_operation_id;
+    acceptanceCount++;
+    const accepted = await route.fetch({ maxRetries: 0 });
+    assert(accepted.status() === 202, await accepted.text());
+    await route.abort("failed");
+  });
+  await page.route(receiptPattern, async route => {
+    const id = new URL(route.request().url()).searchParams.get("operation_id");
+    if (!recoveringId || id !== recoveringId || lostFirstQuery) return await route.continue();
+    lostFirstQuery = true;
+    delayedQuery.resolve();
+    await releaseQuery.promise;
+    await route.abort("failed");
+  });
+  await page.evaluate(() => window.driver.submit(window.filePath("target"),
+    { kind: "create", name: "旧连接迟到失败.txt", entryKind: "file" }));
+  try {
+    await delayedQuery.promise;
+    await connections.at(-1).close({ code: 1012, reason: "原 ID 核对在途时更换连接" });
+    await recoveryReady.promise;
+  } finally {
+    releaseQuery.resolve();
+  }
+  await page.waitForFunction(() => window.committed.length === 1);
+  assert(acceptanceCount === 1 && (await page.evaluate(() => window.errors)).length === 0,
+    "新连接应按原 ID 核对已提交操作，旧连接迟到的异常不得结束新观察");
+  await page.unroute(entriesPattern);
+  await page.unroute(receiptPattern);
+  observation.dispose();
+  evidence.receiptDuringReconnect = { originalId: recoveringId, acceptanceCount, connections: connections.length };
+
+  // 来源在真实 202 后消失，目标目录未改动，终态只能由原操作通知唤醒。
+  const source = path.join(owners["gw-files-a"].root_path, "other", "lost-copy-source.txt");
+  await writeFile(source, "来源字节", { flag: "wx" });
+  const targetRevision = await page.evaluate(() => window.driver.directoryVersion(window.filePath("target")).revision);
+  await control("/control/gw-files-a/gate/pause", "POST");
+  const copied = page.waitForResponse(response => response.request().method() === "POST"
+    && new URL(response.url()).pathname === "/api/v1/workspace/files/copy");
+  try {
+    await page.evaluate(() => window.driver.submit(window.filePath("target"), {
+      kind: "copy", sourceScope: "workspace", sourcePath: window.filePath("other/lost-copy-source.txt"),
+    }));
+    const accepted = await copied;
+    assert(accepted.status() === 202, await accepted.text());
+    await rm(source);
+  } finally {
+    await control("/control/gw-files-a/gate/release", "POST");
+  }
+  await page.waitForFunction(() => window.errors.length === 1);
+  const rejectedCopy = (await control("/control/gw-files-a/inspect")).operations.at(-1);
+  assert(rejectedCopy.state === "rejected" && rejectedCopy.effect === "none", JSON.stringify(rejectedCopy));
+  const finalRevision = await page.evaluate(() => window.driver.directoryVersion(window.filePath("target")).revision);
+  assert(finalRevision === targetRevision, "操作失败通知不得依赖目标目录 revision 增长");
+  evidence.failedReceipt = { originalId: rejectedCopy.operation_id, targetRevision, finalRevision };
+
+  await page.waitForFunction(async () =>
+    (await (await window.storage.openWorkspaceFileIntentStore()).loadForWorkspace(window.owners["gw-files-a"])).length === 0);
+  evidence.singleTabIdle = await fileIdle([page]);
+  second = await context.newPage();
+  await loadPage(second, base);
+  evidence.sameOriginIdle = await fileIdle([page, second]);
+  for (const idle of [evidence.singleTabIdle, evidence.sameOriginIdle]) {
+    assert(idle.durationMs >= 60_000 && idle.pages.every(value =>
+      value.requests.length === 0 && value.subscriptions.length === 0 && value.intentReads === 0), JSON.stringify(idle));
+  }
   const scope = { gatewayId: "idb-only-gateway", workspaceId: owners["gw-files-a"].workspace_id, workspaceRoot: owners["gw-files-a"].uri, actor: "local" };
   const key = { workspace_id: scope.workspaceId, scope: "workspace", root: scope.workspaceRoot, path: scope.workspaceRoot + "/target" };
   const insert = (targetPage, name) => targetPage.evaluate(async ({ scope, key, name }) =>
@@ -424,7 +601,7 @@ try {
     const response = await fetch(backendUrl + "/api/v1/workspace/files/events", { method: "POST",
       headers: { "X-BoxTeam-Workspace-Id": owners["gw-files-a"].workspace_id,
         "X-BoxTeam-Target-Gateway-Id": owners["gw-files-a"].gateway_id, "Content-Type": "application/json" },
-      body: JSON.stringify({ paths: [], after_event_id: 0 }) });
+      body: JSON.stringify({ paths: [] }) });
     assert(response.ok, "SSE回收样本必须进入生产文件watch入口");
     await response.body.cancel();
   }

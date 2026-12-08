@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,14 +13,15 @@ from typing import Literal, cast
 
 import pytest
 
-from tests.e2e.system.gateway import gateway_target
-from tests.e2e.system.gateway.gateway_target import (
+from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import integration_ports_for_file
+from tests.support.processes import gateway_ssh
+from tests.support.processes.gateway_ssh import (
     GatewaySshTarget,
     start_remote_gateway_via_ssh,
     stop_remote_gateway,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import integration_port_block_for_file
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -62,11 +64,14 @@ def posix_gateway_case(
 
     package = json.loads((repository_root / "package.json").read_text(encoding="utf-8"))
     capture_path = runtime_root / f"gateway-{posix_gateway_platform}.json"
-    runner_package = repository_root / "app" / "gateway" / "server"
+    runner_package = repository_root / "app" / "runtime"
     runner_package.mkdir(parents=True)
-    for package_path in (repository_root / "app", repository_root / "app" / "gateway", runner_package):
-        (package_path / "__init__.py").write_text("", encoding="utf-8")
-    (runner_package / "runner.py").write_text(
+    for package_path in (repository_root / "app", runner_package):
+        (package_path / "__init__.py").write_text(
+            "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
+            encoding="utf-8",
+        )
+    (runner_package / "http_server.py").write_text(
         """\
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -100,7 +105,8 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
     python_environment = repository_root / ".venv"
     python = python_environment / "bin" / "python"
     python.parent.mkdir(parents=True)
-    python.symlink_to(Path(sys.executable).resolve())
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    python.chmod(0o755)
 
     fake_bin = run_root / "O'Neil bin"
     fake_bin.mkdir()
@@ -112,6 +118,7 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
         str(fake_bin) + os.pathsep + os.environ.get("PATH", ""),
     )
     monkeypatch.setenv("BOXTEAM_TEST_GATEWAY_CAPTURE", str(capture_path))
+    monkeypatch.setenv("PYTHONPATH", str(context.project_root))
 
     target = GatewaySshTarget(
         target_id=f"local-{posix_gateway_platform}",
@@ -147,15 +154,15 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
             )
         return result
 
-    monkeypatch.setattr(gateway_target, "clear_remote_listeners", lambda *_args: None)
-    monkeypatch.setattr(gateway_target, "run_ssh_command", run_local_command)
+    monkeypatch.setattr(gateway_ssh, "clear_remote_listeners", lambda *_args: None)
+    monkeypatch.setattr(gateway_ssh, "run_ssh_command", run_local_command)
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "ssh_command",
         lambda _target, command: ["sh", "-c", command],
     )
-    monkeypatch.setattr(gateway_target, "TARGET_READY_TIMEOUT_SECONDS", 20)
-    port_block = integration_port_block_for_file(Path(__file__).resolve())
+    monkeypatch.setattr(gateway_ssh, "TARGET_READY_TIMEOUT_SECONDS", 20)
+    port_block = integration_ports_for_file(Path(__file__).resolve())
     port_offset = 0 if posix_gateway_platform == "linux" else 1
     return PosixGatewayCase(
         target=target,
@@ -238,15 +245,20 @@ def test_posix_gateway_start_health_and_cleanup(
         assert manifest["application_root"] == str(case.repository_root)
 
         config_root = case.boxteam_home / "config"
-        for source_name, installed_name in (
-            ("gateway_inline.jsonc", "gateway.jsonc"),
-            ("gateway_schema.jsonc", "gateway_schema.jsonc"),
-            ("workspace_inline.jsonc", "workspace.jsonc"),
-            ("workspace_schema.jsonc", "workspace_schema.jsonc"),
+        for domain, version in (
+            ("gateway", GATEWAY_CONFIG_VERSION), ("workspace", WORKSPACE_CONFIG_VERSION),
         ):
-            assert (config_root / installed_name).read_bytes() == (
-                case.repository_root / "configs" / source_name
+            schema = f"{domain}_schema.jsonc"
+            user = json.loads((config_root / f"{domain}.jsonc").read_text(encoding="utf-8"))
+            assert user["config_version"] == version and user["extends"] == f"builtin:{domain}"
+            assert json.loads((config_root / f"{domain}_local.jsonc").read_text(encoding="utf-8")) == {
+                "$schema": f"./{schema}", "config_version": version, "extends": f"user:{domain}", "settings": {},
+            }
+            assert (config_root / schema).read_bytes() == (
+                case.repository_root / "configs" / schema
             ).read_bytes()
+        gateway = json.loads((config_root / "gateway.jsonc").read_text(encoding="utf-8"))
+        assert gateway["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"] == []
 
         runtime_environment = json.loads(case.capture_path.read_text(encoding="utf-8"))[
             "environment"

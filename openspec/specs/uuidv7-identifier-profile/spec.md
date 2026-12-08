@@ -137,7 +137,7 @@ canonical `session_id` 与 `thread_id` MUST 只接受 UUIDv7 profile；UUIDv4 �
 
 系统 MUST 显式声明并区分各运行面的 v7 可用性，MUST NOT 伪造统一：
 
-- `src/workspace-services/browser/server/` 与 `src/workspace-services/terminal/server/` 的后端进程由 **Node** 启动（`BOXTEAM_NODE_BIN`，见 `app/gateway/runtime/workspace_process.py`）；实测 Node 22 无 `crypto.randomUUIDv7`。其另行生成的 id（`screenshot_` / `download_` / `page_` / `preset_` 等）MUST 被声明为**非 canonical 身份**，允许继续使用 v4。
+- `plugins/developer-tools/src/browser/server/` 与 `plugins/developer-tools/src/terminal/server/` 的后端进程由 **Node** 启动（`BOXTEAM_NODE_BIN`，见 `app/gateway/runtime/workspace_process.py`）；实测 Node 22 无 `crypto.randomUUIDv7`。其另行生成的 id（`screenshot_` / `download_` / `page_` / `preset_` 等）MUST 被声明为**非 canonical 身份**，允许继续使用 v4。
 - `src/clients/web` 是浏览器构建产物，**其生产代码**没有任何 `Bun.*` 引用（浏览器运行时并不提供 `Bun`，注释或测试中的提及不代表运行时依赖）；其生成的附件 file id（`inline:{uuid}:{name}`）MUST 被声明为**非 canonical 身份**，允许继续使用 v4。
 - Workspace 资源 owner（`app/services/business/workspace_resources/owner.py`）通过统一 `create_uuid_hex()` 分配 `term_`、`browser_` 身份，Node 只接受并使用该身份；两者不属于上述 Node 自行分配 UUIDv4 的豁免，且其资源命名空间仍不得充当 Session/Thread。
 - 上述非 canonical id MUST NOT 被当作 session/thread 身份，MUST NOT 进入 canonical 校验器所在的命名空间。
@@ -169,7 +169,7 @@ canonical `session_id` 与 `thread_id` MUST 只接受 UUIDv7 profile；UUIDv4 �
 系统 MUST 显式枚举哪些 id 属于 **canonical 身份（受 UUIDv7 位 profile 约束）**、哪些属于**明确豁免（允许继续 UUIDv4）**，MUST NOT 只把该区分留在设计散文中。
 
 - **canonical 身份（MUST 满足 v7 位 profile）**：由唯一 id 工厂产出的 `session_id`（`ses_`）、`thread_id`（`thr_`），以及任何进入 canonical 校验器命名空间、被持久化为目录叶名 / SQLite 主键 / typed ref owner key 的 id。
-- **明确豁免（MAY 继续 UUIDv4，且 MUST 标注为非 canonical）**：`src/workspace-services/browser/server/` 与 `src/workspace-services/terminal/server/` 在 **Node** 运行时（`BOXTEAM_NODE_BIN`）生成的 `screenshot_` / `download_` / `page_` / `preset_` 等本地 id；`src/clients/web` 在**浏览器**（无 `Bun.*`）生成的 `inline:` 附件 file id。
+- **明确豁免（MAY 继续 UUIDv4，且 MUST 标注为非 canonical）**：`plugins/developer-tools/src/browser/server/` 与 `plugins/developer-tools/src/terminal/server/` 在 **Node** 运行时（`BOXTEAM_NODE_BIN`）生成的 `screenshot_` / `download_` / `page_` / `preset_` 等本地 id；`src/clients/web` 在**浏览器**（无 `Bun.*`）生成的 `inline:` 附件 file id。
 
 豁免理由 MUST 是可验证的事实：Node 22 无 `crypto.randomUUIDv7`，浏览器无 `Bun.randomUUIDv7`；这些 id 非 session/thread 身份、不进入 canonical 校验器命名空间。
 
@@ -225,16 +225,24 @@ gateway 控制面库（`app/gateway/control/gateway_state/` 等）中承载 sess
 
 ### Requirement: 身份变更影响面必须按工厂前缀全集枚举
 
-canonical 身份 profile 变更的影响面 MUST 按唯一 id 工厂（`app/core/identifier.py` 的 `IdentifierPrefix`，当前为 **31 个前缀**的闭合 `Literal`）× 是否进入持久面的矩阵枚举，MUST NOT 按 `ses_`/`thr_` 等字面后缀匹配。本 change 不重写历史 ID；该矩阵用于证明 v4 身份存在哪些持久载体，并约束任何未来另行授权的身份重写。
+配置记录的 `new_config_id()` 与 Rollout 随机分配的持久业务身份 MUST 复用 `create_uuid_hex()`，不得另用 UUIDv4 或随机 hex 生成。保持原有前缀和业务引用语义；branch 的随机 payload MUST 使用完整 32 位 hex，不得截取 UUIDv7 的时间戳前缀。显式传入的身份、基于幂等输入派生的确定性身份以及 fork 携带的历史身份保持原值；临时文件名不属于此分配约束。
+
+配置 source event 与 fanout、插件私有输入与 MCP 私有 header 的版本、系统自动分配的会话创建幂等键及工作区创建 intent MUST 复用 `create_uuid_hex()`，保留原有前缀与引用结构。已有版本、显式幂等键及确定性派生身份保持原值；私有值和认证凭据的生成不受此规则影响。
+
+本地新分配的 request_id、Workspace/Backend 身份 MUST 通过 `create_uuid_hex()` 取得 UUIDv7，保持原有 UUID 文本和请求前缀；请求已携带的 request_id 原样透传，已有 Workspace/Backend 标准 UUID 保持原值。设备连接 `device` 与端口转发 `pf` 由 `create_prefixed_id()` 分配，持久面分别为联邦凭据中的 connection_id 和端口转发定义中的 forward_id；认证 token 继续使用安全随机源。
+
+canonical 身份 profile 变更的影响面 MUST 按唯一 id 工厂（`app/core/identifier.py` 的 `IdentifierPrefix` 闭合 `Literal`）× 是否进入持久面的矩阵枚举，MUST NOT 按 `ses_`/`thr_` 等字面后缀匹配。本 change 不重写历史 ID；该矩阵用于证明 v4 身份存在哪些持久载体，并约束任何未来另行授权的身份重写。
 
 - **持久面**（目录叶名 / 文件名 / SQLite 主键或列 / JSONL 或 JSON 字段）：MUST 列入影响矩阵，并在未来重写设计中逐项处理。当前持久面为 `adm`、`attempt`、`dbgcfg`、`evt`、`goal`、`gwn`、`intr`、`job`、`lease`、`msg`、`node-bp`、`node-debug-action`、`node-debug-proc`、`op`、`part`、`ptask`、`ptrun`、`req`、`ses`、`snapshot`、`strm`、`team`、`tevt`、`text`、`thr`、`turn`、`tooltest`、`ttask`。`req` 既用于请求关联，也作为 `persistent_task_runs.request_id` 持久保存，不得一概归为内存身份。
 - **非持久面**（仅进程内内存/事件总线）：MUST 显式登记为「不参与持久身份重写」并给出负向证据。当前仅进程内的前缀为 `chan`、`sub`、`robs`；原始诊断日志不属于业务身份持久面。已下线的生成器与旧消息链路前缀不再列入当前工厂闭集，其原始审计记录保留为历史。
+
+- **Gateway 持久身份**：`gateway` 前缀由 `app/gateway/credentials.py` 的 `load_or_create_gateway_id` 通过统一 UUIDv7 工厂生成，持久化于控制面 `identity.json` 并用于注册、配对与授权引用。读取和转发仍按 `gateway_<32位小写hex>` 校验不透明身份，不由普通读取重编号既有身份。
 
 新增工厂前缀时 MUST 在矩阵补一行并判定持久面，MUST NOT 遗留未判定前缀。
 
 #### Scenario: 矩阵行数等于工厂前缀全集
 - **WHEN** 枚举迁移面
-- **THEN** 矩阵 MUST 覆盖 `IdentifierPrefix` 的全部前缀（当前 31 个），MUST NOT 只覆盖 `ses_`/`thr_`
+- **THEN** 矩阵 MUST 覆盖 `IdentifierPrefix` 的全部前缀，MUST NOT 只覆盖 `ses_`/`thr_`
 
 #### Scenario: 持久面漏项必须被机械检出
 - **WHEN** 某个进入持久面的前缀（例如 `op_` 进 `navigation_mutation_records` 主键、`strm_` 进 `message_streams/*.jsonl` 文件名）未被列入迁移任务

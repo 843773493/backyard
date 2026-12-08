@@ -1,0 +1,8 @@
+.native-workspace-panel { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; }
+.native-workspace-panel-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.native-workspace-panel-content[hidden] { display: none; }
+.native-workspace-panel-product { flex: 1; height: 100%; min-width: 0; min-height: 0; border: 0; box-shadow: none; }
+.workspace-browser-panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.workspace-browser-content { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.workspace-browser-list { flex: 0 1 320px; min-width: 180px; overflow: auto; }
+.workspace-browser-content > .workspace-runtime-preview { flex: 1; min-width: 0; height: 100%; }

@@ -71,6 +71,8 @@ function simulateWindowsNpmInvocation({ fixtureRoot, globalRoot }) {
       launcherTarball,
       runtimeTarball,
     ] = JSON.parse(process.argv[1]);
+    // 原生锁依赖按宿主加载；这里只模拟 Windows 的命令解析。
+    await import("@lickle/lock");
     Object.defineProperty(process, "platform", { value: "win32" });
     process.env.PATHEXT = ".cmd";
     const environment = { ...process.env, PATH: workingDirectory };

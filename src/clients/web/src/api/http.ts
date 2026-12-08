@@ -1,6 +1,7 @@
 import type { APIResponse, CursorPage } from "../types/backend";
 import { gatewayWorkspaceOwner, workspaceOwnerFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from "./workspaceIdentity";
 import { abortReason, awaitWithAbort } from "../utils/abortable";
+import { boundedFailureText, failureMessage } from "@boxteam/plugin-sdk/failures";
 
 export const DEFAULT_BACKEND_HOST = "127.0.0.1";
 export const DEFAULT_BACKEND_PORT = 8014;
@@ -27,7 +28,7 @@ export const BULK_FILE_OPERATION_TIMEOUT_MS = 60_000;
  * 把上限压到 1s 并用 8MB multipart 请求体发给一个只接受连接、既不读也不回应的
  * 服务端时，超时发生在请求体发送阶段（t=1.00s）而不是响应头等待阶段。响应头
  * 一旦到达，consume 立即返回并清理定时器，响应体流动阶段由各入口既有的 SSE
- * 空闲超时（SSE_IDLE_TIMEOUT_MS）接管，健康长连不会被本上限截断。
+ * 空闲超时（REALTIME_IDLE_TIMEOUT_MS）接管，健康长连不会被本上限截断。
  *
  * 可达性：multipart 上传经本入口发送，前端 FILE_BATCH_LIMIT=100 只限制条目数，
  * 不限制单文件字节数，后端 upload 也没有字节上限，因此「单个大文件 + 慢链路」
@@ -55,16 +56,59 @@ type RequestJsonInit = RequestInit & {
   onResponse?: (requestId: string | null) => void;
 };
 
+export interface HttpFailureContext {
+  source: Record<string, string> & { component: string };
+  stage: string;
+  target?: Record<string, string>;
+  error_type?: string;
+}
+
+function parseHttpFailureContext(raw: string): HttpFailureContext {
+  const value: unknown = JSON.parse(raw);
+  if (!value || typeof value !== "object") throw new Error("错误来源不是对象");
+  const context = value as Partial<HttpFailureContext>;
+  if (!context.source || typeof context.source !== "object"
+    || typeof context.source.component !== "string"
+    || !Object.values(context.source).every(item => typeof item === "string")
+    || typeof context.stage !== "string"
+    || (context.target !== undefined && (!context.target || typeof context.target !== "object"
+      || !Object.values(context.target).every(item => typeof item === "string")))) {
+    throw new Error("错误来源字段无效");
+  }
+  return { source: context.source, stage: context.stage,
+    ...(context.target ? { target: context.target } : {}),
+    ...(typeof context.error_type === "string" ? { error_type: context.error_type } : {}) };
+}
+
 export class HttpRequestError extends Error {
+  readonly context: HttpFailureContext | null;
+  readonly contextDiagnostic?: string;
+  readonly bodyDiagnostic?: string;
+
   constructor(
     readonly status: number,
     readonly statusText: string,
     readonly detail: unknown,
     readonly path: string,
     readonly requestId: string | null,
+    rawContext: string | null = null,
+    diagnostic: { body?: string; message?: string; cause?: unknown } = {},
   ) {
-    super(`请求失败 ${status} ${statusText}: ${httpErrorDetailMessage(detail, path)}`);
+    let context: HttpFailureContext | null = null;
+    let contextDiagnostic: string | undefined;
+    if (rawContext !== null) {
+      try {
+        context = parseHttpFailureContext(rawContext);
+      } catch {
+        // 不携带原响应头或 JSON 引擎的解析片段。
+        contextDiagnostic = "错误来源元数据无效";
+      }
+    }
+    super(diagnostic.message ?? httpErrorDetailMessage(detail), { cause: diagnostic.cause });
     this.name = "HttpRequestError";
+    this.context = context;
+    this.contextDiagnostic = contextDiagnostic;
+    this.bodyDiagnostic = diagnostic.body;
   }
 }
 
@@ -88,17 +132,32 @@ export function isTransientNetworkError(error: unknown): boolean {
     );
 }
 
-function httpErrorDetailMessage(detail: unknown, fallback: string): string {
-  if (typeof detail === "string" && detail.trim()) return detail;
+function httpErrorDetailMessage(detail: unknown): string {
+  if (typeof detail === "string" && detail.trim()) return boundedFailureText(detail);
   if (detail && typeof detail === "object" && "message" in detail) {
     const message = detail.message;
-    if (typeof message === "string" && message.trim()) return message;
+    if (typeof message === "string" && message.trim()) return boundedFailureText(message);
   }
-  if (detail !== undefined && detail !== null) {
-    const serialized = JSON.stringify(detail);
-    if (serialized) return serialized;
+  // FastAPI 的标准校验信封只映射路径、规则与原因，不复制 input/context。
+  if (Array.isArray(detail)) {
+    const messages: string[] = [];
+    let remaining = 8192;
+    for (const issue of detail.slice(0, 32)) {
+      if (!issue || typeof issue !== "object") continue;
+      const { loc, type, msg } = issue as { loc?: unknown; type?: unknown; msg?: unknown };
+      if (typeof msg !== "string") continue;
+      const path = Array.isArray(loc) ? loc.slice(0, 32).map(part =>
+        typeof part === "string" ? boundedFailureText(part, { maxBytes: 128 })
+          : typeof part === "number" ? String(part) : "?",
+      ).join(".") : "";
+      const text = boundedFailureText(`${path}: ${msg}${typeof type === "string" ? ` (${type})` : ""}`, { maxBytes: Math.min(1024, remaining) });
+      messages.push(text);
+      remaining -= new TextEncoder().encode(text).length + 2;
+      if (remaining < 128) break;
+    }
+    if (messages.length) return boundedFailureText(messages.join("; "));
   }
-  return fallback;
+  return "未提供错误原因";
 }
 
 /** 非 JSON 错误响应保留的原始文本片段上限：HTML 错误页可能极长，不能整段带进错误文案。 */
@@ -109,25 +168,49 @@ const ERROR_BODY_SNIPPET_LIMIT = 200;
  * JSON 时，把这件事本身作为可诊断信息返回，而不是吞成无 detail。断流与截断响应
  * 下用户才能看到真实原因。
  */
-async function readHttpErrorDetail(response: Response): Promise<unknown> {
-  const raw = await response.text().catch(() => null);
-  if (raw === null) return "响应体不可读取";
+export async function readHttpErrorDetail(response: Response, signal?: AbortSignal): Promise<{ detail?: unknown; diagnostic?: string }> {
+  const reader = response.body?.getReader();
+  if (!reader) return { diagnostic: "响应体为空" };
+  let raw = "";
+  let json = response.headers.get("Content-Type")?.includes("json") ?? false;
+  const decoder = new TextDecoder();
+  try {
+    while (true) {
+      const chunk = await awaitWithAbort(reader.read(), signal);
+      if (chunk.done) { raw += decoder.decode(); break; }
+      if (!json) {
+        const prefix = new TextDecoder().decode(chunk.value);
+        json = /^[\s]*[\[{]/.test(raw + prefix);
+        if (!json) {
+          raw += boundedFailureText(prefix);
+          // HTML／文本只消费摘要，避免把整份错误页读入内存。
+          await reader.cancel();
+          break;
+        }
+      }
+      // JSON detail 仍是原业务合同；摘要预算不截断它或改写原响应。
+      raw += decoder.decode(chunk.value, { stream: true });
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => undefined);
+    return { diagnostic: `响应体不可读取: ${failureMessage(error)}` };
+  } finally {
+    reader.releaseLock();
+  }
   const trimmed = raw.trim();
-  if (!trimmed) return "响应体为空";
+  if (!trimmed) return { diagnostic: "响应体为空" };
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    const snippet = trimmed.length > ERROR_BODY_SNIPPET_LIMIT
-      ? `${trimmed.slice(0, ERROR_BODY_SNIPPET_LIMIT)}…`
-      : trimmed;
-    return `响应体不是 JSON: ${snippet}`;
+    return { diagnostic: jsonBodyDiagnosticMessage(trimmed) };
   }
   if (parsed && typeof parsed === "object") {
     const envelope = parsed as { detail?: unknown; message?: unknown };
-    return envelope.detail ?? envelope.message;
+    // 保留业务 detail 原结构；顶层公共 Error 的 code/details 也不能在解析时丢失。
+    return { detail: envelope.detail ?? parsed };
   }
-  return `响应体不是 JSON 对象: ${trimmed.length > ERROR_BODY_SNIPPET_LIMIT ? `${trimmed.slice(0, ERROR_BODY_SNIPPET_LIMIT)}…` : trimmed}`;
+  return { diagnostic: jsonBodyDiagnosticMessage(trimmed) };
 }
 
 function normalizeHeaders(headers: HeadersInit | undefined): Record<string, string> {
@@ -202,11 +285,12 @@ export function getApiBaseUrl(port: number): string {
 }
 
 const gatewayTokenByPort = new Map<number, Promise<string>>();
-const gatewayTokenInvalidations = new Map<number, Set<() => void>>();
+type GatewayTokenInvalidationReason = "invalidated" | "refresh";
+const gatewayTokenInvalidations = new Map<number, Set<(reason: GatewayTokenInvalidationReason) => void>>();
 
 /** 撤销依赖旧凭据的在途展示，凭据刷新仍由唯一 HTTP 入口负责。 */
-export function onGatewayTokenInvalidated(port: number, listener: () => void): () => void {
-  const listeners = gatewayTokenInvalidations.get(port) ?? new Set<() => void>();
+export function onGatewayTokenInvalidated(port: number, listener: (reason: GatewayTokenInvalidationReason) => void): () => void {
+  const listeners = gatewayTokenInvalidations.get(port) ?? new Set<(reason: GatewayTokenInvalidationReason) => void>();
   gatewayTokenInvalidations.set(port, listeners);
   listeners.add(listener);
   return () => {
@@ -215,9 +299,10 @@ export function onGatewayTokenInvalidated(port: number, listener: () => void): (
   };
 }
 
-export function invalidateGatewayToken(port: number): void {
+export function invalidateGatewayToken(port: number, reason: GatewayTokenInvalidationReason = "invalidated", expected?: Promise<string>): void {
+  if (expected && gatewayTokenByPort.get(port) !== expected) return;
   gatewayTokenByPort.delete(port);
-  for (const listener of gatewayTokenInvalidations.get(port) ?? []) listener();
+  for (const listener of gatewayTokenInvalidations.get(port) ?? []) listener(reason);
 }
 
 export function getGatewayToken(port: number): Promise<string> {
@@ -238,19 +323,21 @@ export function getGatewayToken(port: number): Promise<string> {
   })
     .then(async (response) => {
       if (!response.ok) {
-        throw new Error(`获取 Gateway 本地凭据失败: HTTP ${response.status}`);
+        const body = await readHttpErrorDetail(response, abortState.signal);
+        throw new HttpRequestError(response.status, response.statusText,
+          body.detail, path, response.headers.get("X-Request-ID"),
+          response.headers.get("X-BoxTeam-Error-Context"), { body: body.diagnostic });
       }
-      const payload = await awaitWithAbort(
-        response.json() as Promise<APIResponse<{ token: string }>>,
-        abortState.signal,
+      const payload = await parseJsonResponseOrThrowDiagnostic<APIResponse<{ token: string }>>(
+        response, path, abortState.signal,
       );
       const token = payload.data?.token;
       if (!token) throw new Error("Gateway 本地凭据响应缺少 token");
       return token;
     })
     .catch((error) => {
-      gatewayTokenByPort.delete(port);
-      if (abortState.didTimeout()) throw new Error(`请求超时: ${path}`);
+      if (gatewayTokenByPort.get(port) === pending) gatewayTokenByPort.delete(port);
+      if (abortState.didTimeout() && !(error instanceof HttpRequestError)) throw new Error(`请求超时: ${path}`);
       throw error;
     })
     .finally(() => abortState.cleanup());
@@ -268,6 +355,7 @@ async function runGatewayRequest<T>(
   path: string,
   init: (RequestInit & { timeoutMs?: number }) | undefined,
   consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
+  transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<T> {
   const {
     timeoutMs,
@@ -277,17 +365,17 @@ async function runGatewayRequest<T>(
   } = init ?? {};
   const timeoutErrorMessage = `请求超时: ${path}`;
   const abortState = createRequestAbortState(signal, timeoutMs, timeoutErrorMessage);
+  let response: Response | null = null;
 
   try {
     // 本机凭据由 Gateway 持久保存；明确失效时只重新获取并重试一次。
     let tokenPromise = getGatewayToken(port);
     const requestHeaders = new Headers(normalizeHeaders(headers));
-    let response: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const localToken = await awaitWithAbort(tokenPromise, abortState.signal);
       requestHeaders.set("X-Local-Token", localToken);
       response = await awaitWithAbort(
-        fetch(`${getApiBaseUrl(port)}${path}`, {
+        transport(`${getApiBaseUrl(port)}${path}`, {
           ...fetchInit,
           headers: requestHeaders,
           credentials: "include",
@@ -295,8 +383,8 @@ async function runGatewayRequest<T>(
         }),
         abortState.signal,
       );
-      if (attempt === 0 && await isInvalidGatewayToken(response)) {
-        if (gatewayTokenByPort.get(port) === tokenPromise) invalidateGatewayToken(port);
+      if (attempt === 0 && await awaitWithAbort(isInvalidGatewayToken(response), abortState.signal)) {
+        invalidateGatewayToken(port, "refresh", tokenPromise);
         tokenPromise = getGatewayToken(port);
         continue;
       }
@@ -306,18 +394,28 @@ async function runGatewayRequest<T>(
       throw new Error(`请求未获得响应: ${path}`);
     }
     if (!response.ok) {
+      const body = await readHttpErrorDetail(response, abortState.signal);
+      if (signal?.aborted) throw abortReason(signal);
       throw new HttpRequestError(
         response.status,
         response.statusText,
-        await readHttpErrorDetail(response),
+        body.detail,
         path,
         response.headers.get("X-Request-ID"),
+        response.headers.get("X-BoxTeam-Error-Context"),
+        { body: body.diagnostic },
       );
     }
     return await consume(response, abortState.signal);
   } catch (error) {
-    // 超时同时可能发生在响应体消费阶段，统一按既有超时文案收口。
-    if (abortState.didTimeout()) throw new Error(timeoutErrorMessage);
+    if (signal?.aborted) throw abortReason(signal);
+    // 已收到的响应不能被正文期限覆盖成无状态的网络错误。
+    if (abortState.didTimeout() && response && !(error instanceof HttpRequestError)) {
+      throw new HttpRequestError(response.status, response.statusText, undefined, path,
+        response.headers.get("X-Request-ID"), response.headers.get("X-BoxTeam-Error-Context"),
+        { message: response.ok ? "响应正文读取超时" : undefined, body: failureMessage(error) });
+    }
+    if (abortState.didTimeout() && !(error instanceof HttpRequestError)) throw new Error(timeoutErrorMessage);
     throw error;
   } finally {
     abortState.cleanup();
@@ -391,12 +489,22 @@ async function parseJsonResponseOrThrowDiagnostic<T>(
   path: string,
   signal: AbortSignal | undefined,
 ): Promise<T> {
-  const text = await awaitWithAbort(response.text(), signal);
-  if (signal?.aborted) throw abortReason(signal);
+  let text: string;
+  try {
+    text = await awaitWithAbort(response.text(), signal);
+    if (signal?.aborted) throw abortReason(signal);
+  } catch (error) {
+    throw new HttpRequestError(response.status, response.statusText, undefined, path,
+      response.headers.get("X-Request-ID"), response.headers.get("X-BoxTeam-Error-Context"),
+      { message: signal?.reason instanceof DOMException && signal.reason.name === "TimeoutError"
+        ? "响应正文读取超时" : "响应正文无法读取", body: failureMessage(error) });
+  }
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new Error(jsonBodyDiagnosticMessage(response, path, text.slice(0, 512)));
+    throw new HttpRequestError(response.status, response.statusText, undefined, path,
+      response.headers.get("X-Request-ID"), response.headers.get("X-BoxTeam-Error-Context"),
+      { message: "响应无法按 JSON 解包", body: jsonBodyDiagnosticMessage(text) });
   }
 }
 
@@ -433,21 +541,17 @@ export function unwrapApiDataOrNull<T>(response: APIResponse<T | null>): T | nul
  * 「响应体为空」这类真实原因写进错误文案，而不是把引擎的 SyntaxError 直接暴露给用户。
  * 正文只带前缀片段，绝不把巨型载荷整段带进错误。
  */
-function jsonBodyDiagnosticMessage(
-  response: Response,
-  path: string,
-  bodyPrefix: string,
-): string {
-  const trimmed = bodyPrefix.trim();
-  const snippet = trimmed.length > ERROR_BODY_SNIPPET_LIMIT
-    ? `${trimmed.slice(0, ERROR_BODY_SNIPPET_LIMIT)}…`
-    : trimmed;
+function jsonBodyDiagnosticMessage(body: string): string {
+  const trimmed = boundedFailureText(body).trim();
+  const points = Array.from(trimmed);
+  const snippet = points.length > ERROR_BODY_SNIPPET_LIMIT
+    ? `${points.slice(0, ERROR_BODY_SNIPPET_LIMIT).join("")}…` : trimmed;
   const shape = !trimmed
     ? "响应体为空"
     : trimmed.startsWith("<")
       ? "响应体看起来是 HTML"
       : "响应体不是 JSON";
-  return `${path} 返回 ${response.status} ${response.statusText}，但${shape}: ${snippet}`;
+  return `${shape}${snippet ? `: ${snippet}` : ""}`;
 }
 
 /** 描述非法值的观测形态，供协议校验错误定位用（不打印原始内容，避免巨型载荷）。 */

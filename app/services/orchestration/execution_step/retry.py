@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -13,12 +14,11 @@ from langgraph.types import Command, StateSnapshot
 from app.abstractions.session_changes import SessionChangesRecorderProtocol
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.execution_steering import SteerPendingError
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.orchestration.agent_stream_helpers import (
-    unwrap_json_string_tool_result,
-)
+from app.services.mapping.itemized.content_blocks import has_assistant_output
 from app.services.orchestration.event_stream.contracts import (
     AgentEventSource,
     AgentEventStreamResult,
@@ -50,6 +50,32 @@ CUSTOM_TOOL_RESPONSE_RETRY_LIMIT = 2
 DELEGATED_REPORT_RETRY_LIMIT = 2
 
 
+def _unwrap_matching_tool_result(final_text: str, last_tool_result_text: str) -> str:
+    """只在去除外层引号后与最后工具文本完全一致时还原工具原文。"""
+    if not last_tool_result_text:
+        return final_text
+    stripped = final_text.strip()
+    candidates: list[str] = []
+    if stripped.startswith('"') and stripped.endswith('"'):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, str):
+            candidates.append(parsed)
+    if stripped.startswith('\\"') and stripped.endswith('\\"') and len(stripped) >= 4:
+        candidates.append(stripped[2:-2])
+
+    for candidate in candidates:
+        if candidate == last_tool_result_text:
+            return candidate
+        if candidate.startswith('"') and candidate.endswith('"') and len(candidate) >= 2:
+            inner_candidate = candidate[1:-1]
+            if inner_candidate == last_tool_result_text:
+                return inner_candidate
+    return final_text
+
+
 @dataclass(frozen=True, slots=True)
 class StepAgentRetryResult:
     final_text: str
@@ -58,6 +84,10 @@ class StepAgentRetryResult:
     successful_tool_calls: tuple[Any, ...]
     completed_custom_tool_names: tuple[str, ...]
     stream_result: AgentEventStreamResult
+
+    @property
+    def has_final_output(self) -> bool:
+        return bool(self.final_text) or has_assistant_output(self.latest_model_content_blocks)
 
 
 async def run_agent_with_retries(
@@ -87,6 +117,7 @@ async def run_agent_with_retries(
     requires_session_question_reply: bool,
     question_source: GlobalThreadAddress | None,
     question_communication_id: str | None,
+    finalize: Callable[[AgentEventStreamResult, bool], Awaitable[None]],
     resume_from_checkpoint: bool = False,
     approval_waiter: Callable[[StateSnapshot], Awaitable[Command]] | None = None,
 ) -> StepAgentRetryResult:
@@ -94,8 +125,8 @@ async def run_agent_with_retries(
         raise ValueError("Agent retry 的 Session/Thread/Job/Turn 与 execution admission 不一致")
 
     def register_retry(*, message_id: str, kind: str, reminder: str, metadata: dict[str, object]) -> None:
-        checkpointer.register_execution_retry_source(
-            admission, message_id=message_id,
+        checkpointer.register_execution_source(
+            admission, source_id=f"retry:{message_id}", message_id=message_id,
             message=internal_retry_message(kind=kind, reminder=reminder, metadata=metadata),
         )
 
@@ -148,7 +179,7 @@ async def run_agent_with_retries(
         final_text = stream_result.final_text
         successful_tool_calls.extend(stream_result.successful_tool_calls)
         completed_custom_tool_names.update(stream_result.completed_custom_tool_names)
-        final_text = unwrap_json_string_tool_result(
+        final_text = _unwrap_matching_tool_result(
             final_text,
             stream_result.last_tool_result_text,
         )
@@ -168,6 +199,7 @@ async def run_agent_with_retries(
                 len(stream_result.final_text),
             )
         latest_model_content_blocks = stream_result.latest_model_content_blocks
+        has_final_output = bool(final_text) or has_assistant_output(latest_model_content_blocks)
         missing_custom_tool_names = (
             requested_custom_tool_names - completed_custom_tool_names
         )
@@ -187,7 +219,7 @@ async def run_agent_with_retries(
             )
         )
         validation_succeeded = bool(
-            final_text
+            has_final_output
             and not missing_custom_tool_names
             and not missing_delegated_report
             and not missing_session_question_reply
@@ -197,9 +229,15 @@ async def run_agent_with_retries(
             reason=(None if validation_succeeded else "AgentLoop 最终业务校验未通过"),
         )
         if validation_succeeded:
+            try:
+                await finalize(stream_result, has_final_output)
+            except SteerPendingError:
+                # 最终校验后仍可接受补充；原成功调用保留为中间结果，不重置业务重试预算。
+                next_input_messages = []
+                continue
             break
         await message_stream_runtime.retrying("AgentLoop 最终业务校验未通过")
-        if final_text and missing_custom_tool_names:
+        if has_final_output and missing_custom_tool_names:
             custom_tool_response_retries += 1
             if custom_tool_response_retries > CUSTOM_TOOL_RESPONSE_RETRY_LIMIT:
                 raise RuntimeError(
@@ -240,7 +278,7 @@ async def run_agent_with_retries(
             next_input_messages = []
             continue
 
-        if final_text and missing_delegated_report:
+        if has_final_output and missing_delegated_report:
             delegated_report_retries += 1
             if delegated_report_retries > DELEGATED_REPORT_RETRY_LIMIT:
                 raise RuntimeError(
@@ -277,7 +315,7 @@ async def run_agent_with_retries(
             next_input_messages = []
             continue
 
-        if final_text and missing_session_question_reply:
+        if has_final_output and missing_session_question_reply:
             if question_source is None:
                 raise RuntimeError("跨会话回复缺少受信 source 地址")
             question_target_ref = session_resource_uri(question_source.workspace_id, question_source.session_id)
@@ -368,4 +406,4 @@ async def run_agent_with_retries(
 
 __all__ = ["StepAgentRetryResult", "run_agent_with_retries"]
 from app.services.business.communication.addresses import GlobalThreadAddress
-from app.services.business.session_context_resource import session_resource_uri
+from app.services.business.session_context_query.resources import session_resource_uri

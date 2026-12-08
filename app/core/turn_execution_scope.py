@@ -6,14 +6,20 @@ import json
 import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+from boxteam_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
 
 from app.core.failures import failure_detail
-from app.core.lifecycle import LifetimeHandle, LifetimeScope
+from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
+
+if TYPE_CHECKING:
+    from app.domain.itemized.execution_admission import ExecutionAdmission
 
 
 class ScopeCancelledError(RuntimeError):
@@ -34,7 +40,7 @@ _CURRENT_TURN_SCOPE: ContextVar[TurnExecutionScope | None] = ContextVar(
 )
 
 
-def set_current_turn_execution_scope(scope: TurnExecutionScope) -> Token[TurnExecutionScope | None]:
+def set_current_turn_execution_scope(scope: TurnExecutionScope | None) -> Token[TurnExecutionScope | None]:
     return _CURRENT_TURN_SCOPE.set(scope)
 
 
@@ -137,6 +143,16 @@ class CancellationSignal:
         await self.cancel(reason)
 
 
+@dataclass(slots=True)
+class ModelResponseBoundary:
+    """本次模型响应结算与整批准入的短期交接，不保存输入或恢复状态。"""
+
+    model_call_id: str
+    started: bool = False
+    decision: asyncio.Future[bool] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+    settled: asyncio.Future[None] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+
 @dataclass(slots=True, eq=False)
 class TurnExecutionScope:
     """单个 Turn 的进程内执行边界，不是持久化恢复权威。"""
@@ -144,6 +160,10 @@ class TurnExecutionScope:
     turn_stream_id: str
     deadline: float | None = None
     parent: TurnExecutionScope | None = None
+    admission: ExecutionAdmission | None = None
+    control_inbox: AgentControlInbox | None = field(default=None, init=False)
+    model_steer_changed: asyncio.Event = field(default_factory=asyncio.Event, init=False)
+    model_response_boundary: ModelResponseBoundary | None = field(default=None, init=False)
     cancellation_signal: CancellationSignal = field(init=False)
     _lifetime_scope: LifetimeScope = field(init=False)
     _abort_hooks: dict[int, CancellationHook] = field(default_factory=dict, init=False)
@@ -300,12 +320,11 @@ class TurnExecutionScopeRegistry:
 
     def __init__(self) -> None:
         self._scopes: dict[str, TurnExecutionScope] = {}
-        self._inboxes: dict[str, AgentControlInbox] = {}
 
-    def create(self, turn_stream_id: str) -> TurnExecutionScope:
+    def create(self, turn_stream_id: str, *, admission: ExecutionAdmission | None = None) -> TurnExecutionScope:
         if turn_stream_id in self._scopes:
             raise RuntimeError(f"Turn 已存在执行 scope: turn_stream_id={turn_stream_id}")
-        scope = TurnExecutionScope(turn_stream_id=turn_stream_id)
+        scope = TurnExecutionScope(turn_stream_id=turn_stream_id, admission=admission)
         self._scopes[turn_stream_id] = scope
         return scope
 
@@ -313,12 +332,20 @@ class TurnExecutionScopeRegistry:
         return self._scopes.get(turn_stream_id)
 
     def register_inbox(self, turn_stream_id: str, inbox: AgentControlInbox) -> None:
-        if turn_stream_id in self._inboxes:
+        scope = self._scopes[turn_stream_id]
+        if scope.control_inbox is not None:
             raise RuntimeError(f"Turn 已存在 AgentControlInbox: turn_stream_id={turn_stream_id}")
-        self._inboxes[turn_stream_id] = inbox
+        scope.control_inbox = inbox
+
+    def execution_scope(self, session_id: str, thread_id: str, execution_id: str) -> TurnExecutionScope | None:
+        """沿原活动 scope 定位精确执行，不维护第二套 execution 注册索引。"""
+        return next((scope for scope in self._scopes.values() if scope.admission is not None
+                     and (scope.admission.session_id, scope.admission.thread_id, scope.admission.execution_id)
+                     == (session_id, thread_id, execution_id)), None)
 
     def get_inbox(self, turn_stream_id: str) -> AgentControlInbox | None:
-        return self._inboxes.get(turn_stream_id)
+        scope = self._scopes.get(turn_stream_id)
+        return None if scope is None else scope.control_inbox
 
     async def cancel(self, turn_stream_id: str, reason: str) -> bool:
         scope = self._scopes.get(turn_stream_id)
@@ -328,15 +355,13 @@ class TurnExecutionScopeRegistry:
 
     async def close(self, turn_stream_id: str) -> None:
         scope = self._scopes.get(turn_stream_id)
-        inbox = self._inboxes.get(turn_stream_id)
-        if scope is not None:
-            await scope.close()
+        if scope is None:
+            return
+        await scope.close()
+        if scope.control_inbox is not None:
+            await scope.control_inbox.close()
         # 清理失败或观察者取消时保留原登记；并发关闭的迟到等待者不得删除新一代。
-        if inbox is not None and self._inboxes.get(turn_stream_id) is inbox:
-            await inbox.close()
-            if self._inboxes.get(turn_stream_id) is inbox:
-                del self._inboxes[turn_stream_id]
-        if scope is not None and self._scopes.get(turn_stream_id) is scope:
+        if self._scopes.get(turn_stream_id) is scope:
             del self._scopes[turn_stream_id]
 
     def active_ids(self) -> tuple[str, ...]:
@@ -360,7 +385,6 @@ class AgentControlInbox:
     _KINDS = frozenset(
         {
             "interrupt",
-            "steer",
             "approval.result",
             "resume",
             "resource.operation.result",
@@ -548,6 +572,8 @@ class AgentControlInbox:
             if command.turn_stream_id != self.turn_stream_id:
                 error = RuntimeError("AgentControlInbox 状态文件的 turn_stream_id 不匹配")
                 raise self._state_failure(error, reason=str(error)) from error
+            if command.kind not in self._KINDS:
+                raise RuntimeError("AgentControlInbox 包含当前不支持的持久控制命令；原件保持不变")
             self._commands[command.command_id] = command
             self._next_seq = max(self._next_seq, command.control_seq)
 
@@ -606,7 +632,9 @@ class TurnControlCoordinator:
         command_id: str,
         idempotency_key: str,
         reason: str = "user_requested",
+        source: Mapping[str, object] | None = None,
         on_accepted: Callable[[], None] | None = None,
+        admission: AbstractAsyncContextManager[None] | None = None,
     ) -> dict[str, object]:
         # 直接提交与 AgentLoop 消费同一条命令，必须串行核对最新状态。
         async with self.inbox.control_lock:
@@ -615,29 +643,28 @@ class TurnControlCoordinator:
                     "type": "interrupt.rejected", "status": "rejected",
                     "command_id": command_id, "reason": "turn_not_active",
                 }
-            command = await self.inbox.accept(
-                command_id=command_id,
-                kind="interrupt",
-                idempotency_key=idempotency_key,
-                payload={"reason": reason},
-            )
-            if command.status != "accepted":
-                return {"status": command.status, "command_id": command.command_id}
-            stopped = self.scope.is_closed or self.scope.cancellation_signal.is_cancelled
-            if stopped and await self.writer.get_event(command.command_id) is None:
-                await self.inbox.mark(command.command_id, "rejected")
-                return {
-                    "type": "interrupt.rejected", "status": "rejected",
-                    "command_id": command.command_id, "reason": "turn_not_active",
-                }
-            event = await self.writer.commit(
-                "interrupt.requested",
-                {
-                    "interrupt_request_id": command.command_id,
-                    "reason": reason,
-                },
-                event_id=command.command_id,
-            )
+            async with admission if admission is not None else nullcontext():
+                payload = {"reason": reason, **({"source": dict(source)} if source is not None else {})}
+                command = await self.inbox.accept(
+                    command_id=command_id,
+                    kind="interrupt",
+                    idempotency_key=idempotency_key,
+                    payload=payload,
+                )
+                if command.status != "accepted":
+                    return {"status": command.status, "command_id": command.command_id}
+                stopped = self.scope.is_closed or self.scope.cancellation_signal.is_cancelled
+                if stopped and await self.writer.get_event(command.command_id) is None:
+                    await self.inbox.mark(command.command_id, "rejected")
+                    return {
+                        "type": "interrupt.rejected", "status": "rejected",
+                        "command_id": command.command_id, "reason": "turn_not_active",
+                    }
+                event = await self.writer.commit(
+                    "interrupt.requested",
+                    {"interrupt_request_id": command.command_id, **payload},
+                    event_id=command.command_id,
+                )
             if event["type"] == "interrupt.rejected":
                 await self.inbox.mark(command.command_id, "rejected")
                 return {**event, "command_id": command.command_id}
@@ -645,6 +672,8 @@ class TurnControlCoordinator:
                 # 原中断已提交并完成取消，只补控制日志终态，不重放 owner 副作用。
                 await self.inbox.mark(command.command_id, "consumed")
                 return {**event, "command_id": command.command_id}
+            if source is not None:
+                await observe_phase(command.command_id, "communication.interrupt.accepted", details=source)
             # 接受事实已提交；发布或 hook 失败也必须完成取消，并保留原始异常。
             try:
                 if on_accepted is not None:
@@ -668,6 +697,7 @@ class AgentLoopControlCoordinator:
 
     async def process(self, command: AgentControlCommand) -> dict[str, object]:
         if command.kind == "interrupt" and self.writer is not None:
+            source = command.payload.get("source")
             return await TurnControlCoordinator(
                 scope=self.scope,
                 inbox=self.inbox,
@@ -676,6 +706,7 @@ class AgentLoopControlCoordinator:
                 command_id=command.command_id,
                 idempotency_key=command.idempotency_key,
                 reason=str(command.payload.get("reason") or "user_requested"),
+                source=source if isinstance(source, Mapping) else None,
             )
         current = self.inbox.get(command.command_id)
         if current is None:

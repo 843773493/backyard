@@ -68,15 +68,15 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
               bindCalls.push(args);
             }}
             onForkSessionContext={async () => undefined}
-            onCreateWorkspaceSession={async () => undefined}
+            canCreateChildSession
+            onCreateCatalogSession={() => undefined}
             onRequestCreateSessionFolder={() => undefined}
             onCopySessionInformation={async () => undefined}
             onRenameWorkspace={() => undefined}
+            onOpenWorkspaceDetails={async () => undefined}
             onCopyWorkspaceInformation={async () => undefined}
             onRemoveWorkspace={() => undefined}
-            onStartWorkspace={async () => undefined}
-            onStopWorkspace={async () => undefined}
-            startingWorkspaceIds={new Set()}
+            onManageBackend={async () => undefined}
             onStatusChange={(message) => statuses.push(message)}
             onError={(message) => { throw new Error(`成功操作不应触发错误：${message}`); }}
           />
@@ -99,9 +99,7 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
     ["复制会话信息", "session", "ready"],
     ["从上下文创建分支", "session", "ready"],
     ["复制工作区信息", "workspace", "ready"],
-    ["关闭工作区", "workspace", "ready"],
-    ["启动工作区", "workspace", "offline"],
-    ["新建会话", "workspace", "ready"],
+    ["管理后端", "workspace", "offline"],
   ] as const)("%s 失败交给显式错误出口并保留发起身份", async (label, kind, status) => {
     installClipboard();
     setClipboardText(SESSION_ID);
@@ -113,14 +111,14 @@ describe("会话「复制 ID → 粘贴移动」真实链路", () => {
     await act(async () => {
       tree = create(<WarmConfirmProvider><AgentSessionsContextMenus
         sessionMenu={kind === "session" ? { sessionId: PARENT_SESSION_ID, workspaceId: "gw_origin", title: "发起会话", parentSessionId: null, x: 10, y: 10 } : null}
-        workspaceMenu={kind === "workspace" ? { workspaceId: "gw_origin", name: "发起工作区", parentWorkspaceId: null,
-          removable: true, managed: true, systemDefault: false, status, x: 10, y: 10 } : null}
+        workspaceMenu={kind === "workspace" ? { workspaceId: "gw_origin", name: "发起工作区",
+          removable: true, canManageBackend: true, status, x: 10, y: 10 } : null}
         onCloseSessionMenu={() => undefined} onCloseWorkspaceMenu={() => undefined}
         onRenameSession={() => undefined} onDeleteSession={() => undefined} onUnbindSession={() => undefined}
-        onBindClipboardSession={reject} onForkSessionContext={reject} onCreateWorkspaceSession={reject}
+        onBindClipboardSession={reject} onForkSessionContext={reject} canCreateChildSession onCreateCatalogSession={() => undefined}
         onRequestCreateSessionFolder={() => undefined} onCopySessionInformation={reject}
-        onRenameWorkspace={() => undefined} onCopyWorkspaceInformation={reject} onRemoveWorkspace={() => undefined}
-        onStartWorkspace={reject} onStopWorkspace={reject} startingWorkspaceIds={new Set()}
+        onRenameWorkspace={() => undefined} onOpenWorkspaceDetails={async () => undefined} onCopyWorkspaceInformation={reject} onRemoveWorkspace={() => undefined}
+        onManageBackend={reject}
         onStatusChange={message => statuses.push(message)} onError={message => errors.push(message)}
       /></WarmConfirmProvider>);
       errorTrees.push(tree);

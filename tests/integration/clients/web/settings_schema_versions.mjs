@@ -70,7 +70,7 @@ try {
     await api(sourcePath + '/preflight', { method: 'POST', headers: headers(target), body: intent });
     await api(sourcePath, { method: 'PUT', headers: headers(target), body: intent });
   }
-  const quick = page.locator('.quick-input-widget'), modal = page.locator('.monaco-dialog-box[role="dialog"]');
+  const quick = page.locator('.quick-input-widget');
   const pick = async label => { await expect(quick).toBeVisible(); await quick.locator('.monaco-list-row').filter({ hasText: label }).first().click(); };
   const pane = target => page.locator('.editor-group-container').filter({
     has: page.locator('.settings-context-label').filter({ hasText: target.workspace_id })
@@ -81,7 +81,7 @@ try {
     await pick(target.name); await pick('workspace_root_mutable_override'); await opening;
     await expect(pane(target)).toHaveCount(1);
     await expect(page.locator('.editor-group-container.active .settings-context-label')).toContainText(target.workspace_id);
-    await expect(pane(target).getByRole('tab', { name: new RegExp(target.name) })).toHaveCount(1);
+    await expect(pane(target).locator('.tabs-container').getByRole('tab', { name: new RegExp(target.name) })).toHaveCount(1);
   };
   const form = target => pane(target).locator('.settings-editor:visible');
   const field = (target, name) => form(target).locator(`[data-key="plugins.configuration.values.schema%2Eprobe.preference.${name}"]`);
@@ -92,9 +92,7 @@ try {
     await command('settings.action.search'); await page.keyboard.press('Control+A'); await page.keyboard.insertText(value);
   };
   const save = async () => {
-    const saving = command('workbench.action.files.save');
-    await expect(modal).toContainText('保存目标配置来源');
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click(); await saving;
+    await command('workbench.action.files.save');
     await expect(page.locator('.editor-group-container.active .tabs-container .tab.active')).not.toHaveClass(/\bdirty\b/);
   };
   const [a, b] = targets;
@@ -187,6 +185,31 @@ try {
     gateway_id: health.gateway_id, package_id: 'schema.probe', package_version: '3.0.0' } });
   const schemas = await api('/api/gateway/service-plugins/configuration-schemas', { method: 'POST', body: { gateway_id: health.gateway_id, workspace_id: b.workspace_id } });
   assert(!schemas.plugins.some(plugin => plugin.package_id === 'schema.probe' && plugin.package_version === '2.0.0'));
+  assert(!schemas.plugins.some(plugin => plugin.package_id === 'schema.probe' && plugin.package_version === '3.0.0'));
+  result.phase = 'edit-and-delete-unbound-residue';
+  const writesBeforeResidueEdit = result.writes.length;
+  await command('workbench.action.focusFirstEditorGroup');
+  await expect(page.locator('.editor-group-container.active .settings-context-label')).toContainText(b.workspace_id);
+  await command('settings.switchToJSON');
+  let residueDocument = await api(sourcePath, { headers: headers(b) });
+  let residueJsonc = update(residueDocument.jsonc, ['plugins', 'configuration', 'values', 'schema.probe', 'preference'], { mode: 'edited-after-unbind' });
+  const residueEditor = page.locator('.editor-group-container.active .monaco-editor .view-lines').last();
+  await expect(residueEditor).toBeVisible();
+  await residueEditor.click(); await page.keyboard.press('Control+A');
+  await page.evaluate(value => navigator.clipboard.writeText(value), residueJsonc); await page.keyboard.press('Control+V');
+  await save();
+  residueDocument = await api(sourcePath, { headers: headers(b) });
+  assert.equal(parse(residueDocument.jsonc).plugins.configuration.values['schema.probe'].preference.mode, 'edited-after-unbind');
+  residueJsonc = update(residueDocument.jsonc, ['plugins', 'configuration', 'values', 'schema.probe'], undefined);
+  await residueEditor.click(); await page.keyboard.press('Control+A');
+  await page.evaluate(value => navigator.clipboard.writeText(value), residueJsonc); await page.keyboard.press('Control+V');
+  await save();
+  residueDocument = await api(sourcePath, { headers: headers(b) });
+  assert.equal(Object.hasOwn(parse(residueDocument.jsonc).plugins.configuration.values, 'schema.probe'), false);
+  assert.equal(parse((await api(sourcePath, { headers: headers(a) })).jsonc).plugins.runtime.entries[0].package_version, '1.0.0');
+  assert.equal(result.writes.length - writesBeforeResidueEdit, 2);
+  assert(result.writes.slice(-2).every(write => write.workspace_id === b.workspace_id && write.gateway_id === health.gateway_id));
+  result.unbound_residue_edit_delete = true;
   await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
     gateway_id: health.gateway_id, package_id: 'schema.probe', package_version: '1.0.0' } }, 409);
   const runtime = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: health.gateway_id } });

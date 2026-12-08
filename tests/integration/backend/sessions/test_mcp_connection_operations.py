@@ -9,18 +9,18 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from tests.integration.backend.sessions.test_mcp_config_recovery import (
+from tests.support.mcp.config_recovery import (
     RecoveryCase,
     ready,
 )
-from tests.integration.backend.sessions.test_mcp_config_recovery import (
+from tests.support.mcp.config_recovery import (
     recovery_case as recovery_case,  # noqa: PLC0414 - 正式测试文件自己的工作区
-)
-from tests.integration.workspace_services.mcp.oauth_server import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 共享唯一 OAuth 协议资产
 )
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 共享 MCP handler
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 共享唯一 OAuth 协议资产
 )
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
@@ -39,10 +39,11 @@ async def observe(client: httpx.AsyncClient, operation_id: str, statuses: set[st
 @pytest.fixture
 def configured_case(recovery_case: RecoveryCase):
     def configure(secure, sibling) -> RecoveryCase:
-        (recovery_case.mount.workspace_root / ".boxteam/workspace.jsonc").write_text(json.dumps({"mcp": {"servers": {
+        (recovery_case.mount.workspace_root / ".boxteam/workspace.jsonc").write_text(json.dumps({
+            "config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {
             "schema": {"enabled": True, "transport": "streamable_http", "url": sibling.url},
             "secure": secure.configuration(),
-        }}}), encoding="utf-8")
+        }}}}}), encoding="utf-8")
         return recovery_case
     return configure
 

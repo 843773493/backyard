@@ -41,6 +41,7 @@ def task_assignment_message(
         data_sections=(PromptSection("team_task", task.model_dump(mode="json")),),
         instruction=(
             "这是团队分派任务。先调用 get_team_board 确认团队状态和依赖；"
+            "如果任务有 plan_reference，读取对应工作区文件中的计划条目；"
             "完成、阻塞或失败时必须调用 update_team_task 写回任务面板。"
             "work_mode=read_only 的成员不得修改工作区文件，只能审查或测试并报告。"
         ),

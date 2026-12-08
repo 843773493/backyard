@@ -73,10 +73,10 @@ export function transformExtensionManagement(root, path, source, replaceOnce) {
   if (path === join(root, 'upstream/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts')) return pluginManagementContribution(root, path, source, replaceOnce);
   const extensionsViewlet = join(root, 'upstream/src/vs/workbench/contrib/extensions/browser/extensionsViewlet.ts');
   if (path === extensionsViewlet) {
-    let contents = `import { ServicePluginPackagesView } from ${JSON.stringify(join(root, 'src/extensions/servicePluginManagement.js'))};\n` + source;
+    let contents = `import { ServicePluginPackagesView } from ${JSON.stringify(join(root, 'src/extensions/packages/servicePluginManagement.js'))};\n` + source;
     contents = replaceMembers(path, contents, 'ExtensionsViewletViewsContribution', new Map([['registerViews', `
   private registerViews(): void {
-    const viewDescriptors: IViewDescriptor[] = [{ id: 'boxteam.views.extensionPackages', name: localize2('servicePluginPackages', "插件包"),
+    const viewDescriptors: IViewDescriptor[] = [{ id: 'boxteam.views.extensionPackages', name: localize2('workbench.plugins.servicePluginPackages', "Plugin Packages"),
       ctorDescriptor: new SyncDescriptor(ServicePluginPackagesView), order: 1 }];
     Registry.as<IViewsRegistry>(Extensions.ViewsRegistry).registerViews(viewDescriptors, this.container);
   }`], ['constructor', `
@@ -207,10 +207,43 @@ export function transformExtensionManagement(root, path, source, replaceOnce) {
   if (path === join(root, 'upstream/src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts')) {
     const changes = new Map(userMethods.map(name => [name, '']));
     changes.set('scanUserExtensions', '\n  async scanCustomBuiltinExtensions(options?: ScanOptions): Promise<IScannedExtension[]> { return this.readCustomBuiltinExtensions(options); }');
+    // 内置资源只来自产品提供的 URI，彻底撤下 Gallery 查询、迁移和派生缓存更新。
+    for (const name of ['getCustomBuiltinExtensionsFromGallery', 'getCustomBuiltinExtensionsFromCache',
+      '_migrateExtensionsStoragePromise', 'migrateExtensionsStorage', '_updateCustomBuiltinExtensionsCachePromise',
+      'updateCustomBuiltinExtensionsCache', 'resolveBuiltinExtensionGalleryResources', 'resolveBuiltinGalleryExtensions',
+      'resolveDependenciesAndPackedExtensions', 'getExtensionsWithDependenciesAndPackedExtensions',
+      'toWebExtensionFromGallery', 'toWebExtensionFromExtensionGalleryResource', 'getPackageNLSResourceMapFromResources',
+      'readCustomBuiltinExtensionsCache', 'writeCustomBuiltinExtensionsCache', 'customBuiltinExtensionsCacheResource', 'listExtensionResources',
+      'checkAdditionalBuiltinExtensions', '_customBuiltinExtensionsInfoPromise']) changes.set(name, '');
+    changes.set('readCustomBuiltinExtensions', `
+  private readCustomBuiltinExtensions(scanOptions?: ScanOptions): Promise<IScannedExtension[]> {
+    return this.getCustomBuiltinExtensionsFromLocations(scanOptions);
+  }`);
+    changes.set('readCustomBuiltinExtensionsInfoFromEnv', `
+  private async readCustomBuiltinExtensionsInfoFromEnv(): Promise<{ extensionLocations: URI[] }> {
+    const extensionLocations: URI[] = [];
+    for (const extension of this.environmentService.options?.additionalBuiltinExtensions ?? []) {
+      if (!isUriComponents(extension)) throw new Error('Builtin extensions must use product resource URIs');
+      extensionLocations.push(URI.revive(extension));
+    }
+    return { extensionLocations };
+  }`);
+    changes.set('updateCaches', `
+  private async updateCaches(): Promise<void> { await this.updateSystemExtensionsCache(); }`);
     let contents = replaceMembers(path, source, 'WebExtensionsScannerService', changes);
+    contents = replaceOnce(contents, "\t\t\tthis.customBuiltinExtensionsCacheResource = joinPath(environmentService.userRoamingDataHome, 'customBuiltinExtensionsCache.json');\n", '');
+    const parsedTypes = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
+    for (const node of [...parsedTypes.statements].reverse()) {
+      if ((ts.isTypeAliasDeclaration(node) || ts.isFunctionDeclaration(node)) && ['GalleryExtensionInfo', 'ExtensionInfo', 'isGalleryExtensionInfo'].includes(node.name?.text)) {
+        contents = contents.slice(0, node.getFullStart()) + contents.slice(node.end);
+      }
+    }
     for (const line of [
       "import { IUserDataProfilesService } from '../../../../platform/userDataProfile/common/userDataProfile.js';\n",
       "import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';\n",
+      '\t\t@IExtensionGalleryService private readonly galleryService: IExtensionGalleryService,\n',
+      '\t\t@IExtensionStorageService private readonly extensionStorageService: IExtensionStorageService,\n',
+      '\t\t@IStorageService private readonly storageService: IStorageService,\n',
       '\t\t@IUserDataProfilesService private readonly userDataProfilesService: IUserDataProfilesService,\n',
       '\t\t@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,\n',
     ]) contents = replaceOnce(contents, line, '');
@@ -235,9 +268,9 @@ function pluginGettingStarted(path, source) {
       if (value === 'extensionsWebWeb' || value === 'extensions') {
         edits.push({ start: node.getStart(parsed), end: node.end, text: `{
           id: '${value}',
-          title: localize('gettingStarted.pluginPackages.title', '管理插件包'),
-          description: localize('gettingStarted.pluginPackages.description', '安装本地插件包，并分别管理当前 Gateway、当前工作区及以后新建工作区的插件。\\n{0}',
-            Button(localize('managePluginPackages', '管理插件包'), 'command:workbench.extensions.action.installedExtensions')),
+          title: localize('workbench.plugins.gettingStartedTitle', 'Manage Plugin Packages'),
+          description: localize('workbench.plugins.gettingStartedDescription', 'Install local plugin packages and manage plugins for the current Gateway, current workspace, and new workspaces.\\n{0}',
+            Button(localize('workbench.plugins.managePluginPackages', 'Manage Plugin Packages'), 'command:workbench.extensions.action.installedExtensions')),
           ${node.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText(parsed) === 'when').getText(parsed)},
           media: { type: 'markdown', path: 'empty' },
         }` });
@@ -320,7 +353,7 @@ for (const [id, title] of [
 });
 
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'workbench.extensions.action.refreshExtension', title: localize2('refreshPluginPackages', '刷新插件包'), f1: true,
+  constructor() { super({ id: 'workbench.extensions.action.refreshExtension', title: localize2('workbench.plugins.refreshPluginPackages', 'Refresh Plugin Packages'), f1: true,
     icon: refreshIcon, menu: { id: MenuId.ViewContainerTitle,
       when: ContextKeyExpr.equals('viewContainer', VIEWLET_ID), group: 'navigation', order: 2 } }); }
   async run(accessor: ServicesAccessor): Promise<void> {
@@ -330,7 +363,7 @@ registerAction2(class extends Action2 {
 });
 
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.plugins.installPackage', title: localize2('installPluginPackage', '安装插件包'), f1: true }); }
+  constructor() { super({ id: 'boxteam.plugins.installPackage', title: localize2('workbench.plugins.installPluginPackage', 'Install Plugin Package'), f1: true }); }
   async run(accessor: ServicesAccessor, target?: PluginTarget): Promise<void> {
     const viewsService = accessor.get(IViewsService);
     const container = viewsService.getActiveViewPaneContainerWithId(VIEWLET_ID) as IExtensionsViewPaneContainer | undefined;
@@ -349,7 +382,7 @@ registerAction2(class extends Action2 {
 });
 `;
   return pruneUnusedImportsAndConstants(path,
-    `import { installServicePluginPackage } from ${JSON.stringify(join(root, 'src/extensions/servicePluginManagement.js'))};\n`
+    `import { installServicePluginPackage } from ${JSON.stringify(join(root, 'src/extensions/packages/pluginInstallation.js'))};\n`
       + `import type { PluginTarget } from ${JSON.stringify(join(root, '../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js'))};\n` + contents);
 }
 
@@ -549,6 +582,13 @@ export function pruneUnusedImportsAndConstants(path, source) {
       edits.push({ start: statement.getStart(parsed), end: statement.end, text: '' });
     }
   }
-  for (const edit of edits.sort((a, b) => b.start - a.start)) source = source.slice(0, edit.start) + edit.text + source.slice(edit.end);
-  return source;
+  if (!edits.length) return source;
+  const output = [];
+  let cursor = 0;
+  for (const edit of edits.sort((a, b) => a.start - b.start)) {
+    output.push(source.slice(cursor, edit.start), edit.text);
+    cursor = edit.end;
+  }
+  output.push(source.slice(cursor));
+  return output.join('');
 }

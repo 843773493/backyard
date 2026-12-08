@@ -1,7 +1,6 @@
 """SDK错误callback关闭原展示活动，真实ToolMessage独占结果正文。"""
 
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,7 +8,7 @@ from langchain_core.messages import AIMessageChunk, ToolMessage
 
 from app.core.job_context import get_interruptible_phase
 from app.services.orchestration.event_stream.processor import process_agent_event_stream
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414
@@ -33,9 +32,12 @@ async def test_tool_error_closes_activity_without_fabricating_a_result(
     workspace_root: Path, tool_name: str, metadata: dict[str, object], kind: str,
     native_path: str, caplog: pytest.LogCaptureFixture,
     sink_fails: bool, diagnostic_sink: DiagnosticFailure,
+    stream_writer, tool_result_sink: AsyncMock,
 ) -> None:
-    writer = SimpleNamespace(commit=AsyncMock(), turn_stream_id="stream_tool_error")
-    runtime = MessageStreamRuntime(writer)
+    writer = stream_writer(turn_stream_id="stream_tool_error")
+    runtime = MessageStreamRuntime(
+        writer, canonical_item_sink=AsyncMock(), tool_result_sink=tool_result_sink,
+    )
     await runtime.start_model("model_error", "primary")
     await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[{
         "index": 0, "id": "call_invalid", "name": tool_name, "args": '{"invalid":true}',
@@ -68,13 +70,17 @@ async def test_tool_error_closes_activity_without_fabricating_a_result(
     assert len({entry[1]["activity_id"] for entry in activities}) == 1
     summary = activities[-1][1]["summary"]
     assert "PermissionError" in summary and "errno=13" in summary
-    assert "phase=tool_callback" in summary
-    assert "private-activity" not in summary
+    assert "stage=tool_callback" in summary
+    assert "reason=" + str(error) in summary
     if sink_fails:
         assert "diagnostic_sink_error=NotADirectoryError" in summary
         assert len(diagnostic_sink.errors) == 1
         assert any(str(diagnostic_sink.errors[0]) in note for note in error.__notes__)
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
+    diagnostic, = [record for record in caplog.records if record.name == "app.core.failures"]
+    assert diagnostic.exc_info is None
+    assert str(error) in diagnostic.getMessage()
+    # callback 交付的原异常可能尚未被 raise；不能为它伪造 traceback。
+    assert "PermissionError:" in diagnostic.getMessage()
     assert not [call for call in writer.commit.await_args_list if call.args[0] == "tool.completed"]
 
     # 框架处理异常后的配对消息才是权威正文，不能被早到callback异常字符串替换。
@@ -84,3 +90,11 @@ async def test_tool_error_closes_activity_without_fabricating_a_result(
     results = [call.args[1] for call in writer.commit.await_args_list if call.args[0] == "tool.completed"]
     assert len(results) == 1 and results[0]["result"] == message.content
     assert results[0]["tool_execution_id"] == "run_invalid" and results[0]["status"] == "failed"
+    tool_result_sink.assert_awaited_once()
+    completion = tool_result_sink.await_args.args[0]
+    assert completion.content == message.content and completion.tool_outcome == "failure"
+    evidence = completion.tool_execution
+    assert evidence is not None
+    assert (evidence.tool_execution_id, evidence.tool_attempt_id, evidence.turn_stream_id) == (
+        "run_invalid", "run_invalid", writer.turn_stream_id,
+    )

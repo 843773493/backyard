@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
@@ -22,6 +23,8 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     internal_execution_request_preimage,
 )
+from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.execution_steering import SteerConflictError
 from app.domain.itemized.hashing import content_hash, sha256_jcs
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
@@ -36,8 +39,8 @@ from app.domain.itemized.serde.runtime import (
     execution_record_to_dict,
 )
 from app.prompting.factory import PromptSection, internal_message_factory
-from app.services.business.system_reminder_checkpoint_service import (
-    submit_checkpoint_reminder,
+from app.services.business.runtime_reminder import (
+    submit_runtime_reminder,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -73,6 +76,39 @@ def _internal_notice(message_id: str, *, control: str = "任务已完成") -> Hu
     )
 
 
+@pytest.mark.parametrize("invalid_input,error", [
+    ("missing_metadata", "缺少 structured_prompt metadata"),
+    ("missing_version", "schema version: None"),
+    ("bare_content", "不是合法标记结构"),
+])
+def test_internal_admission_rejects_unregistered_input_before_publishing(
+    saver: RolloutCheckpointSaver, invalid_input: str, error: str,
+) -> None:
+    thread_id = saver._storage.storage.main_thread_id(SESSION_ID)
+    intent = InternalExecutionIntent(message_id="msg-invalid", execution_id="exe-invalid",
+                                     admission_idempotency_key="admission-invalid")
+    message = _internal_notice(intent.message_id)
+    if invalid_input == "missing_metadata":
+        message.response_metadata.pop("message_metadata")
+        message.response_metadata["internal"] = True
+    elif invalid_input == "missing_version":
+        message.response_metadata["message_metadata"].pop("structured_prompt_schema_version")
+    else:
+        message.content = "未封装的新内部正文"
+    with pytest.raises(ValueError, match=error):
+        saver.admit_internal_execution(
+            SESSION_ID, thread_id=thread_id, job_id="job-invalid", intent=intent, message=message,
+        )
+    # 同一身份随后可正确准入，非法输入没有抢占幂等键或发布 notice。
+    accepted = saver.admit_internal_execution(
+        SESSION_ID, thread_id=thread_id, job_id="job-valid", intent=intent,
+        message=_internal_notice(intent.message_id),
+    )
+    assert accepted.job_id == "job-valid"
+    stored, = saver._storage.storage.read_items(SESSION_ID, thread_id, item_ids=(intent.notice_item_id,))
+    assert stored.payload["prompt"] == _internal_notice(intent.message_id).content
+
+
 @pytest.fixture
 def notice_turn_factory(saver: RolloutCheckpointSaver) -> Callable[[str], ExecutionAdmission]:
     def accept(suffix: str) -> ExecutionAdmission:
@@ -92,8 +128,21 @@ def notice_turn_factory(saver: RolloutCheckpointSaver) -> Callable[[str], Execut
     return accept
 
 
+def test_steer_rejects_accepted_turn_before_execution_starts(
+    saver: RolloutCheckpointSaver, notice_turn_factory: Callable[[str], ExecutionAdmission],
+) -> None:
+    admission = notice_turn_factory("not-started")
+    with pytest.raises(SteerConflictError, match="当前执行尚未开始"):
+        saver.accept_execution_steer(
+            SESSION_ID, admission.thread_id, execution_id=admission.execution_id,
+            operation_id="steer-not-started", message_id="msg-steer-not-started",
+            submission_hash=sha256_jcs("补充要求"), payload="补充要求", payload_kind="text",
+        )
+    assert saver.execution_steer_snapshot(SESSION_ID, admission.thread_id).pending == ()
+
+
 @pytest.mark.parametrize("timing", ["prior_before_acceptance", "prior_after_acceptance", "current_after_acceptance"])
-def test_pending_notice_selection_preserves_acceptance_cut_and_internal_owner(
+def test_committed_context_preserves_acceptance_cut_and_internal_owner(
     saver: RolloutCheckpointSaver,
     notice_turn_factory: Callable[[str], ExecutionAdmission],
     timing: str,
@@ -104,7 +153,7 @@ def test_pending_notice_selection_preserves_acceptance_cut_and_internal_owner(
     source_id = f"checkpoint:{kind}:notice-fence"
     notice_id = f"item-{source_id}"
     if timing == "prior_before_acceptance":
-        submit_checkpoint_reminder(
+        submit_runtime_reminder(
             checkpointer=saver, session_id=SESSION_ID, thread_id=thread_id,
             reminder="真实接纳游标前的来源", response_metadata={"source": kind},
             checkpoint_source=kind, event_identity="notice-fence", execution_id=previous.execution_id,
@@ -119,7 +168,7 @@ def test_pending_notice_selection_preserves_acceptance_cut_and_internal_owner(
     )
     current = notice_turn_factory("current")
     if timing != "prior_before_acceptance":
-        submit_checkpoint_reminder(
+        submit_runtime_reminder(
             checkpointer=saver, session_id=SESSION_ID, thread_id=thread_id,
             reminder="真实接纳游标后的来源", response_metadata={"source": kind},
             checkpoint_source=kind, event_identity="notice-fence",
@@ -128,7 +177,8 @@ def test_pending_notice_selection_preserves_acceptance_cut_and_internal_owner(
     stored, = saver._storage.storage.read_items(SESSION_ID, thread_id, item_ids=(notice_id,))
     original_hash = stored.content_hash
     # 先前执行的晚到通知到下一次真实 acceptance 才可见；当前请求仍沿原 cut。
-    checks = [(current, set() if timing == "prior_after_acceptance" else {notice_id})]
+    # 重试来源由真正的重试请求读取，不出现在通用执行上下文中。
+    checks = [(current, {notice_id} if timing == "prior_before_acceptance" else set())]
     if timing == "prior_after_acceptance":
         checks.append((notice_turn_factory("following"), {notice_id}))
     tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
@@ -215,8 +265,9 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
             )
             message = _internal_notice(intent.message_id)
             message.response_metadata["created_at"] = created_at
+            message.response_metadata["boxteam_model_plan_id"] = "default"
             accepted.append(saver.commit_runtime_source_wakeup(
-                wakeup, source_kind="generated_session_result", intent=intent, message=message,
+                wakeup, intent=intent, message=message, task_trigger="follow_up",
             ))
             control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")
     sessions_dir = saver._storage.storage.sessions_dir
@@ -235,9 +286,10 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
         # dispatch generation/CAS 与 Job started 不能释放 canonical unknown owner。
         assert restarted.pending_runtime_wakeups(SESSION_ID, thread_id) == tuple(accepted)
         cancelled = accepted[0]
+        admission = restarted.execution_admission(SESSION_ID, thread_id=thread_id, execution_id=cancelled.execution_id)
         restarted.converge_execution(
-            SESSION_ID, thread_id=thread_id, turn_id=None, execution_id=cancelled.execution_id,
-            outcome="cancelled", turn_status=None,
+            SESSION_ID, thread_id=thread_id, turn_id=admission.turn_id, execution_id=cancelled.execution_id,
+            outcome="cancelled", turn_status="cancelled",
         )
     with RolloutCheckpointSaver(sessions_dir=sessions_dir) as restarted:
         assert restarted.pending_runtime_wakeups(SESSION_ID, thread_id) == (accepted[1],)
@@ -246,11 +298,59 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
         remaining, = restarted.execution_queue_snapshot(SESSION_ID, thread_id).records
         assert remaining.cursor.admission.job_id == accepted[1].job_id
         assert remaining.cursor.commit_id == cursors[1]
-        assert restarted.runtime_execution_progress(cancelled).outcome == "cancelled"
-        progress = restarted.runtime_execution_progress(accepted[1])
+        assert restarted.execution_progress(cancelled.session_id, cancelled.thread_id, job_id=cancelled.job_id,
+                                             execution_id=cancelled.execution_id).outcome == "cancelled"
+        progress = restarted.execution_progress(accepted[1].session_id, accepted[1].thread_id,
+                                                job_id=accepted[1].job_id, execution_id=accepted[1].execution_id)
         assert progress.outcome == "unknown" and progress.total_tokens == 0
         with pytest.raises(RuntimeError, match="原准入 identity"):
-            restarted.runtime_execution_progress(replace(accepted[1], execution_id="another-execution"))
+            restarted.execution_progress(accepted[1].session_id, accepted[1].thread_id,
+                                         job_id=accepted[1].job_id, execution_id="another-execution")
+
+
+def test_old_turnless_wakeup_keeps_history_but_blocks_unsettled_queue_on_cold_start(
+    saver: RolloutCheckpointSaver,
+) -> None:
+    storage = saver._storage.storage
+    thread_id = storage.main_thread_id(SESSION_ID)
+    intent = InternalExecutionIntent("old-message", "old-execution", "old-admission")
+    message = _internal_notice(intent.message_id)
+    created_at = message.response_metadata["created_at"]
+    frozen = ExecutionQueueInput(intent, intent.message_id, "default", "default", "after_execution",
+                                 None, None, created_at)
+    admission = saver.admit_internal_execution(
+        SESSION_ID, thread_id=thread_id, job_id="old-job", intent=intent, message=message, queue_input=frozen,
+    )
+    wakeup = RuntimeExecutionWakeup(
+        session_id=SESSION_ID, thread_id=thread_id, source_id="old-source",
+        source_item_id=intent.notice_item_id, execution_id=admission.execution_id, job_id=admission.job_id,
+        admission_idempotency_key=admission.admission_idempotency_key, agent_id="default",
+        message_created_at=created_at, gateway_id=None, request_id=None, lease_id="old-lease",
+        lifecycle_generation=1, lease_fencing_token=1,
+    )
+    with closing(sqlite3.connect(storage.index_path(SESSION_ID, thread_id=thread_id))) as connection, connection:
+        # 只补旧入口特有的 wakeup 行；队列、原执行和私有正文来自真实准入。
+        connection.execute(
+            "INSERT INTO runtime_execution_wakeups (session_id,thread_id,source_id,source_item_id,execution_id,"
+            "job_id,admission_idempotency_key,agent_id,message_created_at,lease_id,lifecycle_generation,"
+            "lease_fencing_token,queue_dispatch_policy,state,updated_at) VALUES ("
+            ":session_id,:thread_id,:source_id,:source_item_id,:execution_id,:job_id,:admission_idempotency_key,"
+            ":agent_id,:message_created_at,:lease_id,:lifecycle_generation,:lease_fencing_token,"
+            ":queue_dispatch_policy,'pending',:message_created_at)", asdict(wakeup),
+        )
+    with RolloutCheckpointSaver(storage.sessions_dir) as cold:
+        assert cold.runtime_wakeup_for_admission(SESSION_ID, thread_id, intent.admission_idempotency_key) == wakeup
+        assert cold.runtime_wakeup_message(wakeup).content == message.content
+        with pytest.raises(RuntimeError, match="旧无 Turn 运行时任务须在旧 runtime 结算后再升级"):
+            cold.execution_queue_snapshot(SESSION_ID, thread_id, validate_inputs=True)
+        assert cold.runtime_execution_outcome(SESSION_ID, thread_id, admission.execution_id) == "unknown"
+    commit = saver.converge_execution(SESSION_ID, thread_id=thread_id, turn_id=None,
+        execution_id=admission.execution_id, outcome="execution_lost", turn_status=None)
+    with RolloutCheckpointSaver(storage.sessions_dir) as cold:
+        assert cold.execution_queue_record(SESSION_ID, thread_id, admission.job_id).input == frozen
+        result = cold.execution_terminal_result(admission)
+        assert result is not None and result.commit_id == commit and result.outcome == "execution_lost"
+        assert cold.runtime_wakeup_message(wakeup).content == message.content
 
 
 def test_internal_admission_creates_turnless_execution_and_reuses_exact_identity(
@@ -299,6 +399,18 @@ def test_internal_admission_creates_turnless_execution_and_reuses_exact_identity
     )
 
     assert first == repeated == expected
+    with pytest.raises(SteerConflictError, match="目标执行不存在或不属于当前 Thread"):
+        saver.accept_execution_steer(
+            SESSION_ID, thread_id, execution_id="unknown-execution", operation_id="steer-unknown",
+            message_id="steer-unknown-message", submission_hash=sha256_jcs("补充要求"),
+            payload="补充要求", payload_kind="text",
+        )
+    with pytest.raises(SteerConflictError, match="没有已准入的任务 Turn"):
+        saver.accept_execution_steer(
+            SESSION_ID, thread_id, execution_id=first.execution_id, operation_id="steer-turnless",
+            message_id="steer-turnless-message", submission_hash=sha256_jcs("补充要求"),
+            payload="补充要求", payload_kind="text",
+        )
     assert asdict(first) == {
         "session_id": SESSION_ID, "thread_id": thread_id,
         "execution_id": expected.execution_id, "job_id": expected.job_id,
@@ -485,6 +597,39 @@ def test_execution_output_excludes_typed_shadows_after_restart(
         ) == admission
 
 
+@pytest.mark.parametrize("invalid_calls", [[], [{
+    "id": "invalid", "name": "read", "args": "{private-arguments", "error": "invalid JSON", "type": "invalid_tool_call",
+}]])
+def test_execution_output_reads_selected_members_without_reconstructing_incomplete_group(saver, invalid_calls) -> None:
+    thread_id = saver._storage.storage.main_thread_id(SESSION_ID)
+    intent = InternalExecutionIntent(message_id="output-group-input", execution_id="output-group-execution",
+                                     admission_idempotency_key="output-group")
+    admission = saver.admit_internal_execution(
+        SESSION_ID, thread_id=thread_id, job_id="output-group-job", intent=intent,
+        message=_internal_notice(intent.message_id),
+    )
+    message = AIMessage(id="output-group-message", content=[
+        {"type": "thinking", "thinking": "不得进入输出的私有思考", "signature": "private-signature"},
+        {"type": "text", "text": "第一段"}, {"type": "text", "text": "第二段"},
+    ], invalid_tool_calls=invalid_calls, response_metadata={"model_call_id": "output-group-model"})
+    items = saver._storage.storage._codec().items_for_message(
+        message, item_sequence=1, message_id=message.id, turn_id=None,
+        execution_id=admission.execution_id, timestamp="2026-11-23T00:00:00Z",
+    )
+    with (
+        session_thread_owner_scope(MutationIntentOwner(SESSION_ID, thread_id), langgraph_thread_id=thread_id),
+        execution_admission_scope(admission, langgraph_thread_id=thread_id),
+    ):
+        saver.append_items(SESSION_ID, items, thread_id=thread_id)
+    expected = ("第一段\n第二段", InternalDisplayProvenance(
+        source_session_id=SESSION_ID, source_thread_id=thread_id,
+        source_execution_id=admission.execution_id, source_item_id=items[-1].item_id,
+    ))
+    assert saver.execution_output(SESSION_ID, thread_id, admission.execution_id) == expected
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        assert cold.execution_output(SESSION_ID, thread_id, admission.execution_id) == expected
+
+
 def test_internal_execution_lost_converges_without_creating_a_turn(
     saver: RolloutCheckpointSaver,
 ) -> None:
@@ -573,12 +718,55 @@ def test_user_turn_admission_hash_binds_acceptance_payload_without_conflating_ha
         execution_id="execution-user-admission",
         job_id="job-user-admission",
         admission_idempotency_key="admission-user-admission",
-        execution_origin="user_turn",
+        execution_origin="turn",
         turn_id="turn-user-admission",
     )
     assert saver.execution_admission_for_job(
         SESSION_ID, thread_id=thread_id, job_id="job-user-admission"
     ) == admission
+
+
+@pytest.mark.parametrize("checkpoint_ns", ["", "input-checkpoint"])
+@pytest.mark.parametrize("corruption", [None, "preimage", "root_binding"])
+def test_accepted_user_reader_returns_matching_admission_and_keeps_frozen_checks(
+    saver: RolloutCheckpointSaver, checkpoint_ns: str, corruption: str | None,
+) -> None:
+    thread_id = saver._storage.storage.main_thread_id(SESSION_ID)
+    for suffix in ("original", "other"):
+        saver.accept_turn(
+            SESSION_ID, thread_id=thread_id, checkpoint_ns=checkpoint_ns,
+            accepted_ingress_id=f"message-{suffix}", acceptance_idempotency_key=f"accept-{suffix}",
+            job_id=f"job-{suffix}", admission_idempotency_key=f"admit-{suffix}",
+            payload=f"冻结输入 {suffix}", turn_id=f"turn-{suffix}", root_item_id=f"item-message-{suffix}",
+        )
+    admission, message = saver.accepted_user_message(
+        SESSION_ID, thread_id=thread_id, job_id="job-original",
+        message_id="message-original", checkpoint_ns=checkpoint_ns,
+    )
+    assert admission == saver.execution_admission_for_job(
+        SESSION_ID, thread_id=thread_id, job_id="job-original", checkpoint_ns=checkpoint_ns,
+    )
+    assert message.id == "message-original" and message.content == "冻结输入 original"
+    assert message.response_metadata["message_metadata"]["turn_id"] == admission.turn_id
+    if corruption is None:
+        with pytest.raises(KeyError, match="Job execution admission 不存在"):
+            saver.accepted_user_message(SESSION_ID, thread_id=thread_id, job_id="wrong-job",
+                                        message_id="message-original", checkpoint_ns=checkpoint_ns)
+        with pytest.raises(ValueError, match="Job 消息身份"):
+            saver.accepted_user_message(SESSION_ID, thread_id=thread_id, job_id="job-original",
+                                        message_id="message-other", checkpoint_ns=checkpoint_ns)
+        return
+    with sqlite3.connect(saver._storage.storage.index_path(SESSION_ID, checkpoint_ns, thread_id=thread_id)) as db:
+        if corruption == "preimage":
+            db.execute("UPDATE executions SET admission_payload_hash=? WHERE execution_id=?",
+                       (sha256_jcs({"changed": True}), admission.execution_id))
+        else:
+            db.execute("UPDATE turn_records SET root_input_item_id='missing-other-root' WHERE turn_id='turn-other'")
+            db.execute("UPDATE turn_records SET root_input_item_id='item-message-other' WHERE turn_id='turn-original'")
+    error = ("preimage" if corruption == "preimage" else "已接受的任务根输入与 Turn/acceptance 不一致")
+    with pytest.raises(RuntimeError, match=error):
+        saver.accepted_user_message(SESSION_ID, thread_id=thread_id, job_id="job-original",
+                                    message_id="message-original", checkpoint_ns=checkpoint_ns)
 
 
 def test_job_admission_lookup_rejects_missing_and_ambiguous_identity(
@@ -643,3 +831,21 @@ def test_job_admission_lookup_keeps_session_owner_and_nullable_turn(
             thread_id=admission.thread_id,
             job_id=admission.job_id,
         ) == admission
+
+
+def test_turnless_failure_is_kept_in_original_terminal_commit(saver: RolloutCheckpointSaver) -> None:
+    thread = saver._storage.storage.main_thread_id(SESSION_ID)
+    intent = InternalExecutionIntent("msg-internal-failure", "execution-internal-failure", "admit-internal-failure")
+    admission = saver.admit_internal_execution(SESSION_ID, thread_id=thread, job_id="job-internal-failure",
+        intent=intent, message=_internal_notice(intent.message_id))
+    failure = {"code": "execution_error", "message": "内部执行配置无效", "details": {"error_type": "ValueError"}}
+    commit = saver.converge_execution(SESSION_ID, thread_id=thread, turn_id=None,
+        execution_id=intent.execution_id, outcome="failed", turn_status=None, failure=failure)
+    result = saver.execution_terminal_result(admission)
+    assert result is not None and result.commit_id == commit and result.failure == failure
+    with saver._storage.storage.read_connection(SESSION_ID, thread) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM turn_records").fetchone()[0] == 0
+        metadata, = connection.execute("SELECT metadata_json FROM storage_commits WHERE commit_id=?", (commit,)).fetchone()
+        assert json.loads(metadata)["failure"] == failure
+    assert saver.converge_execution(SESSION_ID, thread_id=thread, turn_id=None,
+        execution_id=intent.execution_id, outcome="failed", turn_status=None, failure=failure) == commit

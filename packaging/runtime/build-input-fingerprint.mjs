@@ -3,6 +3,7 @@ import {
   closeSync,
   lstatSync,
   openSync,
+  readFileSync,
   readSync,
   readdirSync,
   readlinkSync,
@@ -10,6 +11,7 @@ import {
 import path from "node:path";
 
 const FIXED_BUILD_INPUTS = Object.freeze([
+  "LICENSE",
   "package.json",
   "bun.lock",
   "uv.lock",
@@ -18,11 +20,16 @@ const FIXED_BUILD_INPUTS = Object.freeze([
   "configs",
   "resources",
   "src/shared",
+  "sdk",
+  "src/clients/shared",
   "src/clients/web",
   "src/clients/workbench",
-  "src/workspace-services",
+  "plugins",
+  "packages/ui",
   "packages/launcher",
   "packaging/runtime",
+  "packaging/archives",
+  "packaging/installers",
   "scripts/install/runtime-postinstall.mjs",
   "scripts/plugins",
 ]);
@@ -35,10 +42,15 @@ const GENERATED_DIRECTORY_NAMES = new Set([
   "out",
   "__pycache__",
 ]);
+// 这些构建生成的 JSON 会在 Linux/Windows 构建时只改变 CRLF，字段正文保持相同。
+const GENERATED_JSON_EOL_VARIANT_INPUTS = new Set([
+  "src/clients/shared/core/i18n/actionTitles.en.json",
+  "src/clients/shared/core/i18n/bootstrapMessages.json",
+]);
 
 // 只忽略构建工具及Launcher中不进入发行包的普通说明和测试文件。
 function isUnshippedInstructionOrTest(inputPath) {
-  if (!inputPath.startsWith("packaging/runtime/") && !inputPath.startsWith("packages/launcher/")) return false;
+  if (!inputPath.startsWith("packaging/") && !inputPath.startsWith("packages/launcher/")) return false;
   const fileName = path.posix.basename(inputPath);
   return fileName === "AGENTS.md" || fileName.endsWith(".test.mjs");
 }
@@ -61,6 +73,8 @@ function collectBuildInputPaths(projectRoot, inputPath, entry, inputPaths) {
   for (const child of readdirSync(absolutePath, { withFileTypes: true })) {
     if (
       GENERATED_DIRECTORY_NAMES.has(child.name) ||
+      (child.isDirectory() && inputPath === "sdk/python" && child.name === "build") ||
+      (child.isDirectory() && inputPath === "sdk/python/src" && child.name.endsWith(".egg-info")) ||
       (child.isFile() &&
         isUnshippedInstructionOrTest(path.posix.join(inputPath, child.name)))
     ) {
@@ -79,7 +93,7 @@ export function computeBuildInputFingerprint({
   projectRoot = process.cwd(),
   targetPlatform,
 } = {}) {
-  if (!new Set(["linux-x64", "windows-x64"]).has(targetPlatform)) {
+  if (!["linux-x64", "windows-x64", "macos-arm64", "macos-x64"].includes(targetPlatform)) {
     throw new Error(`不支持的打包目标: ${String(targetPlatform)}`);
   }
 
@@ -87,8 +101,10 @@ export function computeBuildInputFingerprint({
   const inputPaths = [];
   for (const inputPath of [
     ...FIXED_BUILD_INPUTS,
-    `packages/runtime-${targetPlatform}/package.json`,
-    `scripts/release/package-${targetPlatform}.mjs`,
+    ...(targetPlatform.startsWith("macos-") ? [] : [`packages/runtime-${targetPlatform}/package.json`]),
+    "scripts/release/package-runtime.mjs",
+    "scripts/release/internal/package-product.mjs",
+    "scripts/release/source-policy.mjs",
   ]) {
     // 顶层输入需要查类型；后代复用readdir返回的Dirent，不再逐项lstat。
     collectBuildInputPaths(
@@ -110,6 +126,9 @@ export function computeBuildInputFingerprint({
     if (input.linkTarget !== undefined) {
       fingerprint.update("symlink\0");
       fingerprint.update(input.linkTarget);
+    } else if (GENERATED_JSON_EOL_VARIANT_INPUTS.has(input.path)) {
+      const bytes = readFileSync(path.join(root, input.path));
+      fingerprint.update(Buffer.from(bytes.toString("latin1").replace(/\r\n/g, "\n"), "latin1"));
     } else {
       const descriptor = openSync(path.join(root, input.path), "r");
       try {

@@ -29,14 +29,17 @@ from app.abstractions.state_conflict import ClientStateConflictError
 from app.api.deps import get_runtime_service
 from app.api.errors import state_conflict_error, state_conflict_http_error
 from app.api.runtime import router
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.trace_middleware import TraceMiddleware
 from app.main import workspace_http_exception_handler
-from app.services.infrastructure.runtime_service import RuntimeService
+from app.services.orchestration.workspace_runtime_lifecycle import (
+    WorkspaceRuntimeLifecycleService,
+)
 
 
 @pytest.fixture
 def runtime_api() -> Iterator[tuple[TestClient, MagicMock]]:
-    service = MagicMock(spec=RuntimeService)
+    service = MagicMock(spec=WorkspaceRuntimeLifecycleService)
     service.begin_drain = AsyncMock()
     service.cancel_drain = AsyncMock()
     application = FastAPI()
@@ -117,5 +120,15 @@ def test_server_integrity_runtime_error_is_not_masqueraded_as_409(
     assert response.status_code == 500
     assert response.status_code != 409
     assert response.headers["X-Request-ID"] == "req_integrity_failure"
-    assert response.json()["message"] == "请求处理失败: stage=http_request, error=RuntimeError"
+    assert response.json()["message"] == (
+        "请求处理失败: stage=http_request, error=RuntimeError, "
+        "reason=内部不变量被破坏: drain 账本损坏"
+    )
     assert "内部不变量被破坏: drain 账本损坏" in caplog.text
+
+
+def test_deleting_session_has_stable_conflict_code() -> None:
+    error = SessionDeletionPendingError("会话正在删除，拒绝新业务准入")
+    response = state_conflict_http_error(error)
+    assert response.status_code == 409
+    assert response.detail == {"code": "session_deletion_pending", "message": str(error)}

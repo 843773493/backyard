@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from time import perf_counter
 
 import pytest
 
@@ -18,22 +19,22 @@ from tests.integration.backend.sessions.attachments.test_thread_isolation import
     history,
     state,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - 复用真实进程与 model_stream，工作区归当前测试
 )
-from tests.support.api_helpers import create_session
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
 async def complete(case: CommunicationCase, session: str, thread: str, text: str, reply: str) -> MessageRunAccepted:
     await case.plan(session, [{"content": reply}], thread_id=thread)
-    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages", json=with_message_run_operation_id({
         "message": {"content": text}, "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     accepted = MessageRunAccepted.model_validate(response.json()["data"])
     assert accepted.thread_id == accepted.dispatch.thread_id == thread
@@ -61,7 +62,17 @@ async def fork_child(case: CommunicationCase, session: str, key: str) -> Session
 async def test_main_regenerate_preserves_child_storage_request_and_restart(
     communication_case: CommunicationCase,
 ) -> None:
-    case = communication_case
+    await _assert_main_replay_isolated(communication_case, action="regenerate", tail_turns=0)
+
+
+@pytest.mark.parametrize("communication_case", [{"resources": True}], indirect=True)
+async def test_edit_historical_turn_preserves_child_and_drops_later_turns(
+    communication_case: CommunicationCase,
+) -> None:
+    await _assert_main_replay_isolated(communication_case, action="edit_and_continue", tail_turns=6)
+
+
+async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, tail_turns: int) -> None:
     session = await create_session(case.client, "main 回退与 child 独立恢复")
     main_response = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
     assert main_response.status_code == 200, main_response.text
@@ -74,7 +85,16 @@ async def test_main_regenerate_preserves_child_storage_request_and_restart(
     roots = {thread: resolver.resolve_thread_node(session, thread) / "rollout" for thread in (main, child)}
     assert roots[main] != roots[child]
 
-    target = await complete(case, session, main, "main 专有的待重生成输入", "main 将被隐藏的旧回答")
+    original_input = "main 专有的原始输入"
+    replay_input = "main 编辑后的输入" if action == "edit_and_continue" else original_input
+    target = await complete(case, session, main, original_input, "main 将被隐藏的旧回答")
+    tail = [
+        await complete(case, session, main, f"切点外输入 {index}", f"切点外回答 {index}")
+        for index in range(tail_turns)
+    ]
+    assert [turn.turn_id for turn in (await history(case, session, main)).items] == [
+        initial.turn_id, target.turn_id, *(accepted.turn_id for accepted in tail),
+    ]
     main_before_child = state(roots[main])
     child_call, = await case.plan(session, [{"content": "child 专有的独立回答"}], thread_id=child)
     replay_call, = await case.plan(session, [{"content": "main 重生成后的新回答"}], thread_id=main)
@@ -83,10 +103,10 @@ async def test_main_regenerate_preserves_child_storage_request_and_restart(
     for call in (child_call, replay_call):
         control.arm(call, phase)
     try:
-        response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json={
+        response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json=with_message_run_operation_id({
             "message": {"content": "child 专有的独立输入"},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert response.status_code == 200, response.text
         child_input = MessageRunAccepted.model_validate(response.json()["data"])
         assert child_input.thread_id == child_input.dispatch.thread_id == child
@@ -95,12 +115,19 @@ async def test_main_regenerate_preserves_child_storage_request_and_restart(
         active_child = state(roots[child])
         active_child_history = await history(case, session, child)
 
-        replay_response = await case.client.post(f"/api/v1/sessions/{session}/turns/{target.turn_id}/replay", json={
-            "action": "regenerate", "acknowledge_context_only": True,
-        })
+        replay_payload = {"action": action, "acknowledge_context_only": True}
+        if action == "edit_and_continue":
+            replay_payload["content"] = replay_input
+        replay_started = perf_counter()
+        replay_response = await case.client.post(f"/api/v1/sessions/{session}/turns/{target.turn_id}/replay",
+                                                 json=replay_payload)
+        replay_seconds = perf_counter() - replay_started
         assert replay_response.status_code == 200, replay_response.text
-        assert replay_response.headers["X-Request-ID"] == replay_response.json()["request_id"]
-        replayed = MessageReplayAccepted.model_validate(replay_response.json()["data"])
+        receipt = replay_response.json()
+        request_id = replay_response.headers["X-Request-ID"]
+        assert request_id == receipt["request_id"]
+        assert "removed_message_count" not in receipt["data"]
+        replayed = MessageReplayAccepted.model_validate(receipt["data"])
         assert replayed.thread_id == main and replayed.replaced_message_id == target.message_id
         assert replayed.turn_id != target.turn_id and replayed.message_id != target.message_id
         await asyncio.to_thread(control.acknowledged, replay_call, phase, 30)
@@ -130,9 +157,11 @@ async def test_main_regenerate_preserves_child_storage_request_and_restart(
     assert [turn.turn_id for turn in main_history.items] == [initial.turn_id, replayed.turn_id]
     replay_messages = json.dumps(case.request(replay_call)["messages"], ensure_ascii=False)
     assert "共同的冻结输入" in replay_messages and "共同的冻结回答" in replay_messages
-    assert replay_messages.count("main 专有的待重生成输入") == 1
+    assert replay_messages.count(replay_input) == 1
+    if action == "edit_and_continue":
+        assert original_input not in replay_messages
     assert all(text not in replay_messages for text in (
-        "main 将被隐藏的旧回答", "child 专有的独立输入", "child 专有的独立回答",
+        "main 将被隐藏的旧回答", "切点外输入", "切点外回答", "child 专有的独立输入", "child 专有的独立回答",
     ))
 
     finished = {thread: state(roots[thread]) for thread in (main, child)}
@@ -143,10 +172,10 @@ async def test_main_regenerate_preserves_child_storage_request_and_restart(
         assert await history(case, session, thread) == pages[thread]
 
     child_call, = await case.plan(session, [{"content": "child 冷恢复后继续完成"}], thread_id=child)
-    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json=with_message_run_operation_id({
         "message": {"content": "child 冷恢复后的后继输入"},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     successor = MessageRunAccepted.model_validate(response.json()["data"])
     await _completed(case.client, successor.job_id)
@@ -158,22 +187,24 @@ async def test_main_regenerate_preserves_child_storage_request_and_restart(
         "child 专有的独立回答", "child 冷恢复后的后继输入",
     ))
     assert all(text not in child_messages for text in (
-        "main 专有的待重生成输入", "main 将被隐藏的旧回答", "main 重生成后的新回答",
+        original_input, replay_input, "main 将被隐藏的旧回答", "main 重生成后的新回答",
     ))
     assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_before.canonical)
     captures = {call: json.loads((case.replay.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
     logs = list((resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"))
     proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures)
               for thread in (main, child)}
-    assert len(case.planned_calls) == 5
+    assert len(case.planned_calls) == 5 + tail_turns
     case.record("thread-rewind-isolation", {
         "session_id": session, "main_thread_id": main, "child_thread_id": child,
+        "action": action, "tail_turns": tail_turns, "replay_request_id": request_id,
+        "public_replay_seconds": replay_seconds,
         "initial": initial.model_dump(mode="json"), "replaced": target.model_dump(mode="json"),
         "replayed": replayed.model_dump(mode="json"), "child_input": child_input.model_dump(mode="json"),
         "child_successor": successor.model_dump(mode="json"), "request_audit": proofs,
         "active_child_did_not_block_main_replay": True,
         "active_main_replay_rejection": rejected.json(),
-        "scope": "真实 Gateway/Backend、消息/fork/main regenerate、完整 SQLite/JSONL、硬重启及 child 续聊；不代替 compaction、Web、Windows 或全部 8.3",
+        "scope": "真实 Gateway/Backend、消息、Fork 和 main Replay，核对完整 SQLite/JSONL、硬重启及 child 续聊",
     })
 
 
@@ -209,10 +240,10 @@ async def test_main_compaction_preserves_child_storage_request_and_restart(
     summary_call, final_call = await case.plan(session, [
         {"content": summary}, {"content": "main 摘要后专有的回答"},
     ], thread_id=main)
-    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{main}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{main}/messages", json=with_message_run_operation_id({
         "message": {"content": "main 专有的摘要后输入"},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     compacted = MessageRunAccepted.model_validate(response.json()["data"])
     await _completed(case.client, compacted.job_id)
@@ -237,10 +268,10 @@ async def test_main_compaction_preserves_child_storage_request_and_restart(
         assert state(roots[thread]) == finished[thread]
         assert await history(case, session, thread) == pages[thread]
     child_call, = await case.plan(session, [{"content": "child 未摘要历史冷恢复后完成"}], thread_id=child)
-    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json=with_message_run_operation_id({
         "message": {"content": "child 未摘要历史冷恢复后的后继输入"},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     successor = MessageRunAccepted.model_validate(response.json()["data"])
     await _completed(case.client, successor.job_id)

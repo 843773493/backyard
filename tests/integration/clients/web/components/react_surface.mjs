@@ -1,22 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../../harness/js/run-context.mjs";
+import { configureChromiumTemporaryDirectory } from "../workspace_files/chromium-temporary-directory.mjs";
 
 const file = fileURLToPath(import.meta.url);
 const scope = await TestRunContext.fromTestFile(file).prepare();
-const runtime = join(scope.outputRoot, "runtime");
-await mkdir(runtime, { recursive: true });
-for (const name of ["TMPDIR", "TMP", "TEMP"]) process.env[name] = runtime;
+const runtime = scope.runtimeDir;
 const observations = { classification: "Integration: 真实 ReactSurface 组件宿主，文件根与授权为显式 HTTP 替身，无 Gateway 或业务后端", errors: [], requests: [], apiRequests: [] };
 let page;
 let failure;
 const { createServer } = await import(pathToFileURL(join(scope.projectRoot, "src/clients/web/node_modules/vite/dist/node/index.js")).href);
 
 try {
+  scope.addCleanup("ReactSurface Chromium 临时目录", await configureChromiumTemporaryDirectory(runtime));
   const vite = await createServer({
     configFile: false, root: dirname(file), cacheDir: join(runtime, "vite-cache"), logLevel: "error",
     plugins: [{ name: "react-surface-text-styles", enforce: "pre", async resolveId(id, importer) {
@@ -38,7 +38,7 @@ try {
   assert.ok(address && typeof address !== "string");
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined, headless: true });
   scope.addCleanup("ReactSurface Chromium", () => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, permissions: ["clipboard-read", "clipboard-write"] });
   scope.addCleanup("ReactSurface BrowserContext", () => context.close());
   page = await context.newPage();
   page.on("pageerror", error => observations.errors.push({ kind: "page", message: error.message }));
@@ -86,17 +86,82 @@ try {
   assert.notEqual(observations.styles.panel, "rgba(0, 0, 0, 0)", "正向面板样式未加载");
   assert.equal(observations.styles.panel, observations.styles.expectedPanel);
   observations.resourceTabs = [];
-  for (const tab of ["files", "changes", "goal", "resources", "debug"]) {
+  for (const tab of ["files", "changes", "goal", "resources", "threads", "debug"]) {
     await first.getByRole("combobox", { name: "first 资源标签", exact: true }).selectOption(tab);
     const bodies = first.locator(".auxiliary-panel > .auxiliary-view-body");
-    await expect(bodies).toHaveCount(5);
+    await expect(bodies).toHaveCount(6);
     await expect(first.locator(".auxiliary-panel > .auxiliary-view-body:not([hidden])")).toHaveCount(1);
     const colors = await bodies.evaluateAll(elements => elements.map(element => ({
       surface: element.getAttribute("data-bt-surface"), background: getComputedStyle(element).backgroundColor,
     })));
-    assert.deepEqual(colors, Array.from({ length: 5 }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
+    assert.deepEqual(colors, Array.from({ length: 6 }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
     observations.resourceTabs.push({ tab, colors });
   }
+  const tabs = first.getByRole("tablist");
+  const files = tabs.getByRole("tab", { name: "文件", exact: true });
+  const changes = tabs.getByRole("tab", { name: "更改", exact: true });
+  const viewport = page.viewportSize();
+  await expect(files.locator(".button-label")).toBeHidden();
+  await first.evaluate(node => { node.style.width = "540px"; });
+  await expect(files.locator(".button-label")).toBeVisible();
+  await changes.dragTo(files);
+  await expect(tabs.getByRole("tab").first()).toHaveAccessibleName("更改");
+  await files.click();
+  await expect(files).toHaveAttribute("aria-selected", "true");
+  assert.deepEqual(page.viewportSize(), viewport);
+  await first.evaluate(node => { node.style.width = ""; });
+  await expect(files.locator(".button-label")).toBeHidden();
+
+  const group = first.locator(".button-group-flush");
+  const middle = group.getByRole("button", { name: "乙", exact: true });
+  await middle.hover();
+  const hint = first.getByRole("tooltip");
+  await expect(hint).toHaveText("打开乙操作");
+  await hint.hover();
+  await expect(hint).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(hint).toBeHidden();
+  for (const label of ["甲", "乙", "丙"]) {
+    const button = group.getByRole("button", { name: label, exact: true });
+    await button.click();
+    await expect(first.getByLabel("first 活动操作")).toHaveText(label);
+  }
+  await group.getByRole("button", { name: "甲", exact: true }).press("Tab");
+  await expect(middle).toBeFocused();
+  await expect(hint).toHaveText("打开乙操作");
+  await expect(middle).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Escape");
+  await expect(hint).toBeHidden();
+  const seams = await group.getByRole("button").evaluateAll(nodes => nodes.map(node => {
+    const border = getComputedStyle(node, "::after");
+    return [border.borderLeftWidth, border.borderRightWidth, border.borderImageSource];
+  }));
+  assert.deepEqual(seams.map(pair => pair.slice(0, 2)), [["2px", "0px"], ["0px", "0px"], ["0px", "2px"]]);
+  assert(seams.every(border => border[2].includes("gradient")));
+
+  const openModal = first.getByRole("button", { name: "first 打开对话框" });
+  await openModal.click();
+  const dialog = first.getByRole("dialog", { name: "first 测试对话框" });
+  await openModal.evaluate(button => button.focus());
+  await expect(openModal).not.toBeFocused();
+  const menuTrigger = dialog.getByRole("button", { name: "打开选择列表" });
+  await menuTrigger.click();
+  const option = dialog.getByRole("option", { name: "一个选项" });
+  await expect(option).toBeFocused();
+  const bounds = await dialog.getByTestId("dialog-scroll-boundary").boundingBox();
+  const optionBounds = await option.boundingBox();
+  assert(optionBounds.y + optionBounds.height / 2 > bounds.y + bounds.height);
+  assert(await option.evaluate(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return node.contains(node.getRootNode().elementFromPoint(x + width / 2, y + height / 2));
+  }), "对话框中的选择列表须越过触发器滚动边界并可操作");
+  await page.keyboard.press("Escape");
+  await expect(option).toBeHidden();
+  await expect(menuTrigger).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(openModal).toBeFocused();
+  observations.sharedControls = { splitWidth: true, tooltipPointerAndKeyboard: true, seams, modalFocusRestored: true, modalScrollBoundary: true };
   await first.getByRole("button", { name: "first 浮层", exact: true }).click();
   await expect(first.locator(".react-session-overlays").getByRole("note")).toHaveText("first 的浮层");
   await expect(second.getByRole("note")).toHaveCount(0);
@@ -105,20 +170,85 @@ try {
   await second.getByRole("button", { name: "second 计数 0", exact: true }).click();
   assert.equal(observations.errors.length, 0, JSON.stringify(observations.errors));
 
+  observations.clipboard = [];
+  for (const mode of ["success", "denied", "switch-focus"]) {
+    await page.evaluate(mode => {
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const exec = document.execCommand;
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      document.execCommand = () => {
+        if (mode === "switch-focus") document.querySelector("#first .boxteam-react-surface").shadowRoot.querySelector("input").focus();
+        return mode !== "denied";
+      };
+      window.restoreClipboard = () => {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard); else delete navigator.clipboard;
+        document.execCommand = exec;
+      };
+    }, mode);
+    const draft = second.getByRole("textbox", { name: "second 输入", exact: true });
+    await draft.fill("保留的原草稿");
+    // 直接触发按钮保留编辑器焦点，核对 fallback 清理不会抢走另一个宿主。
+    await draft.evaluate(element => { element.focus(); element.setSelectionRange(2, 5); });
+    await first.getByRole("button", { name: "first 复制", exact: true }).evaluate(element => element.click());
+    await expect(first.getByLabel("first 复制结果", { exact: true })).toHaveText(mode === "denied" ? "denied" : "copied");
+    await expect(draft).toHaveValue("保留的原草稿");
+    await expect(mode === "switch-focus" ? first.getByRole("textbox", { name: "first 输入", exact: true }) : draft).toBeFocused();
+    const state = await page.evaluate(() => ({ temporary: document.querySelectorAll('body > textarea').length,
+      value: document.querySelector('#second .boxteam-react-surface').shadowRoot.querySelector('input').value }));
+    assert.equal(state.temporary, 0);
+    observations.clipboard.push({ mode, ...state });
+    await page.evaluate(() => window.restoreClipboard());
+  }
+
   let classifiedErrorCount = 0;
+  const turnStart = observations.errors.length;
+  await page.evaluate(() => window.reactSurfaceHarness.failTurn());
+  await expect(first.locator('.chat-turn-error')).toContainText('fixture-provider-initialization-failed');
+  await expect(first.locator('.app-fatal-error')).toHaveCount(0);
+  const turnDiagnostic = (await page.evaluate(() => window.reactSurfaceHarness.diagnostics)).at(-1);
+  assert.ok(turnDiagnostic.includes('conversation_id=conversation-original'));
+  assert.ok(turnDiagnostic.includes('完整原因保留在诊断中'));
+  await expect(second.getByRole('button', { name: 'second 计数 1', exact: true })).toBeVisible();
+  for (const error of observations.errors.slice(turnStart)) assert.ok(error.message.includes('fixture-provider-initialization-failed')
+    || (error.kind === 'console' && error.message.startsWith('The above error occurred in the <FailingProvider> component:')), JSON.stringify(error));
+  classifiedErrorCount += observations.errors.length - turnStart;
+  observations.turnBoundary = { conversation_id: 'conversation-original', local: true, windowDiagnostic: turnDiagnostic };
+  await page.evaluate(() => window.reactSurfaceHarness.recover());
+  await expect(first.getByRole('button', { name: 'first 计数 0', exact: true })).toBeVisible();
   for (const [method, expected, component, count] of [
     ["failContext", "useAppState must be used within AppProvider", "ProviderLessConsumer", 1],
     ["failProvider", "fixture-provider-initialization-failed", "FailingProvider", 2],
   ]) {
     const start = observations.errors.length;
+    if (method === "failProvider") await page.evaluate(() => window.reactSurfaceHarness.failSink());
     await page.evaluate(method => window.reactSurfaceHarness[method](), method);
     await expect(first.getByRole("alert")).toContainText(expected);
     await expect(first.getByRole("button", { name: "刷新页面", exact: true })).toBeVisible();
+    observations.failureSummary ??= [];
+    for (const width of [1200, 360]) {
+      await page.setViewportSize({ width, height: 800 });
+      const summary = await first.locator('.app-fatal-error-summary').evaluate(element => ({
+        height: element.getBoundingClientRect().height, lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
+        text: element.textContent, title: element.getAttribute('title'),
+      }));
+      assert.ok(summary.height <= summary.lineHeight * 2 + 1, `故障摘要超过两行：${JSON.stringify(summary)}`);
+      assert.equal(summary.title, null);
+      observations.failureSummary.push({ method, width, ...summary });
+    }
+    await page.setViewportSize({ width: 1200, height: 800 });
+    const details = first.locator('details');
+    assert.equal(await details.getAttribute('open'), null);
+    await first.getByText("安全诊断", { exact: true }).click();
+    await expect(first.locator('pre')).toContainText(expected);
+    await first.getByRole("button", { name: "复制安全诊断", exact: true }).click();
+    await expect(first.getByRole('status')).toHaveText('已复制');
+    assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes(expected));
     await expect(first.getByRole("note")).toHaveCount(0);
     await second.getByRole("button", { name: `second 计数 ${count}`, exact: true }).click();
     await expect(second.getByRole("button", { name: `second 计数 ${count + 1}`, exact: true })).toBeVisible();
     const errors = observations.errors.slice(start);
-    assert.ok(errors.some(error => error.kind === "console" && error.message.includes("BoxTeam 前端渲染失败") && error.message.includes(expected)));
+    if (method === "failContext") assert.ok((await page.evaluate(() => window.reactSurfaceHarness.diagnostics)).some(message => message.includes(expected)));
+    else assert.ok(errors.some(error => error.kind === "console" && error.message.includes(expected)));
     for (const error of errors) {
       assert.ok(error.message.includes(expected)
         || (error.kind === "console" && error.message.startsWith(`The above error occurred in the <${component}> component:`)), JSON.stringify(error));

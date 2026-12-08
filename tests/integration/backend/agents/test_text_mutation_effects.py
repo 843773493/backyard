@@ -9,14 +9,13 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-
-from app.core.resource_uri import resource_display_uri
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
+from boxteam_plugin_sdk.request_context import (
     reset_current_request_id,
-    set_current_gateway_id,
     set_current_request_id,
 )
+
+from app.core.resource_uri import resource_display_uri
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.text_mutation import (
     CreateText,
     EditText,
@@ -35,16 +34,19 @@ from app.services.infrastructure.workspace_files.text_journal import (
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
+from app.services.infrastructure.workspace_files.text_patch.parser import (
+    identify_files_affected,
+)
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _prepare_workspace,
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     _tool,
 )
-from tests.support.api_helpers import create_session
 from tests.support.communication.federation import open_communication_triad
+from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.model_stream.config import model_stream_replay
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.processes.workspace import close_backend_process
 
@@ -64,7 +66,7 @@ async def mutation_case(request, mutation_model):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir / request.node.name / uuid4().hex
     artifacts.mkdir(parents=True, exist_ok=True)
-    async with open_communication_triad(context, _prepare_workspace,
+    async with open_communication_triad(context, prepare_communication_workspace,
         backend_asgi_app="tests.integration.backend.agents.resource_text_mutation_fault_backend:app",
         backend_environment={**mutation_model.environment, "BOXTEAM_TEST_MUTATION_ARTIFACTS": str(artifacts)}) as nodes:
         source, target = nodes["b"], nodes["c"]
@@ -93,7 +95,7 @@ def _patch(source, target, phase: str) -> PatchText:
         tail_segments=("root", "src"), gateway_authority=target.gateway_id)
     return PatchText(target=root, input="*** Begin Patch\n" + "".join(
         f"*** Add File: {name}\n+TARGET {name}\n" for name in names) + "*** End Patch",
-        expected_versions=dict.fromkeys(names, "absent"), explanation="核实目标文件效果")
+        explanation="核实目标文件效果")
 
 
 async def _wait(path: Path, seconds: float = 10) -> None:
@@ -117,11 +119,11 @@ async def test_target_rejects_malformed_receipt_without_replaying_published_writ
         name = "invalid-" + field + ".txt"
         uri = root + "/" + name
         (source.workspace / "src" / name).write_text("SOURCE DECOY", encoding="utf-8")
-        receipt = await owner.execute_async(CreateText(target=uri, content="TARGET published", expected_version="absent"))
+        receipt = await owner.execute_async(CreateText(target=uri, content="TARGET published"))
         assert receipt["status"] == "error" and receipt["effect"] == "unknown" and receipt["retryable"] is False
         assert receipt["owner"] == "federation" and receipt["code"] == "federation-malformed-frame"
         assert receipt["target"] == receipt["files"][0]["path"] == uri
-        assert receipt["files"][0]["state"] == "unknown" and receipt["files"][0]["expected_version"] == "absent"
+        assert receipt["files"][0]["state"] == "unknown"
         assert (target.workspace / "src" / name).read_text(encoding="utf-8") == "TARGET published"
         assert (source.workspace / "src" / name).read_text(encoding="utf-8") == "SOURCE DECOY"
         assert load_text_mutation_snapshots(json.dumps(receipt), workspace_root=source.workspace) == []
@@ -134,22 +136,20 @@ async def test_target_rejects_malformed_receipt_without_replaying_published_writ
         assert await _read(source, uri) == "TARGET published"
         attempts = [json.loads(line) for line in (artifacts / "mutation-attempts.jsonl").read_text().splitlines()]
         assert [item for item in attempts if item["target"] == uri] == [
-            {"target": uri, "content": "TARGET published", "expected_version": "absent"}]
+            {"target": uri, "content": "TARGET published"}]
 
-        # 通过产品重读取得新版本，在原目标上继续条件修改；只移除 HTTP 故障。
+        # 通过产品重读确认正文，在原目标上继续修改；只移除 HTTP 故障。
         reopened = await source.client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "read"})
         assert reopened.status_code == 200, reopened.text
         assert reopened.headers["X-Request-ID"] == reopened.json()["request_id"]
-        version = reopened.json()["data"]["content_hash"]
         (artifacts / ("repair-" + field)).touch()
-        recovered = await owner.execute_async(EditText(target=uri, old_string="TARGET published", new_string="TARGET recovered",
-            expected_version=version))
+        recovered = await owner.execute_async(EditText(target=uri, old_string="TARGET published", new_string="TARGET recovered"))
         assert recovered["status"] == "success" and recovered["effect"] == "completed"
         snapshot, = load_text_mutation_snapshots(json.dumps(recovered), workspace_root=source.workspace)
         assert snapshot["uri"] == uri and snapshot["before_content"] == "TARGET published" and snapshot["after_content"] == "TARGET recovered"
         assert await _read(source, uri) == "TARGET recovered"
         attempts = [json.loads(line) for line in (artifacts / "mutation-attempts.jsonl").read_text().splitlines()]
-        assert [item["expected_version"] for item in attempts if item["target"] == uri] == ["absent", version]
+        assert [item["content"] if "content" in item else item["new_string"] for item in attempts if item["target"] == uri] == ["TARGET published", "TARGET recovered"]
         (artifacts / (field + "-source.json")).write_text(json.dumps(receipt, ensure_ascii=False, indent=2))
 
 
@@ -162,7 +162,7 @@ async def test_target_exit_and_lost_receipt_stay_unknown_until_reopened(mutation
     assert await _read(source, command.target + "/partial-first.txt") == "TARGET partial-first.txt"
     for name in ("partial-second.txt", "partial-third.txt"):
         assert not (target.workspace / "src" / name).exists()
-    for name in command.expected_versions:
+    for name in identify_files_affected(command.input):
         assert (source.workspace / "src" / name).read_text(encoding="utf-8") == "SOURCE DECOY"
     (artifacts / "partial-source.json").write_text(json.dumps(partial, ensure_ascii=False, indent=2), encoding="utf-8")
     for phase, exit_code, published in (("publish-exit", 72, 1), ("response-drop", 73, 3)):
@@ -171,20 +171,20 @@ async def test_target_exit_and_lost_receipt_stay_unknown_until_reopened(mutation
         assert receipt["status"] == "error" and receipt["effect"] == "unknown" and receipt["retryable"] is False
         files = receipt["files"]
         assert [item["state"] for item in files] == ["unknown"] * 3
-        assert {item["path"]: item["expected_version"] for item in files} == {
-            command.target + "/" + name: "absent" for name in command.expected_versions}
+        assert {item["path"] for item in files} == {
+            command.target + "/" + name for name in identify_files_affected(command.input)}
         assert load_text_mutation_snapshots(json.dumps(receipt), workspace_root=source.workspace) == []
         assert str(source.workspace) not in json.dumps(receipt) and str(target.workspace) not in json.dumps(receipt)
         assert await asyncio.to_thread(target.backend.process.wait, timeout=10) == exit_code
         await asyncio.to_thread(close_backend_process, target.backend)
-        for index, name in enumerate(command.expected_versions):
+        for index, name in enumerate(identify_files_affected(command.input)):
             path = target.workspace / "src" / name
             assert path.is_file() == (index < published)
             if path.exists():
                 assert path.read_text(encoding="utf-8") == "TARGET " + name
             assert (source.workspace / "src" / name).read_text(encoding="utf-8") == "SOURCE DECOY"
         await asyncio.to_thread(target.restart_backend, "start")
-        for name in list(command.expected_versions)[:published]:
+        for name in list(identify_files_affected(command.input))[:published]:
             assert await _read(source, command.target + "/" + name) == "TARGET " + name
         if phase == "response-drop":
             target_receipt = json.loads((artifacts / "response-drop.json").read_text(encoding="utf-8"))["receipt"]
@@ -216,7 +216,7 @@ async def test_cancelled_wait_and_http_timeout_do_not_claim_target_stopped(mutat
     assert receipt["code"] == "cancellation_requested" and receipt["effect"] == "unknown"
     assert receipt["target"] == command.target and receipt["retryable"] is False
     assert [item["state"] for item in receipt["files"]] == ["unknown"] * 3
-    assert all(item["expected_version"] == "absent" for item in receipt["files"])
+    assert all("expected_version" not in item for item in receipt["files"])
     (artifacts / "cancel-source.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
     assert not completed.is_set()
     assert (target.workspace / "src/cancel-first.txt").read_text(encoding="utf-8") == "TARGET cancel-first.txt"
@@ -227,7 +227,7 @@ async def test_cancelled_wait_and_http_timeout_do_not_claim_target_stopped(mutat
     assert [item["state"] for item in publications] == ["published"] * 3
     snapshots = load_text_mutation_snapshots(json.dumps({"journal_id": journal_id}), workspace_root=source.workspace)
     assert len(snapshots) == 3
-    for name in command.expected_versions:
+    for name in identify_files_affected(command.input):
         assert await _read(source, command.target + "/" + name) == "TARGET " + name
         assert (source.workspace / "src" / name).read_text(encoding="utf-8") == "SOURCE DECOY"
 
@@ -245,7 +245,7 @@ async def test_cancelled_wait_and_http_timeout_do_not_claim_target_stopped(mutat
     await _wait(artifacts / "timeout-finished.json")
     actual = json.loads((artifacts / "timeout-finished.json").read_text(encoding="utf-8"))["receipt"]
     assert actual["effect"] == "completed" and [item["state"] for item in actual["files"]] == ["published"] * 3
-    for name in command.expected_versions:
+    for name in identify_files_affected(command.input):
         assert await _read(source, command.target + "/" + name) == "TARGET " + name
     (artifacts / "timeout-source.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -257,7 +257,7 @@ async def test_real_agent_cancellation_persists_original_unknown_tool_result(mut
     main = await source.client.get(f"/api/v1/sessions/{session}/main-thread")
     assert main.status_code == 200, main.text
     thread = main.json()["data"]["thread_id"]
-    port = integration_port_block_for_file(Path(request.node.path)).port(10)
+    port = integration_ports_for_file(Path(request.node.path)).port(10)
     cassette = build_cassette(
         asset_id="cancel-text-mutation", model="e2e-stub-model",
         url=f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -268,10 +268,10 @@ async def test_real_agent_cancellation_persists_original_unknown_tool_result(mut
         ),
     )
     (call_id,) = model.control.plan_model_calls(session, thread, cassette.raw["interactions"])
-    response = await source.client.post(f"/api/v1/sessions/{session}/messages", json={
+    response = await source.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
         "message": {"content": "验证取消已发布的远端文件调用"},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     accepted = response.json()["data"]
     await _wait(artifacts / "cancel-entered.json", 30)
@@ -297,12 +297,12 @@ async def test_real_agent_cancellation_persists_original_unknown_tool_result(mut
     assert receipt["code"] == "cancellation_requested" and receipt["effect"] == "unknown" and receipt["retryable"] is False
     assert receipt["target"] == command.target
     assert [item["state"] for item in receipt["files"]] == ["unknown"] * 3
-    assert {item["path"]: item["expected_version"] for item in receipt["files"]} == {
-        command.target + "/" + name: "absent" for name in command.expected_versions}
+    assert {item["path"] for item in receipt["files"]} == {
+        command.target + "/" + name for name in identify_files_affected(command.input)}
     assert not (target.workspace / "src/cancel-second.txt").exists()
     (artifacts / "cancel-release").touch()
     await _wait(artifacts / "cancel-finished.json")
-    for name in command.expected_versions:
+    for name in identify_files_affected(command.input):
         assert await _read(source, command.target + "/" + name) == "TARGET " + name
         assert (source.workspace / "src" / name).read_text(encoding="utf-8") == "SOURCE DECOY"
     await asyncio.to_thread(source.restart_backend)
@@ -314,7 +314,7 @@ async def test_real_agent_cancellation_persists_original_unknown_tool_result(mut
     })
     assert history.status_code == 200, history.text
     detail, = history.json()["data"]["items"]
-    persisted, = [part for part in detail["response_parts"] if part["kind"] == "tool_result"]
+    persisted, = [part for part in detail["response_items"] if part["kind"] == "tool_result"]
     assert persisted["source"]["item_id"] and persisted["tool_call_id"] == result["tool_call_id"]
     assert json.loads(persisted["result"]) == receipt
     (artifacts / "cancel-agent-events.json").write_text(json.dumps(cold.json(), ensure_ascii=False, indent=2), encoding="utf-8")

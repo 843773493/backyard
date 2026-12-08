@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import time
-import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -15,93 +14,26 @@ import psutil
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.support.plugin_package import install_plugin, native_plugin_target
-from tests.support.processes.gateway import (
-    LOCAL_TOKEN_HEADERS,
-    close_gateway_process,
-    start_gateway_process,
-)
+from tests.support.plugin_package import install_plugin
+from tests.support.service_plugin_command_probe import build_command_probe_archive
 from tests.support.workspaces import (
+    clear_test_provider_api_keys,
     install_test_workspace_config,
     prepare_test_workspace,
 )
 
 SnapshotReader = Callable[[Callable[[dict], bool]], dict]
 
-PYTHON = '''
-import sys, os, asyncio
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
-from fastapi import FastAPI
-import uvicorn
-from app.core.logging_config import configure_application_logging
-from app.core.trace_middleware import TraceMiddleware
-from app.runtime.plugin_commands import plugin_command_router
-configure_application_logging(service='command-proof')
-async def execute(arguments, context):
-    await context.progress(1, 2, context.request_id + ':' + context.call.call_id)
-    if arguments['mode'] == 'wait': await asyncio.Event().wait()
-    if arguments['mode'] == 'error': raise ValueError('command-proof-error')
-    if arguments['mode'] == 'bad-result': return {'wrong': True}
-    if arguments['mode'] == 'null': return None
-    if arguments['mode'] == 'configured': return {'runtime': 'python', 'pid': os.getpid(), 'value': context.parameters['prefix'] + arguments['value']}
-    return {'runtime': 'python', 'pid': os.getpid(), 'value': arguments['value']}
-async def shutdown(): server.should_exit = True
-app = FastAPI()
-app.add_middleware(TraceMiddleware)
-app.include_router(plugin_command_router({'execute': execute}, shutdown=shutdown))
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']),
-    log_config=None))
-asyncio.run(server.serve())
-'''
 
-NODE = '''
-import http from 'node:http';
-import { createPluginRuntimeManagement } from './src/shared/serverPluginRuntime.mjs';
-import { createRuntimeLogger } from './src/shared/serverRuntimeLogging.mjs';
-const logger = createRuntimeLogger('command-proof');
-const readJson = async req => { let text=''; for await (const part of req) text+=part; return text ? JSON.parse(text) : {}; };
-const management = createPluginRuntimeManagement({service:'command-proof', logger, readJson,
-  shutdown: () => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())),
-  commands: { execute: async (args, {signal, progress, requestId, call, parameters}) => {
-    await progress(1, 2, requestId + ':' + call.call_id);
-    if (args.mode === 'wait') await new Promise((resolve, reject) => {
-      signal.throwIfAborted(); signal.addEventListener('abort', () => reject(signal.reason), {once:true});
-    });
-    if (args.mode === 'error') throw new Error('command-proof-error');
-    if (args.mode === 'bad-result') return {wrong:true};
-    if (args.mode === 'null') return null;
-    if (args.mode === 'configured') return {runtime:'node', pid:process.pid, value:parameters.prefix + args.value};
-    return {runtime:'node', pid:process.pid, value:args.value};
-  }} });
-const server = http.createServer(async(req,res) => {
-  try { if (!await management.handleRequest(req,res,new URL(req.url,'http://localhost').pathname)) {
-    res.writeHead(404);res.end();
-  }} catch(error) { logger.error('request failed',error); res.writeHead(error.statusCode ?? 500);res.end(JSON.stringify({detail:error.message})); }
-});
-server.listen(management.port, '127.0.0.1');
-'''
-
-
-@pytest.fixture
-def plugin_gateway(request: pytest.FixtureRequest, integration_workspace_root_path: str,
-                   unused_tcp_port: int) -> Iterator[tuple[httpx.Client, TestRunContext]]:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    workspace = Path(integration_workspace_root_path)
-    config_path = install_test_workspace_config(workspace_root=workspace,
-        config_path=Path("configs/tests/workspace/default.jsonc"), schema_path=Path("configs/workspace_schema.jsonc"))
-    config = commentjson.loads(config_path.read_text())
-    for provider in config["llm"]["providers"]:
-        if "api_key" in provider:
-            provider["api_key"] = "command-test-unused-key"
-    config_path.write_text(json.dumps(config))
-    gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=unused_tcp_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir)
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
-                          timeout=30, trust_env=False) as client:
-            yield client, context
-    finally:
-        close_gateway_process(gateway)
+def _snapshots(lines: Iterator[str]) -> Iterator[dict]:
+    for line in lines:
+        if not line:
+            continue
+        frame = json.loads(line)
+        if frame["type"] == "heartbeat":
+            continue
+        assert frame["type"] == "event" and frame["event"] == "snapshot"
+        yield frame["data"]
 
 
 @pytest.fixture
@@ -113,18 +45,17 @@ def command_snapshots(plugin_gateway: tuple[httpx.Client, TestRunContext]) -> It
                        headers={"X-Request-ID": "command-publications"}) as response:
         response.raise_for_status()
         assert response.headers["X-Request-ID"] == "command-publications"
-        lines = response.iter_lines()
+        assert response.headers["content-type"].split(";", 1)[0] == "application/x-ndjson"
+        snapshots = _snapshots(response.iter_lines())
 
         def read(matches: Callable[[dict], bool]) -> dict:
             deadline = time.monotonic() + 20
-            for line in lines:
+            for snapshot in snapshots:
                 assert time.monotonic() < deadline, "原命令绑定没有发布预期快照"
-                if line.startswith("data: "):
-                    snapshot = json.loads(line[6:])
-                    assert snapshot["gateway_id"] == gateway_id and snapshot["workspace_id"] is None
-                    evidence.append(snapshot)
-                    if matches(snapshot):
-                        return snapshot
+                assert snapshot["gateway_id"] == gateway_id and snapshot["workspace_id"] is None
+                evidence.append(snapshot)
+                if matches(snapshot):
+                    return snapshot
             raise AssertionError("原贡献订阅在预期状态之前结束")
 
         assert read(lambda _: True)["publications"] == []
@@ -132,42 +63,6 @@ def command_snapshots(plugin_gateway: tuple[httpx.Client, TestRunContext]) -> It
             yield read
         finally:
             (context.artifacts_dir / "command-publications.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
-
-
-def _archive(destination: Path, prepared_package_root: Path, *, python_source: str = PYTHON,
-             version: str = "1.0.0", scope: str = "gateway") -> None:
-    command = {"id": "execute", "title": "Execute", "handler": "execute", "required_capabilities": ["read"],
-        "arguments_schema": {"type": "object", "additionalProperties": False, "required": ["mode", "value"],
-            "properties": {"mode": {"enum": ["return", "wait", "error", "bad-result", "null", "configured"]}, "value": {"type": "string"}}},
-        "result_schema": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": False, "required": ["runtime", "pid", "value"],
-            "properties": {"runtime": {"enum": ["python", "node"]}, "pid": {"type": "integer"}, "value": {"type": "string"}}}
-        ]}}
-    manifest = {"package_id": "proof.commands", "version": version, "name": "Command proof",
-        "target": native_plugin_target("python", "node"), "plugins": [
-        {"id": runtime, "name": runtime, "instance_scope": scope, "runtime": runtime,
-         "entrypoint": ["entry.py" if runtime == "python" else "entry.mjs"], "management_protocol_version": 1,
-         "requires": [{"extension_point": "commands", "version": 1}, {"extension_point": "configuration", "version": 1}],
-         "contributes": {"commands": [command], "configuration": {"type": "object", "additionalProperties": False,
-             "properties": {"prefix": {"type": "string"}, "credentialValue": {"type": "string", "writeOnly": True}}}}}
-        for runtime in ("python", "node")]}
-    package = json.loads((prepared_package_root / "package.json").read_text())
-    package["name"] = "command-proof"
-    lock = commentjson.loads((prepared_package_root / "bun.lock").read_text())
-    lock["workspaces"][""] = {"name": package["name"], "dependencies": package["dependencies"]}
-    with zipfile.ZipFile(destination, "w") as archive:
-        archive.writestr("plugin.jsonc", json.dumps(manifest))
-        archive.writestr("entry.py", python_source)
-        archive.writestr("entry.mjs", NODE)
-        archive.writestr("package.json", json.dumps(package))
-        archive.writestr("bun.lock", json.dumps(lock))
-        for file in sorted((prepared_package_root / "node_modules").rglob("*")):
-            if file.is_file():
-                archive.write(file, file.relative_to(prepared_package_root).as_posix())
-        for file in ("serverPluginRuntime.mjs", "serverPluginCommands.mjs", "serverRuntimeControl.mjs", "serverRuntimeLogging.mjs", "serverRuntimeObservation.mjs"):
-            archive.write(Path("src/shared") / file, f"src/shared/{file}")
-        for file in ("plugin_commands_pb.js", "service_plugin_pb.js", "public_pb.js"):
-            source = Path("src/workspace-services/protocol/generated/boxteam/gateway/v2") / file
-            archive.write(source, source.as_posix())
 
 
 def test_workspace_commands_release_removed_target_without_changing_sibling(
@@ -192,7 +87,7 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
         path = f"/api/v1/workspaces/{target['workspace_id']}/config/sources/workspace_root_mutable_override"
         document = exchange("GET", path).raise_for_status().json()["data"]
         source = commentjson.loads(document["jsonc"])
-        source["plugins"] = {
+        source["settings"]["workspace"]["plugins"] = {
             "runtime": {"entries": [] if version is None else [
                 {"package_id": "proof.commands", "plugin_id": runtime, "package_version": version, "enabled": True}
                 for runtime in ("python", "node")
@@ -236,9 +131,6 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
         assert events[-1]["result"]["value"] == target["workspace_id"] + ":owner-proof"
         evidence.append({"call": call, "events": events})
 
-    def next_snapshot(lines: Iterator[str]) -> dict:
-        return json.loads(next(line[6:] for line in lines if line.startswith("data: ")))
-
     try:
         for name in ("command-a", "command-b"):
             workspace = prepare_test_workspace(workspace_root=context.workspace_root / name,
@@ -246,10 +138,8 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             path = install_test_workspace_config(workspace_root=workspace,
                 config_path=Path("configs/tests/workspace/default.jsonc"), schema_path=Path("configs/workspace_schema.jsonc"))
             configuration = commentjson.loads(path.read_text())
-            for provider in configuration["llm"]["providers"]:
-                if "api_key" in provider:
-                    provider["api_key"] = "workspace-command-unused-key"
-            configuration.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = str(client.base_url).rstrip("/")
+            clear_test_provider_api_keys(configuration)
+            configuration["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = str(client.base_url).rstrip("/")
             path.write_text(json.dumps(configuration), encoding="utf-8")
             registered = exchange("POST", "/api/gateway/managed-workspaces", {
                 "root_path": str(workspace), "name": name, "create_directory": False,
@@ -260,7 +150,7 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
         target_a, target_b = targets
         for version, target in zip(("1.0.0", "2.0.0"), targets, strict=True):
             archive = context.artifacts_dir / f"workspace-commands-{version}.zip"
-            _archive(archive, prepared_developer_tools_package, version=version, scope="workspace")
+            build_command_probe_archive(archive, prepared_developer_tools_package, version=version, scope="workspace")
             install_plugin(lambda path, body: exchange("POST", path, body), gateway_id=gateway_id, path=str(archive))
             bind(target, version)
         snapshots = []
@@ -268,9 +158,9 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             # 配置 active 不等于进程 ready；沿正式贡献流等交接和完整注册。
             with client.stream("POST", "/api/gateway/service-plugins/commands/events", json=target, timeout=20) as response:
                 response.raise_for_status()
-                iterator, deadline = response.iter_lines(), time.monotonic() + 20
+                iterator, deadline = _snapshots(response.iter_lines()), time.monotonic() + 20
                 while True:
-                    snapshot = next_snapshot(iterator)
+                    snapshot = next(iterator)
                     assert all(item["state"] != "failed" for item in snapshot["publications"]), snapshot
                     if len(snapshot["publications"]) == 2 and all(item["state"] == "ready" for item in snapshot["publications"]):
                         snapshots.append(snapshot)
@@ -296,8 +186,8 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
                 response = streams.enter_context(client.stream("POST", "/api/gateway/service-plugins/commands/events",
                     json=target, timeout=15))
                 response.raise_for_status()
-                iterator = response.iter_lines()
-                assert next_snapshot(iterator) == expected
+                iterator = _snapshots(response.iter_lines())
+                assert next(iterator) == expected
                 lines.append(iterator)
             processes = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status().json()["data"]["plugins"]
             removed_pids = [item["instance"]["process_id"] for item in processes if item["binding"]["workspace_id"] == target_a["workspace_id"]]
@@ -305,7 +195,7 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             removed = exchange("DELETE", f"/api/gateway/workspaces/{target_a['workspace_id']}").raise_for_status().json()["data"]
             assert all(item["workspace_id"] != target_a["workspace_id"] for item in removed["items"])
             # 停止过程可逐项发布；登记移除后原订阅必须结束，不能留下旧注册。
-            residual = [json.loads(line[6:]) for line in lines[0] if line.startswith("data: ")]
+            residual = list(lines[0])
             assert all(snapshot["workspace_id"] == target_a["workspace_id"] for snapshot in residual)
             evidence.append({"removed_target": target_a, "closed_stream": residual, "removed_pids": removed_pids})
             assert all(not psutil.pid_exists(pid) for pid in removed_pids)
@@ -320,16 +210,16 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             # 新订阅只取得 B 原快照，不重建实例、注册或执行命令。
             reconnected = streams.enter_context(client.stream("POST", "/api/gateway/service-plugins/commands/events", json=target_b, timeout=15))
             reconnected.raise_for_status()
-            assert next_snapshot(reconnected.iter_lines()) == before_b
+            assert next(_snapshots(reconnected.iter_lines())) == before_b
             bind(target_b, None)
             deadline = time.monotonic() + 15
-            while next_snapshot(lines[1])["publications"]:
+            while next(lines[1])["publications"]:
                 assert time.monotonic() < deadline, "B 解绑后原贡献未释放"
         exchange("POST", "/api/gateway/service-plugins/uninstall", {
             "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "2.0.0"}).raise_for_status()
         assert not (context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages/proof.commands").exists()
         retained = exchange("GET", f"/api/v1/workspaces/{target_b['workspace_id']}/config/sources/workspace_root_mutable_override").raise_for_status().json()["data"]
-        assert commentjson.loads(retained["jsonc"])["plugins"]["configuration"]["values"]["proof.commands"]["python"]["prefix"] == target_b["workspace_id"] + ":"
+        assert commentjson.loads(retained["jsonc"])["settings"]["workspace"]["plugins"]["configuration"]["values"]["proof.commands"]["python"]["prefix"] == target_b["workspace_id"] + ":"
     finally:
         (context.artifacts_dir / "workspace-command-release.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -342,7 +232,7 @@ def test_registered_commands_progress_cancel_restart_and_disabled_admission(
     client, context = plugin_gateway
     gateway_id = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
     package = context.artifacts_dir / "commands.zip"
-    _archive(package, prepared_developer_tools_package)
+    build_command_probe_archive(package, prepared_developer_tools_package)
     install_plugin(
         lambda path, payload: client.post(path, json=payload),
         gateway_id=gateway_id,
@@ -360,9 +250,10 @@ def test_registered_commands_progress_cancel_restart_and_disabled_admission(
         source_path = "/api/gateway/config/sources/gateway_mutable_override"
         document = client.get(source_path).raise_for_status().json()["data"]
         source = commentjson.loads(document["jsonc"])
-        source.setdefault("plugins", {})["runtime"] = {"entries": [] if enabled is None else [{**item, "enabled": enabled} for item in bindings]}
+        plugins = source.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})
+        plugins["runtime"] = {"entries": [] if enabled is None else [{**item, "enabled": enabled} for item in bindings]}
         if parameters is not None:
-            source["plugins"]["configuration"] = {"values": {"proof.commands": parameters}}
+            plugins["configuration"] = {"values": {"proof.commands": parameters}}
         intent = {"gateway_id": gateway_id, "source_key": "gateway_mutable_override",
             "jsonc": json.dumps(source), "base_file_digest": document["file_digest"],
             "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],
@@ -492,7 +383,8 @@ def test_registered_commands_progress_cancel_restart_and_disabled_admission(
     source_path = "/api/gateway/config/sources/gateway_mutable_override"
     document = client.get(source_path).raise_for_status().json()["data"]
     source = commentjson.loads(document["jsonc"])
-    source["logging"] = {"runtime": {"level": "warning", "pretty": False}}
+    source.setdefault("settings", {}).setdefault("gateway", {}).setdefault("logging", {}).setdefault("runtime", {}).update(
+        level="warning", pretty=False)
     saved = client.put(source_path, json={"gateway_id": gateway_id, "source_key": "gateway_mutable_override",
         "jsonc": json.dumps(source), "base_file_digest": document["file_digest"],
         "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],
@@ -510,8 +402,7 @@ def test_registered_commands_progress_cancel_restart_and_disabled_admission(
     current = {item["binding"]["plugin_id"]: item for item in latest["publications"]}
     with client.stream("POST", "/api/gateway/service-plugins/commands/events", json={"gateway_id": gateway_id}) as late:
         late.raise_for_status()
-        first = next(line for line in late.iter_lines() if line.startswith("data: "))
-        assert json.loads(first[6:]) == latest
+        assert next(_snapshots(late.iter_lines())) == latest
     node_instance = current["node"]["instance_id"]
     actual = client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})\
         .raise_for_status().json()["data"]["plugins"]

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from uuid import uuid4
 
-from app.core.shielded_cleanup import run_cleanup_shielded
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+
+from app.core.failures import mark_public_failure
+from app.core.identifier import create_uuid_hex
 from app.gateway.config import GatewayConfigReloadService
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
@@ -14,22 +16,21 @@ from app.gateway.registry import (
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
-    workspace_default_bindings,
+    freeze_workspace_plugin_defaults,
 )
 from app.schemas.gateway.lifecycle import (
     GatewayRuntimeGroupRequest,
     GatewayRuntimeRestartResultDTO,
 )
-from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 from app.schemas.gateway.workspaces import GatewayManagedWorkspaceDTO
 
 
 async def list_direct_managed_workspaces(
-    registry: GatewayWorkspaceRegistry,
+    registry: GatewayWorkspaceRegistry, *, check_health: bool = True,
 ) -> list[GatewayManagedWorkspaceDTO]:
     managed_workspaces = [
         workspace
-        for workspace in await registry.list_dtos()
+        for workspace in await registry.list_dtos(check_health=check_health)
         if workspace.connection_kind == "local" and workspace.managed
     ]
     return [
@@ -52,8 +53,8 @@ async def list_direct_managed_workspaces(
 async def create_direct_managed_workspace(
     *,
     registry: GatewayWorkspaceRegistry,
+    controller: GatewayWorkspaceRuntimeController,
     project_root: Path,
-    log_dir: Path,
     root_path: str,
     name: str | None,
     create_directory: bool,
@@ -74,10 +75,9 @@ async def create_direct_managed_workspace(
     async with config.mutation_guard():
         frozen = None
         if new_directory:
-            entries = workspace_default_bindings(config.config.payload)
             plugins.validate_defaults(config.config.payload)
-            frozen = WorkspacePluginCreation(intent_id=f"workspace-create-{uuid4().hex}",
-                revision=config.config.revision, bindings=entries)
+            frozen = freeze_workspace_plugin_defaults(config.config.payload,
+                intent_id=f"workspace-create-{create_uuid_hex()}", revision=config.config.revision)
 
         async def register() -> WorkspaceTarget:
             workspace_id = await asyncio.to_thread(
@@ -85,7 +85,10 @@ async def create_direct_managed_workspace(
                 create_directory=create_directory,
             )
             if registry.has_target(workspace_id):
-                raise ValueError("所选工作区已经由当前 Gateway 托管")
+                raise mark_public_failure(
+                    ValueError("所选工作区已经由当前 Gateway 托管"),
+                    "所选工作区已添加，请从资源管理器打开已有工作区。",
+                )
             return registry.upsert(WorkspaceTarget(
                 gateway_id=registry.gateway_id, workspace_id=workspace_id,
                 name=name or workspace_root.name or "workspace", name_customized=bool(name),
@@ -105,9 +108,6 @@ async def create_direct_managed_workspace(
             await run_cleanup_shielded(settle)
             raise
         workspace_id = target.workspace_id
-    controller = GatewayWorkspaceRuntimeController(
-        registry=registry, project_root=project_root, log_dir=log_dir,
-    )
     await controller.start_managed_backend(workspace_id, request_id=request_id)
     return registry.resolve(workspace_id)
 
@@ -121,8 +121,7 @@ async def remove_direct_managed_workspace(
     target = registry.resolve(workspace_id)
     if target.gateway_id != registry.gateway_id or target.connection_kind != "local" or not target.managed:
         raise ValueError(f"工作区不属于当前 Gateway 的直接托管目标: {workspace_id}")
-    if not target.removable or target.system_default:
-        raise PermissionError(f"默认工作区不能删除: {target.name}")
+    registry.validate_target_removal(target.key, owner="manual_crud")
     direct_managed_targets = [
         item
         for item in registry.targets()

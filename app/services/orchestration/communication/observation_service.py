@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable
@@ -16,11 +17,7 @@ import psutil
 
 from app.core.exceptions import NotFoundError
 from app.core.phase_observer import observe_phase
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservation,
-    RemoteObservationError,
-    observation_error_code,
-)
+from app.core.session_control_communication_ledger.observations import RemoteObservation
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -31,6 +28,10 @@ from app.core.session_lifecycle_gate import (
     SessionOperationLease,
 )
 from app.core.trace_middleware import require_current_gateway_id
+from app.domain.communication_observation import (
+    RemoteObservationError,
+    observation_error_code,
+)
 from app.schemas.internal_v2.communication import CommunicationObservationRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -50,15 +51,19 @@ from app.services.business.communication.wait import (
     remaining_wait_budget_seconds,
     resolve_wait_status,
 )
-from app.services.business.session_context_projection import SessionContextReadSnapshot
-from app.services.business.session_context_query_service import (
-    SessionContextQueryService,
+from app.services.business.session_context_query.pagination import (
+    set_exact_returned_chars,
 )
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.projection import (
+    SessionContextReadSnapshot,
+)
+from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
     session_resource_identity,
     session_resource_uri,
-    set_exact_returned_chars,
+)
+from app.services.business.session_context_query.workspace import (
+    SessionContextQueryService,
 )
 from app.services.orchestration.communication.observation_cursor import (
     _decode_observation_cursor,
@@ -153,7 +158,7 @@ class CommunicationObservationService:
                 store.rotate_observation_cursor_key()
 
     async def on_event(self, event: Event) -> None:
-        if event.type in {"job_created", "job_started", "job_completed", "job_failed", "job_cancelled", "status_change"}:
+        if event.type in {"job_created", "job_started", "job_completed", "job_failed", "job_cancelled", "status_change", "llm_request"}:
             await self.notify()
 
     def _source_cursor(self, store: SessionControlStore, source: GlobalThreadAddress, cursor: str) -> tuple[str, str, int]:
@@ -255,7 +260,7 @@ class CommunicationObservationService:
                         previous = page.result
             else:
                 try:
-                    async with service._sessions.session_write_admission(session_id):
+                    async with service._sessions.session_write_admission(session_id, new_operation=True):
                         with closing(service._store(session_id)) as store:
                             store.admit_remote_observation(observation_id, side="source", request={"input": input_value, "envelope": envelope.model_dump(mode="json")}, expires_at=envelope.expires_at.isoformat())
                             root_lease = _get_or_takeover_observation_lease(store, "source-observation|" + observation_id, input_value)
@@ -479,7 +484,7 @@ class CommunicationObservationService:
         root_request = self._root_request(request)
         root_lease = page_lease = None
         try:
-            async with service._sessions.session_write_admission(target.session_id):
+            async with service._sessions.session_write_admission(target.session_id, new_operation=not recovery):
                 if not recovery and await service._sessions.resolve_main_thread(target.session_id) != target.thread_id:
                     raise RemoteObservationError("read-snapshot-mismatch")
                 with closing(service._store(target.session_id)) as store:
@@ -570,6 +575,20 @@ class CommunicationObservationService:
             for identity in identities:
                 if identity["kind"] == "communication":
                     inbox = store.get_communication_inbox(identity["id"])
+                    if inbox.target_thread_id != target.thread_id:
+                        raise RemoteObservationError("selector_not_found")
+                    if inbox.state in {"cancelled", "failed"} or inbox.terminal_outcome is not None:
+                        state = "failed" if inbox.state == "failed" or (inbox.terminal_outcome or "").startswith("steer-") else "cancelled"
+                        observed.append(WaitObservation("communication", inbox.communication_id, state, inbox.updated_at))
+                        continue
+                    if inbox.collaboration_json is not None:
+                        directed = json.loads(inbox.collaboration_json).get("directed")
+                        if directed is not None and directed["mode"] == "steer":
+                            steer = service._saver.execution_steer(target.session_id, target.thread_id, inbox.admission_id)
+                            if steer is not None:
+                                state = {"pending": "pending", "applied": "completed", "not_applied": "cancelled"}[steer.status]
+                                observed.append(WaitObservation("communication", inbox.communication_id, state, str(steer.revision)))
+                                continue
                     if inbox.job_id is None:
                         observed.append(WaitObservation("communication", inbox.communication_id, "pending", inbox.state))
                         continue
@@ -673,9 +692,9 @@ class CommunicationObservationService:
         resolver = self._communication._sessions.path_resolver
         now = self._clock.utc_now()
         next_expiry = None
-        _revision, nodes = resolver.catalog_store.read_nodes_snapshot()
+        _revision, nodes = resolver.catalog_store.read_nodes_snapshot(kind="session")
         for node in nodes:
-            if node.kind != "session" or node.state != "active":
+            if node.state != "active":
                 continue
             try:
                 async with self._communication._sessions.session_write_admission(node.node_id):
@@ -692,9 +711,9 @@ class CommunicationObservationService:
 
     async def _schedule_recovery(self) -> None:
         service = self._communication
-        _revision, nodes = service._sessions.path_resolver.catalog_store.read_nodes_snapshot()
+        _revision, nodes = service._sessions.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
         for node in nodes:
-            if node.kind != "session" or node.state != "active":
+            if node.state != "active":
                 continue
             try:
                 async with self._gate().shared(node.node_id):
@@ -711,7 +730,7 @@ class CommunicationObservationService:
                     continue
                 task = asyncio.create_task(self._recover_observation(*key, wait=True), name="communication-observation-recovery")
                 self._recoveries[key] = task
-                service._tasks.add(task)
+                service._tasks[task] = None
                 task.add_done_callback(service._finished)
                 task.add_done_callback(lambda _task, key=key: self._recoveries.pop(key))
 

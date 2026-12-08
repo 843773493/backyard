@@ -14,6 +14,7 @@ import {
 } from "../../gateway/v2/public.js";
 import {
   ContextGrantTarget,
+  SearchDiagnosticDTO,
   WorkspaceContextSearchOptionsDTO,
   WorkspaceFileSearchTargetDTO,
   WorkspaceSearchResultDTO,
@@ -29,6 +30,7 @@ export interface FederatedFileSearchTargetDTO {
 export interface FederatedDiagnosticLogTargetDTO {
   gateway_id: string;
   scope: GatewayDiagnosticLogQueryScopeDTO | undefined;
+  gateway_connection_id?: string | undefined;
 }
 
 export interface FederatedSearchQueryDTO {
@@ -86,6 +88,7 @@ export interface FederatedSearchBranchDTO {
     | undefined;
   /** 仅真实 HTTP 拒绝携带；本地调度、取消或网络失败不伪造状态码。 */
   http_status?: number | undefined;
+  diagnostics: SearchDiagnosticDTO[];
 }
 
 export interface FederatedSearchSummaryDTO {
@@ -164,7 +167,7 @@ export const FederatedFileSearchTargetDTO: MessageFns<FederatedFileSearchTargetD
 };
 
 function createBaseFederatedDiagnosticLogTargetDTO(): FederatedDiagnosticLogTargetDTO {
-  return { gateway_id: "", scope: undefined };
+  return { gateway_id: "", scope: undefined, gateway_connection_id: undefined };
 }
 
 export const FederatedDiagnosticLogTargetDTO: MessageFns<FederatedDiagnosticLogTargetDTO> = {
@@ -172,6 +175,9 @@ export const FederatedDiagnosticLogTargetDTO: MessageFns<FederatedDiagnosticLogT
     return {
       gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
       scope: isSet(object.scope) ? GatewayDiagnosticLogQueryScopeDTO.fromJSON(object.scope) : undefined,
+      gateway_connection_id: isSet(object.gateway_connection_id)
+        ? globalThis.String(object.gateway_connection_id)
+        : undefined,
     };
   },
 
@@ -182,6 +188,9 @@ export const FederatedDiagnosticLogTargetDTO: MessageFns<FederatedDiagnosticLogT
     }
     if (message.scope !== undefined) {
       obj.scope = GatewayDiagnosticLogQueryScopeDTO.toJSON(message.scope);
+    }
+    if (message.gateway_connection_id !== undefined) {
+      obj.gateway_connection_id = message.gateway_connection_id;
     }
     return obj;
   },
@@ -197,6 +206,7 @@ export const FederatedDiagnosticLogTargetDTO: MessageFns<FederatedDiagnosticLogT
     message.scope = (object.scope !== undefined && object.scope !== null)
       ? GatewayDiagnosticLogQueryScopeDTO.fromPartial(object.scope)
       : undefined;
+    message.gateway_connection_id = object.gateway_connection_id ?? undefined;
     return message;
   },
 };
@@ -455,6 +465,7 @@ function createBaseFederatedSearchBranchDTO(): FederatedSearchBranchDTO {
     error_owner: undefined,
     reason: undefined,
     http_status: undefined,
+    diagnostics: [],
   };
 }
 
@@ -473,6 +484,9 @@ export const FederatedSearchBranchDTO: MessageFns<FederatedSearchBranchDTO> = {
       error_owner: isSet(object.error_owner) ? globalThis.String(object.error_owner) : undefined,
       reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
       http_status: isSet(object.http_status) ? globalThis.Number(object.http_status) : undefined,
+      diagnostics: globalThis.Array.isArray(object?.diagnostics)
+        ? object.diagnostics.map((e: any) => SearchDiagnosticDTO.fromJSON(e))
+        : [],
     };
   },
 
@@ -514,6 +528,9 @@ export const FederatedSearchBranchDTO: MessageFns<FederatedSearchBranchDTO> = {
     if (message.http_status !== undefined) {
       obj.http_status = Math.round(message.http_status);
     }
+    if (message.diagnostics?.length) {
+      obj.diagnostics = message.diagnostics.map((e) => SearchDiagnosticDTO.toJSON(e));
+    }
     return obj;
   },
 
@@ -536,6 +553,7 @@ export const FederatedSearchBranchDTO: MessageFns<FederatedSearchBranchDTO> = {
     message.error_owner = object.error_owner ?? undefined;
     message.reason = object.reason ?? undefined;
     message.http_status = object.http_status ?? undefined;
+    message.diagnostics = object.diagnostics?.map((e) => SearchDiagnosticDTO.fromPartial(e)) || [];
     return message;
   },
 };

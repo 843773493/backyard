@@ -4,30 +4,43 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, datetime
 
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import HumanMessage
 
-from app.agents.agent_factory import AGENT_GRAPH_RECURSION_LIMIT, resolve_agent_id
+from app.agents.channel_context import prepare_channel_context
 from app.agents.checkpoint_recovery import (
+    GRAPH_EXECUTION_METADATA,
+    GRAPH_RECOVERY_SHAPE_METADATA,
     CheckpointRecoveryRejectedError,
+    checkpoint_graph_recovery,
+    graph_execution_metadata,
     pending_tool_checkpoint,
 )
-from app.agents.graph_binding import GraphBindingUnavailableError
+from app.agents.execution_checkpoint import (
+    AcceptedExecutionInput,
+    checkpoint_accepted_execution_input,
+    finalize_assistant_checkpoint,
+)
+from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+from app.agents.policy import parse_custom_tool_specs
+from app.agents.policy.tool_capability import metadata_for_custom_tool
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import (
     reset_current_execution_admission,
     set_current_execution_admission,
 )
-from app.core.identifier import create_prefixed_id
+from app.core.failures import execution_failure_message, report_failure
 from app.core.job_context import (
     reset_active_tool_name,
     reset_current_agent_id,
     reset_current_job_id,
+    reset_current_model_plan,
     reset_interruptible_phase,
     set_active_tool_name,
     set_current_agent_id,
     set_current_job_id,
+    set_current_model_plan,
     set_interruptible_phase,
 )
 from app.core.job_event_bus import EventType
@@ -37,9 +50,14 @@ from app.core.model_delta_context import (
     set_current_model_delta_sink,
 )
 from app.core.phase_observer import observe_phase
-from app.core.session_interrupt_state import SessionInterruptState
+from app.core.session_interrupt_state import (
+    JobInterrupt,
+    SessionInterruptState,
+    current_job_interrupt,
+)
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.shielded_cleanup import run_cleanup_shielded, run_sync_shielded
+from app.core.shielded_cleanup import run_sync_shielded
+from app.core.trace_middleware import get_current_gateway_id
 from app.core.turn_execution_scope import (
     AgentControlInbox,
     AgentLoopControlCoordinator,
@@ -52,24 +70,23 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
+from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
-from app.runtime.agent_runtime import (
-    get_configured_custom_tool_names,
-)
+from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
 from app.schemas.event import ModelTokenUsagePayload
+from app.schemas.gateway.channels import ChannelThreadContextRequest
 from app.schemas.internal_v2.message import AttachmentRef
 from app.services.business.message_display import DISPLAY_CONTENT_METADATA_KEY
-from app.services.business.reasoning_checkpoint_service import (
-    persist_standard_assistant_checkpoint,
-    persist_user_message_checkpoint,
+from app.services.infrastructure.config.state import (
+    restore_environment_secret_references,
 )
 from app.services.infrastructure.message_stream_store import (
-    MessageStreamTerminalError,
     MessageStreamWriter,
 )
+from app.services.orchestration.event_stream.contracts import AgentEventStreamResult
 from app.services.orchestration.event_stream.model_events import (
     last_model_token_usage,
 )
@@ -82,22 +99,21 @@ from app.services.orchestration.execution_step.ports import (
     StepAgentRuntime,
     StepExecutionPorts,
 )
-from app.services.orchestration.execution_step.reminders import (
-    custom_tools_requested_by_message as _custom_tools_requested_by_message,
-)
 from app.services.orchestration.execution_step.retry import run_agent_with_retries
 from app.services.orchestration.execution_step.stream_bindings import (
     CanonicalItemSink,
     StepEventPublisher,
 )
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.trace_observer import (
+    MessageStreamTraceObserver,
+)
 from app.services.orchestration.resource_activation.contracts import (
     reset_current_execution_resource_activation,
     resource_activation_policy_from_config,
     set_current_execution_resource_activation,
 )
 from app.services.orchestration.thread_residency import ThreadRuntimeLease
-from app.services.orchestration.trace_observer import MessageStreamTraceObserver
 
 
 class StepRunner:
@@ -204,8 +220,8 @@ class StepRunner:
             raise RuntimeError("AgentExecutionService 未绑定 ConfigService")
         config_snapshot = self.ports.config_service.get_snapshot()
         with self.ports.config_service.use_snapshot(config_snapshot):
-            resolved_agent_id = resolve_agent_id(agent_id, self.ports.config_service)
-            agent_runtime_config = self.ports.config_service.get_agent_runtime_config(
+            resolved_agent_id = self.ports.config_service.resolve_agent_id(agent_id)
+            agent_runtime_config = self.ports.config_service.get_agent_behavior(
                 resolved_agent_id
             )
             require_delegated_report = agent_runtime_config.get(
@@ -233,7 +249,7 @@ class StepRunner:
             raise ValueError(
                 f"run_step 缺少 job_id: session_id={session_id} agent_id={agent_id}"
             )
-        if isinstance(execution_binding, UserExecutionIdentity):
+        if isinstance(execution_binding, TurnExecutionIdentity):
             if execution_binding.job_id != job_id:
                 raise ValueError(
                     "user execution identity 的 job_id 与当前 Job 不一致: "
@@ -292,12 +308,30 @@ class StepRunner:
             raise RuntimeError(
                 "AgentRuntimeDependencyProvider 必须显式提供 checkpointer"
             )
+        event_publisher = StepEventPublisher(
+            bus, job_id=job_id, agent_id=resolved_agent_id,
+        )
+        internal_history_id = (
+            execution_binding.execution_id
+            if isinstance(execution_binding, InternalExecutionIntent)
+            and execution_binding.derived_reference is None
+            else None
+        )
+
+        async def publish_history_changed() -> None:
+            await event_publisher.publish(
+                EventType.STATUS_CHANGE,
+                {"status": "running", "reason": "internal_execution_history_changed",
+                 "execution_id": internal_history_id},
+            )
+
         canonical_sink = CanonicalItemSink(
             checkpointer,
             session_id=session_id,
             thread_id=thread_id,
             checkpoint_ns=rollout_checkpoint_ns,
             committed_item_observer=self.ports.committed_item_observer,
+            on_history_changed=publish_history_changed if internal_history_id else None,
         )
         model_call_adapter = StepModelCallAdapter(
             checkpointer=checkpointer,
@@ -310,25 +344,9 @@ class StepRunner:
             raise TypeError("v2 checkpoint saver 缺少可调用端口: mark_execution_lost")
 
         resolved_message_metadata = dict(message_metadata or {})
-        preferred_provider_id_value = resolved_message_metadata.get(
-            "boxteam_session_provider_id"
-        )
-        if isinstance(execution_binding, UserExecutionIdentity):
+        resolved_message_metadata.pop("boxteam_model_plan_id", None)
+        if isinstance(execution_binding, TurnExecutionIdentity):
             resolved_message_metadata.pop(DISPLAY_CONTENT_METADATA_KEY, None)
-            resolved_message_metadata.pop("boxteam_session_provider_id", None)
-        if preferred_provider_id_value is not None and not isinstance(
-            preferred_provider_id_value,
-            str,
-        ):
-            raise TypeError("会话模型 provider id 必须是字符串")
-        preferred_provider_id = preferred_provider_id_value
-        read_input_message = getattr(
-            checkpointer,
-            "accepted_user_message" if isinstance(execution_binding, UserExecutionIdentity) else "accepted_internal_message",
-            None,
-        )
-        if not callable(read_input_message):
-            raise TypeError("v2 checkpoint saver 缺少已接受输入 reader")
         next_input_messages: list[HumanMessage] = []
         message_source = resolved_message_metadata.get("source")
         message_kind = resolved_message_metadata.get("kind")
@@ -372,17 +390,16 @@ class StepRunner:
         expected_origin = (
             "internal"
             if isinstance(execution_binding, InternalExecutionIntent)
-            else "user_turn"
+            else "turn"
         )
         settled = protected_operations_settled or asyncio.Event()
         admission: ExecutionAdmission | None = None
+        channel_source_request = None
         message_stream_writer: MessageStreamWriter | None = None
         message_stream_runtime: MessageStreamRuntime | None = None
-        admission_write_task: asyncio.Task[bool] | None = None
-        admission_read_task: asyncio.Task[ExecutionAdmission] | None = None
-        input_read_task: asyncio.Task[HumanMessage] | None = None
+        input_checkpoint_task: asyncio.Task[AcceptedExecutionInput] | None = None
         stream_open_task: asyncio.Task[MessageStreamWriter] | None = None
-        assistant_write_task: asyncio.Task[bool] | None = None
+        assistant_finalize_task: asyncio.Task[None] | None = None
         runtime_acquire_task: (
             asyncio.Task[ThreadRuntimeLease[StepAgentRuntime]] | None
         ) = None
@@ -391,10 +408,7 @@ class StepRunner:
         activation_token = None
         job_token = agent_token = interruptible_phase_token = active_tool_name_token = None
         turn_scope = control_loop_stop_event = control_loop_task = None
-        turn_scope_token = message_delta_token = execution_admission_token = None
-        event_publisher = StepEventPublisher(
-            bus, job_id=job_id, agent_id=resolved_agent_id,
-        )
+        turn_scope_token = message_delta_token = execution_admission_token = model_plan_token = None
 
         def validate_admission(value: ExecutionAdmission) -> None:
             if not isinstance(value, ExecutionAdmission):
@@ -421,11 +435,9 @@ class StepRunner:
             tasks = tuple(
                 task
                 for task in (
-                    admission_write_task,
-                    admission_read_task,
-                    input_read_task,
+                    input_checkpoint_task,
                     stream_open_task,
-                    assistant_write_task,
+                    assistant_finalize_task,
                     runtime_acquire_task,
                     activation_freeze_task,
                 )
@@ -445,7 +457,10 @@ class StepRunner:
                 and runtime_acquire_task.exception() is None
             ):
                 runtime_lease = runtime_acquire_task.result()
-            if admission is None and (admission_write_task is not None or input_read_task is not None):
+            if (input_checkpoint_task is not None and not input_checkpoint_task.cancelled()
+                    and input_checkpoint_task.exception() is None):
+                admission = input_checkpoint_task.result().admission
+            if admission is None and input_checkpoint_task is not None:
                 try:
                     admission = await asyncio.to_thread(
                         read_admission, session_id, thread_id=thread_id,
@@ -463,39 +478,77 @@ class StepRunner:
 
         settled.clear()
         try:
-            # 用户、notice 和 seed/reference 的冻结读取都归 active Job 的取消排空。
-            input_options = ({"intent": execution_binding}
-                             if isinstance(execution_binding, InternalExecutionIntent) else {})
-            input_read_task = asyncio.create_task(asyncio.to_thread(
-                read_input_message,
-                session_id, thread_id=thread_id, job_id=job_id, message_id=message_id,
-                checkpoint_ns=rollout_checkpoint_ns, **input_options,
+            # 输入读取与 checkpoint 消费共用一个受保护 worker；取消等待原写入结算。
+            input_checkpoint_task = asyncio.create_task(asyncio.to_thread(
+                checkpoint_accepted_execution_input,
+                checkpointer=checkpointer, session_id=session_id, thread_id=thread_id,
+                job_id=job_id, message_id=message_id, execution_binding=execution_binding,
+                checkpoint_ns=rollout_checkpoint_ns, write_checkpoint=resume_checkpoint_id is None,
             ))
-            next_input_messages = [await asyncio.shield(input_read_task)]
-            if resume_checkpoint_id is None:
-                admission_write_task = asyncio.create_task(asyncio.to_thread(
-                    persist_user_message_checkpoint,
-                    checkpointer=checkpointer,
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    job_id=job_id,
-                    admission_idempotency_key=admission_idempotency_key,
-                    message=(None if isinstance(execution_binding, InternalExecutionIntent)
-                             and execution_binding.input_reference_json is not None else next_input_messages[0]),
-                    execution_intent=(
-                        execution_binding
-                        if isinstance(execution_binding, InternalExecutionIntent)
-                        else None
-                    ),
-                    checkpoint_ns=rollout_checkpoint_ns,
-                ))
-                await asyncio.shield(admission_write_task)
-            admission_read_task = asyncio.create_task(asyncio.to_thread(
-                read_admission, session_id, thread_id=thread_id,
-                job_id=job_id, checkpoint_ns=rollout_checkpoint_ns,
-            ))
-            admission = await asyncio.shield(admission_read_task)
+            accepted_input = await asyncio.shield(input_checkpoint_task)
+            admission = accepted_input.admission
+            next_input_messages = [accepted_input.message]
             validate_admission(admission)
+            queue_record = await asyncio.to_thread(checkpointer.execution_queue_record, session_id, thread_id, job_id)
+            if turn_id is not None:
+                stream_open_task = asyncio.create_task(self.ports.message_stream_store.open(
+                    session_id=session_id,
+                    thread_id=admission.thread_id,
+                    turn_id=turn_id,
+                    job_id=job_id,
+                    execution_id=admission.execution_id,
+                    started_at=queue_record.turn_started_at,
+                ))
+                message_stream_writer = await asyncio.shield(stream_open_task)
+            if internal_history_id is not None:
+                await publish_history_changed()
+            graph_binding = DEEP_AGENT_GRAPH_BINDING
+            recovery_shape = None
+            if resume_checkpoint_id is not None:
+                graph_binding, recovery_shape = checkpoint_graph_recovery(
+                    await checkpointer.aget_tuple(config), admission,
+                )
+            plan_binding = None
+            if (queue_record.claim_generation > 1 or resume_checkpoint_id is not None
+                    or (admission.turn_id is not None and queue_record.cursor.commit_kind == "execution_admission")):
+                plan_binding = await asyncio.to_thread(
+                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                )
+            # 领取后、发出首个模型请求前也可能退出。恢复时先沿用已冻结配置。
+            if plan_binding is None and resume_checkpoint_id is None:
+                with self.ports.config_service.use_snapshot(config_snapshot):
+                    binding = self.ports.config_service.freeze_model_plan(
+                        resolved_agent_id, queue_record.input.model_plan_id,
+                    )
+                plan_binding = await run_sync_shielded(
+                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                    binding=binding,
+                )
+            if plan_binding is None or plan_binding["model_plan_id"] != queue_record.input.model_plan_id:
+                raise CheckpointRecoveryRejectedError("原执行缺少一致的冻结模型方案，拒绝改投当前配置")
+            model_plan_token = set_current_model_plan(plan_binding)
+            with self.ports.config_service.use_snapshot(config_snapshot):
+                tool_config = self.ports.config_service.get_agent_tool_config(resolved_agent_id)
+                policy_resolver = self.ports.config_service.get_tool_policy_resolver(resolved_agent_id)
+                policy_enabled_custom_tool_names = {
+                    spec.name
+                    for spec in parse_custom_tool_specs(
+                        tool_config.get("custom", []),
+                        context=f"agent {resolved_agent_id} 的 tools.custom",
+                    )
+                    if policy_resolver.resolve(metadata_for_custom_tool(spec)).execution_enabled
+                }
+            # 未启用发送能力或独立 Backend 执行，不读取无关 Gateway 状态。
+            if self.ports.gateway_channel_client is not None and get_current_gateway_id() is not None:
+                channel_request = ChannelThreadContextRequest(
+                    owner=self.ports.gateway_channel_client.owner(admission.session_id, admission.thread_id),
+                    source_operation_id=admission.admission_idempotency_key)
+                # 先登记原输入的释放句柄，查询绑定期间取消也不能遗留活动来源。
+                if channel_request.source_operation_id.startswith("channel_"):
+                    channel_source_request = channel_request
+                if "send_channel_message" in policy_enabled_custom_tool_names:
+                    await prepare_channel_context(client=self.ports.gateway_channel_client,
+                        checkpointer=checkpointer, admission=admission, request=channel_request)
 
             if admission.execution_origin == "internal":
                 interrupt = await asyncio.to_thread(checkpointer.internal_execution_interrupt, admission)
@@ -513,14 +566,6 @@ class StepRunner:
                 clear_active_tools=True,
             )
 
-            if turn_id is not None:
-                stream_open_task = asyncio.create_task(self.ports.message_stream_store.open(
-                    session_id=session_id,
-                    thread_id=admission.thread_id,
-                    turn_id=turn_id,
-                    job_id=job_id,
-                ))
-                message_stream_writer = await asyncio.shield(stream_open_task)
             message_stream_trace_observer = MessageStreamTraceObserver(
                 event_publisher.publish
             )
@@ -536,7 +581,8 @@ class StepRunner:
             turn_scope = self.execution_scope_registry.create(
                 message_stream_writer.turn_stream_id
                 if message_stream_writer is not None
-                else admission.execution_id
+                else admission.execution_id,
+                admission=admission,
             )
             turn_scope_token = set_current_turn_execution_scope(turn_scope)
             control_inbox = await AgentControlInbox.open(
@@ -561,25 +607,16 @@ class StepRunner:
                 turn_scope.register_cleanup(release_turn_occupancy)
             message_delta_token = set_current_model_delta_sink(message_stream_runtime)
             final_text = ""
-            latest_model_content_blocks: tuple[dict[str, object], ...] = ()
             turn_token_usage_parts: list[ModelTokenUsagePayload] = []
-            with self.ports.config_service.use_snapshot(config_snapshot):
-                configured_custom_tool_names = get_configured_custom_tool_names(
-                    agent_id=resolved_agent_id,
-                    config_service=self.ports.config_service,
-                )
             tool_selection = self.ports.tool_selection_store.snapshot(resolved_agent_id)
             execution_overrides = tool_selection.execution_overrides
             model_visibility_overrides = tool_selection.model_visibility_overrides
-            configured_custom_tool_names = {
+            requested_custom_tool_names = {
                 tool_name
-                for tool_name in configured_custom_tool_names
+                for tool_name in policy_enabled_custom_tool_names
                 if execution_overrides.get(tool_name) is not False
+                and tool_name in message
             }
-            requested_custom_tool_names = _custom_tools_requested_by_message(
-                message,
-                configured_custom_tool_names,
-            )
             if progress_reporter is not None:
                 progress_reporter("agent_start")
             await event_publisher.publish(
@@ -617,16 +654,15 @@ class StepRunner:
                     agent_id=resolved_agent_id,
                     execution_overrides=execution_overrides,
                     model_visibility_overrides=model_visibility_overrides,
-                    preferred_provider_id=preferred_provider_id,
+                    model_plan=restore_environment_secret_references(plan_binding),
                     include_team_tools=include_team_tools,
+                    graph_binding=graph_binding,
                 )
             )
-            try:
-                runtime_lease = await asyncio.shield(runtime_acquire_task)
-            except GraphBindingUnavailableError as error:
-                if resume_checkpoint_id is None:
-                    raise
-                raise CheckpointRecoveryRejectedError(f"原 GraphBinding 无法精确重建: {error}") from error
+            runtime_lease = await asyncio.shield(runtime_acquire_task)
+            agent = runtime_lease.runtime.agent
+            if recovery_shape is not None and (agent.config or {}).get("metadata", {}).get(GRAPH_RECOVERY_SHAPE_METADATA) != recovery_shape:
+                raise CheckpointRecoveryRejectedError("原 checkpoint 的调度结构或工具审批规则已变更")
             await observe_phase(admission.execution_id, "thread.runtime.acquired", details={
                 "session_id": runtime_lease.session_id, "thread_id": runtime_lease.thread_id,
                 "generation": runtime_lease.generation,
@@ -634,6 +670,7 @@ class StepRunner:
                 "agent_object_id": id(runtime_lease.runtime.agent),
                 "execution_id": admission.execution_id, "job_id": admission.job_id,
                 "turn_id": admission.turn_id, "execution_origin": admission.execution_origin,
+                "task_trigger": queue_record.task_trigger,
             })
             # root 冻结属于实际 active slot；取消时与已启动准入/建图一起排空。
             activation_freeze_task = asyncio.create_task(
@@ -653,7 +690,7 @@ class StepRunner:
             settled.set()
 
             if resume_checkpoint_id is not None:
-                pending = await pending_tool_checkpoint(runtime_lease.runtime.agent, checkpointer, admission, checkpoint_id=resume_checkpoint_id)
+                pending = await pending_tool_checkpoint(agent, checkpointer, admission, checkpoint_id=resume_checkpoint_id)
                 if pending is None or pending.checkpoint_id != resume_checkpoint_id:
                     raise CheckpointRecoveryRejectedError("恢复 Job 缺少原 pending tools scheduler 证明，拒绝重新执行输入")
                 try:
@@ -664,8 +701,28 @@ class StepRunner:
 
             if isinstance(execution_binding, InternalExecutionIntent) and execution_binding.input_reference_json is not None:
                 next_input_messages = []
+            async def finalize_result(stream_result: AgentEventStreamResult, has_final_output: bool) -> None:
+                nonlocal assistant_finalize_task
+                final_message_id = stream_result.final_message_id if has_final_output else None
+                settled.clear()
+                if has_final_output:
+                    assistant_finalize_task = asyncio.create_task(asyncio.to_thread(
+                        finalize_assistant_checkpoint,
+                        checkpointer=checkpointer, thread_id=thread_id,
+                        message_id=final_message_id,
+                        on_finalize=model_call_adapter.converge_final_message,
+                    ))
+                    try:
+                        await asyncio.shield(assistant_finalize_task)
+                    except SteerPendingError:
+                        # 原事务未提交终态；这次预期让出不属于取消排空的失败任务。
+                        assistant_finalize_task = None
+                        raise
+                await model_call_adapter.converge_final_checkpoint(final_message_id)
+
+            config["metadata"] = {GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, graph_binding)}
             retry_result = await run_agent_with_retries(
-                agent=runtime_lease.runtime.agent,
+                agent=agent,
                 checkpointer=checkpointer,
                 admission=admission,
                 session_id=session_id,
@@ -690,6 +747,7 @@ class StepRunner:
                 requires_session_question_reply=requires_session_question_reply,
                 question_source=question_source,
                 question_communication_id=question_communication_id,
+                finalize=finalize_result,
                 resume_from_checkpoint=resume_checkpoint_id is not None,
                 approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(
                     snapshot, job_id=job_id, session_id=session_id,
@@ -697,10 +755,10 @@ class StepRunner:
                 ),
             )
             final_text = retry_result.final_text
-            latest_model_content_blocks = retry_result.latest_model_content_blocks
+            has_final_output = retry_result.has_final_output
             turn_token_usage_parts = list(retry_result.token_usage_parts)
 
-            if final_text:
+            if has_final_output:
                 SessionInterruptState.set(
                     session_id, thread_id=thread_id,
                     phase=None,
@@ -710,62 +768,13 @@ class StepRunner:
                 set_interruptible_phase("text")
                 set_active_tool_name(None)
             turn_token_usage = last_model_token_usage(turn_token_usage_parts)
-            assistant_message_id = create_prefixed_id("msg")
-            assistant_message_created_at = datetime.now(UTC)
-            settled.clear()
-            assistant_write_task = asyncio.create_task(asyncio.to_thread(
-                persist_standard_assistant_checkpoint,
-                checkpointer=checkpointer,
-                session_id=session_id,
-                thread_id=thread_id,
-                turn_id=admission.turn_id,
-                content_blocks=latest_model_content_blocks,
-                final_text=final_text,
-                message_id=assistant_message_id,
-                message_created_at=assistant_message_created_at,
-                token_usage=turn_token_usage,
-                preserve_content_part_refs=True,
-                before_persist=(
-                    model_call_adapter.converge_final_message
-                    if final_text
-                    else None
-                ),
-            ))
-            persisted = await asyncio.shield(assistant_write_task)
-            if final_text and not persisted:
-                raise RuntimeError(
-                    "最终 assistant 消息未能写入 checkpoint: "
-                    f"session_id={session_id} job_id={job_id}"
-                )
-            await model_call_adapter.converge_final_checkpoint(
-                assistant_message_id if final_text else None
-            )
 
             # provider delta hook 可能晚于 model.completed 到达；stream.completed
             # 是整轮消息流的最终原子边界，提交前必须再次收口 runtime 中仍在
             # 写入的 block，不能让迟到的最终文本留下 running entity。
             await message_stream_runtime.finish_model()
             if message_stream_writer is not None:
-                try:
-                    await message_stream_writer.close_completed()
-                except MessageStreamTerminalError:
-                    # 中断请求可能在最终业务校验与 stream.completed 之间线性化。
-                    # 此时执行已经停止，必须确认中断事实，不能把用户请求覆盖为完成。
-                    stream_state = await self.ports.message_stream_store.get_state(
-                        message_stream_writer.turn_stream_id
-                    )
-                    interrupt_state = stream_state.get("interrupt_state")
-                    interrupt_request_id = (
-                        interrupt_state.get("request_id")
-                        if isinstance(interrupt_state, dict)
-                        and interrupt_state.get("status") == "requested"
-                        else None
-                    )
-                    if stream_state.get(
-                        "stream_status"
-                    ) != "interrupting" or not isinstance(interrupt_request_id, str):
-                        raise
-                    await message_stream_writer.close_interrupted(interrupt_request_id)
+                await message_stream_writer.close_from_execution(checkpointer, admission)
 
             await event_publisher.publish(
                 EventType.AGENT_END,
@@ -783,78 +792,54 @@ class StepRunner:
             )
             return final_text
 
-        except (asyncio.CancelledError, InternalExecutionInterruptedError) as caught_error:
-            cancellation_error = caught_error
+        except (asyncio.CancelledError, Exception) as error:
             settled.clear()
-            if isinstance(cancellation_error, InternalExecutionInterruptedError):
-                SessionInterruptState.set(
-                    session_id, thread_id=thread_id,
-                    interrupt_request_id=cancellation_error.interrupt_request_id,
-                    cancellation_reason="user_requested", user_interrupt_reminder_injected=True,
-                )
-                cancellation_error = asyncio.CancelledError("user_requested")
+            interrupt = current_job_interrupt.get()
+            outcome = error
+            if isinstance(error, InternalExecutionInterruptedError):
+                interrupt = JobInterrupt(error.interrupt_request_id, reminder_persisted=True)
+                outcome = asyncio.CancelledError("user_requested")
+            elif (isinstance(error, Exception) and admission is not None and admission.turn_id is not None
+                  and interrupt is not None and interrupt.request_id is not None):
+                report_failure(error, detail=execution_failure_message(error), diagnostic_logger=logger,
+                               extra={"job_id": job_id, "execution_id": admission.execution_id})
+                outcome = asyncio.CancelledError("user_requested")
 
-            async def converge_cancellation(
-                cancellation: asyncio.CancelledError = cancellation_error,
-            ) -> None:
+            async def settle_execution() -> None:
                 operation_error = await settle_started_operations()
-                await handle_step_cancelled(
-                    cancellation_error=cancellation,
-                    state=SessionInterruptState.get(session_id, thread_id=thread_id),
-                    message_stream_runtime=message_stream_runtime,
-                    message_stream_writer=message_stream_writer,
-                    checkpointer=checkpointer,
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    job_id=job_id,
-                    turn_id=admission.turn_id if admission is not None else None,
-                    execution_id=admission.execution_id if admission is not None else None,
-                    checkpoint_ns=rollout_checkpoint_ns,
-                    logger=logger,
-                )
-                if operation_error is not None:
+                state = SessionInterruptState.get(session_id, thread_id=thread_id)
+                if isinstance(outcome, asyncio.CancelledError):
+                    await handle_step_cancelled(
+                        cancellation_error=outcome, interrupt=interrupt, state=state,
+                        message_stream_runtime=message_stream_runtime, message_stream_writer=message_stream_writer,
+                        checkpointer=checkpointer, session_id=session_id, thread_id=thread_id, job_id=job_id,
+                        admission=admission, checkpoint_ns=rollout_checkpoint_ns, logger=logger,
+                    )
+                else:
+                    await handle_step_failure(
+                        error=outcome, interrupt_state=state,
+                        message_stream_runtime=message_stream_runtime, message_stream_writer=message_stream_writer,
+                        checkpointer=checkpointer, session_id=session_id, thread_id=thread_id, job_id=job_id,
+                        admission=admission, checkpoint_ns=rollout_checkpoint_ns,
+                        publish=event_publisher.publish, logger=logger,
+                    )
+                if operation_error is not None and operation_error is not outcome:
                     raise operation_error
 
             try:
-                await run_cleanup_shielded(converge_cancellation)
+                await run_cleanup_shielded(settle_execution)
             except Exception as cleanup_error:
-                raise cancellation_error from cleanup_error
-            if isinstance(caught_error, InternalExecutionInterruptedError):
-                raise cancellation_error from caught_error
-            raise
-        except Exception as error:
-            settled.clear()
-
-            async def converge_failure(failure: Exception = error) -> None:
-                operation_error = await settle_started_operations()
-                await handle_step_failure(
-                    error=failure,
-                    interrupt_state=SessionInterruptState.get(session_id, thread_id=thread_id),
-                    message_stream_runtime=message_stream_runtime,
-                    message_stream_writer=message_stream_writer,
-                    checkpointer=checkpointer,
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    job_id=job_id,
-                    turn_id=admission.turn_id if admission is not None else None,
-                    execution_id=admission.execution_id if admission is not None else None,
-                    checkpoint_ns=rollout_checkpoint_ns,
-                    publish=event_publisher.publish,
-                    logger=logger,
-                )
-                if operation_error is not None and operation_error is not failure:
-                    raise operation_error
-
-            try:
-                await run_cleanup_shielded(converge_failure)
-            except Exception as cleanup_error:
-                raise error from cleanup_error
+                raise outcome from cleanup_error
+            if outcome is not error:
+                raise outcome from error
             raise
         finally:
             settled.clear()
             # ContextVar token 必须由创建它的原 task 复原；异步资源清理由独立 task 排空。
             if activation_token is not None:
                 reset_current_execution_resource_activation(activation_token)
+            if model_plan_token is not None:
+                reset_current_model_plan(model_plan_token)
             if execution_admission_token is not None:
                 reset_current_execution_admission(execution_admission_token)
             if message_delta_token is not None:
@@ -888,6 +873,8 @@ class StepRunner:
                     # 执行任务已排空；Turn 清理错误仍传播，但不得遗失 thread 使用权。
                     if runtime_lease is not None:
                         runtime_lease.release()
+                    if channel_source_request is not None:
+                        await self.ports.gateway_channel_client.release_source(channel_source_request)
 
             await run_cleanup_shielded(release_resources)
             SessionInterruptState.clear(session_id, thread_id=thread_id)

@@ -500,28 +500,62 @@ class NavigationMutationQueueStore(
         connection: sqlite3.Connection,
         workspace_id: str,
     ) -> NavigationMutationRecord | None:
-        """按 ``queue_seq`` FIFO 返回下一条可执行 operation（不跳过较早未终态）。
+        """按 ``queue_seq`` 领取；已登记的归档在锁外运行。
 
         ``queued`` 且全部前置依赖已 terminal 的 operation 才可运行；前置失败
         的后继由 :meth:`mark_dependency_failed_successors` 直接终结，不会出现
         「前置未终态却先跑后继」的乱序。
         """
-        row = connection.execute(
-            f"SELECT {_RECORD_COLUMNS} FROM navigation_mutation_records "
-            "WHERE workspace_id = ? AND state IN ('queued', 'running') "
-            "ORDER BY queue_seq LIMIT 1",
+        # 等待归档期间，分支内的写入和影响该分支的祖先操作保持原队列顺序。
+        ancestors: set[str] = set()
+        descendants: set[str] = set()
+        for node_id, direction in connection.execute(
+            "WITH RECURSIVE roots(node_id, parent_node_id) AS ("
+            "SELECT node_id, parent_node_id FROM nodes WHERE node_id IN ("
+            "SELECT target_node_id FROM navigation_mutation_records WHERE workspace_id = ? "
+            "AND kind = 'archive_session' AND state = 'running')), "
+            "ancestors(node_id, parent_node_id) AS ("
+            "SELECT node_id, parent_node_id FROM roots "
+            "UNION SELECT parent.node_id, parent.parent_node_id FROM nodes AS parent "
+            "JOIN ancestors ON ancestors.parent_node_id = parent.node_id), "
+            "descendants(node_id) AS ("
+            "SELECT node_id FROM roots UNION SELECT child.node_id FROM nodes AS child "
+            "JOIN descendants ON descendants.node_id = child.parent_node_id) "
+            "SELECT node_id, 'ancestor' FROM ancestors UNION ALL SELECT node_id, 'descendant' FROM descendants",
             (workspace_id,),
-        ).fetchone()
-        if row is None:
+        ):
+            (ancestors if direction == "ancestor" else descendants).add(node_id)
+        waiting: set[str] = set()
+        for row in connection.execute(
+            f"SELECT {_RECORD_COLUMNS} FROM navigation_mutation_records "
+            "WHERE workspace_id = ? AND state IN ('queued', 'running') ORDER BY queue_seq",
+            (workspace_id,),
+        ):
+            record = self._record_from_row(row)
+            if record.state == "running":
+                if record.kind != "archive_session":
+                    return None
+                waiting.add(record.operation_id)
+                continue
+            parent_id = record.params.get("parent_node_id")
+            created_by = record.created_by_operation_id
+            if descendants and created_by is not None and created_by not in waiting:
+                parent = self.fetch_record_in(
+                    connection, gateway_id=record.gateway_id, workspace_id=workspace_id,
+                    actor=record.actor, operation_id=created_by,
+                )
+                if parent is not None:
+                    parent_id = parent.result_node_id
+            if (
+                record.target_node_id in ancestors or record.target_node_id in descendants
+                or parent_id in descendants or created_by in waiting or waiting.intersection(record.depends_on)
+            ):
+                waiting.add(record.operation_id)
+                continue
+            if self._dependencies_terminal(connection, workspace_id, record):
+                return record
             return None
-        record = self._record_from_row(row)
-        if record.state != "queued":
-            return None
-        return (
-            record
-            if self._dependencies_terminal(connection, workspace_id, record)
-            else None
-        )
+        return None
 
     @staticmethod
     def acquire_owner(
@@ -613,18 +647,8 @@ class NavigationMutationQueueStore(
                 "operation holder 与 durable queue owner generation 不一致: "
                 f"holder_id={holder_id}, owner_generation={owner_generation}"
             )
-        head = connection.execute(
-            "SELECT operation_id, queue_seq, state FROM navigation_mutation_records "
-            "WHERE workspace_id = ? AND state IN ('queued', 'running') "
-            "ORDER BY queue_seq LIMIT 1",
-            (record.workspace_id,),
-        ).fetchone()
-        if (
-            head is None
-            or str(head["operation_id"]) != record.operation_id
-            or int(head["queue_seq"]) != record.queue_seq
-            or str(head["state"]) != "queued"
-        ):
+        head = self.next_runnable(connection, record.workspace_id)
+        if head is None or head.queue_seq != record.queue_seq:
             return None
         current = self.fetch_record_in(
             connection,
@@ -688,14 +712,37 @@ class NavigationMutationQueueStore(
             owner_id=owner_id,
             generation=owner_generation,
         )
+        holder = f"{owner_id}:{owner_generation}"
+        resumed = connection.execute(
+            "UPDATE navigation_mutation_records SET holder_id = ?, fencing_token = fencing_token + 1, "
+            "receipt_revision = receipt_revision + 1, updated_at = ? "
+            "WHERE workspace_id = ? AND state = 'running' AND kind = 'archive_session' AND holder_id != ?",
+            (holder, now, workspace_id, holder),
+        )
         cursor = connection.execute(
             "UPDATE navigation_mutation_records SET state = 'queued', "
             "holder_id = NULL, receipt_revision = receipt_revision + 1, "
             "updated_at = ? WHERE workspace_id = ? AND state = 'running' "
             "AND holder_id != ?",
-            (now, workspace_id, f"{owner_id}:{owner_generation}"),
+            (now, workspace_id, holder),
         )
-        return int(cursor.rowcount)
+        return cursor.rowcount + resumed.rowcount
+
+    def running_archives(self, connection: sqlite3.Connection, workspace_id: str) -> list[NavigationMutationRecord]:
+        return [self._record_from_row(row) for row in connection.execute(
+            f"SELECT {_RECORD_COLUMNS} FROM navigation_mutation_records "
+            "WHERE workspace_id = ? AND state = 'running' AND kind = 'archive_session' ORDER BY queue_seq",
+            (workspace_id,),
+        )]
+
+    def note_archive_waiting(self, connection: sqlite3.Connection, record: NavigationMutationRecord, *, now: str) -> None:
+        connection.execute(
+            "UPDATE navigation_mutation_records SET error_code = 'archive_stop_pending', "
+            "error_detail = '停止未完成，正在等待资源和执行收尾', receipt_revision = receipt_revision + 1, updated_at = ? "
+            "WHERE workspace_id = ? AND gateway_id = ? AND actor = ? AND operation_id = ? "
+            "AND state = 'running' AND fencing_token = ?",
+            (now, record.workspace_id, record.gateway_id, record.actor, record.operation_id, record.fencing_token),
+        )
 
     def finish_terminal(
         self,

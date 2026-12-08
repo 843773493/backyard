@@ -11,7 +11,7 @@ from app.abstractions.browser_resources import BrowserRequestError
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.abstractions.workspace_resources import ResourceKind, ResourceSnapshot
 from app.core.failures import (
-    failure_detail,
+    bounded_failure_text,
     mark_public_failure,
     public_failure_message,
     report_failure,
@@ -31,13 +31,14 @@ STOPPED_STATUSES = frozenset({"completed", "exited", "terminated", "closed", "de
 def resource_target_facts(snapshot: ResourceSnapshot) -> ResourceTargetFacts:
     """统一目标检查只消费原 owner 已发布的完整投影。"""
     resource = WorkspaceResourceDTO.from_owner(snapshot)
+    source = resource.source_thread
     return ResourceTargetFacts(
         resource_uri=None, storage_domain_id=resource.workspace_id, lifecycle="runtime",
         available=resource.reconciliation_status == "verified" and "attach" in resource.available_actions,
         runtime=RuntimeResourceTargetFacts(
             kind=resource.kind, resource_id=resource.resource_id, workspace_id=resource.workspace_id,
             retention_scope=resource.retention_scope,
-            source_thread=(resource.source_thread.session_id, resource.source_thread.thread_id),
+            source_thread=None if source is None else (source.session_id, source.thread_id),
             thread_associations=tuple((ref.session_id, ref.thread_id) for ref in resource.thread_associations),
             owner_revision=resource.owner_revision, status=resource.status,
             reconciliation_status=resource.reconciliation_status, available_actions=tuple(resource.available_actions),
@@ -102,7 +103,8 @@ def observe_resource(
     # 只有原创建回执能首次核实创建；普通清单不能替代丢失的回执。
     if record.reconciliation_status == "verified" or creation_receipt:
         record.reconciliation_status = recovery
-        record.error = None if recovery == "verified" else "Node 运行时 身份或连接尚待核实"
+        resource_name = "终端" if kind == "terminal" else "浏览器"
+        record.error = None if recovery == "verified" else f"{resource_name}进程或连接的恢复状态尚未核实"
 
 
 def lease_status(record: OwnedResourceRecord) -> str:
@@ -116,9 +118,9 @@ def public_error(
     label: str = "外部资源操作结果未核实",
 ) -> str:
     """API 与持久记录共用来源已核定的说明，未知异常只发布诊断事实。"""
-    diagnostic = failure_detail(error, stage=stage, label=label)
     if (message := public_failure_message(error)) is not None:
         return message
+    detail = f"{label}: stage={stage}, error={type(error).__name__}"
     if isinstance(error, (BrowserRequestError, TerminalRequestError)):
         # 两个具名协议类型自行构造说明；Browser 保留已登记的本地页面 URL 例外。
         message = f"{type(error).__name__}: {error}"
@@ -134,7 +136,10 @@ def public_error(
             "请查看工作区外部资源服务日志中的详细错误"
         )
     else:
-        message = diagnostic
+        # 外部 transport 的未知异常可能包含宿主路径或未经核定的回执正文。
+        message = None
+    diagnostic = report_failure(error, detail=detail)
+    message = diagnostic if message is None else bounded_failure_text(message)
     mark_public_failure(error, message)
     return message
 
@@ -147,6 +152,8 @@ def resource_projection(
         "deleted", "deleting", "stopping", "creating",
     }:
         actions = ["attach", "detach", "stop"]
+        if kind == "browser" and record.source_thread is None and record.status in {"closed", "failed"}:
+            actions = ["start", "detach"]
         if not record.thread_associations:
             actions.append("delete")
         if record.retention_scope == "thread":
@@ -165,12 +172,15 @@ def resource_projection(
          + timedelta(seconds=ORPHAN_GRACE_SECONDS)).isoformat()
         if record.unattached_since is not None else None
     )
+    source = record.source_thread
     return {
         **(runtime or {}), f"{kind}_id": record.resource_id, "resource_id": record.resource_id,
         "workspace_id": record.workspace_id, "kind": kind,
         "title": runtime["title"] if kind == "browser" and runtime is not None else record.title,
-        "session_id": record.source_thread.session_id, "source_thread_id": record.source_thread.thread_id,
-        "source_thread": asdict(record.source_thread), "retention_scope": record.retention_scope,
+        "session_id": None if source is None else source.session_id,
+        "source_thread_id": None if source is None else source.thread_id,
+        "source_thread": None if source is None else asdict(source),
+        "retention_scope": record.retention_scope,
         "thread_associations": [asdict(ref) for ref in record.thread_associations],
         "owner_revision": record.owner_revision, "status": record.status,
         "reconciliation_status": record.reconciliation_status, "unattached_since": record.unattached_since,

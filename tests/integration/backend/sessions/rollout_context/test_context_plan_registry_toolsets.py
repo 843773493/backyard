@@ -33,7 +33,9 @@ from app.services.infrastructure.rollout_context.runtime.composer import (
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_context_plan_registry import (
     _insert_snapshot,
-    registry_db,
+)
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
 
 __all__ = ["registry_db"]
@@ -141,8 +143,8 @@ def test_toolsets_jsonl_sqlite_and_saver_restart(
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         preflight = preflight_seal(connection, restored, **seal_options)
-        _insert_snapshot(connection, restored)
-        bind_sealed_registration(connection, preflight)
+        snapshot_json = _insert_snapshot(connection, restored)
+        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
     restarted = RolloutCheckpointSaver(
         run_context.workspace_root / ".boxteam" / "sessions"
     )
@@ -157,7 +159,7 @@ def test_toolsets_jsonl_sqlite_and_saver_restart(
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             preflight = preflight_seal(connection, retry, **seal_options)
-            bind_sealed_registration(connection, preflight)
+            bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (
         1,
     )
@@ -334,8 +336,8 @@ def test_sealed_selection_semantics_cannot_change_after_restart(
             connection, original, seal_idempotency_key="tool-seal", detail_key=None,
             seal_input_hash=sha256_jcs("storage-seal-test-input"),
         )
-        _insert_snapshot(connection, original)
-        bind_sealed_registration(connection, preflight)
+        snapshot_json = _insert_snapshot(connection, original)
+        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
     restarted = RolloutCheckpointSaver(
         run_context.workspace_root / ".boxteam" / "sessions"
     )
@@ -382,8 +384,8 @@ def test_recovery_rejects_tampered_tool_registry_rows(
             connection, snapshot, seal_idempotency_key="tool-seal", detail_key=None,
             seal_input_hash=sha256_jcs("storage-seal-test-input"),
         )
-        _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, preflight)
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
     with connection:
         connection.execute(
             f"UPDATE tool_set_snapshots SET {column} = ? WHERE tool_set_snapshot_id = 'z'",
@@ -426,8 +428,8 @@ def test_same_raw_id_keeps_request_and_tool_selection_separate(registry_db, tool
             connection, restored, seal_idempotency_key="tool-seal", detail_key=None,
             seal_input_hash=sha256_jcs("storage-seal-test-input"),
         )
-        _insert_snapshot(connection, restored)
-        bind_sealed_registration(connection, preflight)
+        snapshot_json = _insert_snapshot(connection, restored)
+        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
     assert (
         saver.get_context_plan_registration(session, thread_id=draft.thread_id, plan_id=draft.plan_id).plan_state
         == "sealed"

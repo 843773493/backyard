@@ -54,6 +54,12 @@ export function stageRuntimeAndLauncherPackages({ projectRoot, platform, runtime
     path.join(projectRoot, "packages", `runtime-${platform}`, "package.json"),
     path.join(runtimePackageRoot, "package.json"),
   );
+  cpSync(path.join(projectRoot, "LICENSE"), path.join(runtimePackageRoot, "LICENSE"));
+  stampReleasePackageManifest(runtimePackageRoot);
+  stageLauncherPackage(projectRoot, launcherPackageRoot);
+}
+
+export function stageLauncherPackage(projectRoot, launcherPackageRoot) {
   cpSync(path.join(projectRoot, "packages", "launcher"), launcherPackageRoot, {
     recursive: true,
     filter(source) {
@@ -65,7 +71,7 @@ export function stageRuntimeAndLauncherPackages({ projectRoot, platform, runtime
       return !(name === "AGENTS.md" || name.endsWith(".test.mjs")) || !lstatSync(source).isFile();
     },
   });
-  stampReleasePackageManifest(runtimePackageRoot);
+  cpSync(path.join(projectRoot, "LICENSE"), path.join(launcherPackageRoot, "LICENSE"));
   stampReleasePackageManifest(launcherPackageRoot, { launcher: true });
 }
 
@@ -139,6 +145,7 @@ export async function stageRuntimeDownloaderPackage({
     path.join(projectRoot, "scripts", "install", POSTINSTALL_SCRIPT),
     path.join(packageRoot, POSTINSTALL_SCRIPT),
   );
+  cpSync(path.join(projectRoot, "LICENSE"), path.join(packageRoot, "LICENSE"));
   writeFileSync(
     path.join(packageRoot, "package.json"),
     `${JSON.stringify(packageJson, null, 2)}\n`,

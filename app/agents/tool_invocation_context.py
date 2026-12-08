@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
@@ -19,7 +20,6 @@ from app.core.model_delta_context import (
     get_current_model_delta_sink,
     model_tool_invocation_scope,
 )
-from app.core.shielded_cleanup import run_cleanup_shielded
 from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
@@ -32,6 +32,7 @@ from app.domain.itemized.identity.tool_call_identity import (
     provider_tool_call_id,
     software_tool_operation_id,
 )
+from app.schemas.gateway.channels import ChannelMessageSendRequest
 from app.schemas.internal_v2.text_mutation import (
     TextMutationReceiptDTO,
 )
@@ -236,6 +237,13 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                         )
 
                     await run_cleanup_shielded(commit_mcp_cancellation)
+                channel_receipt = _channel_cancelled_result(error)
+                if delta_sink is not None and channel_receipt is not None:
+                    async def commit_channel_cancellation() -> None:
+                        await delta_sink.fail_tool_invocation(
+                            self._context.require_model_call_id(), self._context.require_tool_call_id(),
+                            error=channel_receipt)
+                    await run_cleanup_shielded(commit_channel_cancellation)
                 if (
                     delta_sink is not None
                     and len(error.args) == 1
@@ -365,6 +373,17 @@ async def _cancel_task(task: asyncio.Task[object]) -> None:
         await asyncio.gather(task, return_exceptions=True)
 
 
+def _channel_cancelled_result(error: BaseException | None) -> str | None:
+    if not (isinstance(error, asyncio.CancelledError) and len(error.args) == 1
+            and isinstance(error.args[0], ChannelMessageSendRequest)):
+        return None
+    original = error.args[0]
+    return json.dumps({"status": "unknown", "operation_id": original.operation_id,
+        "target": original.target.model_dump(mode="json") if original.target else None,
+        "failure": {"code": "channel_send_interrupted", "message": "发送结果未确认，不要自动重发", "retryable": False},
+    }, ensure_ascii=False)
+
+
 def _timeout_tool_message(
     request: ToolCallRequest,
     error: TimeoutError,
@@ -395,6 +414,9 @@ def _timeout_tool_message(
             tool_call_id=tool_call_id,
             status="error",
         )
+    channel_receipt = _channel_cancelled_result(cause)
+    if channel_receipt is not None:
+        return ToolMessage(content=channel_receipt, name=tool_name, tool_call_id=tool_call_id, status="error")
     timeout_label = "工具执行超过局部超时" if timeout_ms is not None else "工具执行超时"
     payload: dict[str, object] = {
         "status": "error",

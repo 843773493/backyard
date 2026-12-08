@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 def registered_spokes(registry: GatewayWorkspaceRegistry) -> tuple[FederationSpoke, ...]:
-    spokes = tuple(FederationSpoke(item.remote_gateway_id, item.connection_id) for item in registry.remote_gateway_connections())
+    spokes = tuple(FederationSpoke(item.remote_gateway_id, item.connection_id) for item in registry.remote_gateway_connections() if item.enabled)
     if len({item.gateway_id for item in spokes}) != len(spokes):
         raise RuntimeError("同一稳定 Gateway 不能登记多个 spoke connection")
     return spokes
@@ -76,11 +76,19 @@ class FederationChannelOwner:
     async def _reconcile(self) -> None:
         desired: dict[str, HubDialRequest] = {}
         for connection in self._registry.remote_gateway_connections():
+            if not connection.enabled:
+                continue
             try:
                 url = self._registry.remote_gateway_url(connection.connection_id)
             except LookupError as error:
                 # registry 恢复隧道后会再次提交；未连接状态必须可诊断，不伪造 channel。
                 logger.warning("联邦 channel 等待现有 SSH 隧道恢复: %s", error)
+                continue
+            runtime = self._registry._remote_gateway_runtimes[connection.connection_id]
+            try:
+                runtime.assert_healthy()
+            except RuntimeError as error:
+                self._registry.mark_remote_gateway_error(connection.connection_id, str(error))
                 continue
             try:
                 credential = self._credentials.get(connection.connection_id)

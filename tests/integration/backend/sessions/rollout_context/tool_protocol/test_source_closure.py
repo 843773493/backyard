@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import wraps
 from typing import cast
@@ -17,7 +19,7 @@ from app.agents import agent_factory
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.serialization import normalize_wire_request
 from app.schemas.internal_v2.turn import TurnHistoryPageDTO
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     workspace_session_inventory_uri,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -26,6 +28,11 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
+from app.services.infrastructure.rollout_context.storage.catalog import item_reader
+from app.services.infrastructure.rollout_context.storage.catalog import (
+    items as catalog_items,
+)
+from app.testing.model_stream.transport import ModelStreamHTTPTransport
 from tests.integration.backend.sessions.test_persistent_tasks import _target
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
@@ -72,7 +79,7 @@ def held_skill_return(monkeypatch: pytest.MonkeyPatch) -> HeldSkillReturn:
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
-    source_case: RuntimeSourceCase, held_skill_return: HeldSkillReturn,
+    source_case: RuntimeSourceCase, held_skill_return: HeldSkillReturn, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case, hold = source_case, held_skill_return
     name, body = "closure-skill", "闭合后才能出现的 Skill 正文 Ω"
@@ -80,6 +87,89 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text(f"---\nname: {name}\ndescription: 工具因果闭包\n---\n{body}\n", encoding="utf-8")
     session, thread, _ = await _target(case)
+    saver: RolloutCheckpointSaver = case.container.checkpointer
+    preflight_results = []
+    preflight = saver._provider_preflight_closed
+    freeze = saver.freeze_context_for_provider
+    read_groups = saver._storage.storage.read_request_groups
+    materialize = saver._storage.checkpoints.committed_context_items
+    transport = ModelStreamHTTPTransport.handle_async_request
+    read_catalog_body = catalog_items.read_catalog_body
+    preparation_reads: ContextVar[list[tuple[str, int]] | None] = ContextVar("preparation_reads", default=None)
+    preparations = {}
+    sends = []
+    graph_reads = []
+    materializations = []
+    message_request_ids = []
+
+    async def observe_gateway_response(response):
+        if response.request.method == "POST" and response.request.url.path.endswith(f"/sessions/{session}/messages"):
+            message_request_ids.append(response.headers["X-Request-ID"])
+
+    def observe_body(raw, **fields):
+        reads = preparation_reads.get()
+        if reads is not None:
+            reads.append((fields["item_id"], len(raw)))
+        return read_catalog_body(raw, **fields)
+
+    def observe_freeze(*args, model_call_id, **options):
+        reads: list[tuple[str, int]] = []
+        binding = preparation_reads.set(reads)
+        started = time.perf_counter_ns()
+        try:
+            return freeze(*args, model_call_id=model_call_id, **options)
+        finally:
+            preparations[model_call_id] = {"milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                                           "jsonl_reads": reads}
+            preparation_reads.reset(binding)
+
+    def observe_graph_groups(*args, **options):
+        reads = preparation_reads.get()
+        phase = "freeze" if reads is not None else "bridge"
+        captured = reads if reads is not None else []
+        binding = preparation_reads.set(captured)
+        start_index = len(captured)
+        started = time.perf_counter_ns()
+        try:
+            return read_groups(*args, **options)
+        finally:
+            graph_reads.append({"phase": phase, "execution_id": options["execution_id"],
+                                "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                                "jsonl_reads": captured[start_index:]})
+            preparation_reads.reset(binding)
+
+    def observe_materialization(*args, **options):
+        reads = preparation_reads.get()
+        if reads is None:
+            return materialize(*args, **options)
+        start_index = len(reads)
+        started = time.perf_counter_ns()
+        items = materialize(*args, **options)
+        materializations.append({"bounded_selection": options.get("selected_tail") is not None, "items": len(items),
+                                 "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                                 "jsonl_reads": reads[start_index:]})
+        return items
+
+    async def observe_transport(instance, request, **options):
+        started = time.perf_counter_ns()
+        response = await transport(instance, request, **options)
+        sends.append({"milliseconds_to_headers": (time.perf_counter_ns() - started) / 1_000_000,
+                      "request_bytes": len(request.content), "status": response.status_code})
+        return response
+
+    def observe_preflight(snapshot, admission, assembly_id):
+        closed = preflight(snapshot, admission, assembly_id)
+        preflight_results.append((assembly_id, closed))
+        return closed
+
+    monkeypatch.setattr(saver, "_provider_preflight_closed", observe_preflight)
+    monkeypatch.setattr(saver, "freeze_context_for_provider", observe_freeze)
+    monkeypatch.setattr(saver._storage.storage, "read_request_groups", observe_graph_groups)
+    monkeypatch.setattr(saver._storage.checkpoints, "committed_context_items", observe_materialization)
+    monkeypatch.setattr(catalog_items, "read_catalog_body", observe_body)
+    monkeypatch.setattr(item_reader, "read_catalog_body", observe_body)
+    monkeypatch.setattr(ModelStreamHTTPTransport, "handle_async_request", observe_transport)
+    case.client.event_hooks["response"].append(observe_gateway_response)
     provider_ids = ("closure-skill-call", "closure-error-call")
     replies: list[dict[str, object]] = [{"tool_calls": [
         {"index": 0, "id": provider_ids[0], "type": "function", "function": {
@@ -99,7 +189,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
     accepted = await _send(case, session, "并行加载来源并验证失败调用的因果边界。")
     job_id = accepted["job_id"]
     assert isinstance(job_id, str)
-    saver, storage = case.container.checkpointer, case.container.checkpointer._storage.storage
+    storage = saver._storage.storage
     owner = ContextSourceOwnerKey(session, thread)
     failed_call = calls[0] + ":tool-call:" + provider_ids[1]
     try:
@@ -143,6 +233,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
 
     await _job(case, job_id)
     assert case.call_count(session, thread) == 2
+    assert (initial.assembly_id, True) in preflight_results, preflight_results
     messages = cast(list[dict[str, object]], case.request(calls[1])["messages"])
     call_index, = [index for index, message in enumerate(messages) if message.get("tool_calls")]
     assistant_calls = cast(list[dict[str, object]], messages[call_index]["tool_calls"])
@@ -176,6 +267,24 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
     assert applied.latest_visible_committed_revision == pending.latest_revision
     snapshots = saver.list_context_assemblies(session, thread)
     assert len(snapshots) == 2 and canonical_json_bytes(snapshots[0].to_dict()) == frozen_initial
+    next_call, = await case.plan(session, [{"content": "下一轮继续。"}], thread_id=thread)
+    next_message = await _send(case, session, "继续说明上一轮的工具结果。")
+    assert isinstance(next_message["job_id"], str)
+    await _job(case, next_message["job_id"])
+    requests = [case.request(call) for call in (*calls, next_call)]
+    successor = saver.list_context_assemblies(session, thread)[-1]
+    assert case.call_count(session, thread) == 3 and len(sends) == 3
+    assert successor.turn_id != snapshots[-1].turn_id
+    assert successor.request_hash_preimage == normalize_wire_request(requests[-1])
+    assert (snapshots[-1].assembly_id, True) in preflight_results, preflight_results
+    assert sum(read["bounded_selection"] for read in materializations) == 2
+    assert len(set(message_request_ids)) == 2
+    case.write_actual("warm-provider-request", {
+        "request_id": response.headers["X-Request-ID"], "upstream_requests": requests,
+        "message_request_ids": message_request_ids,
+        "sdk_transport": sends, "provider_preparation": preparations, "graph_carrier_validation": graph_reads,
+        "provider_materialization": materializations, "preflight_results": preflight_results,
+    })
     with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold:
         assert cold.load_context_source_control_states(owner) == saver.load_context_source_control_states(owner)
         for original in snapshots:

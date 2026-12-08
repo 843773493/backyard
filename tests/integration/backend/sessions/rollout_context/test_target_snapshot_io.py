@@ -14,7 +14,9 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.trace_middleware import TraceMiddleware, get_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.services.infrastructure.rollout_context.checkpoint import fork_copy, fork_owner
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    checkpoint_messages,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -42,7 +44,7 @@ __all__ = ["fork_execution_message", "fork_execution_source", "fork_gateway_requ
 
 
 @pytest.mark.parametrize("fault", ["mkdir", "read", "write", "cleanup", "scan", "file_sync", "directory_symlink",
-    "backup_rename", "backup_sync", "install_rename", "install_sync", "restore_rename", "recovery_exists", "finalize_remove"])
+    "install_rename", "install_sync", "recovery_exists"])
 async def test_public_fork_target_failure_keeps_history_and_can_retry(
     production_fork_container, fork_execution_source, staging_fault, publication_fault, monkeypatch, caplog, fault,
 ):
@@ -53,11 +55,16 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
     canonical = (node / "rollout/rollout.jsonl").read_bytes()
     with session_thread_owner_scope(MutationIntentOwner(source.session_id, source.thread_id), langgraph_thread_id=source.thread_id):
         checkpoint = context.saver.get_tuple(build_checkpoint_config(source.thread_id))
-    assert checkpoint is not None
+        assert checkpoint is not None
+        # 源与目标都按同一个固定 checkpoint 读取；不能拿运行态消息投影和冻结读取结果比较。
+        checkpoint = context.saver.get_tuple(checkpoint.config)
+        assert checkpoint is not None
+        messages = checkpoint_messages(context.saver, checkpoint)
+        assert messages
     assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source.thread_id)
     assert assemblies
     visible = {item.session_id for item in (await container.session_service.list()).items}
-    copy, sync = fork_copy.stage_captured_rollout, snapshot_copy._fsync_tree
+    copy, sync = snapshot_copy.stage_captured_rollout, snapshot_copy._fsync_tree
     stages = []
 
     def stage_capture(snapshot, **kwargs):
@@ -74,13 +81,10 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
         with staging_fault.inject(fault, stage):
             return sync(stage)
 
-    publication_faults = {"backup_rename", "backup_sync", "install_rename", "install_sync", "restore_rename", "recovery_exists", "finalize_remove"}
-    publication_phase = ("publication_recovery" if fault == "recovery_exists" else
-                         "publication_finalize" if fault == "finalize_remove" else "publication")
-    operation_name = ("recover_target_snapshot_publication" if fault == "recovery_exists" else
-                      "finalize_target_snapshot_publication" if fault == "finalize_remove" else "publish_target_snapshot")
-    operation_owner = fork_owner if fault == "finalize_remove" else fork_copy
-    operation = getattr(operation_owner, operation_name)
+    publication_faults = {"install_rename", "install_sync", "recovery_exists"}
+    publication_phase = "publication_recovery" if fault == "recovery_exists" else "publication"
+    operation_name = ("recover_target_snapshot_publication" if fault == "recovery_exists" else "publish_target_snapshot")
+    operation = getattr(snapshot_copy, operation_name)
 
     def publication(storage, **kwargs):
         if stages:
@@ -99,11 +103,11 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
                                  headers={"X-BoxTeam-Gateway-Id": get_current_gateway_id()}) as client:
         with monkeypatch.context() as patch:
             if fault in publication_faults:
-                patch.setattr(operation_owner, operation_name, publication)
+                patch.setattr(snapshot_copy, operation_name, publication)
             elif fault in {"scan", "file_sync", "directory_symlink"}:
                 patch.setattr(snapshot_copy, "_fsync_tree", sync_stage)
             else:
-                patch.setattr(fork_copy, "stage_captured_rollout", stage_capture)
+                patch.setattr(snapshot_copy, "stage_captured_rollout", stage_capture)
             failed = await client.post(f"/api/v1/sessions/{source.session_id}/fork-context", json=request.model_dump(mode="json"))
         assert failed.status_code == 500, failed.text
         assert len(stages) == 1 and not stages[0].exists()
@@ -113,7 +117,7 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
         if fault != "directory_symlink":
             assert "PermissionError" in failed.text and "errno=13" in failed.text
             injected = publication_fault if fault in publication_faults else staging_fault
-            assert len(injected.errors) == (2 if fault in {"cleanup", "restore_rename"} else 1)
+            assert len(injected.errors) == (2 if fault == "cleanup" else 1)
             assert str(injected.paths[-1]) in caplog.text
         else:
             assert str(stages[0] / "invalid-link") in caplog.text
@@ -131,7 +135,9 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
             sid, tid = target["session"]["session_id"], target["thread_id"]
             with session_thread_owner_scope(MutationIntentOwner(sid, tid), langgraph_thread_id=tid):
                 restored = cold.get_tuple(build_checkpoint_config(tid, checkpoint_id=checkpoint.checkpoint["id"]))
-            assert restored is not None and restored.checkpoint == checkpoint.checkpoint
+                assert restored is not None
+                assert checkpoint_messages(cold, restored) == messages
+            assert restored.checkpoint == checkpoint.checkpoint
             assert restored.metadata == checkpoint.metadata and restored.pending_writes == checkpoint.pending_writes
             for assembly in assemblies:
                 copied = cold._storage.assemblies.get_context_assembly(sid, tid, assembly_id=assembly.assembly_id)

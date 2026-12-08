@@ -118,8 +118,10 @@ def test_runtime_inventory_rejection_publishes_facts_without_foreign_identity(
     rejected_id = foreign_identity if foreign_identity is not None else resource_id
     reason = "unregistered_identity" if foreign_identity is not None else "duplicate_identity"
     rejected = {**original, f"{kind}_id": rejected_id}
+    initial = resource_api_client.get(f"/api/v1/resources/{resource_id}", params={"include_output": "false"})
+    assert initial.status_code == 200, initial.text
     owner_file = bundle.root / ".boxteam" / f"{kind}-resources.json"
-    lease_file = bundle.root / ".boxteam" / "resources.json"
+    lease_file = bundle.root / ".boxteam" / "resources.sqlite"
     before = (owner_file.read_bytes(), lease_file.read_bytes())
 
     async def invalid_inventory() -> list[dict[str, object]]:
@@ -131,26 +133,18 @@ def test_runtime_inventory_rejection_publishes_facts_without_foreign_identity(
     assert failed.status_code == 500, failed.text
     assert failed.json()["request_id"] == failed.headers["X-Request-ID"]
     message = failed.json()["message"]
-    assert message == "请求处理失败: stage=http_request, error=RuntimeError"
-    assert any(
-        record.exc_info and record.exc_info[1]
-        and str(record.exc_info[1]) == f"Node 运行清单身份拒绝: kind={kind}, reason={reason}, index=1"
-        for record in caplog.records
-    )
+    assert message == f"RuntimeError: Node 运行清单身份拒绝: kind={kind}, reason={reason}, index=1"
     assert rejected_id not in message
-    assert any(
-        record.name == "app.core.failures" and record.exc_info and record.exc_info[1]
-        and str(record.exc_info[1]) == f"Node 运行清单身份拒绝: kind={kind}, reason={reason}, index=1"
-        and f"被拒绝的 Node 运行清单身份: identity={rejected_id!r}" in record.exc_info[1].__notes__
-        for record in caplog.records
-    ), "原始身份应完整留在原拒绝异常的诊断 notes 中"
+    diagnostics = [record.getMessage() for record in caplog.records if record.name == "app.core.failures"]
+    diagnostic, = diagnostics
+    assert message in diagnostic and f"被拒绝的 Node 运行清单身份: identity={rejected_id!r}" in diagnostic
     assert (owner_file.read_bytes(), lease_file.read_bytes()) == before
     assert bundle.transport.records[resource_id] == original
     assert bundle.transport.creates == 1 and bundle.transport.deleted == []
     assert bundle.leases.leases_for_resource(resource_id) == []
     recovered = resource_api_client.get("/api/v1/resources", params={"kind": kind})
     assert recovered.status_code == 200, recovered.text
-    assert recovered.json()["data"]["items"] == [resource]
+    assert recovered.json()["data"]["items"] == [initial.json()["data"]]
 
 
 
@@ -175,11 +169,11 @@ def test_runtime_working_directory_rejects_native_root_without_changing_owner(
     resource_id = resource["resource_id"]
     original = dict(bundle.transport.records[resource_id])
     owner_file = bundle.root / ".boxteam" / f"{kind}-resources.json"
-    lease_file = bundle.root / ".boxteam" / "resources.json"
+    lease_file = bundle.root / ".boxteam" / "resources.sqlite"
     before = (owner_file.read_bytes(), lease_file.read_bytes())
 
-    async def invalid_inventory() -> list[dict[str, object]]:
-        return [{**original, "cwd_relative": native_path}]
+    async def invalid_inventory(*, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        return [{**original, "cwd_relative": native_path}] if resource_ids is None or resource_id in resource_ids else []
 
     request_id = f"cwd-rejection-{kind}-{entry}"
     headers = {"X-Request-ID": request_id}
@@ -191,10 +185,9 @@ def test_runtime_working_directory_rejects_native_root_without_changing_owner(
     assert failed.headers["X-Request-ID"] == request_id
     assert failed.json()["detail"] == "ValueError: Node 运行时 工作目录不是工作区内相对目录"
     assert "runtime-cwd" not in failed.text
-    assert any(record.name == "app.core.failures" and record.exc_info and record.exc_info[1]
-               and isinstance(record.exc_info[1], ValueError)
-               and f"Node 运行时 工作目录拒绝: cwd_relative={native_path!r}" in record.exc_info[1].__notes__
-               for record in caplog.records)
+    diagnostics = [record.getMessage() for record in caplog.records if record.name == "app.core.failures"]
+    diagnostic, = diagnostics
+    assert f"Node 运行时 工作目录拒绝: cwd_relative={native_path!r}" in diagnostic
     assert (owner_file.read_bytes(), lease_file.read_bytes()) == before
     assert bundle.transport.records[resource_id] == original
     assert bundle.transport.creates == 1 and bundle.transport.deleted == []
@@ -220,12 +213,13 @@ def test_runtime_working_directory_preserves_relative_external_target(
     bundle = terminal_owner_bundle if kind == "terminal" else browser_owner_bundle
     original = dict(bundle.transport.records[resource["resource_id"]])
 
-    async def relative_inventory() -> list[dict[str, object]]:
-        return [{**original, "cwd_relative": relative}]
+    async def relative_inventory(*, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        return ([{**original, "cwd_relative": relative}]
+                if resource_ids is None or resource["resource_id"] in resource_ids else [])
 
     monkeypatch.setattr(bundle.transport, "list_resources", relative_inventory)
     listed = resource_api_client.get("/api/v1/resources", params={"kind": kind})
-    observed = resource_api_client.get(f"/api/v1/resources/{resource['resource_id']}")
+    observed = resource_api_client.get(f"/api/v1/resources/{resource['resource_id']}", params={"include_output": "false"})
     assert listed.status_code == observed.status_code == 200
     assert listed.json()["data"]["items"] == [observed.json()["data"]]
     assert observed.json()["data"]["metadata"]["cwd_relative"] == relative
@@ -333,13 +327,15 @@ def test_failed_transition_receipt_blocks_following_operation(
     resource_id = resource["resource_id"]
     browser_owner_bundle.transport.records[resource_id].update(reconciliation_status="unknown", resource_state=state)
     browser_owner_bundle.transport.failure = BrowserRequestError(method="POST", path="/freeze", status=500, payload={
-        "error": "页面转换后状态未核实", "operation_outcome": "failed",
+        "error": "页面转换后状态未核实 token=test-transition-credential", "operation_outcome": "failed",
         "browser": browser_owner_bundle.transport.records[resource_id],
     })
     command = {"action": "freeze", "expected_revision": 1, "thread": resource["source_thread"]}
     failed = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json=command)
     assert failed.status_code == 500, failed.text
     discovered = resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]
+    assert discovered["error"] == failed.json()["detail"]
+    assert "页面转换后状态未核实" in discovered["error"] and "test-transition-credential" not in discovered["error"]
     assert discovered["metadata"]["resource_state"] == state
     assert discovered["reconciliation_status"] == "unknown"
     assert discovered["available_actions"] == ["stop"]
@@ -374,8 +370,9 @@ def test_lost_browser_action_receipt_keeps_native_error_in_diagnostics(
     assert "errno=13" in detail
     saved = json.loads((browser_owner_bundle.root / ".boxteam" / "browser-resources.json").read_text(encoding="utf-8"))
     assert saved["records"][0]["error"] == detail
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
-    assert str(error) in caplog.text
+    diagnostics = [record.getMessage() for record in caplog.records if record.name == "app.core.failures"]
+    diagnostic, = diagnostics
+    assert f"{type(error).__name__}: {error}" in diagnostic
 
     browser_owner_bundle.restart()
     observed = resource_api_client.get(f"/api/v1/resources/{resource_id}")

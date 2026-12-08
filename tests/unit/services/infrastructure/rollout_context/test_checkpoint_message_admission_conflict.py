@@ -51,7 +51,7 @@ def test_user_turn_admission_rejects_internal_human_message(tmp_path: Path) -> N
         execution_id="execution-user-conflict",
         job_id="job-user-conflict",
         admission_idempotency_key="admission-user-conflict",
-        execution_origin="user_turn",
+        execution_origin="turn",
         turn_id="turn-user-conflict",
     )
     owner = MutationIntentOwner(session_id=SESSION_ID, thread_id=THREAD_ID)
@@ -72,7 +72,7 @@ def test_user_turn_admission_rejects_internal_human_message(tmp_path: Path) -> N
             execution_admission_scope(admission, langgraph_thread_id=THREAD_ID),
             pytest.raises(
                 RuntimeError,
-                match="user_turn execution admission 不得写入 internal HumanMessage",
+                match="Turn execution admission 不得写入无 canonical 根的 internal HumanMessage",
             ),
         ):
             prepare_messages(

@@ -1,3 +1,4 @@
+import '../../../../harness/js/workbench-locale.ts';
 export { QueryBuilder } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/services/search/common/queryBuilder.js';
 export { SearchWorkspaceContext, scopeFromQuery } from '../../../../../src/clients/workbench/src/search/scope.js';
 export { URI } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/uri.js';
@@ -12,7 +13,10 @@ export { IUriIdentityService } from '../../../../../src/clients/workbench/upstre
 export { extUri } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/resources.js';
 export { Event } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 export { DisposableStore } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/lifecycle.js';
-export { workspaceFileUri } from '../../../../../src/clients/workbench/src/workspaceFiles.js';
+export { workspaceFileUri } from '../../../../../src/clients/workbench/src/workspace/workspaceFiles.js';
 export { PickerEditorState } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/browser/quickaccess.js';
-export { prepareSearchInvocation } from '../../../../../src/clients/workbench/src/search/target.js';
-export { ThreadInput } from '../../../../../src/clients/workbench/src/threadInput.js';
+export { prepareSearchInvocation, loadSearchScope } from '../../../../../src/clients/workbench/src/search/target.js';
+export { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
+export { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
+export { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
+export { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/threadInput.js';

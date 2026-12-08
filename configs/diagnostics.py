@@ -6,16 +6,21 @@ import sqlite3
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Final, NamedTuple, cast
 
 import jsonschema
 
-from app.core.config_sources import parse_stable_config_file, read_stable_config_file
+from app.core.config_sources import (
+    StableConfigFile,
+    config_revision,
+    parse_stable_config_file,
+    read_stable_config_file,
+)
 from app.core.distribution_identity import load_distribution_id
 from app.core.user_identity import user_scope_id
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.config.source_uri import config_file_uri
-from configs.runtime import merge_json_objects, validate_config
+from configs.inheritance.values import ConfigValue, thaw
 
 _REDACTED_JSON_FIELDS: Final[frozenset[str]] = frozenset(
     {
@@ -34,7 +39,6 @@ class _DiagnosticConfigFile(NamedTuple):
     scope: str
     logical_name: str
     layer: str
-    precedence: int
     source_key: str | None
 
 
@@ -126,7 +130,8 @@ def _inspect_jsonc_source(
     precedence: int,
     source_key: str | None,
     address: dict[str, object],
-) -> tuple[dict[str, object], dict[str, object] | None]:
+    snapshot: StableConfigFile | None = None,
+) -> dict[str, object]:
     result: dict[str, object] = {
         **address,
         "path": str(path.absolute()),
@@ -138,10 +143,10 @@ def _inspect_jsonc_source(
         "config_version": None,
         "parse_error": None,
     }
-    payload = None
     stage = "read"
     try:
-        snapshot = read_stable_config_file(path)
+        if snapshot is None:
+            snapshot = read_stable_config_file(path)
         result["presence"] = snapshot.presence
         result["digest"] = snapshot.digest
         stage = "parse"
@@ -154,7 +159,7 @@ def _inspect_jsonc_source(
             result["config_version"] = version
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         result["parse_error"] = diagnostic_error(error, stage=stage)
-    return result, payload
+    return result
 
 
 def _jsonc_domain_diagnostic(
@@ -164,9 +169,9 @@ def _jsonc_domain_diagnostic(
     schema_path: Path,
     schema_scope: str,
     identities: dict[str, tuple[str | None, str | None]],
+    workspace_root: Path | None = None,
 ) -> dict[str, object]:
     sources: list[dict[str, object]] = []
-    parsed_layers: list[dict[str, object]] = []
     effective_result: dict[str, object] = {
         "valid": False,
         "digest": None,
@@ -182,43 +187,79 @@ def _jsonc_domain_diagnostic(
         "sources": sources,
         "effective": effective_result,
     }
-    for path, scope, logical_name, layer, precedence, source_key in layers:
-        source, payload = _inspect_jsonc_source(
-            path=path,
-            layer=layer,
-            precedence=precedence,
-            source_key=source_key,
-            address=_file_address(
-                scope=scope, logical_name=logical_name, identities=identities
-            ),
-        )
-        sources.append(source)
-        if source["parse_error"] is not None:
-            effective_result["error"] = (
-                effective_result["error"]
-                or f"domain={domain}, layer={layer}, {source['parse_error']}"
+    if domain == "gateway":
+        from app.gateway.config import load_gateway_config
+
+        inline, user, local = (source.path for source in layers)
+        dependencies: dict[Path, StableConfigFile] = {}
+        try:
+            config = load_gateway_config(
+                config_path=user, entry_path=local, local_config_path=local,
+                inline_config_path=inline, schema_path=schema_path, persist_migrations=False,
+                dependencies=dependencies,
             )
-        elif payload is not None:
-            parsed_layers.append(payload)
-    if effective_result["error"] is not None:
+            if config.graph is None:
+                raise RuntimeError("Gateway 诊断缺少配置父链")
+            for detail in config.source_details:
+                path = config.graph.source_locations[detail.uri]
+                sources.append({
+                    "uri": detail.uri, "address_error": None, "path": str(path),
+                    "layer": detail.layer, "precedence": detail.precedence,
+                    "source_key": detail.source_key, "presence": detail.presence,
+                    "digest": detail.layer_digest, "config_version": 6, "parse_error": None,
+                })
+            effective_result.update(valid=True, digest=config.revision)
+        except (OSError, RuntimeError, TypeError, ValueError, jsonschema.SchemaError, jsonschema.ValidationError) as error:
+            effective_result["error"] = diagnostic_error(error, stage="resolve_gateway")
+            # 这里可能正处理符号链接环；诊断归类只用声明路径，不再次解析失败来源。
+            known = {source.path.absolute(): source for source in layers}
+            # 失败仍报告这次实际读取的依赖；使用原稳定字节，不重读改变中的文件。
+            for path, snapshot in reversed(dependencies.items()):
+                source = known.get(path)
+                parse_error = None
+                version = None
+                try:
+                    document = parse_stable_config_file(snapshot)
+                    raw_version = document.get("config_version") if document is not None else None
+                    version = raw_version if type(raw_version) is int else None
+                except (TypeError, ValueError) as parse_failure:
+                    parse_error = diagnostic_error(parse_failure, stage="parse")
+                address = (_file_address(scope=source.scope, logical_name=source.logical_name, identities=identities)
+                           if source is not None else {"uri": None, "address_error": "候选来源解析未完成"})
+                sources.append({**address, "path": str(path), "layer": source.layer if source else "source",
+                                "source_key": source.source_key if source else None, "precedence": len(sources),
+                                "presence": snapshot.presence, "digest": snapshot.digest,
+                                "config_version": version, "parse_error": parse_error})
         return result
+    from app.services.infrastructure.config_service import ConfigService
+
+    entry = layers[-1]
+    inline, user = layers[:2]
+    inline_id, inline_error = identities["inline"]
+    workspace_id, workspace_error = identities["workspace"]
+    if inline_id is None or (workspace_root is not None and workspace_id is None):
+        effective_result["error"] = inline_error or workspace_error
+        sources.append(_inspect_jsonc_source(
+            path=entry.path, layer=entry.layer, precedence=0, source_key=entry.source_key,
+            address=_file_address(scope=entry.scope, logical_name=entry.logical_name, identities=identities),
+        ))
+        return result
+    graph = None
+    ordered: list[Path] = []
     try:
-        effective: dict[str, object] = {}
-        for payload in parsed_layers:
-            effective = merge_json_objects(effective, payload)
-        validated = validate_config(
-            effective,
-            schema_path=schema_path,
+        service = ConfigService(config_dir=user.path.parent, config_path=user.path,
+                                workspace_root=workspace_root, inline_config_path=inline.path)
+        graph = service.configuration_file_graph(
+            schema_path=schema_path, workspace_id=workspace_id,
+            inline_uri=config_file_uri(scope="inline", scope_id=inline_id, logical_name=inline.logical_name),
         )
-        canonical = json.dumps(
-            validated,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        effective_result.update(
-            valid=True, digest=hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        )
+        scope = graph.resolve_scope()
+        workspace = cast(dict[str, ConfigValue], scope.settings["workspace"])
+        models = service.resolve_configured_models(graph, workspace)
+        ordered = list(dict.fromkeys([node.location.path for node in scope.chain] + list(graph.dependencies)))
+        effective_result.update(valid=True, digest=config_revision({
+            "settings": thaw(scope.settings), "model_settings": {key: thaw(node.settings) for key, node in models.items()},
+        }))
     except (
         OSError,
         RuntimeError,
@@ -227,7 +268,21 @@ def _jsonc_domain_diagnostic(
         jsonschema.SchemaError,
         jsonschema.ValidationError,
     ) as error:
-        effective_result["error"] = diagnostic_error(error, stage="validate")
+        effective_result["error"] = diagnostic_error(error, stage="resolve_workspace")
+        if graph is not None:
+            ordered = list(reversed(graph.dependencies))
+    if graph is not None:
+        known = {source.source_key or source.layer: source for source in layers}
+        uris = {path: uri for uri, path in graph.source_locations.items()}
+        for precedence, path in enumerate(ordered):
+            uri = uris[path]
+            source_key = graph.source_keys[uri]
+            source = known.get(source_key)
+            sources.append(_inspect_jsonc_source(
+                path=path, layer=source.layer if source else "source", precedence=precedence,
+                source_key=source_key, snapshot=graph.dependencies[path],
+                address={"uri": uri, "address_error": None},
+            ))
     return result
 
 
@@ -596,14 +651,13 @@ def diagnose_configuration(
     resolved_config_root = config_root.expanduser().resolve()
     gateway_layers = (
         _DiagnosticConfigFile(
-            gateway_inline_path, "inline", "gateway_inline", "inline", 0, None
+            gateway_inline_path, "inline", "gateway_inline", "inline", None
         ),
         _DiagnosticConfigFile(
             resolved_config_root / "gateway.jsonc",
             "user",
             "gateway",
             "user",
-            1,
             "gateway_mutable_override",
         ),
         _DiagnosticConfigFile(
@@ -611,20 +665,18 @@ def diagnose_configuration(
             "user",
             "gateway_local",
             "user_local",
-            2,
             "gateway_local_mutable_override",
         ),
     )
     workspace_layers = [
         _DiagnosticConfigFile(
-            workspace_inline_path, "inline", "workspace_inline", "inline", 0, None
+            workspace_inline_path, "inline", "workspace_inline", "inline", None
         ),
         _DiagnosticConfigFile(
             resolved_config_root / "workspace.jsonc",
             "user",
             "workspace",
             "user",
-            1,
             "workspace_mutable_override",
         ),
         _DiagnosticConfigFile(
@@ -632,7 +684,6 @@ def diagnose_configuration(
             "user",
             "workspace_local",
             "user_local",
-            2,
             "workspace_local_mutable_override",
         ),
     ]
@@ -646,7 +697,6 @@ def diagnose_configuration(
                 "workspace",
                 "workspace",
                 "workspace",
-                3,
                 "workspace_root_mutable_override",
             )
         )
@@ -680,6 +730,7 @@ def diagnose_configuration(
         if workspace_schema_path == resolved_config_root / "workspace_schema.jsonc"
         else "inline",
         identities=identities,
+        workspace_root=resolved_workspace,
     )
     gateway_sqlite = _read_sqlite_diagnostic(
         path=gateway_sqlite_path,

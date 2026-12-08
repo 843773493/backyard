@@ -13,12 +13,15 @@ from functools import partial
 from typing import TYPE_CHECKING, Self
 
 import httpx
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
-from app.core.lifecycle import LifetimeScope
+from app.core.failures import report_failure
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import workspace_context
 from app.core.session_lifecycle_gate import NavigationTopologyGate
 from app.core.shielded_cleanup import run_sync_shielded
-from app.gateway.auth import get_gateway_local_token
+from app.runtime.agent_runtime import preload_agent_dependencies
 from app.schemas.event import Event
 from app.schemas.gateway.service_plugin import WorkspacePluginConfigurationDTO
 from app.schemas.internal_v2.common import APIResponse
@@ -36,7 +39,9 @@ from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings_for_root,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.persistent_tasks.goal_import import import_legacy_goals
+from app.services.infrastructure.persistent_tasks.goal_import import (
+    require_current_goals,
+)
 
 if TYPE_CHECKING:
     from app.container import AppContainer
@@ -54,45 +59,54 @@ def _workspace_startup_stage(container: AppContainer, stage: str):
                 container.workspace_id, stage, time.monotonic() - started)
 
 
-async def _prune_workspace_activity_periodically(container: AppContainer) -> None:
-    while True:
-        await asyncio.sleep(3600)
-        # 原周期任务持有worker到结算；关闭不能在DELETE仍等待写锁时释放存储。
-        # TODO(5.4)：原生I/O不可抢占，其它同步活动读写和整个进程退出仍须单独核实。
-        removed = await run_sync_shielded(container.workspace_activity_service.prune)
-        if removed:
-            logger.info("清理 Workspace 会话活动事件: removed=%s", removed)
+async def _prune_workspace_activity(container: AppContainer) -> None:
+    # 原周期任务持有worker到结算；关闭不能在DELETE仍等待写锁时释放存储。
+    # TODO(5.4)：原生I/O不可抢占，其它同步活动读写和整个进程退出仍须单独核实。
+    removed = await run_sync_shielded(container.workspace_activity_service.prune)
+    if removed:
+        logger.info("清理 Workspace 会话活动事件: removed=%s", removed)
 
 
-def _report_periodic_failure(task: asyncio.Task[None]) -> None:
-    if task.cancelled():
-        return
-    error = task.exception()
-    if error is not None:
-        logger.error("Workspace周期任务失败: task=%s", task.get_name(),
-                     exc_info=(type(error), error, error.__traceback__))
+async def _prune_workspace_config_events(container: AppContainer) -> None:
+    removed = await run_sync_shielded(partial(_prune_workspace_config_events_sync, container))
+    if removed:
+        logger.info("清理 Workspace 配置事件: removed=%s", removed)
 
 
-async def _stop_periodic_tasks(tasks: list[asyncio.Task[None]]) -> None:
-    # 先关闭全部周期准入，再排空原任务；清理失败不能被普通取消掩盖。
-    for task in tasks:
-        task.cancel()
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    tasks.clear()
-    errors = [result for result in results
-              if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError)]
-    if errors:
-        raise BaseExceptionGroup("Workspace周期任务关闭失败，保留后续依赖供重试", errors)
+def _prune_workspace_config_events_sync(container: AppContainer) -> int:
+    store = container.workspace_activity_service.store
+    pending = store.get_pending_config_candidate(config_domain="workspace")
+    event = store.latest_config_attempt_event(
+        config_domain="workspace", candidate_id=pending.candidate_id,
+        attempt_id=pending.last_attempt_id,
+    ) if pending is not None else None
+    return store.prune_config_events(
+        config_domain="workspace", retain_from=event.event_seq if event is not None else None,
+    )
 
 
+async def _prune_html_snapshots(container: AppContainer) -> None:
+    removed = await container.html_snapshot_store.prune_html_snapshots()
+    if removed:
+        logger.info("清理 Workspace HTML 快照: removed=%s", removed)
 
-async def _sweep_browser_orphans_periodically(container: AppContainer) -> None:
-    while True:
-        try:
-            await container.browser_resource_owner.sweep_orphans()
-        except Exception:
-            logger.exception("Browser owner 孤儿回收未收敛；资源仍保留阻断事实")
-        await asyncio.sleep(1)
+
+async def _expire_draft_attachments(container: AppContainer) -> None:
+    removed = await container.attachment_blob_store.expire_draft_uploads(messages=container.checkpointer)
+    if removed:
+        logger.info("清理 Workspace 过期未发送附件: removed=%s", removed)
+
+
+async def _prune_context_plan_details(container: AppContainer) -> None:
+    removed = await container.rollout_checkpoint_runtime.prune_context_plan_details()
+    if removed:
+        logger.info("清理 Workspace 过期且无引用的 context detail: removed=%s", removed)
+
+
+def _report_maintenance_failure(task_id: str, identity: object, elapsed_ms: float, error: Exception) -> None:
+    report_failure(error, detail=(
+        f"Workspace周期维护失败: workspace_id={identity} task={task_id} elapsed_ms={elapsed_ms:.1f}"
+    ), diagnostic_logger=logger)
 
 
 async def _retry_pending_fork_exports_periodically(container: AppContainer) -> None:
@@ -109,15 +123,13 @@ async def _retry_pending_fork_exports_periodically(container: AppContainer) -> N
 async def _drain_workspace_jobs(container: AppContainer) -> None:
     container.persistent_task_runtime.close_admission()
     await container.persistent_task_runtime.drain_actions()
-    container.job_service.close_admission()
-    await container.job_service.drain_preparations()
-    await container.job_service.force_interrupt_active(reason="工作区后端正在关闭")
+    await container.job_service.shutdown()
 
 
 class WorkspaceLifespan:
     def __init__(self, container: AppContainer) -> None:
         self.container = container
-        self._periodic_tasks: list[asyncio.Task[None]] = []
+        self._maintenance_scope = LifetimeScope(f"workspace-maintenance:{container.workspace_id}")
         self._close_requested = asyncio.Event()
         self._close_result: asyncio.Future[None] | None = None
         self._ready: asyncio.Future[None] | None = None
@@ -128,11 +140,12 @@ class WorkspaceLifespan:
         self._steps: deque[tuple[str, CloseAction]] = deque([
             ("search.close", container.workspace_search_service.aclose),
             ("navigation_operations.stop", container.session_catalog_service.operations.stop),
+            ("thread_archives.close", container.session_service.close_thread_archives),
             ("jobs.close_admission", partial(_drain_workspace_jobs, container)),
             ("jobs.drain_finalizations", container.job_service.drain_finalizations),
             ("persistent_tasks.stop", container.persistent_task_runtime.stop),
             ("node_debug.close", container.node_debug_service.close),
-            ("terminal_steering.shutdown", container.terminal_steering_service.shutdown),
+            ("terminal_completion_notification.shutdown", container.terminal_completion_notification_service.shutdown),
             ("activity.unregister", partial(container.job_event_bus.unregister_durable_listener, self.record_session_activity)),
             ("thread_initial_execution.unregister", partial(container.job_event_bus.unregister_durable_listener, container.thread_initial_execution_service.on_event)),
             ("thread_initial_execution.stop", container.thread_initial_execution_service.stop),
@@ -142,9 +155,11 @@ class WorkspaceLifespan:
             ("background_tasks.stop", container.background_task_registry.stop),
             ("team_fanout.stop", container.team_fanout_service.stop),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
+            ("compaction_policy.close", container.summarization_compactor.close),
             ("resource_platform.close", container.resource_platform.close),
             ("tool_test.shutdown", container.tool_test_service.shutdown),
             ("trace_recorder.stop", container.trace_event_recorder.stop),
+            ("trace_store.close", container.trace_event_store.close),
             ("mcp_connections.close", container.mcp_connection_service.close),
             ("activity.close", partial(run_sync_shielded, container.workspace_activity_service.close)),
             ("mcp_catalog.shutdown", container.mcp_catalog_owner.shutdown),
@@ -160,11 +175,11 @@ class WorkspaceLifespan:
 
     @property
     def closed(self) -> bool:
-        return not self._steps and not self._periodic_tasks
+        return not self._steps and self._maintenance_scope.is_closed
 
     @property
     def pending_close_stage(self) -> str:
-        if self._periodic_tasks:
+        if not self._maintenance_scope.is_closed:
             return "periodic_tasks"
         return self._steps[0][0] if self._steps else "closed"
 
@@ -268,7 +283,7 @@ class WorkspaceLifespan:
             close_started = time.monotonic()
             logger.info("Workspace关闭阶段 begin: workspace_id=%s stage=periodic_tasks",
                         self.container.workspace_id)
-            await _stop_periodic_tasks(self._periodic_tasks)
+            await self._maintenance_scope.close()
             logger.info("Workspace关闭阶段 end: workspace_id=%s stage=periodic_tasks elapsed=%.3fs",
                         self.container.workspace_id, time.monotonic() - close_started)
             while self._steps:
@@ -340,6 +355,9 @@ class WorkspaceLifespan:
                     await run_sync_shielded(
                         container.session_service.path_resolver.catalog_store.verify_registered_date_directories
                     )
+                    await run_sync_shielded(require_current_goals, container.session_service.path_resolver)
+            with _workspace_startup_stage(container, "execution_queue_service.check_legacy_inputs"):
+                await container.execution_queue_service.check_legacy_inputs()
             container.config_service.validate_workspace_config()
             with _workspace_startup_stage(container, "workspace_service.start"):
                 await container.workspace_service.start()
@@ -413,10 +431,6 @@ class WorkspaceLifespan:
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):
                 await container.job_event_bus.register_durable_listener(container.thread_initial_execution_service.on_event)
                 await container.job_event_bus.register_durable_listener(self.record_session_activity)
-            with _workspace_startup_stage(container, "pending_request_store.migrate_all"):
-                await container.pending_request_store.migrate_all()
-            with _workspace_startup_stage(container, "persistent_tasks.import_legacy_goals"):
-                import_legacy_goals(container.persistent_task_runtime.store)
             with _workspace_startup_stage(container, "runtime_service.reconcile_stale_executions"):
                 await container.checkpointer.recover_internal_interrupts()
                 reconciled = await container.runtime_service.reconcile_stale_executions()
@@ -434,6 +448,8 @@ class WorkspaceLifespan:
                 recovered_ingests = await container.attachment_blob_store.recover_pending_ingests(messages=container.checkpointer)
             if recovered_ingests:
                 logger.info("已按持久 operation 收敛 %s 个附件上传 pin", recovered_ingests)
+            with _workspace_startup_stage(container, "workspace_file_transfers.recover_attachment_deliveries"):
+                await container.workspace_service.file_operations.upload_receiver.attachment_transfers.recover()
             with _workspace_startup_stage(container, "attachment_blob_store.reconcile_runtime_bindings"):
                 await container.attachment_blob_store.reconcile_runtime_bindings(
                     messages=container.checkpointer,
@@ -445,10 +461,13 @@ class WorkspaceLifespan:
                 logger.info("已按目录基线释放 %s 个无修改附件工作副本", len(released))
             with _workspace_startup_stage(container, "agent_execution_service.start"):
                 await container.agent_execution_service.start()
+            # 固定执行依赖在就绪前加载；自定义工具仍按原目录／执行入口构建和报错。
+            with _workspace_startup_stage(container, "agent_runtime.load_factory"):
+                await run_sync_shielded(preload_agent_dependencies)
             with _workspace_startup_stage(container, "team_fanout_service.start"):
                 await container.team_fanout_service.start()
-            with _workspace_startup_stage(container, "background_message_bus.reconcile"):
-                await container.background_message_bus.reconcile(container.checkpointer)
+            with _workspace_startup_stage(container, "background_mailbox.reconcile"):
+                await container.background_mailbox.reconcile(container.checkpointer)
             with _workspace_startup_stage(container, "background_task_registry.start"):
                 await container.background_task_registry.start()
             with _workspace_startup_stage(container, "thread_initial_execution_service.start"):
@@ -460,9 +479,17 @@ class WorkspaceLifespan:
             with _workspace_startup_stage(container, "runtime_source_dispatcher.start"):
                 await container.runtime_source_dispatcher.start()
             with _workspace_startup_stage(container, "persistent_task_runtime.start"):
-                await container.persistent_task_runtime.start()
-            with _workspace_startup_stage(container, "terminal_steering_service.start"):
-                await container.terminal_steering_service.start()
+                await container.persistent_task_runtime.start(scheduling_open=lambda: container.job_service.accepting_jobs)
+                await container.session_context_fork_service.recover_fork_tasks()
+                container.runtime_service.on_admission_reopened = container.persistent_task_runtime.advancement_changed
+            with _workspace_startup_stage(container, "terminal_completion_notification_service.start"):
+                await container.terminal_completion_notification_service.start()
+            with _workspace_startup_stage(container, "job_service.start_restored_executions"):
+                resumed = await container.job_service.start_restored_executions() if container.job_service.accepting_jobs else 0
+            if resumed:
+                logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
+            with _workspace_startup_stage(container, "thread_archives.recover"):
+                await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
             logger.info(
@@ -470,27 +497,50 @@ class WorkspaceLifespan:
                 container.workspace_id,
                 operations.worker_state,
             )
-            with _workspace_startup_stage(container, "job_service.start_restored_executions"):
-                resumed = await container.job_service.start_restored_executions()
-            if resumed:
-                logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
-            task = asyncio.create_task(
-                _prune_workspace_activity_periodically(container),
-                name=f"workspace-activity-prune:{container.workspace_id}",
+            interval_ms = 3_600_000
+            start_maintenance(
+                [
+                    MaintenanceTask(
+                        "workspace-activity-prune", interval_ms, False,
+                        partial(_prune_workspace_activity, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-config-events-prune", interval_ms, False,
+                        partial(_prune_workspace_config_events, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-html-snapshot-prune", interval_ms, False,
+                        partial(_prune_html_snapshots, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-draft-attachment-expire", interval_ms, False,
+                        partial(_expire_draft_attachments, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-session-copy-expire", interval_ms, True,
+                        container.session_context_fork_service.workspace_copy.collect_abandoned,
+                    ),
+                    MaintenanceTask(
+                        "workspace-context-plan-detail-prune", interval_ms, False,
+                        partial(_prune_context_plan_details, container),
+                    ),
+                    MaintenanceTask(
+                        "workspace-compaction-policy-prune", interval_ms, False,
+                        container.summarization_compactor.prune_policy,
+                    ),
+                    MaintenanceTask(
+                        "browser-orphan-sweep", 1000, True,
+                        container.browser_resource_owner.sweep_orphans,
+                    ),
+                ],
+                scope=self._maintenance_scope,
+                identity=container.workspace_id,
+                report_error=_report_maintenance_failure,
             )
-            self._periodic_tasks.append(task)
-            browser_sweep = asyncio.create_task(
-                _sweep_browser_orphans_periodically(container),
-                name=f"browser-orphan-reclaim:{container.workspace_id}",
+            self._maintenance_scope.start_task(
+                partial(_retry_pending_fork_exports_periodically, container),
+                label="fork-export-cleanup",
             )
-            self._periodic_tasks.append(browser_sweep)
-            fork_export_cleanup = asyncio.create_task(
-                _retry_pending_fork_exports_periodically(container),
-                name=f"fork-export-cleanup:{container.workspace_id}",
-            )
-            self._periodic_tasks.append(fork_export_cleanup)
-            for periodic in self._periodic_tasks:
-                periodic.add_done_callback(_report_periodic_failure)
 
     async def _start_mcp(self) -> None:
         container = self.container
@@ -510,6 +560,7 @@ class WorkspaceLifespan:
                         f"{gateway_url}/api/internal/service-plugins/workspaces/"
                         f"{container.workspace_id}/refresh",
                         params={"wait_for_handoff": "true"},
+                        json={"bindings": [binding.model_dump(mode="json") for binding in bindings]},
                         headers={
                             "X-Local-Token": get_gateway_local_token(),
                             "X-BoxTeam-Backend-Generation": os.environ["BOXTEAM_BACKEND_GENERATION"],
@@ -521,6 +572,7 @@ class WorkspaceLifespan:
                     raise RuntimeError(
                         f"Gateway 未完成原工作区插件配置交接: {state!r}"
                     )
+                container.config_service.set_plugin_service_ui(state.service_ui)
                 if state.state == "failed":
                     logger.error("工作区插件恢复存在失败，继续初始化独立业务: workspace_id=%s error=%s",
                         container.workspace_id, state.error)

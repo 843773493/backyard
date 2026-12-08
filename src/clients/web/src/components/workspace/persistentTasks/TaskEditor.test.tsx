@@ -7,7 +7,7 @@ const config: PersistentTaskConfigurationDTO = {
   name: "已有规则", trigger: { type_id: "builtin.interval", version: "1", interval_seconds: 73, timezone: "Asia/Shanghai" },
   condition: { type_id: "builtin.rule", version: "1", rule: { pointer: "/trigger/payload", expected: null } },
   context: { type_id: "builtin.literal", version: "1", mode: "state", content: "必须保留的正文" },
-  action: { type_id: "builtin.runtime_source", version: "1", target_uri: "boxteam://workspace/ws/resources/session/ses/threads/thr", delivery_mode: "context_only", delivery_policy: "after_tool_result" },
+  action: { type_id: "builtin.runtime_source", version: "1", target_uri: "boxteam://workspace/ws/resources/session/ses/threads/thr", delivery_mode: "context_only", queue_dispatch_policy: "after_execution_interrupt" },
   policies: { completion: "continuous", misfire: "catch_up", match_mode: "rising_edge" },
 };
 
@@ -66,7 +66,7 @@ test("未知组件版本明确不可编辑，不生成替代配置", async () =>
   } finally { act(() => renderer?.unmount()); }
 });
 
-test("会话动作保留三种策略、回报与UI选项，并保存同一完整定义", async () => {
+test("会话动作保留两种策略、回报与UI选项，并保存同一完整定义", async () => {
   const { initialGeneration } = await import("./GenerationActionEditor");
   const generation = initialGeneration("backend-owner");
   const original = { ...config, context: { ...config.context!, mode: "event" }, action: { type_id: "builtin.session_generation", version: "1", generation: { ...generation, config: { prompt: "执行任务", session_title: "固定标题" } } } };

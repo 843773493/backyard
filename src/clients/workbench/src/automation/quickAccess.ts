@@ -1,3 +1,5 @@
+import { t } from '../../../shared/core/i18n/index.js';
+import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import { CancellationToken, CancellationTokenSource } from '../../upstream/src/vs/base/common/cancellation.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { matchesFuzzy } from '../../upstream/src/vs/base/common/filters.js';
@@ -11,14 +13,14 @@ import { PickerQuickAccessProvider, type IPickerQuickAccessItem } from '../../up
 import { Extensions, type IQuickAccessRegistry } from '../../upstream/src/vs/platform/quickinput/common/quickAccess.js';
 import { IQuickInputService, type IQuickPick } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
-import { HttpRequestError, onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { HttpRequestError } from '../../../web/src/api/http.js';
 import { listPersistentTasks, type PersistentTaskDTO } from '../../../web/src/api/persistentTasks.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { taskActionLabels } from '../../../web/src/hooks/persistentTasks/taskActions.js';
 import { taskLabel, taskName, taskType } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
-import { gateway } from '../agentApi.js';
-import { workspaceContext } from '../workspaceContext.js';
-import { chooseSearchOwners } from '../search/quickAccessScope.js';
+import { gateway } from '../workspace/agentApi.js';
+import { chooseSearchOwners } from '../search/quickAccess/quickAccessScope.js';
+import { bindSearchInvocation, handoffSearchInput, SearchInvocation } from '../search/quickAccess/quickAccessInvocation.js';
 import type { SearchInvocationOptions } from '../search/target.js';
 import { automationActions, taskActionCommand } from './actions.js';
 
@@ -27,7 +29,7 @@ interface TaskRun {
   picker: IQuickPick<TaskPick, { useSeparators: true }>;
   owners: readonly WorkspaceOwner[];
   options: SearchInvocationOptions;
-  gatewayId: string | null;
+  invocation: SearchInvocation;
   invalidated: boolean;
 }
 
@@ -38,39 +40,29 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
   constructor(@IQuickInputService private readonly quick: IQuickInputService,
     @ICommandService private readonly commands: ICommandService,
     @INotificationService private readonly notifications: INotificationService,
-  ) { super(AutomationQuickAccess.PREFIX, { noResultsPick: { id: 'no-tasks', label: '所选工作区没有匹配的持续任务' } }); }
+  ) { super(AutomationQuickAccess.PREFIX, { noResultsPick: { id: 'no-tasks', label: t('quickAccess.automation.noResults') } }); }
 
   override provide(picker: TaskRun['picker'], token: CancellationToken, options: SearchInvocationOptions = {}) {
     const lifetime = new DisposableStore(), access = new CancellationTokenSource(token);
     const run: TaskRun = { picker, options, owners: (options.searchOwners ?? (options.searchOwner ? [options.searchOwner] : [])).map(owner => ({ ...owner })),
-      gatewayId: workspaceContext.getSnapshot().gatewayId, invalidated: false };
+      invocation: options.searchInvocation ??= new SearchInvocation(), invalidated: false };
     this.run = run;
     const invalidate = () => {
       run.invalidated = true;
       access.cancel();
       picker.activeItems = picker.selectedItems = [];
-      picker.items = [{ id: 'task-access-invalidated', label: 'Gateway 或访问凭据已改变，请重新查找任务' }];
+      picker.items = [{ id: 'task-access-invalidated', label: t('quickAccess.automation.identityChanged') }];
     };
-    lifetime.add(toDisposable(onGatewayTokenInvalidated(0, invalidate)));
-    lifetime.add(toDisposable(workspaceContext.subscribe(() => { if (workspaceContext.getSnapshot().gatewayId !== run.gatewayId) invalidate(); })));
-    const scope = { iconClass: ThemeIcon.asClassName(Codicon.filter), tooltip: '选择任务所属工作区' };
+    bindSearchInvocation(options, lifetime, invalidate);
+    const scope = { iconClass: ThemeIcon.asClassName(Codicon.filter), tooltip: t('quickAccess.automation.chooseWorkspace') };
     picker.buttons = [...picker.buttons, scope];
-    picker.placeholder = '查找持续任务 · Enter 选择动作 · 浏览和取消不会执行任务';
+    picker.placeholder = t('quickAccess.automation.placeholder');
     lifetime.add(picker.onDidTriggerButton(button => {
       if (button !== scope) return;
       const value = picker.value;
-      this.report((async () => {
-        let invalidated = false;
-        const release = onGatewayTokenInvalidated(0, () => { invalidated = true; });
-        try {
-          picker.hide();
-          const owners = await chooseSearchOwners(this.quick, run.owners);
-          if (invalidated) throw new Error('访问凭据已改变，请重新选择任务所属工作区');
-          this.assertAccess(run);
-          const providerOptions: SearchInvocationOptions = { ...options, searchOwners: owners ?? run.owners };
-          this.quick.quickAccess.show(value, { providerOptions });
-        } finally { release(); }
-      })());
+      this.report(handoffSearchInput(run.invocation, this.quick, token => chooseSearchOwners(this.quick, run.owners, token), owners => {
+        this.restore(run, value, owners ?? run.owners);
+      }));
     }));
     // 先取消父 token，再释放原 Provider；倒序会让子查询先解绑，迟到读取仍可发布。
     lifetime.add(toDisposable(() => access.dispose(true)));
@@ -84,17 +76,17 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
     disposables.add(token.onCancellationRequested(() => controller.abort()));
     disposables.add(toDisposable(() => controller.abort()));
     const alive = () => !token.isCancellationRequested && !run.invalidated;
-    if (!run.owners.length) return [{ id: 'task-owner-required', label: run.options.searchOwnerError ?? '请先明确选择任务所属工作区',
-      detail: '使用“选择任务所属工作区”按钮；不会自动启动或激活目标' }];
+    if (!run.owners.length) return [{ id: 'task-owner-required', label: run.options.searchOwnerError ?? t('quickAccess.automation.workspaceRequired'),
+      detail: t('quickAccess.automation.workspaceHint') }];
     try {
-      this.assertAccess(run);
+      run.invocation.assert();
       const routes = await gateway.workspaces(false, controller.signal);
       const results = await Promise.allSettled(run.owners.map(async owner => {
         const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-        if (target.status !== 'ready') throw new Error(`${target.name} 当前不可用（${target.status}），请明确启动或连接`);
+        if (target.status !== 'ready') throw new Error(t('quickAccess.sources.workspaceUnavailable', target.name, target.status));
         const snapshot = await listPersistentTasks(0, target, controller.signal);
         return snapshot.items.flatMap(task => {
-          if (task.workspace_id !== owner.workspaceId) throw new Error('任务列表返回了其它工作区的任务');
+          if (task.workspace_id !== owner.workspaceId) throw new Error(t('quickAccess.automation.ownerMismatch'));
           const label = taskName(task), highlights = matchesFuzzy(filter, label);
           if (filter && !highlights && !task.task_id.includes(filter)) return [];
           const frozen = structuredClone(task);
@@ -107,46 +99,39 @@ export class AutomationQuickAccess extends PickerQuickAccessProvider<TaskPick> {
         });
       }));
       if (!alive()) return [];
-      this.assertAccess(run);
+      run.invocation.assert();
       return results.flatMap((result, index): TaskPick[] => result.status === 'fulfilled' ? result.value : [{
-        id: `task-read-failed-${index}`, label: `读取任务失败：${String(result.reason instanceof Error ? result.reason.message : result.reason)}`,
+        id: `task-read-failed-${index}`, label: t('quickAccess.automation.failed', String(result.reason instanceof Error ? result.reason.message : result.reason)),
         detail: result.reason instanceof HttpRequestError && result.reason.requestId ? `request_id: ${result.reason.requestId}` : gatewayWorkspaceKey(run.owners[index]),
       }]);
     } catch (cause) {
       if (!alive()) return [];
-      return [{ id: 'task-read-failed', label: `读取任务失败：${cause instanceof Error ? cause.message : String(cause)}` }];
+      return [{ id: 'task-read-failed', label: t('quickAccess.automation.failed', cause instanceof Error ? cause.message : String(cause)) }];
     }
   }
-  private assertAccess(run: TaskRun): void {
-    if (run.invalidated || workspaceContext.getSnapshot().gatewayId !== run.gatewayId) throw new Error('Gateway 或访问凭据已改变，请重新查找任务');
+  private restore(run: TaskRun, value: string, owners = run.owners): void {
+    const providerOptions = { ...run.options, searchOwners: owners };
+    this.quick.quickAccess.show(value, { preserveValue: true, providerOptions });
   }
   private async chooseAction(run: TaskRun, owner: WorkspaceOwner, task: PersistentTaskDTO, name: string): Promise<void> {
     const value = run.picker.value;
-    let invalidated = false;
-    const release = onGatewayTokenInvalidated(0, () => { invalidated = true; });
-    try {
-      this.assertAccess(run);
-      const selected = await this.quick.pick(automationActions(task).map(action => ({ action, label: taskActionLabels[action],
-        description: action === 'checkOnly' ? '实际执行条件脚本或判断模型；不执行后续工作动作' : undefined })),
-        { title: `任务动作 · ${name}`, placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${task.revision}` });
-      if (invalidated) throw new Error('访问凭据已改变，请重新查找任务');
-      this.assertAccess(run);
-      if (!selected) {
-        const providerOptions: SearchInvocationOptions = { ...run.options, searchOwners: run.owners };
-        this.quick.quickAccess.show(value, { providerOptions });
-        return;
-      }
-      await this.commands.executeCommand(taskActionCommand(selected.action), { owner, task });
-    } finally { release(); }
+    await handoffSearchInput(run.invocation, this.quick,
+      token => this.quick.pick(automationActions(task).map(action => ({ action, label: taskActionLabels[action],
+        description: action === 'checkOnly' ? t('quickAccess.automation.checkOnlyHint') : undefined })),
+        { title: t('quickAccess.automation.actionsTitle', name), placeHolder: `${owner.gatewayId} · ${owner.workspaceId} · revision ${task.revision}` }, token),
+      async selected => {
+        if (selected) await this.commands.executeCommand(taskActionCommand(selected.action), { owner, task });
+        else this.restore(run, value);
+      });
   }
   private report(operation: Promise<unknown>): void { void operation.catch(cause => this.notifications.error(cause)); }
 }
 
 Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessProvider({
-  ctor: AutomationQuickAccess, prefix: AutomationQuickAccess.PREFIX, placeholder: '查找项目持续任务并明确选择动作',
-  helpEntries: [{ description: '查找持续任务和 Goal', commandId: 'boxteam.quickAccess.automation', commandCenterOrder: 45 }],
+  ctor: AutomationQuickAccess, prefix: AutomationQuickAccess.PREFIX, placeholder: t('quickAccess.automation.registeredPlaceholder'),
+  helpEntries: [{ description: t('quickAccess.automation.actionTitle'), commandId: 'boxteam.quickAccess.automation', commandCenterOrder: 45 }],
 });
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.quickAccess.automation', title: { value: '查找持续任务和 Goal', original: 'Find Automation Tasks' }, f1: true }); }
+  constructor() { super({ id: 'boxteam.quickAccess.automation', title: { value: t('quickAccess.automation.actionTitle'), original: actionTitles['quickAccess.automation.actionTitle'] }, f1: true }); }
   run(accessor: ServicesAccessor): void { accessor.get(IQuickInputService).quickAccess.show(AutomationQuickAccess.PREFIX); }
 });

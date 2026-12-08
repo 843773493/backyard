@@ -1,0 +1,173 @@
+:is(.composer-agent-control, .composer-model-control) {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 174px;
+}
+
+.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill) {
+  height: 22px;
+  min-width: 0;
+  width: 100%;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--bt-radius-small);
+  background: transparent;
+  color: var(--bt-text-primary);
+  font: inherit;
+  font-size: var(--bt-font-size);
+  cursor: pointer;
+}
+
+.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill):hover:not(:disabled, [aria-disabled="true"]) {
+  background: var(--bt-toolbar-hover-background);
+}
+
+.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill):is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill):focus-visible {
+  outline: 1px solid var(--bt-focus-border);
+  outline-offset: -1px;
+}
+
+.composer-picker-button-icon,
+.composer-picker-chevron {
+  flex-shrink: 0;
+}
+
+.button-with-icon > .composer-picker-button-icon { font-size: 14px; }
+.button-with-icon > .composer-picker-chevron { font-size: 11px; }
+.composer-picker-button-icon.composer-picker-warning { color: var(--bt-status-warning); }
+
+/* 外观沿用模型方案的 Workbench action widget，列表单独滚动。 */
+.composer-agent-menu {
+  display: flex;
+  flex-direction: column;
+  width: min(256px, calc(80vw - 2px), var(--anchored-overlay-available-width, 256px));
+  max-height: min(70vh, 280px, var(--anchored-overlay-available-height, 280px));
+  padding: 4px;
+  box-sizing: border-box;
+  border: 1px solid var(--bt-popover-border, var(--bt-menu-border));
+  border-radius: var(--bt-control-radius-large, var(--bt-radius-small));
+  background: var(--bt-menu-background);
+  color: var(--bt-menu-foreground);
+  box-shadow: var(--bt-overlay-shadow, var(--bt-surface-shadow));
+  font-size: var(--bt-font-size);
+  pointer-events: auto;
+}
+
+.composer-agent-menu-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px 4px;
+}
+
+.composer-agent-menu-filter input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--bt-input-border, transparent);
+  border-radius: 3px;
+  background: var(--bt-input-background);
+  color: var(--bt-input-foreground);
+  font: inherit;
+}
+
+.composer-agent-menu-filter input:focus {
+  border-color: var(--bt-focus-border);
+  outline: none;
+}
+
+.composer-agent-menu-filter input::placeholder { color: var(--bt-input-placeholder); }
+.composer-agent-menu-list { min-height: 0; overflow: auto; }
+
+.composer-agent-menu .composer-agent-menu-manage {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--bt-control-radius-medium, var(--bt-radius-small));
+  background: transparent;
+  color: var(--bt-icon-foreground);
+  cursor: pointer;
+}
+
+.composer-agent-menu .composer-agent-menu-item {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 6px;
+  width: 100%;
+  height: 24px;
+  padding: 0 10px 0 6px;
+  border: 0;
+  border-radius: var(--bt-control-radius-medium, var(--bt-radius-small));
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.composer-agent-menu :is(.composer-agent-menu-item, .composer-agent-menu-manage):is(:hover, :focus-visible) {
+  background: var(--bt-menu-selection-background);
+  color: var(--bt-menu-selection-foreground);
+}
+
+.composer-agent-menu button:focus-visible {
+  outline: 1px solid var(--bt-focus-border);
+  outline-offset: -1px;
+}
+
+.composer-agent-menu-footer {
+  border-top: 1px solid var(--bt-menu-separator-background);
+  padding: 4px;
+}
+
+.composer-agent-menu-item > .codicon {
+  font-size: 12px;
+  line-height: 14px;
+}
+
+.composer-agent-menu-item[aria-pressed="false"] > .codicon { visibility: hidden; }
+
+.composer-agent-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-agent-menu-empty {
+  padding: 6px;
+  color: var(--bt-text-muted);
+  font-size: 11px;
+}
+
+@container composer (width < 400px) {
+  :is(.composer-agent-control, .composer-model-control) { flex: 0 0 22px; }
+
+  .sessions-chat-config-toolbar :is(.composer-agent-button, .composer-model-pill) {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .sessions-chat-config-toolbar .button-with-icon > :is(.button-label, .composer-picker-chevron) { display: none; }
+}
+
+/* 依实际输入区宽度紧凑化，主操作和菜单保持同一位置。 */
+.new-chat-input-container { container: composer / inline-size; }
+.composer-actions-left { flex: 1 1 0; }
+.composer-actions-right { flex: 0 0 auto; }
+.send-button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.composer-hint.composer-slash-status { color: var(--bt-chat-input-foreground); }
+@container composer (width < 600px) {
+  .composer-hint:not(.composer-slash-status) { display: none; }
+}

@@ -101,19 +101,12 @@ def truncate_output(
 
 
 def effective_yield_time_ms(yield_time_ms: int, *, empty_poll: bool = False) -> int:
-    if yield_time_ms < 0:
-        raise ValueError("yield_time_ms 不能为负数")
     if empty_poll:
         return min(
             max(yield_time_ms, MIN_EMPTY_POLL_YIELD_TIME_MS),
             MAX_EMPTY_POLL_YIELD_TIME_MS,
         )
     return min(max(yield_time_ms, MIN_YIELD_TIME_MS), MAX_YIELD_TIME_MS)
-
-
-def validate_max_output_tokens(max_output_tokens: int | None) -> None:
-    if max_output_tokens is not None and max_output_tokens <= 0:
-        raise ValueError("max_output_tokens 必须大于 0")
 
 
 def classify_terminal_environment_issue(
@@ -172,5 +165,4 @@ __all__ = [
     "extract_command_output",
     "tool_output",
     "truncate_output",
-    "validate_max_output_tokens",
 ]

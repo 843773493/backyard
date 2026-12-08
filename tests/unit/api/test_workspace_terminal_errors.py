@@ -84,7 +84,8 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     assert failed.status_code == (400 if value_error else 500), failed.text
     error_type = "ValueError" if value_error else "TypeError"
     expected = (
-        "TerminalRequestError: 终端管理器请求失败: method=DELETE, status=500；请查看工作区终端服务日志"
+        "TerminalRequestError: 终端管理器请求失败: method=DELETE, status=500, "
+        "package_version=0.1.0；请查看工作区终端服务日志"
         if failure == "http" else
         f"{error_type}: 终端管理器响应协议错误: stage={stage}；请查看工作区终端服务日志"
     )
@@ -92,10 +93,7 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
         assert failed.json() == {"detail": expected}
         assert failed.headers["X-Request-ID"]
     else:
-        expected_type = "TerminalRequestError" if failure == "http" else error_type
-        assert failed.json()["message"] == f"请求处理失败: stage=http_request, error={expected_type}"
-        assert any(record.exc_info and record.exc_info[1] and
-                   f"{type(record.exc_info[1]).__name__}: {record.exc_info[1]}" == expected for record in caplog.records)
+        assert failed.json()["message"] == expected
         assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
     assert native_path not in failed.text
     diagnostic_records = [
@@ -114,13 +112,14 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
         assert diagnostic_record.exc_info is not None
         cause = diagnostic_record.exc_info[1]
         assert type(cause) is cause_types[failure]
-        assert any(
-            record.exc_info is not None and record.exc_info[1].__cause__ is cause
-            for record in caplog.records
-            if record.name == "app.core.failures"
-        )
+        if failure == "http":
+            assert any(
+                record.name == "app.core.failures"
+                and f"原因: {type(cause).__name__}: {cause}" in record.getMessage()
+                for record in caplog.records
+            )
     terminal_owner_bundle.restart()
-    observed = terminal_resource_api_client.get(f"/api/v1/resources/{rid}")
+    observed = terminal_resource_api_client.get(f"/api/v1/resources/{rid}", params={"include_output": "false"})
     assert observed.status_code == 200, observed.text
     current = observed.json()["data"]
     assert current["error"] == expected
@@ -135,3 +134,36 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     retry = terminal_resource_api_client.post(f"/api/v1/resources/{rid}/delete", json=command)
     assert retry.status_code == 409, retry.text
     assert attempted == [("DELETE", f"http://terminal.test/api/gateway/service-plugins/boxteam.developer-tools/terminal/services/http/api/terminals/{rid}?package_version=0.1.0&workspace_id={WORKSPACE_ID}")]
+
+
+def test_invalid_terminal_grant_keeps_the_original_lease_pending(
+    terminal_resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture,
+    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, resource_http,
+) -> None:
+    created = terminal_resource_api_client.post("/api/v1/resources/terminals", json={"session_id": SESSION_A})
+    assert created.status_code == 200, created.text
+    resource = created.json()["data"]
+    rid = resource["resource_id"]
+    grant = {
+        "resource_id": "term_foreign", "owner_revision": resource["owner_revision"],
+        "grant_token": "temporary-grant-secret", "expires_at": "2026-10-05T00:00:30Z",
+    }
+    resource_http(lambda request: httpx.Response(200, json={"data": grant}, headers={
+        "X-BoxTeam-Plugin-Instance-Id": "terminal-instance", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
+    }))
+    monkeypatch.setattr(terminal_owner_bundle.transport, "issue_transport_grant", terminal_manager_client.issue_transport_grant)
+    failed = terminal_resource_api_client.post(f"/api/v1/resources/{rid}/transport-grant", json={
+        "expected_revision": resource["owner_revision"], "thread": resource["source_thread"],
+    })
+    assert failed.status_code == 500, failed.text
+    detail = failed.json()["message"]
+    assert f"stage=grant.receipt, resource_id={rid}" in detail
+    assert "temporary-grant-secret" not in failed.text + caplog.text
+    terminal_owner_bundle.restart()
+    observed = terminal_resource_api_client.get(f"/api/v1/resources/{rid}")
+    assert observed.status_code == 200, observed.text
+    current = observed.json()["data"]
+    assert current["reconciliation_status"] == "unknown" and current["error"] == detail
+    pending, = terminal_owner_bundle.leases.leases_for_resource(rid)
+    assert pending.status == "reconcile_required"

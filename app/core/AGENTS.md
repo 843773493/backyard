@@ -1,6 +1,6 @@
 # 目录用途
 
-`app/core/` 存放不带具体业务语义的后端通用内核，包括环境读取、路径契约、标识符、事件总线、后台任务注册、Trace 中间件和一次性存储迁移。
+`app/core/` 存放不带具体业务语义的后端通用内核，包括环境读取、路径契约、标识符、事件总线、Trace 中间件和一次性存储迁移。
 
 ## 顶层模块导航
 
@@ -13,10 +13,10 @@ app/core/
 │   ├── user_identity.py / workspace_identity.py / backend_identity.py / mounted_workspaces.py
 │   ├── path_utils.py / path_segments.py
 │   ├── user_storage_migration.py
-│   └── logging_config.py / logging_contract.py
+│   └── logging_layout.py（产品 Home 到日志根目录的解析）
 ├── 请求、模型与执行上下文
 │   ├── trace_middleware.py / job_context.py
-│   ├── model_request_context.py / model_delta_context.py
+│   ├── model_delta_context.py
 │   ├── execution_admission_context.py / session_thread_context.py
 │   ├── turn_execution_scope.py / cancelable_stream.py
 │   └── session_interrupt_state.py / history_loading.py / checkpoint_config.py
@@ -26,15 +26,14 @@ app/core/
 │   └── exceptions.py / failures.py
 ├── 并发、生命周期与后台工作
 │   ├── child_process_state.py（资源账本记录的进程身份与退出状态）
-│   ├── key_lock_pool.py / lifecycle.py / session_lifecycle_gate.py
+│   ├── key_lock_pool.py / session_lifecycle_gate.py
 │   ├── shielded_cleanup.py / phase_observer.py / job_event_bus.py
-│   ├── background_task_contracts.py / background_task_registry.py
-│   └── background_message_bus.py / thread_residency_contracts.py
+│   └── thread_residency_contracts.py
 ├── 文件系统与持久化原语
 │   ├── atomic_fs.py / file_permissions.py / sqlite_state.py
 └── 会话创建、定位与专用持久化基础
     ├── session_control_primitives.py
-    ├── session_catalog_resolver.py
+    ├── session_catalog_resolver.py / session_catalog_components.py
     ├── session_creation.py / thread_creation.py / session_subtree_delete.py
     ├── session_catalog_store/
     ├── session_control_store/
@@ -48,13 +47,15 @@ app/core/
 
 ## 共享原语与专用子包说明
 
+- 进程内 `LifetimeScope`、异步收尾和周期调度由 `boxteam_plugin_sdk.lifecycle`／`maintenance` 唯一实现；request_id 上下文由 SDK `request_context` 持有，Trace 中间件只绑定和恢复。工作区六项维护由 `app/workspace_lifecycle.py` 静态装配，先排空再关闭依赖；fork 恢复、Terminal steering、Gateway 与 federation 自身维护继续沿原 owner。
 - `child_process_state.py`：资源账本使用的进程身份与退出状态值；它不创建或管理进程。Gateway 的进程生命周期继续由 `app/gateway/runtime/` 负责。
 - `http_cache.py`：对显式登记的 HTTP 路由模板统一设置失败响应 no-store，Backend 与 Gateway 共用；沿 Starlette 的路由模板匹配，不解析资源 URI、不处理权限或正文校验器，不改变其它接口策略。
 - `shielded_cleanup.py`：同步 worker 结算前保留调用方准入；线程桥接以结果值传递原异常，再在原异步任务抛出，保留异常身份、cause 与 notes，避免标准库重建 TimeoutError 等异常。正常返回的异常对象仍为返回值；取消继续等待 worker 结算。
-- `turn_execution_scope.py`：Turn 注册表持有原 scope／inbox 直到资源与控制文件清理成功；失败或等待者取消保留同一身份供重试，迟到关闭须核对象身份，不得删除后继登记或文件。inbox 经异步 open 加载，控制文件读写及删除交既有受保护 worker，提交结算后才在事件循环发布命令；控制提交与关闭沿原锁串行，不新增写入链。清理执行与重试仍由原 LifetimeScope 单点拥有，不新增关闭任务表。
-- `background_task_contracts.py`：精确Thread后台任务、版本化恢复描述、步骤checkpoint与邮箱消费identity的纯typed合同；不导入编排、handler实现或重型abstractions聚合出口。运行实体与执行策略分别由既有registry和服务owner承担。
-- `thread_residency_contracts.py`：residency blocker及其source port的纯合同，供core registry与编排owner共同消费；不计算idle策略、创建runtime或反向导入`app/services/orchestration/`。
-- `failures.py`：公开错误事实与完整原始日志的唯一共享原语；持有不依赖 SDK 的 Provider 失败标记与执行消息合同，已知文件 I/O 的目标与原因可以进入执行诊断；SQLite、内部 Pydantic／canonical 领域校验及上游异常正文继续按来源保护，明确的本地业务说明保持原合同。SQLite 只生成原异常类别和适用错误码，内部校验只生成错误类别，原执行出口仍记录同一异常及被拒绝的完整字段／输入；不重复写诊断。通用出口只处理阶段、标签与异常类别／系统错误码，不判断业务状态，不复制异常正文或 notes；日志 sink 失败附在原异常上，原失败结算继续。SDK 临时失败分类仍由 runtime owner 负责。
+- `turn_execution_scope.py`：Turn 注册表持有原 scope／inbox 直到资源与控制文件清理成功；失败或等待者取消保留同一身份供重试，迟到关闭须核对象身份，不得删除后继登记或文件。inbox 经异步 open 加载，控制文件读写及删除交既有受保护 worker，提交结算后才在事件循环发布命令；控制提交与关闭沿原锁串行，不新增写入链。清理执行与重试由 `boxteam_plugin_sdk.lifecycle.LifetimeScope` 单点拥有，不新增关闭任务表。
+- 后台任务与邮箱的纯数据合同位于 `app/domain/background_work.py`，handler 端口位于 `app/abstractions/background_task_registry.py`，执行与恢复位于 `app/services/orchestration/background_work/`；不在 core 中增加第二套后台工作实现。
+- `thread_residency_contracts.py`：residency blocker及其source port的纯合同，供生命周期原语与编排owner共同消费；不计算idle策略、创建runtime或反向导入`app/services/orchestration/`。
+- `execution_pause.py`：原协程的进程内安全边界准入；只扣除没有在途模型/工具的静止暂停时间。Thread 调度、控制 API 和持久任务状态仍归各自 owner，不在此实现崩溃恢复或另一套状态存储。
+- `failures.py`：产品公开错误与诊断的共享出口，复用 Python SDK 的纯提取、校验问题、脱敏与预算原语；Provider 标记、文件 I/O／SQLite 分类及原控制语义保持。普通、Provider 与校验异常保留有界脱敏原因，校验仅提供字段段、code 与原因，不输出 input/context。公共 Error 沿 code/message/details 合同构造；公开 JSON≤16 KiB、message≤8 KiB，诊断正文≤64 KiB、帧合计≤64，原因后代≤8、深度≤4，原更严格预算优先。诊断在构造时限量，不采集 locals，不再传 raw exc_info 或完整校验输入；原日志 sink 失败以安全诊断附在原异常上，保持主失败结算。身份／路径 owner 的独立公开事实合同保持原归属。
 - `sqlite_state.py` 的运行时拒绝复用 `failure_detail`；路径、VFS、进程锁与 schema 规则的原原因保留位置及日志次错，普通错误保留逻辑 artifact、阶段、SQLite 版本与系统码。不得为日志故障改变锁、连接或迁移顺序，也不补建损坏账本声明的表。
 - `resource_uri.py`：资源 URI 的唯一纯 grammar、值对象与构造器，供 domain、Gateway 和 infrastructure 直接消费。只校验逻辑地址，不访问 catalog、正文、文件系统或网络；资源绑定、revision、能力和联邦策略仍归各自 owner。旧 `resource_platform/virtual_resources/grammar.py` 下线，不增加重导出 shim 或第二解析器。
 - `atomic_fs.py`：文件级 durability 原语（`fsync_directory`/`fsync_file`/
@@ -65,6 +66,8 @@ app/core/
 - `key_lock_pool.py`：进程内 per-key 串行锁的中立实现（`KeyLockPool` 固定分片锁池）。
   同一 key 经 `crc32` 恒命中同一把 `asyncio.Lock`，锁对象数量恒为分片数，不随历史
   key 数无界增长。会话创建、child thread 创建与子树删除三条链路共用，单点承载。
+- `path_utils.py` 的 `SafePathRoot` 只在调用方同一次受保护操作内固定真实根，逐目标仍解析链接并验证边界；`safe_join` 的单次调用复用同一实现。不得跨请求缓存根或省略目标校验。
+- `path_utils.py` 提供路径与上下文绑定，不导入会话持久实现；由 Backend 在 `session_catalog_components.py` 装配实际 catalog owner。
 - `session_control_primitives.py`：per-session `session-control.sqlite` 各垂直链路共享的形态原语（`CONTROL_DATABASE_NAME`、`SHA256_HEX_PATTERN`、`EXECUTION_BINDING_ID_PATTERN`、`EXECUTION_JOB_ID_PATTERN` 与 `validate_claim_fields`）。只放跨子包共用的形态约束与校验器，不放任何表的 DDL、行投影或读写方法。
 - `session_control_thread_catalog/`：thread catalog 与 lifecycle fence 一条垂直链路（main/child 权威指针、生命周期闸门 CAS、已发布 child 的冻结 locator 解析、当前 GraphBinding 列形状校验）。只放这两张表的职责；creation record、execution intent、operation lease、owner binding 与通信账本不放这里。
 - `session_control_thread_owner_binding/`：thread owner binding 字段槽一条垂直链路（`thread_owner_bindings` 行投影、canonical JSON 列表槽解析、2.1 负面合同校验、ensure/get/update，以及该表行插入的唯一 SQL 实现）。只放 owner 侧记录槽；prefix epoch 的语义仍属 ContextStore domain owner，ToolSet applied 唯一权威为 sealed assembly binding，本表不得保存 desired/applied ToolSet 镜像。

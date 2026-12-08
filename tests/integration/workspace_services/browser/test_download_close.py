@@ -9,7 +9,7 @@ import pytest
 from app.abstractions.browser_resources import BrowserRequestError
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
+from tests.support.browser_plugin_runtime import (
     browser_client as browser_client,  # noqa: PLC0414 — 复用装具，按当前文件隔离。
 )
 
@@ -28,7 +28,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
             "const { pathToFileURL } = await import('node:url');"
             "const { join } = await import('node:path');"
             "const { BrowserStateStore } = await import(pathToFileURL(join(process.env.BOXTEAM_PROJECT_ROOT,"
-            " 'src/workspace-services/browser/server/browserStateStore.js')));"
+            " 'plugins/developer-tools/src/browser/server/browserStateStore.js')));"
             "const arrived = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ resume, saved: null }};"
             "const original = BrowserStateStore.prototype.writeDownload;"

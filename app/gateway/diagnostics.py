@@ -13,12 +13,14 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import httpx
+from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from boxteam_plugin_sdk.observation import RuntimeObservation
 
 from app.core.failures import failure_detail
-from app.core.logging_contract import get_runtime_log_root, load_runtime_log_contract
+from app.core.gateway_credentials import get_gateway_local_token
+from app.core.logging_layout import get_runtime_log_root
 from app.core.path_utils import get_gateway_root
-from app.core.runtime_observation import RuntimeObservation
-from app.gateway.auth import get_gateway_local_token
+from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.logging_control import (
@@ -99,10 +101,16 @@ def _process_log_path(service: str, port: int | None) -> Path | None:
 def _candidate_gateway_logs(
     known_workspace_files: set[str], *, max_entries: int = _MAX_GATEWAY_LOG_ENTRIES,
     selected_log_id: str | None = None,
+    exact: bool = False,
 ) -> list[_LogCandidate]:
     candidates = [_launcher_log_candidate()]
     log_dir = get_runtime_log_root()
     if not log_dir.exists():
+        return candidates
+
+    selected_name = selected_log_id.removeprefix("gateway:file:") if exact and selected_log_id else ""
+    if exact and (not selected_name.endswith(".log") or "/" in selected_name or "\\" in selected_name
+                  or runtime_log_id(Path(selected_name)) != selected_log_id):
         return candidates
 
     def gateway_log_entries() -> Iterator[tuple[float, str, Path]]:
@@ -112,8 +120,9 @@ def _candidate_gateway_logs(
             role_dir = log_dir / directory
             if role_dir.is_symlink() or not role_dir.is_dir():
                 continue
-            for log_path in role_dir.iterdir():
-                if log_path == launcher_path or not log_path.name.endswith(".log") or log_path.name in known_workspace_files:
+            for log_path in (role_dir / selected_name,) if exact else role_dir.iterdir():
+                if (log_path == launcher_path or not log_path.name.endswith(".log")
+                        or log_path.name in known_workspace_files):
                     continue
                 try:
                     metadata = log_path.stat(follow_symlinks=False)
@@ -122,10 +131,9 @@ def _candidate_gateway_logs(
                 if stat.S_ISREG(metadata.st_mode):
                     yield metadata.st_mtime, log_path.name, log_path
 
-    newest_log_entries = heapq.nlargest(
-        max_entries,
-        gateway_log_entries(),
-        key=lambda log_entry: (runtime_log_id(log_entry[2]) == selected_log_id, *log_entry[:2]),
+    entries = gateway_log_entries()
+    newest_log_entries = entries if exact else heapq.nlargest(
+        max_entries, entries, key=lambda log_entry: (runtime_log_id(log_entry[2]) == selected_log_id, *log_entry[:2]),
     )
     for _, _, log_path in newest_log_entries:
         candidates.append(
@@ -138,6 +146,31 @@ def _candidate_gateway_logs(
             )
         )
     return candidates
+
+
+async def resolve_gateway_log(
+    registry: GatewayWorkspaceRegistry, log_id: str, *, workspace_ids: tuple[str, ...] = (),
+) -> tuple[_LogCandidate, tuple[str, ...]]:
+    targets = [target for target in registry.targets() if target.connection_kind == "local"]
+    if not set(workspace_ids).issubset(target.workspace_id for target in targets):
+        raise LookupError("运行日志范围包含未登记的本机工作区")
+    candidates = [candidate for target in targets for candidate in _workspace_candidates(target, registry)]
+    if workspace_ids:
+        candidate = next((item for item in candidates if item.log_id == log_id), None)
+        if candidate is not None and candidate.log_path is not None:
+            associated = tuple(sorted({item.workspace_id for item in candidates
+                                       if item.workspace_id is not None and item.log_path == candidate.log_path}))
+            if set(workspace_ids).intersection(associated):
+                return candidate, associated
+    else:
+        gateway_candidates = await run_sync_shielded(
+            _candidate_gateway_logs, {item.log_path.name for item in candidates if item.log_path is not None},
+            selected_log_id=log_id, exact=True,
+        )
+        candidate = next((item for item in gateway_candidates if item.log_id == log_id), None)
+        if candidate is not None:
+            return candidate, ()
+    raise LookupError("运行日志来源已移除或不属于明确范围")
 
 
 def _workspace_candidates(
@@ -310,63 +343,11 @@ async def _logging_process_diagnostics(
         )))
 
 
-async def collect_gateway_diagnostics(
-    registry: GatewayWorkspaceRegistry,
-    *,
-    gateway_id: str | None = None,
-    gateway_name: str = "本机 Gateway",
-    gateway_connection_id: str | None = None,
-    connection_kind: GatewayConnectionKind = "local",
-    selected_workspace_id: str | None = None,
-    selected_log_id: str | None = None,
-    tail_lines: int = 300,
-    service_plugins: GatewayPluginRuntime | None = None,
-    observation: RuntimeObservation | None = None,
-) -> GatewayDiagnosticsDTO:
-    if not 20 <= tail_lines <= 1000:
-        raise ValueError("tail_lines 必须在 20..1000 范围内")
-    local_gateway_id = gateway_id or load_or_create_gateway_id(
-        get_gateway_root() / "identity.json"
-    )
-    workspace_dtos = [
-        workspace_dto
-        for workspace_dto in await registry.list_dtos()
-        if workspace_dto.connection_kind == "local"
-        and (
-            selected_workspace_id is None
-            or workspace_dto.workspace_id == selected_workspace_id
-        )
-    ]
-    if selected_workspace_id is not None and not workspace_dtos:
-        error = LookupError(f"Gateway 工作区不存在: {selected_workspace_id}")
-        raise LookupError(failure_detail(error, stage="gateway-diagnostic-workspace", label="Gateway 工作区不存在")) from error
-
-    workspace_items = [
-        GatewayDiagnosticWorkspaceDTO(
-            workspace_id=workspace_dto.workspace_id,
-            name=workspace_dto.name,
-            connection_kind=workspace_dto.connection_kind,
-            status=workspace_dto.status,
-            managed=workspace_dto.managed,
-            system_default=workspace_dto.system_default,
-            connection_error=workspace_dto.connection_error,
-        )
-        for workspace_dto in workspace_dtos
-    ]
-    local_workspace_targets = [
-        target
-        for target in registry.targets()
-        if target.connection_kind == "local"
-        and (
-            selected_workspace_id is None
-            or target.workspace_id == selected_workspace_id
-        )
-    ]
-    workspace_candidates = [
-        candidate
-        for target in local_workspace_targets
-        for candidate in _workspace_candidates(target, registry)
-    ]
+def _collect_logs(
+    workspace_candidates: list[_LogCandidate], *, selected_workspace_id: str | None,
+    selected_log_id: str | None, tail_lines: int, include_tail: bool = True,
+) -> tuple[list[_LogCandidate], str | None, list[GatewayDiagnosticLogDTO]]:
+    """在 worker 中完成目录枚举、文件元数据及选中日志的有界读取。"""
     if selected_workspace_id is None:
         known_workspace_files = {
             candidate.log_path.name
@@ -408,15 +389,79 @@ async def collect_gateway_diagnostics(
             ),
             preferred_log_candidates[0].log_id if preferred_log_candidates else None,
         )
-    log_results = []
-    for candidate in candidates:
-        is_selected = candidate.log_id == selected_log_id
-        log_dto = _read_log(
-            candidate,
-            tail_lines,
-            include_tail=is_selected,
+    log_results = [
+        _read_log(candidate, tail_lines, include_tail=include_tail and candidate.log_id == selected_log_id)
+        for candidate in candidates
+    ]
+    return candidates, selected_log_id, log_results
+
+
+async def collect_gateway_log_catalog(
+    registry: GatewayWorkspaceRegistry, *, workspace_id: str | None = None,
+    log_id: str | None = None,
+) -> tuple[list[_LogCandidate], list[GatewayDiagnosticLogDTO]]:
+    """输出通道只发现已登记日志，不触发健康、配置或遥测检查。"""
+    targets = [target for target in registry.targets() if target.connection_kind == "local"]
+    if workspace_id is not None and not any(target.workspace_id == workspace_id for target in targets):
+        raise LookupError(f"Gateway 工作区不存在: {workspace_id}")
+    workspace_candidates = [candidate for target in targets for candidate in _workspace_candidates(target, registry)]
+    candidates, _, logs = await run_sync_shielded(
+        _collect_logs, workspace_candidates, selected_workspace_id=workspace_id,
+        selected_log_id=log_id, tail_lines=300, include_tail=False,
+    )
+    return candidates, logs
+
+
+async def collect_gateway_diagnostics(
+    registry: GatewayWorkspaceRegistry,
+    *,
+    gateway_id: str | None = None,
+    gateway_name: str = "本机 Gateway",
+    gateway_connection_id: str | None = None,
+    connection_kind: GatewayConnectionKind = "local",
+    selected_workspace_id: str | None = None,
+    selected_log_id: str | None = None,
+    tail_lines: int = 300,
+    include_tail: bool = True,
+    service_plugins: GatewayPluginRuntime | None = None,
+    observation: RuntimeObservation | None = None,
+) -> GatewayDiagnosticsDTO:
+    if not 20 <= tail_lines <= 1000:
+        raise ValueError("tail_lines 必须在 20..1000 范围内")
+    local_gateway_id = gateway_id or load_or_create_gateway_id(
+        get_gateway_root() / "identity.json"
+    )
+    local_workspace_targets = [
+        target for target in registry.targets()
+        if target.connection_kind == "local"
+        and (selected_workspace_id is None or target.workspace_id == selected_workspace_id)
+    ]
+    if selected_workspace_id is not None and not local_workspace_targets:
+        error = LookupError(f"Gateway 工作区不存在: {selected_workspace_id}")
+        raise LookupError(failure_detail(error, stage="gateway-diagnostic-workspace", label="Gateway 工作区不存在")) from error
+    workspace_dtos = await registry.list_dtos(workspace_keys={target.key for target in local_workspace_targets})
+
+    workspace_items = [
+        GatewayDiagnosticWorkspaceDTO(
+            workspace_id=workspace_dto.workspace_id,
+            name=workspace_dto.name,
+            connection_kind=workspace_dto.connection_kind,
+            status=workspace_dto.status,
+            managed=workspace_dto.managed,
+            system_default=workspace_dto.system_default,
+            connection_error=workspace_dto.connection_error,
         )
-        log_results.append(log_dto)
+        for workspace_dto in workspace_dtos
+    ]
+    workspace_candidates = [
+        candidate
+        for target in local_workspace_targets
+        for candidate in _workspace_candidates(target, registry)
+    ]
+    candidates, selected_log_id, log_results = await run_sync_shielded(
+        _collect_logs, workspace_candidates, selected_workspace_id=selected_workspace_id,
+        selected_log_id=selected_log_id, tail_lines=tail_lines, include_tail=include_tail,
+    )
     processes = await _logging_process_diagnostics(registry, selected_workspace_id, candidates, service_plugins)
     observed = observation.status() if observation is not None else None
     plugin_observations = await service_plugins.observation_status(selected_workspace_id) if service_plugins else []
@@ -440,4 +485,6 @@ async def collect_gateway_diagnostics(
         processes=processes,
         observation=observed,
         plugin_observations=plugin_observations,
+        control_directory=str(get_gateway_root()),
+        log_directory=str(get_runtime_log_root()),
     )

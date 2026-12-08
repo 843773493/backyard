@@ -306,7 +306,7 @@ async def test_watch_released_attachment_uses_locator_and_only_publishes_selecte
     other_directory = attachment_directory(store, other_id)
     await service.start()
     stream = None
-    monkeypatch.setattr(workspace_api, "SSE_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(workspace_api, "EVENT_HEARTBEAT_INTERVAL_SECONDS", 0.05)
     try:
         await service.list_files(path=ref.directory_uri)
         await case.tracker.close(session_id=session)
@@ -322,24 +322,29 @@ async def test_watch_released_attachment_uses_locator_and_only_publishes_selecte
             _="local", watch_service=watcher, workspace_service=service,
         )
         stream = cast(AsyncGenerator[str, None], response.body_iterator)
-        assert await asyncio.wait_for(anext(stream), 5) == ": heartbeat\n\n"
-        await asyncio.wait_for(watcher.wait_until_ready((service._workspace_root,)), 5)
+        async with asyncio.timeout(5):
+            async for line in stream:
+                frame = json.loads(line)
+                if frame.get("event") == "ready":
+                    assert ref.directory_uri in frame["data"]["invalidated_roots"]
+                    break
+            else:
+                pytest.fail("附件观察未就绪")
         assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()
         (other_directory / "derived/secret.txt").write_text("未订阅的附件结果", encoding="utf-8")
         (service._workspace_root / ".boxteam/private-watch-secret").write_text("私有状态", encoding="utf-8")
         for _ in range(8):
-            assert await asyncio.wait_for(anext(stream), 5) == ": heartbeat\n\n"
+            assert json.loads(await asyncio.wait_for(anext(stream), 5))["type"] == "heartbeat"
         assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()
 
         assert (await service.get_file_content(path=ref.file_id)).content == "runtime original"
         changes = []
         for _ in range(100):
-            frame = await asyncio.wait_for(anext(stream), 5)
-            if frame.startswith(":"):
+            frame = json.loads(await asyncio.wait_for(anext(stream), 5))
+            if frame["type"] == "heartbeat":
                 continue
-            assert frame.startswith("event: changes\ndata: "), frame
-            batch = json.loads(frame.removeprefix("event: changes\ndata: "))
-            changes.extend(batch["changes"])
+            assert frame["event"] == "changes", frame
+            changes.extend(frame["data"]["changes"])
             if changes:
                 break
         assert changes and all(change["path"] == ref.directory_uri or change["path"].startswith(ref.directory_uri + "/") for change in changes)
@@ -394,7 +399,7 @@ async def test_reveal_holds_original_owner_through_native_dispatch(access_case, 
 
 
 @pytest.mark.parametrize("subscribed", [True, False], ids=["selected", "private"])
-async def test_replaying_original_file_operation_event_does_not_reopen_released_directory(access_case, subscribed: bool) -> None:
+async def test_reconnecting_file_observation_does_not_reopen_released_directory(access_case, subscribed: bool) -> None:
     case, session, ref, aid, directory = access_case
     container = case.runner.container
     store, service = container.attachment_blob_store, container.workspace_service
@@ -405,7 +410,6 @@ async def test_replaying_original_file_operation_event_does_not_reopen_released_
     try:
         owner = service.file_operations
         initial = await service.list_files(path=derived)
-        cursor = owner.store.latest_event_id()
         receipt = await service.create_file_entry(directory_path=derived, scope="workspace", name="result.txt", kind="file",
             intent=WorkspaceFileMutationIntentDTO(client_operation_id="op_" + uuid4().hex, client_sequence=1,
                 directory_key=initial.directory_key, expected_directory_revision=initial.directory_revision), actor="local")
@@ -416,40 +420,41 @@ async def test_replaying_original_file_operation_event_does_not_reopen_released_
             owner.require_ready()
             await asyncio.sleep(0.01)
         else:
-            pytest.fail("原文件 operation 未提交回放事件")
+            pytest.fail("原文件 operation 未提交")
         assert result.effect == "complete"
-        expected = next(value for value in owner.store.events(cursor) if value["operation_id"] == receipt.operation_id)
-        content = await service.get_file_content(path=file_uri_child(derived, "result.txt"))
+        await service.get_file_content(path=file_uri_child(derived, "result.txt"))
         deleted = await container.text_mutations.execute_async(PatchText(
             target=derived, input="*** Begin Patch\n*** Delete File: result.txt\n*** End Patch",
-            expected_versions={"result.txt": "sha256:" + content.revision}, explanation="显式恢复初始基线后回放原文件事件",
+            explanation="释放前恢复附件初始内容",
         ))
         assert deleted["status"] == "success"
         await case.tracker.close(session_id=session)
         assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()
         response = await stream_workspace_file_events(
-            WorkspaceFileWatchRequest(paths=[derived] if subscribed else [], after_event_id=expected["event_id"] - 1),
+            WorkspaceFileWatchRequest(paths=[derived] if subscribed else []),
             _="local", watch_service=container.workspace_file_watch_service, workspace_service=service,
         )
         stream = cast(AsyncGenerator[str, None], response.body_iterator)
-        pending = asyncio.create_task(anext(stream))
-        try:
+        async with asyncio.timeout(5):
+            async for raw in stream:
+                frame = json.loads(raw)
+                if frame.get("event") == "ready":
+                    break
+            else:
+                pytest.fail("重新连接的附件观察未就绪")
+            workspace_uri = service.file_paths.workspace_uri
+            assert frame["data"]["invalidated_roots"] == [derived if subscribed else workspace_uri]
+            assert frame["data"]["directories"] == frame["data"]["changes"] == []
+            (service._workspace_root / "public.txt").write_text("公开目录变化", encoding="utf-8")
             if not subscribed:
-                await asyncio.wait_for(container.workspace_file_watch_service.wait_until_ready((service._workspace_root,)), 5)
-                (service._workspace_root / "public.txt").write_text("公开目录变化", encoding="utf-8")
-            frame = await asyncio.wait_for(pending, 5)
-        finally:
-            pending.cancel()
-            await asyncio.gather(pending, return_exceptions=True)
-        assert frame.startswith("event: changes\ndata: "), frame
-        event = json.loads(frame.removeprefix("event: changes\ndata: "))
-        if subscribed:
-            assert event["event_id"] == expected["event_id"]
-            assert event["directories"] == expected["directories"]
-            assert event["snapshots"] == expected["snapshots"]
-        else:
-            assert event["changes"] == [{"kind": "create", "path": file_uri_child(service.file_paths.workspace_uri, "public.txt")}]
-            assert event["directories"] == event["snapshots"] == []
+                async for raw in stream:
+                    frame = json.loads(raw)
+                    if frame.get("event") == "changes":
+                        break
+                else:
+                    pytest.fail("未收到公开目录变化")
+                assert frame["data"]["changes"] == [{"kind": "create", "path": file_uri_child(workspace_uri, "public.txt")}]
+                assert frame["data"]["directories"] == []
         record = store._catalog.get_directory(aid)
         assert record.availability == "released" and record.release_pending == 0 and not directory.exists()
     finally:

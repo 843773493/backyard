@@ -1,11 +1,6 @@
 import type { ConversationView } from "../../../types/frontend";
 import type { ChatTurnProps } from "./ChatTurn";
 
-export const pendingActionProps = {
-  onRemovePending: async () => {},
-  onChangePendingPolicy: async () => {},
-};
-
 export const mediaProps = {
   apiPort: 8014,
   workspaceId: "gw_test",
@@ -41,8 +36,8 @@ export function conversation(
       created_at: "2026-07-16T00:00:01Z",
       updated_at: "2026-07-16T00:00:01Z",
     }],
-    responseParts: [{
-      part_id: "part_final",
+    responseItems: [{
+      id: "part_final",
       kind: "final_text",
       projection: "detail",
       status: "completed",
@@ -65,6 +60,10 @@ export function conversation(
     jobId: "job_1",
     pending: false,
     source: "turn",
+    turnId: "turn_fixture",
+    turnStatus: status === "running" ? "running" : status === "done" ? "completed" : "failed",
+    sourceViewId: "view_fixture", sourceViewRevision: 1,
+    activityOutline: {beforeCursor: null},
   };
 }
 
@@ -80,6 +79,5 @@ export function chatTurnProps(value: ConversationView): ChatTurnProps {
     sessionBusy: false,
     onLoadAgentStateMessageRawContent: loadAgentStateMessageRawContent,
     onReplayTurn: replayTurn,
-    ...pendingActionProps,
   };
 }

@@ -35,7 +35,7 @@ const agentEnd: TraceEvent = {
 
 const traceConversation = {
   conversationId: "msg_usage",
-  displayMode: "history",
+  displayMode: "live",
   sessionId: "ses_usage",
   userMessage: null,
   assistantMessages: [],
@@ -47,34 +47,21 @@ const traceConversation = {
 } satisfies ConversationView;
 
 const traceResult = conversationTokenUsage(traceConversation);
-assert(traceResult?.totalTokens === 270, "应从持久化 agent_end 恢复总 token");
+assert(traceResult?.totalTokens === 270, "应从实时 agent_end 读取总 token");
 assert(
   traceResult.cacheReadInputTokens === 180,
-  "应从持久化 agent_end 恢复缓存命中 token",
+  "应从实时 agent_end 读取缓存命中 token",
 );
 
-const messageConversation = {
-  ...traceConversation,
-  events: [],
-  assistantMessages: [
-    {
-      message_id: "msg_assistant_usage",
-      session_id: "ses_usage",
-      thread_id: "thr_usage",
-      role: "assistant",
-      content: "完成",
-      attachments: [],
-      metadata: { token_usage: tokenUsage },
-      created_at: "2026-07-13T00:00:01.000Z",
-      updated_at: "2026-07-13T00:00:01.000Z",
-    },
-  ],
-} satisfies ConversationView;
-
-assert(
-  conversationTokenUsage(messageConversation)?.modelCalls === 1,
-  "trace 缺失时应从 Assistant checkpoint metadata 恢复统计",
-);
+test("历史回合使用同一次请求的模型和用量，不受残留实时事件影响", () => {
+  const history = {
+    ...traceConversation, displayMode: "history",
+    lastModelRequest: { model: "persisted-model", usage: { ...tokenUsage, total_tokens: 300 } },
+  } satisfies ConversationView;
+  expect(conversationTokenUsage(history)?.totalTokens).toBe(300);
+  expect(conversationModelUsage(history)?.finalModelId).toBe("persisted-model");
+  expect(conversationTokenUsage({ ...history, lastModelRequest: null })).toBeNull();
+});
 
 assert(
   conversationTokenUsage({

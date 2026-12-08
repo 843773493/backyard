@@ -6,8 +6,8 @@ import sqlite3
 from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
+from app.core.identifier import create_uuid_hex
 from app.services.infrastructure.rollout_context.storage import (
     schema as storage_version,
 )
@@ -17,6 +17,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     require_historical_scope,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
+    CatalogBodyValidationCache,
     validate_catalog_body,
     validate_projection_membership,
 )
@@ -176,7 +177,7 @@ class RolloutSchemaIntrospectionMixin:
                     )
                 branch_id = strict_text(meta[0], field="database_meta.active_branch_id")
             else:
-                branch_id = "branch-" + uuid4().hex[:12]
+                branch_id = "branch-" + create_uuid_hex()
                 branch_result = connection.execute(
                     "INSERT INTO branches(branch_id, branch_kind, status, head_view_id, head_checkpoint_id, created_at, updated_at) VALUES (?, 'root', 'active', NULL, NULL, ?, ?)",
                     (branch_id, timestamp, timestamp),
@@ -290,9 +291,24 @@ class RolloutSchemaIntrospectionMixin:
                 f"database={row[0]}, supported={expected_version}"
             )
         if schema_version < expected_version:
+            if schema_version == 39 and expected_version == 40:
+                # 只为拒绝旧待发输入注明原身份；不读旧载荷、不改绑，也不跳过恢复。
+                pending = connection.execute(
+                    "SELECT e.session_id,e.thread_id,q.job_id,e.turn_id FROM execution_queue q "
+                    "JOIN executions e ON e.execution_id=q.execution_id "
+                    "JOIN database_meta m ON m.singleton_id=1 "
+                    "AND e.session_id=m.session_id AND e.thread_id=m.thread_id "
+                    "WHERE q.checkpoint_ns='' AND q.phase IN ('queued','claimed') AND e.turn_id IS NOT NULL "
+                    "ORDER BY q.admission_commit_id LIMIT 1",
+                ).fetchone()
+                if pending is not None:
+                    session_id, thread_id, job_id, turn_id = pending
+                    raise RuntimeError(
+                        "旧队列已有未结算的公开 Turn 绑定，请在原版本结算；不取消或改绑，保留原件: "
+                        f"session={session_id} thread={thread_id} job={job_id} turn={turn_id}"
+                    )
             raise RuntimeError(
-                "schema-incompatible: rollout SQLite 不符合当前 typed item/source binding 合同；"
-                "18/19/20/21/22/23/24/25版须通过显式 migrate_schema 顺序升级18→19→20→21→22→23→24→25→26；其余旧实验库不支持转换，原始数据保留；"
+                "schema-incompatible: rollout SQLite 旧版本须显式迁移，禁止仅修改版本号，原件保留；"
                 f"current={schema_version}, target={expected_version}"
             )
         if message_format_version != storage_version.MESSAGE_FORMAT_VERSION:
@@ -300,6 +316,10 @@ class RolloutSchemaIntrospectionMixin:
                 "rollout JSONL message format 版本不受支持: "
                 f"database={row[1]}, supported={storage_version.MESSAGE_FORMAT_VERSION}"
             )
+        if schema_version >= 28 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('team_source_observations') WHERE name='facet_hashes_json'"
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少团队 facet 投递回执结构")
         if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='index' "
             "AND name='item_catalog_background_result_identity'"
@@ -319,14 +339,32 @@ class RolloutSchemaIntrospectionMixin:
                 raise RuntimeError("schema-incompatible: rollout 缺少 view 创建顺序结构")
             if connection.execute("SELECT 1 FROM context_views WHERE creation_sequence<=0 LIMIT 1").fetchone() is not None:
                 raise RuntimeError("source-mismatch: context view 缺少已提交创建顺序")
+        if schema_version >= 38 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('checkpoints') "
+            "WHERE name='rewind_base_control_sequence' AND EXISTS ("
+            "SELECT COUNT(*) FROM pragma_table_info('context_view_item_blocks') "
+            "WHERE name IN ('rewind_root_headers_json','rewind_root_headers_control_sequence') "
+            "HAVING COUNT(*)=2)",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 Replay header 定位结构")
+        if schema_version >= 39 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='item_catalog_turnless_execution_index'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少无 Turn Item 的执行索引")
+        if schema_version >= 40 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('execution_queue') WHERE name='composer_received_commit_id' "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='composer_input_payloads')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 Composer 队列接收结构")
         validate_schema_journal(connection, schema_version)
 
-    def _validate_v2_commit_offsets(
-        self,
+    @staticmethod
+    def _validate_commit_offsets(
         connection: sqlite3.Connection,
         jsonl_path: Path,
         *,
         validate_jsonl_items: bool = True,
+        cache: CatalogBodyValidationCache | None = None,
     ) -> None:
         """校验 committed offset 的单一权威和 storage commit 链。"""
         # 完整历史审计只用于恢复、迁移与显式完整校验；普通快照只检查当前提交边界。
@@ -471,7 +509,7 @@ class RolloutSchemaIntrospectionMixin:
                             catalog_hash=catalog_hash,
                             payload_length=logical_length,
                             source_revision=source_revision,
-                            cache=self._host._catalog_body_validation_cache,
+                            cache=cache,
                         )
                     if (
                         item_offset < commit_start

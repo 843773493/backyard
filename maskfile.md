@@ -136,18 +136,13 @@
   bun run scripts/launch/cross-platform-development-target.mjs restart "$target" --profile development
 ```
 ## package
-> ### linux
-> [打包] 构建 Linux x64 发行包
+> ### desktop
+> [打包] 构建本机桌面包；Windows 包含后台与完整安装器
 ```sh
-  bun run package:linux-x64
+  bun run package:desktop
 ```
-> ### windows
-> [打包] 构建 Windows x64 发行包
+> ### runtime
+> [打包] 构建并验收本机 npm／命令行后台运行时
 ```sh
-  bun run package:windows-x64
-```
-> ### windows-cross
-> [打包] 跨平台构建 Windows x64 发行包
-```sh
-  bun run package:windows-x64-cross
+  bun run package:runtime
 ```

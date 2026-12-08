@@ -9,14 +9,13 @@ import commentjson
 import httpx
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_plugin_commands import (
-    PYTHON,
-    _archive,
-    plugin_gateway,  # noqa: F401 — 复用真实 Gateway fixture，产物仍按当前测试路径隔离。
-)
 from tests.support.plugin_package import install_plugin
+from tests.support.service_plugin_command_probe import (
+    PYTHON_COMMAND_SOURCE,
+    build_command_probe_archive,
+)
 
-FAULTY_PYTHON = PYTHON.replace(
+FAULTY_PYTHON = PYTHON_COMMAND_SOURCE.replace(
     "async def execute(arguments, context):",
     "reject_disable = False\nasync def execute(arguments, context):\n"
     "    global reject_disable\n"
@@ -37,7 +36,7 @@ async def reject_observation(request, call_next):
 
 
 def test_plugin_actual_diagnostics_partial_failure_and_restart_inheritance(
-    plugin_gateway: tuple[httpx.Client, TestRunContext],  # noqa: F811 — pytest 按名称注入导入的 fixture。
+    plugin_gateway: tuple[httpx.Client, TestRunContext],
     prepared_developer_tools_package: Path,
 ) -> None:
     client, context = plugin_gateway
@@ -58,7 +57,7 @@ def test_plugin_actual_diagnostics_partial_failure_and_restart_inheritance(
 
     gateway_id = exchange("GET", "/api/gateway/health")["gateway_id"]
     archive = context.artifacts_dir / "observation.zip"
-    _archive(archive, prepared_developer_tools_package, python_source=FAULTY_PYTHON)
+    build_command_probe_archive(archive, prepared_developer_tools_package, python_source=FAULTY_PYTHON)
     install_plugin(
         lambda path, payload: request("POST", path, json=payload),
         gateway_id=gateway_id,
@@ -71,9 +70,10 @@ def test_plugin_actual_diagnostics_partial_failure_and_restart_inheritance(
         path = "/api/gateway/config/sources/gateway_mutable_override"
         document = exchange("GET", path)
         config = commentjson.loads(document["jsonc"])
-        config.setdefault("plugins", {})["runtime"] = {"entries": bindings}
-        config["telemetry"] = {"runtime": {"enabled": enabled, "sample_ratio": 1, "sample_buffer_limit": limit}}
-        config["statistics"] = {"runtime": {"enabled": enabled, "collection_interval_ms": 1000}}
+        settings = config.setdefault("settings", {}).setdefault("gateway", {})
+        settings.setdefault("plugins", {})["runtime"] = {"entries": bindings}
+        settings["telemetry"] = {"runtime": {"enabled": enabled, "sample_ratio": 1, "sample_buffer_limit": limit}}
+        settings["statistics"] = {"runtime": {"enabled": enabled, "collection_interval_ms": 1000}}
         result = exchange("PUT", path, json={"gateway_id": gateway_id, "source_key": "gateway_mutable_override",
             "jsonc": json.dumps(config), "base_file_digest": document["file_digest"],
             "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],

@@ -16,6 +16,7 @@ for (const ancestor of ['plain', 'tests', 'test', 'node_modules']) {
       'upstream/extensions/sample/test/private.js': '不得复制',
       'upstream/extensions/sample/tests/private.js': '不得复制',
       'upstream/extensions/sample/node_modules/private/index.js': '不得发布依赖目录',
+      'upstream/extensions/simple-browser/package.json': JSON.stringify({ name: 'simple-browser', browser: './browser.js' }),
       'upstream/build/lib/buildEvents.ts': 'export {};',
       'upstream/src/tsconfig.json': '{}',
       'upstream/src/tsconfig.base.json': '{}',
@@ -38,6 +39,7 @@ for (const ancestor of ['plain', 'tests', 'test', 'node_modules']) {
       await expect(access(join(dist, 'extensions/sample', name))).rejects.toMatchObject({ code: 'ENOENT' });
     }
     await expect(access(join(dist, '.build'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(access(join(dist, 'extensions/simple-browser'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(root, 'upstream/extensions/esbuild-extension-common.mts'), 'utf8'))
       .toBe(files['upstream/extensions/esbuild-extension-common.mts']);
   });

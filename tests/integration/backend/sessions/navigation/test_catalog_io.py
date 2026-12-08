@@ -22,12 +22,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -68,7 +68,7 @@ async def test_product_delete_catalog_wait_keeps_owner_until_original_commit(
     assert worker is not None
     stopping: asyncio.Task[None] | None = None
     try:
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         record = store.get_subtree_delete_record(operation_id)
         pending = await _receipt(client, operation_id)
         assert pending.state == ("running" if stage == "mark" else "committed")
@@ -76,7 +76,7 @@ async def test_product_delete_catalog_wait_keeps_owner_until_original_commit(
         physical = source if stage == "mark" else target
         assert (physical / "session.json").read_bytes() == manifest
         stopping = asyncio.create_task(operations.stop())
-        await _turns()
+        await yield_event_loop_turns()
         assert not stopping.done() and not worker.done()
         assert store.get_subtree_delete_record(operation_id) == record
         native_step.release.set()
@@ -132,9 +132,9 @@ async def test_product_gc_catalog_read_cancel_keeps_original_node_for_same_owner
     monkeypatch.setattr(store, "list_completed_subtree_deletes", list_records)
     collecting = asyncio.create_task(resolver.collect_expired_operation_replays(now=now))
     try:
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         collecting.cancel("取消产品回收清单")
-        await _turns()
+        await yield_event_loop_turns()
         assert not collecting.done() and (target / "session.json").read_bytes() == manifest
         assert (await _receipt(client, operation_id)).settlement == "settled"
         native_step.release.set()

@@ -20,7 +20,6 @@ function information(): SessionInformationSnapshot {
       session_id: "ses_0190f2a3b4c570008000000000000001",
       workspace_id: "ws_local",
       title: "会话信息测试",
-      current_agent_id: "default",
       kind: "normal",
       parent_session_id: null,
       created_at: "2026-07-15T11:00:00Z",

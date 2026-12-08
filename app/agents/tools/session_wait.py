@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 from pydantic import Field
 
 from app.abstractions.communication import SessionCommunicationProtocol
@@ -17,7 +17,7 @@ from app.services.business.communication.wait import (
 
 
 def create_wait_for_session_tool(
-    session_id: str, *, communication_service: SessionCommunicationProtocol,
+    session_id: str | None, *, communication_service: SessionCommunicationProtocol,
     invocation_context: ToolInvocationContext,
 ) -> BaseTool:
     @tool("wait_for_session")
@@ -32,7 +32,7 @@ def create_wait_for_session_tool(
         """
         selectors = [WaitSelector(kind, value) for kind, value in (("communication", communication_id), ("job", job_id), ("turn", turn_id)) if value is not None]
         if len(selectors) > 1:
-            raise ValueError("wait selector 至多传一个（communication_id|job_id|turn_id）")
+            raise ToolException("wait selector 至多传一个（communication_id|job_id|turn_id）")
         binding = invocation_context.thread_binding
         if binding is None or binding.session_id != session_id:
             raise RuntimeError("wait 缺少精确 source thread binding")

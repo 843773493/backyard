@@ -6,10 +6,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from app.core.shielded_cleanup import run_cleanup_shielded, run_sync_shielded
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_residency_contracts import ResidencyBlocker
 from app.schemas.internal_v2.node_debug import (
     NodeDebugLaunchClaimDTO,
+    NodeDebugRunClaim,
 )
 from app.services.infrastructure.events.channel_events import (
     ResourceStateEventPublisher,
@@ -29,7 +32,9 @@ from app.services.infrastructure.node_debug.runtime_state import (
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
-from app.services.infrastructure.node_debug.session.thread_owner import NodeDebugOwner
+from app.services.infrastructure.node_debug.session.thread_owner import (
+    NodeDebugRunOwner,
+)
 from app.services.orchestration.thread_residency import (
     ThreadResidencyTracker,
 )
@@ -62,9 +67,21 @@ class NodeDebugProcessLeaseIdentity:
         process_instance_id: str,
     ) -> NodeDebugProcessLeaseIdentity:
         resource_id = f"node_debug_process:{session_id}:{thread_id}"
+        return cls._for_resource(resource_id, f"node-debug-owner:{session_id}:{thread_id}", process_instance_id)
+
+    @classmethod
+    def for_owner(cls, owner: NodeDebugRunOwner, process_instance_id: str):
+        session_id, key = owner
+        if session_id is not None:
+            return cls.for_process_instance(session_id=session_id, thread_id=key, process_instance_id=process_instance_id)
+        scope = f"workspace:{key}"
+        return cls._for_resource(f"node_debug_process:{scope}", f"node-debug-owner:{scope}", process_instance_id)
+
+    @classmethod
+    def _for_resource(cls, resource_id: str, holder_id: str, process_instance_id: str):
         return cls(
             resource_id=resource_id,
-            holder_id=f"node-debug-owner:{session_id}:{thread_id}",
+            holder_id=holder_id,
             lease_id=f"{resource_id}:{process_instance_id}",
             operation_id=process_instance_id,
         )
@@ -78,7 +95,7 @@ class NodeDebugClaimRuntime:
         *,
         session_store: NodeDebugSessionStore | None,
         external_resource_leases: ExternalResourceLeaseLedger,
-        runtimes: Mapping[NodeDebugOwner, NodeDebugRuntime],
+        runtimes: Mapping[NodeDebugRunOwner, NodeDebugRuntime],
         residency_tracker: ThreadResidencyTracker | None,
         state_events: ResourceStateEventPublisher | None,
     ) -> None:
@@ -89,26 +106,18 @@ class NodeDebugClaimRuntime:
         self._state_events = state_events
 
     async def settle_process_lease(
-        self,
-        *,
-        session_id: str,
-        thread_id: str,
-        process_instance_id: str,
+        self, *, owner: NodeDebugRunOwner, process_instance_id: str,
     ) -> None:
-        identity = NodeDebugProcessLeaseIdentity.for_process_instance(
-            session_id=session_id,
-            thread_id=thread_id,
-            process_instance_id=process_instance_id,
-        )
+        identity = NodeDebugProcessLeaseIdentity.for_owner(owner, process_instance_id)
         if self._external_resource_leases.get_lease(identity.lease_id) is None:
             return
         await self._external_resource_leases.settle(identity.lease_id)
 
-    async def write_launch_claim(self, claim: NodeDebugLaunchClaimDTO) -> None:
+    async def write_launch_claim(self, claim: NodeDebugRunClaim) -> None:
         store = self._session_store
         if store is None:
             return
-        tracker = self._residency_tracker
+        tracker = self._residency_tracker if isinstance(claim, NodeDebugLaunchClaimDTO) else None
         blocker_key = f"node_debug_claim_write:{claim.process_instance_id}"
         active = claim.phase in _NODE_DEBUG_BLOCKER_REASON
         if tracker is not None and active:
@@ -121,7 +130,8 @@ class NodeDebugClaimRuntime:
 
         async def publish() -> None:
             await run_sync_shielded(store.write_launch_claim, claim)
-            self._sync_residency_blocker(claim)
+            if isinstance(claim, NodeDebugLaunchClaimDTO):
+                self._sync_residency_blocker(claim)
 
         pending = asyncio.create_task(publish())
         try:
@@ -185,14 +195,16 @@ class NodeDebugClaimRuntime:
             return None
         return claim
 
-    def claim_for_runtime(
-        self,
-        runtime: NodeDebugRuntime,
-    ) -> NodeDebugLaunchClaimDTO | None:
-        claim = self.read_launch_claim(runtime.session_id, runtime.thread_id)
+    def read_run_claim(self, owner: NodeDebugRunOwner) -> NodeDebugRunClaim | None:
+        if self._session_store is None:
+            return None
+        return self._session_store.read_run_claim(owner)
+
+    def claim_for_runtime(self, runtime: NodeDebugRuntime) -> NodeDebugRunClaim | None:
+        claim = self.read_run_claim(runtime.owner)
         if claim is None or runtime.process_instance_id is None:
             return None
-        if claim.process_instance_id != runtime.process_instance_id:
+        if claim.process_instance_id != runtime.process_instance_id or claim.run_id != runtime.run_id:
             return None
         return claim
 
@@ -200,7 +212,7 @@ class NodeDebugClaimRuntime:
         # 进程monitor也通过原state_lock结清，不能越过尚未发布的同实例占用。
         async with runtime.state_lock:
             claim = await run_sync_shielded(self.claim_for_runtime, runtime)
-            if claim is None:
+            if claim is None or claim.phase == "settled":
                 return
             if claim.phase != "running":
                 await self.write_launch_claim(
@@ -208,14 +220,12 @@ class NodeDebugClaimRuntime:
                         claim,
                     )
                 )
-            identity = NodeDebugProcessLeaseIdentity.for_process_instance(
-                session_id=claim.session_id, thread_id=claim.thread_id,
-                process_instance_id=claim.process_instance_id,
-            )
+            identity = NodeDebugProcessLeaseIdentity.for_owner(runtime.owner, claim.process_instance_id)
 
             def register() -> None:
                 self._external_resource_leases.register_external(
-                    resource_id=identity.resource_id, kind="node_debug_process", lifetime_scope="session",
+                    resource_id=identity.resource_id, kind="node_debug_process",
+                    lifetime_scope="workspace" if runtime.session_id is None else "session",
                 )
                 self._external_resource_leases.acquire(
                     resource_id=identity.resource_id, turn_stream_id=identity.holder_id,
@@ -247,14 +257,12 @@ class NodeDebugClaimRuntime:
                 return
             if phase == "execution_lost":
                 self.notify_release_failed(
-                    session_id=claim.session_id,
-                    thread_id=claim.thread_id,
+                    owner=runtime.owner,
                     process_instance_id=claim.process_instance_id,
                 )
             if phase == "settled":
                 await self.settle_process_lease(
-                    session_id=claim.session_id,
-                    thread_id=claim.thread_id,
+                    owner=runtime.owner,
                     process_instance_id=claim.process_instance_id,
                 )
             await self.write_launch_claim(claim_marked(claim, phase=phase, reason=reason))
@@ -262,17 +270,12 @@ class NodeDebugClaimRuntime:
     def notify_release_failed(
         self,
         *,
-        session_id: str,
-        thread_id: str,
+        owner: NodeDebugRunOwner,
         process_instance_id: str,
     ) -> None:
         if self._state_events is None:
             return
-        resource_id = NodeDebugProcessLeaseIdentity.for_process_instance(
-            session_id=session_id,
-            thread_id=thread_id,
-            process_instance_id=process_instance_id,
-        ).resource_id
+        resource_id = NodeDebugProcessLeaseIdentity.for_owner(owner, process_instance_id).resource_id
         try:
             self._state_events.publish(resource_id=resource_id, state="release_failed")
         except (RuntimeError, ValueError):

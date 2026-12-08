@@ -4,27 +4,41 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 
+from app.core.workspace_upload_paths import upload_staging_root
+from app.schemas.internal_v2.workspace_file_operations import (
+    WorkspaceFileMutationIntentDTO,
+)
+from app.schemas.internal_v2.workspace_file_transfers import (
+    WorkspaceUploadFile,
+    WorkspaceUploadStart,
+)
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
+from app.services.infrastructure.workspace_files.store import WorkspaceFileStore
 from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.harness.python.run_context import TestRunContext
+from tests.support.workspace_file_transfers import deliver_upload
 from tests.support.workspaces import prepare_test_workspace
 
 PROBE = r'''
-import asyncio, io, os, sys
+import asyncio, os, sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 from app.schemas.internal_v2.workspace_file_operations import WorkspaceFileMutationIntentDTO
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_service import WorkspaceService
 from app.services.infrastructure.workspace_files import operations
+from tests.support.workspace_file_transfers import deliver_upload
 
 async def main():
     workspace, boundary, operation_id = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -65,8 +79,7 @@ async def main():
         raise AssertionError("非清理边界不应触达此探针")
     with patch.object(owner.store, "accept", acceptance), patch.object(owner, "_check_preconditions", preconditions), patch.object(operations, "publish_step", publication), patch.object(owner, "_settle", terminal):
         if boundary == "terminal_before_cleanup": owner._cleanup = cleanup
-        await service.upload_file_entries(directory_path="target", scope="workspace", actor="local", intent=intent,
-            entries=[("a.txt", io.BytesIO(b"a")), ("b.txt", io.BytesIO(b"b"))])
+        await deliver_upload(service, directory_path="target", intent=intent, entries=[("a.txt", b"a"), ("b.txt", b"b")])
         await asyncio.sleep(10)
     raise AssertionError("崩溃探针没有命中")
 asyncio.run(main())
@@ -105,9 +118,22 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
             with pytest.raises(KeyError):
                 owner.status([operation_id], actor="local")
             assert list((workspace / "target").iterdir()) == []
-            assert list((workspace / ".boxteam/navigation/workspace-files-staging").iterdir()) == []
+            assert list(upload_staging_root(workspace).iterdir()) == []
             return
         receipt = owner.status([operation_id], actor="local").operations[0]
+        if boundary == "after_accept":
+            assert receipt.state == "receiving"
+            assert list((workspace / "target").iterdir()) == []
+            snapshot = await service.list_files(path="target")
+            intent = WorkspaceFileMutationIntentDTO(client_operation_id=operation_id, client_sequence=1,
+                directory_key=snapshot.directory_key, expected_directory_revision=snapshot.directory_revision)
+            await deliver_upload(service, directory_path="target", intent=intent, entries=[("a.txt", b"a"), ("b.txt", b"b")])
+            async with asyncio.timeout(5):
+                while receipt.state != "committed":
+                    await asyncio.sleep(0.02)
+                    receipt = owner.status([operation_id], actor="local").operations[0]
+                while owner.store.cleanup_pending():
+                    await asyncio.sleep(0.02)
         assert receipt.operation_id == operation_id and receipt.client_sequence == 1
         assert receipt.state == ("rejected" if boundary == "partial" else "committed")
         assert receipt.effect == ("partial" if boundary == "partial" else "complete")
@@ -117,9 +143,70 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
         assert [item.name for item in listing.items] == ["a.txt", "b.txt"]
         assert listing.directory_revision == next(value.directory_revision for value in receipt.directories if value.directory_key.path == listing.path)
         assert owner.store.pending() == () and owner.store.cleanup_pending() == ()
-        assert owner.store.events(0)[-1]["operation_id"] == operation_id
-        assert list((workspace / ".boxteam/navigation/workspace-files-staging").iterdir()) == []
+        assert receipt.snapshots and receipt.directories
+        assert list(upload_staging_root(workspace).iterdir()) == []
         assert not list((workspace / "target").glob(".boxteam-file-*"))
     finally:
         await service.stop()
         service.close()
+
+
+@pytest.mark.parametrize("old_version", [3, 4])
+async def test_file_database_upgrade_preserves_original_transfer(recovery_case, old_version):
+    _, workspace, config = recovery_case
+    service = WorkspaceService(config_service=config, workspace_root=workspace)
+    await service.start()
+    owner = service.file_operations
+    operation_id = "op_" + uuid4().hex
+    stage_root = upload_staging_root(workspace)
+    try:
+        listing = await service.list_files(path="target")
+        intent = WorkspaceFileMutationIntentDTO(client_operation_id=operation_id, client_sequence=1,
+            directory_key=listing.directory_key, expected_directory_revision=listing.directory_revision)
+        content = b"pending transfer"
+        files = [WorkspaceUploadFile(path="existing.txt", size=len(content), hashes=[wire_chunk_hash(content)])]
+        receipt = await owner.upload_receiver.begin("target", "workspace",
+            WorkspaceUploadStart(intent=intent, client_id=uuid4().hex, files=files), "local")
+        owner.upload_receiver.claim(owner.upload_receiver.get(operation_id, "local"), files, "local")
+        accepted = owner.upload_receiver.get(operation_id, "local")
+        marker = (stage_root / operation_id / "owner.json").read_bytes()
+    finally:
+        await service.stop()
+        service.close()
+
+    database = workspace / ".boxteam/navigation/workspace-files.sqlite"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("DROP INDEX file_transfers_recent")
+        connection.execute("DROP INDEX file_transfers_actor_recent")
+        if old_version == 3:
+            connection.execute("ALTER TABLE operations DROP COLUMN domain")
+        connection.execute("CREATE TABLE events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)")
+        connection.execute("INSERT INTO events(payload) VALUES ('{}')")
+        connection.execute(f"PRAGMA user_version={old_version}")
+    before = database.read_bytes()
+
+    original = database
+    if old_version == 3:
+        with pytest.raises(RuntimeError, match="原库保留.*version=3"):
+            WorkspaceFileStore(workspace, owner.workspace_id)
+        assert database.read_bytes() == before
+    else:
+        recovered = WorkspaceService(config_service=config, workspace_root=workspace)
+        await recovered.start()
+        try:
+            current = recovered.file_operations.upload_receiver.get(operation_id, "local")
+            assert current == accepted
+            with closing(sqlite3.connect(database)) as connection:
+                assert connection.execute("PRAGMA user_version").fetchone() == (5,)
+                assert connection.execute("SELECT name FROM sqlite_schema WHERE name='events'").fetchone() is None
+        finally:
+            await recovered.stop()
+            recovered.close()
+        original, = database.parent.glob("workspace-files.sqlite.v4-*.bak")
+
+    assert (stage_root / operation_id / "owner.json").read_bytes() == marker
+    with closing(sqlite3.connect(original)) as connection:
+        assert connection.execute("SELECT operation_id,state,queue_seq FROM operations").fetchall() == [
+            (receipt.operation_id, "receiving", receipt.queue_seq),
+        ]
+        assert connection.execute("SELECT count(*) FROM events").fetchone() == (1,)

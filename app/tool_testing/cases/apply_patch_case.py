@@ -1,14 +1,9 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 
-from app.agents.tools.apply_patch import create_apply_patch_tool
-from app.services.infrastructure.workspace_files.text_owner import (
-    WorkspaceTextMutationOwner,
-)
+from app.runtime.tool_test_tools import build_apply_patch_test_tool
 from app.tool_testing.definitions import PreparedToolTest, ToolTestEvaluation
 from app.tool_testing.sandbox import ToolTestFilePaths
 
@@ -36,30 +31,9 @@ class ApplyPatchScenarioCase:
             attempt_file_path.parent.mkdir(parents=True, exist_ok=True)
             attempt_file_path.write_text(initial_content, encoding="utf-8")
 
-        expected_versions = {}
-        for relative_path in sorted(
-            self.initial_files.keys() | self.expected_files.keys()
-        ):
-            attempt_file_path = attempt_root / relative_path
-            try:
-                file_contents = attempt_file_path.read_bytes()
-            except FileNotFoundError:
-                expected_versions[relative_path] = "absent"
-            else:
-                expected_versions[relative_path] = (
-                    "sha256:" + sha256(file_contents).hexdigest()
-                )
-        apply_patch_tool = create_apply_patch_tool(
-            text_mutations=WorkspaceTextMutationOwner(
-                paths=file_paths,
-            ),
-        )
+        apply_patch_tool = build_apply_patch_test_tool(file_paths)
         return PreparedToolTest(
-            prompt=(
-                self.prompt_template
-                + "\nexpected_versions = "
-                + json.dumps(expected_versions, ensure_ascii=False)
-            ),
+            prompt=self.prompt_template,
             tool=apply_patch_tool,
         )
 

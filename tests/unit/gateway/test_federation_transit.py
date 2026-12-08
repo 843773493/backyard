@@ -16,27 +16,16 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 from fastapi import FastAPI
 
-from app.core.trace_middleware import reset_current_request_id, set_current_request_id
 from app.gateway.credentials import FederationCredentialStore
+from app.gateway.federation import endpoint
 from app.gateway.federation.dialer import HubDialRequest, dial_spoke_channel
-from app.gateway.federation.errors import (
-    FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_DEADLINE_EXCEEDED,
-    FEDERATION_GRANT_KIND_MISMATCH,
-    FEDERATION_TARGET_NOT_RESOLVABLE,
-    FEDERATION_UNKNOWN_PEER,
-    FederationError,
-)
-from app.gateway.federation.grants import (
-    MAX_GATEWAY_HOPS,
-    MAX_TRANSIT_GATEWAYS,
-    ContextGrantTarget,
-    GrantTarget,
-    ResourceNavigationGrantTarget,
-)
+from app.gateway.federation.grants import MAX_GATEWAY_HOPS, MAX_TRANSIT_GATEWAYS
 from app.gateway.federation.identity import load_or_create_signing_key
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.router import router as federation_router
@@ -46,7 +35,22 @@ from app.gateway.federation.store import (
     federation_control_database,
 )
 from app.gateway.runtime.process_ports import allocate_local_port_in_range
-from app.services.business.session_context_resource import (
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_GRANT_KIND_MISMATCH,
+    FEDERATION_TARGET_NOT_RESOLVABLE,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
+)
+from app.schemas.gateway.federation_targets import (
+    ContextGrantTarget,
+    GrantTarget,
+    ResourceNavigationGrantTarget,
+)
+from app.services.business.session_context_query.resources import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -363,6 +367,37 @@ async def test_spoke_b_reaches_spoke_c_through_hub_and_gets_reply(
 
 
 @pytest.mark.asyncio
+async def test_old_spoke_handshake_keeps_ordinary_relay_but_rejects_thread_activity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relay_body: dict[str, object],
+) -> None:
+    build_hello = endpoint.build_hello_payload
+
+    def welcome(**kwargs):
+        payload = build_hello(**kwargs)
+        if kwargs["local_gateway_id"] == "gateway_c":
+            del payload["capabilities"]
+        return payload
+
+    monkeypatch.setattr(endpoint, "build_hello_payload", welcome)
+    target = GrantTarget(gateway_id="gateway_c", workspace_id="22222222-2222-4222-8222-222222222222",
+                         session_id="ses_019b9dffc29a779e8564d196f78bb0a6")
+    async with _federation(tmp_path, c_catalog={target.session_id: (target.workspace_id,)}) as (_, source, old_target):
+        with pytest.raises(FederationError) as refused:
+            await source.service.relay_operation(
+                target=target, operation="thread_activity", body={"source": relay_body["source"], "target": relay_body["target"]},
+            )
+        assert refused.value.code == FEDERATION_CAPABILITY_DENIED
+        assert "delivery" not in refused.value.detail
+        assert old_target.service.session_main.operations == []
+        await source.service.relay_operation(target=target, operation="send", body={
+            "source": relay_body["source"], "target": relay_body["target"],
+            "payload": {"kind": "result", "content": "旧联邦仍可转发普通消息"},
+            "observation_id": "stub-response-id",  # 测试 Workspace port 不执行真实后端。
+        })
+        assert [item["operation"] for item in old_target.service.session_main.operations] == ["send"]
+
+
+@pytest.mark.asyncio
 async def test_hub_discovery_matches_only_the_owning_spoke(tmp_path: Path) -> None:
     """hub 只向 active spoke 转发一次；未命中的 spoke 不产生候选。"""
 
@@ -675,7 +710,7 @@ def operation_body(relay_body: dict[str, object], operation: str) -> dict[str, o
             "request_id": "req_transit_contract", "payload": {
                 "content": "撤权边界合同", "kind": "reply" if operation == "reply" else "question",
                 "reply_to_communication_id": "comm_question" if operation == "reply" else None,
-                "delivery_policy": "after_turn",
+                "queue_dispatch_policy": "after_execution",
             },
         }
     if operation == "wait":

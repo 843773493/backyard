@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 
 NodeDebugOwner = tuple[str, str]
+# 每个 Backend 只管理自身 Workspace；None 分支按配置 ID 定位，不解析 Session catalog。
+NodeDebugRunOwner = NodeDebugOwner | tuple[None, str]
 
 
 class SessionNodePathResolver(Protocol):
@@ -34,7 +36,7 @@ class SessionLifecycleReader(Protocol):
     """NodeDebug mutation 共享的 Session 生命周期准入。"""
 
     def session_write_admission(
-        self, session_id: str
+        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
     ) -> AbstractAsyncContextManager[None]: ...
 
     async def get(self, session_id: str) -> SessionDTO: ...

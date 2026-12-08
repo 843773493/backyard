@@ -7,7 +7,8 @@ MAINTAINED_SOURCE_ROOTS = (
     PROJECT_ROOT / "app",
     PROJECT_ROOT / "scripts",
     PROJECT_ROOT / "src" / "clients" / "web" / "src",
-    PROJECT_ROOT / "src" / "workspace-services",
+    PROJECT_ROOT / "plugins" / "developer-tools",
+    PROJECT_ROOT / "src" / "clients" / "shared" / "web-ui" / "attach",
     PROJECT_ROOT / "tests",
 )
 # fixtures 是二进制测试数据，不参与源码标记审计。
@@ -36,7 +37,7 @@ def _source_files() -> Iterator[Path]:
 
 def test_proto_is_the_only_public_protocol_source() -> None:
     assert (PROJECT_ROOT / "proto" / "boxteam" / "common" / "v1").is_dir()
-    assert (PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v1").is_dir()
+    assert (PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v2").is_dir()
     assert (PROJECT_ROOT / "proto" / "boxteam" / "workspace" / "v2").is_dir()
     assert (PROJECT_ROOT / "proto" / "boxteam" / "terminal" / "v1").is_dir()
     assert (PROJECT_ROOT / "proto" / "boxteam" / "browser" / "v1").is_dir()
@@ -44,7 +45,7 @@ def test_proto_is_the_only_public_protocol_source() -> None:
         PROJECT_ROOT / "proto" / "boxteam" / "workspace" / "v2" / "public.proto"
     ).is_file()
     assert (
-        PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v1" / "public.proto"
+        PROJECT_ROOT / "proto" / "boxteam" / "gateway" / "v2" / "public.proto"
     ).is_file()
     assert (PROJECT_ROOT / "scripts" / "generate_protocol.mjs").is_file()
     assert not (PROJECT_ROOT / "scripts" / "generate_public_types.mjs").exists()

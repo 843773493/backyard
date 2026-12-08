@@ -3,12 +3,19 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from boxteam.browser.v1 import browser_pb2
+from boxteam.gateway.v2 import proxy_pb2
+from boxteam.terminal.v1 import terminal_pb2
+from boxteam.workspace.v2 import (
+    file_events_pb2,
+    message_pb2,
+    public_pb2,
+)
 from google.protobuf import descriptor_pb2
 from google.protobuf.json_format import MessageToDict, ParseDict
 
 from app.gateway.protocol.proxy import proxy_target_to_proto
 from app.protocol.codecs.browser import browser_page_to_json, browser_page_to_proto
-from app.protocol.codecs.session_sse import session_sse_to_json, session_sse_to_proto
 from app.protocol.codecs.terminal import (
     terminal_session_to_json,
     terminal_session_to_proto,
@@ -17,22 +24,13 @@ from app.protocol.codecs.workspace_events import (
     file_change_batch_to_json,
     file_change_batch_to_proto,
 )
-from app.protocol.generated.boxteam.browser.v1 import browser_pb2
-from app.protocol.generated.boxteam.gateway.v2 import proxy_pb2
-from app.protocol.generated.boxteam.terminal.v1 import terminal_pb2
-from app.protocol.generated.boxteam.workspace.v2 import (
-    file_events_pb2,
-    message_pb2,
-    public_pb2,
-    session_stream_pb2,
-)
 from app.schemas.internal_v2.attachment import AttachmentRef
+from app.schemas.internal_v2.llm_probe import LlmModelMetadataDTO
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
 from app.schemas.internal_v2.session_changes import SessionFileChangeDTO
-from app.schemas.internal_v2.session_interaction import SessionExecutionSseDTO
 from app.schemas.internal_v2.text_mutation import CreateText, TextMutationRequest
 from app.schemas.internal_v2.turn import TurnAttachmentDTO
 from app.schemas.internal_v2.workspace_file_operations import (
@@ -42,6 +40,16 @@ from app.schemas.internal_v2.workspace_file_operations import (
 )
 
 BASELINE_PATH = Path(__file__).with_name("protocol_baseline.json")
+
+
+@pytest.mark.parametrize("context_window", [None, 128000])
+def test_model_capacity_preserves_unknown_and_independent_limits_through_proto_wire(context_window: int | None) -> None:
+    value = LlmModelMetadataDTO(max_input_tokens=64000, context_window=context_window,
+        sources={"max_input_tokens": "provider", **({"context_window": "upstream"} if context_window is not None else {})})
+    wire = ParseDict(value.model_dump(exclude_none=True), public_pb2.LlmModelMetadataDTO()).SerializeToString()
+    received = public_pb2.LlmModelMetadataDTO.FromString(wire)
+    assert received.HasField("context_window") is (context_window is not None)
+    assert LlmModelMetadataDTO.model_validate(MessageToDict(received, preserving_proto_field_name=True)) == value
 
 
 @pytest.mark.parametrize("has_directory", [True, False], ids=["directory", "legacy"])
@@ -92,7 +100,6 @@ def test_resource_read_request_and_media_result_survive_proto_wire() -> None:
     result = ResourceNavigationResultDTO.model_validate({
         "node": {"uri": request.uri, "resource_shape": "file", "operations": ["describe", "read"], "child_path": None},
         "content": "iVBORw==", "content_encoding": "base64", "media_type": "image", "mime_type": "image/png",
-        "content_hash": "sha256:" + "a" * 64,
     })
     encoded = ParseDict(result.model_dump(exclude_none=True), public_pb2.ResourceNavigationResultDTO()).SerializeToString()
     received = public_pb2.ResourceNavigationResultDTO.FromString(encoded)
@@ -128,12 +135,6 @@ def _baseline() -> dict[str, object]:
 
 def test_representative_boundaries_round_trip_through_protobuf_wire() -> None:
     baseline = _baseline()
-
-    sse = cast(dict[str, object], cast(dict[str, object], baseline["sse"])["job_updated"])["data"]
-    sse_value = SessionExecutionSseDTO.model_validate(cast(dict[str, object], sse))
-    sse_wire = session_sse_to_proto(sse_value).SerializeToString()
-    decoded_sse = session_stream_pb2.SessionExecutionSse.FromString(sse_wire)
-    assert cast(dict[str, object], session_sse_to_json(decoded_sse)["event"])["type"] == "job.updated"
 
     terminal = cast(dict[str, object], cast(dict[str, object], baseline["http_json"])["response"])["json"]
     terminal_value = cast(dict[str, object], cast(dict[str, object], terminal)["data"])
@@ -175,7 +176,7 @@ def test_workspace_file_list_directory_identity_survives_proto_wire(kind: str, r
 
 def test_attachment_text_mutation_keeps_exact_target_through_proto_wire() -> None:
     uri = "boxteam://gateway_0123456789abcdef0123456789abcdef/workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_0123456789abcdef0123456789abcdef/derived/output.txt"
-    value = TextMutationRequest.from_command(CreateText(target=uri, content="处理结果 Ω\n", expected_version="absent"))
+    value = TextMutationRequest.from_command(CreateText(target=uri, content="处理结果 Ω\n"))
     encoded = ParseDict(value.model_dump(exclude_none=True), public_pb2.TextMutationRequest()).SerializeToString()
     decoded = public_pb2.TextMutationRequest.FromString(encoded)
     assert TextMutationRequest.model_validate(MessageToDict(decoded, preserving_proto_field_name=True)) == value
@@ -190,16 +191,9 @@ def workspace_file_batch() -> dict[str, object]:
     return {
         "changes": [{"kind": "edit", "path": directory + "/%E4%B8%AD.txt"}],
         "overflow": True,
-        "event_id": 2**53 + 19,
         "directories": [{"directory_key": key, "directory_revision": 2**53 + 11, "exists": False}],
         "invalidated_roots": [root],
-        "snapshots": [{
-            "root_path": root, "path": directory,
-            "items": [{"name": "中.txt", "path": directory + "/%E4%B8%AD.txt", "kind": "file",
-                       "has_children": False, "size": 2**53 + 31, "modified_at": None}],
-            "truncated": False, "limit": 500, "next_cursor": None,
-            "directory_key": key, "directory_revision": 2**53 + 13,
-        }],
+        "operation_ids": ["op_0123456789abcdef0123456789abcdef"],
     }
 
 
@@ -210,20 +204,14 @@ def test_workspace_file_changes_preserve_full_public_shape_through_proto_wire(
     decoded = file_events_pb2.WorkspaceFileChangeBatch.FromString(encoded)
     value = file_change_batch_to_json(decoded)
     assert value == workspace_file_batch
-    assert type(value["event_id"]) is int
     directories = cast(list[dict[str, object]], value["directories"])
     assert type(directories[0]["directory_revision"]) is int
-    snapshots = cast(list[dict[str, object]], value["snapshots"])
-    assert type(snapshots[0]["directory_revision"]) is int
-    items = cast(list[dict[str, object]], snapshots[0]["items"])
-    assert type(items[0]["size"]) is int and items[0]["modified_at"] is None
 
 
 def test_workspace_file_changes_keep_empty_defaults() -> None:
     encoded = file_change_batch_to_proto({"changes": [], "overflow": False}).SerializeToString()
     assert file_change_batch_to_json(file_events_pb2.WorkspaceFileChangeBatch.FromString(encoded)) == {
-        "changes": [], "overflow": False, "directories": [], "event_id": 0,
-        "invalidated_roots": [], "snapshots": [],
+        "changes": [], "overflow": False, "directories": [], "invalidated_roots": [], "operation_ids": [],
     }
 
 
@@ -242,12 +230,10 @@ def test_workspace_file_changes_reject_native_paths_at_both_boundaries(path: str
 
 
 @pytest.mark.parametrize("boundary", ["encode", "decode"])
-@pytest.mark.parametrize("field", ["kind", "event_id"])
-def test_workspace_file_changes_keep_business_validation(field: str, boundary: str) -> None:
+def test_workspace_file_changes_keep_business_validation(boundary: str) -> None:
     root = "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/files/root"
-    value = {"changes": [{"kind": "rename" if field == "kind" else "edit", "path": root + "/a.txt"}],
-             "overflow": False, "event_id": -1 if field == "event_id" else 1}
-    with pytest.raises(ValueError, match=field):
+    value = {"changes": [{"kind": "rename", "path": root + "/a.txt"}], "overflow": False}
+    with pytest.raises(ValueError, match="kind"):
         if boundary == "encode":
             file_change_batch_to_proto(value)
         else:

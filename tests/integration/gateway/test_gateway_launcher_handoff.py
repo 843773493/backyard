@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -8,14 +9,15 @@ import signal
 import sqlite3
 import subprocess
 import time
-from collections.abc import Callable
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import commentjson
 import httpx
+from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
-from app.core.logging_contract import load_runtime_log_contract
+from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
@@ -26,28 +28,16 @@ from tests.integration.gateway.runtime_logging_controls import (
     verify_runtime_logging_diagnostics_ui,
     verify_runtime_logging_reload,
 )
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.developer_tools import (
+    seed_developer_tools_package,
+    wait_for_workspace_plugin_handoff,
+)
+from tests.support.gateway_config import write_source_launcher_manifest
 from tests.support.model_stream.config import prepare_e2e_model_stream_config
-from tests.support.ports import integration_port_block_for_file
-
-
-def _get_json(
-    url: str,
-    token: str,
-    *,
-    cookie: str | None = None,
-) -> dict[str, object]:
-    headers = {"X-Local-Token": token}
-    if cookie is not None:
-        headers["Cookie"] = cookie
-    request = Request(url, headers=headers)
-    with urlopen(request, timeout=2) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise TypeError(f"Gateway 响应必须是对象: url={url}")
-        request_id = payload.get("request_id")
-        if response.headers.get("X-Request-ID") != request_id:
-            raise AssertionError(f"Gateway request_id 头体不一致: payload={payload}")
-        return payload
+from tests.support.ports import integration_ports_for_file
+from tests.support.processes.gateway import read_gateway_json, wait_for_gateway_json
+from tests.support.processes.workspace import resolve_workspace_python_executable
 
 
 def _request_json(
@@ -66,50 +56,24 @@ def _request_json(
         body = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     request = Request(url, data=body, method=method, headers=headers)
-    with urlopen(request, timeout=10) as response:
-        result = json.loads(response.read().decode("utf-8"))
-        if not isinstance(result, dict):
-            raise TypeError(f"Gateway 响应必须是对象: url={url}")
-        request_id = result.get("request_id")
-        if response.headers.get("X-Request-ID") != request_id:
-            raise AssertionError(f"Gateway request_id 头体不一致: payload={result}")
-        return result
-
-
-def _wait_for_json(
-    url: str,
-    token: str,
-    process: subprocess.Popen[str],
-    predicate: Callable[[dict[str, object]], bool],
-    *,
-    timeout_seconds: float = 120,
-    cookie: str | None = None,
-) -> dict[str, object]:
-    deadline = time.monotonic() + timeout_seconds
-    last_error: Exception | None = None
-    last_payload: dict[str, object] | None = None
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise RuntimeError(
-                f"Launcher 提前退出: pid={process.pid}, returncode={process.returncode}"
-            )
-        try:
-            payload = _get_json(url, token, cookie=cookie)
-            last_payload = payload
-            if predicate(payload):
-                return payload
-        except (OSError, TypeError, ValueError, AssertionError) as error:
-            last_error = error
-        time.sleep(0.5)
-    raise TimeoutError(
-        f"Gateway 响应在 {timeout_seconds} 秒内未满足条件: "
-        f"url={url}, last_payload={last_payload}, last_error={last_error}"
-    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            if not isinstance(result, dict):
+                raise TypeError(f"Gateway 响应必须是对象: url={url}")
+            request_id = result.get("request_id")
+            if response.headers.get("X-Request-ID") != request_id:
+                raise AssertionError(f"Gateway request_id 头体不一致: payload={result}")
+            return result
+    except HTTPError as error:
+        with error:
+            error.add_note(error.read().decode("utf-8", errors="replace"))
+        raise
 
 
 def test_launcher_rejects_shared_log_sink_before_rotation(tmp_path: Path) -> None:
     project_root = Path.cwd()
-    contract = load_runtime_log_contract(project_root)
+    contract = load_runtime_log_contract()
     boxteam_home = tmp_path / "home"
     log_path = contract.path_for(contract.root_for(boxteam_home), "gateway")
     log_path.parent.mkdir(parents=True)
@@ -122,7 +86,10 @@ def test_launcher_rejects_shared_log_sink_before_rotation(tmp_path: Path) -> Non
         env={
             **os.environ,
             "BOXTEAM_HOME": str(boxteam_home),
-            "BOXTEAM_RUNTIME_MANIFEST": str(project_root / "out/development-runtime/runtime-manifest.json"),
+            "BOXTEAM_RUNTIME_MANIFEST": str(write_source_launcher_manifest(
+                tmp_path / "runtime-manifest.json",
+                python_executable=resolve_workspace_python_executable(project_root),
+            )),
             "BOXTEAM_SERVICE_LOG_PATH": str(log_path),
             "BOXTEAM_SERVICE_LOG_CAPTURED": "0",
         },
@@ -139,11 +106,13 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     request,
     integration_workspace_root_path: str,
     web_workbench_assets: Path,
+    prepared_developer_tools_package: Path,
 ) -> None:
     project_root = Path.cwd().resolve()
     workspace_root = Path(integration_workspace_root_path).resolve()
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home, workspace_defaults=True)
     token = "launcher-handoff-test-token"
     credential_path = (
         boxteam_home / "state" / "gateway" / "credentials" / "local-token"
@@ -152,17 +121,16 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     credential_path.write_text(f"{token}\n", encoding="utf-8")
     credential_path.chmod(0o600)
 
-    port = integration_port_block_for_file(Path(request.node.fspath)).port(20)
+    port = integration_ports_for_file(Path(request.node.fspath)).port(20)
     node_executable = shutil.which("node")
     bun_executable = shutil.which("bun")
     if node_executable is None or bun_executable is None:
         raise RuntimeError("Launcher 集成测试需要 PATH 中存在 node 和 bun")
-    python_executable = project_root / ".venv" / "bin" / "python"
-    if not python_executable.is_file():
-        raise FileNotFoundError(f"测试 Python 解释器不存在: {python_executable}")
-    runtime_manifest = project_root / "out" / "development-runtime" / "runtime-manifest.json"
-    if not runtime_manifest.is_file():
-        raise FileNotFoundError(f"Launcher runtime manifest 不存在: {runtime_manifest}")
+    python_executable = resolve_workspace_python_executable(project_root)
+    runtime_manifest = write_source_launcher_manifest(
+        context.runtime_root_for_node(request.node.nodeid) / "runtime-manifest.json",
+        python_executable=python_executable,
+    )
 
     artifacts = context.artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -198,22 +166,19 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     workspace_config = commentjson.loads(
         workspace_config_path.read_text(encoding="utf-8")
     )
-    primary_provider = next(
-        provider
-        for provider in workspace_config["llm"]["providers"]
-        if provider["id"] == "primary"
-    )
-    primary_provider.update(
+    workspace_settings = workspace_config["settings"]["workspace"]
+    primary_provider = workspace_settings["llm"]["providers"]["primary"]
+    primary_provider["models"]["default"]["model"] = "big-pickle"
+    workspace_config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {
             "endpoint": "https://opencode.ai/zen/v1",
-            "model": "big-pickle",
             "api_key": "${LAUNCHER_HANDOFF_MODEL_KEY}",
             "custom_llm_provider": "openai",
         }
     )
-    workspace_config["agents"]["default"]["model"] = {
-        "primary_provider": "primary",
-        "fallback_providers": [],
+    workspace_settings["llm"]["model_plans"]["default"] = {
+        "primary": {"provider_id": "primary", "model_id": "default"},
+        "fallbacks": [],
     }
     workspace_config_path.write_text(
         json.dumps(workspace_config, ensure_ascii=False, indent=2) + "\n",
@@ -232,7 +197,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         health_url = f"http://127.0.0.1:{port}/api/gateway/health"
         status_url = f"http://127.0.0.1:{port}/api/gateway/config/reload-status"
         gateway_events_url = f"http://127.0.0.1:{port}/api/gateway/config/events"
-        initial_health = _wait_for_json(
+        initial_health = wait_for_gateway_json(
             health_url,
             token,
             process,
@@ -251,7 +216,15 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         )
         workspace_sources_url = f"http://127.0.0.1:{port}/api/v1/config/sources"
         workspace_events_url = f"http://127.0.0.1:{port}/api/v1/config/events"
-        initial_config = _wait_for_json(
+        async def wait_for_handoff() -> None:
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
+                                         headers={"X-Local-Token": token}, trust_env=False) as client:
+                await wait_for_workspace_plugin_handoff(
+                    client, gateway_id=initial_data["gateway_id"], workspace_id=read_workspace_id(workspace_root),
+                )
+
+        asyncio.run(wait_for_handoff())
+        initial_config = wait_for_gateway_json(
             workspace_config_url,
             token,
             process,
@@ -266,7 +239,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         initial_reload = initial_metadata.get("reload")
         if not isinstance(initial_reload, dict):
             raise TypeError(f"初始 Workspace 配置 reload 无效: {initial_config}")
-        initial_sources = _get_json(
+        initial_sources = read_gateway_json(
             workspace_sources_url,
             token,
         ).get("data")
@@ -309,7 +282,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         api_config_data = api_config.get("data")
         assert isinstance(api_config_data, dict)
         assert api_config_data["auto_summarize"] is False
-        workspace_status = _wait_for_json(
+        workspace_status = wait_for_gateway_json(
             workspace_status_url,
             token,
             process,
@@ -320,7 +293,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         )
         workspace_status_data = workspace_status["data"]
         assert isinstance(workspace_status_data, dict)
-        workspace_event_payload = _wait_for_json(
+        workspace_event_payload = wait_for_gateway_json(
             workspace_events_url,
             token,
             process,
@@ -348,7 +321,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert api_event_ids
         workspace_cursor = workspace_event_data["cursor"]
         assert isinstance(workspace_cursor, int)
-        replayed_workspace_events = _get_json(
+        replayed_workspace_events = read_gateway_json(
             workspace_events_url,
             token,
         )
@@ -360,7 +333,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             if isinstance(event, dict)
             and event.get("event_id") in api_event_ids
         } == api_event_ids
-        after_workspace_cursor = _get_json(
+        after_workspace_cursor = read_gateway_json(
             f"{workspace_events_url}?after={workspace_cursor}",
             token,
         )
@@ -369,16 +342,13 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert after_workspace_data["events"] == []
 
         workspace_config_path = workspace_root / ".boxteam" / "workspace.jsonc"
-        workspace_document = workspace_config_path.read_text(encoding="utf-8")
-        stripped_workspace_document = workspace_document.rstrip()
-        if not stripped_workspace_document.endswith("}"):
-            raise AssertionError("Workspace JSONC 根文档不是对象")
+        workspace_document = commentjson.loads(workspace_config_path.read_text(encoding="utf-8"))
+        workspace_document["settings"]["workspace"].setdefault("ui", {})["default_model"] = "integration-file-model"
         workspace_config_path.write_text(
-            stripped_workspace_document[:-1]
-            + ',\n  "ui": {"default_model": "integration-file-model"}\n}\n',
+            json.dumps(workspace_document, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        file_config = _wait_for_json(
+        file_config = wait_for_gateway_json(
             workspace_config_url,
             token,
             process,
@@ -390,7 +360,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         file_config_data = file_config["data"]
         assert isinstance(file_config_data, dict)
         assert file_config_data["default_model"] == "integration-file-model"
-        file_event_payload = _wait_for_json(
+        file_event_payload = wait_for_gateway_json(
             f"{workspace_events_url}?after={workspace_cursor}",
             token,
             process,
@@ -430,17 +400,17 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             f"http://127.0.0.1:{port}/api/v1/sessions/{session_id}/messages",
             token,
             method="POST",
-            payload={
+            payload=with_message_run_operation_id({
                 "message": {"content": "请回复 LAUNCHER_HANDOFF_JOB_OK"},
                 "run": {"mode": "single_agent", "agent_id": "default"},
-            },
+            }),
         )
         message_data = message_payload.get("data")
         assert isinstance(message_data, dict)
         assert message_data["thread_id"] == thread_id
         job_id = message_data.get("job_id")
         assert isinstance(job_id, str)
-        completed_job = _wait_for_json(
+        completed_job = wait_for_gateway_json(
             f"http://127.0.0.1:{port}/api/v1/jobs/{job_id}",
             token,
             process,
@@ -454,7 +424,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert isinstance(completed_job_data, dict)
         assert completed_job_data["status"] in {"completed", "succeeded"}
         assert completed_job_data["thread_id"] == thread_id
-        messages = _get_json(
+        messages = read_gateway_json(
             f"http://127.0.0.1:{port}/api/v1/sessions/{session_id}/messages",
             token,
         )["data"]
@@ -467,28 +437,21 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
 
         verify_runtime_logging_reload(f"http://127.0.0.1:{port}", token, boxteam_home, artifacts=artifacts)
         verify_runtime_logging_diagnostics_ui(f"http://127.0.0.1:{port}", artifacts=artifacts)
-        before_restart_status = _get_json(status_url, token)["data"]
+        before_restart_status = read_gateway_json(status_url, token)["data"]
         assert isinstance(before_restart_status, dict)
         active_before_restart = before_restart_status["active_revision"]
         assert isinstance(active_before_restart, int)
         config_path = boxteam_home / "config" / "gateway.jsonc"
-        document = config_path.read_text(encoding="utf-8")
-        poll_match = re.search(
-            r'("poll_interval_seconds":\s*)([0-9]+(?:\.[0-9]+)?)'
-            r'(\s*// Gateway 进程健康检查轮询周期)',
-            document,
-        )
-        if poll_match is None:
-            raise AssertionError("测试没有找到 Gateway runtime 配置字段")
-        previous_poll_interval = float(poll_match.group(2))
+        source_document = read_gateway_json(
+            f"http://127.0.0.1:{port}/api/gateway/config/sources/gateway_mutable_override", token,
+        )["data"]
+        assert isinstance(source_document, dict)
+        document = commentjson.loads(source_document["jsonc"])
+        previous_poll_interval = float(source_document["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"])
         next_poll_interval = previous_poll_interval + 0.25
-        changed_document = (
-            document[: poll_match.start(2)]
-            + f"{next_poll_interval:g}"
-            + document[poll_match.end(2) :]
-        )
-        config_path.write_text(changed_document, encoding="utf-8")
-        pending = _wait_for_json(
+        document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("runtime", {}).setdefault("gateway", {}).setdefault("process", {}).setdefault("health", {})["poll_interval_seconds"] = next_poll_interval
+        config_path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        pending = wait_for_gateway_json(
             status_url,
             token,
             process,
@@ -503,7 +466,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert isinstance(candidate_id, str)
         candidate_ref = pending_data.get("candidate_ref")
         assert isinstance(candidate_ref, str)
-        gateway_event_payload = _wait_for_json(
+        gateway_event_payload = wait_for_gateway_json(
             gateway_events_url,
             token,
             process,
@@ -529,7 +492,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         gateway_event_cursor = gateway_event_data["cursor"]
         assert isinstance(gateway_event_cursor, int)
 
-        log_contract = load_runtime_log_contract(project_root)
+        log_contract = load_runtime_log_contract()
         log_root = log_contract.root_for(boxteam_home)
         gateway_log = log_contract.path_for(log_root, "gateway")
         launcher_log = log_contract.path_for(log_root, "launcher")
@@ -559,7 +522,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             restart_payload = json.loads(response.read().decode("utf-8"))
         assert restart_payload["data"]["previous_process_id"] == initial_process_id
 
-        final_health = _wait_for_json(
+        final_health = wait_for_gateway_json(
             health_url,
             token,
             process,
@@ -572,7 +535,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert isinstance(final_data, dict)
         new_process_id = final_data["process_id"]
         assert isinstance(new_process_id, int)
-        final_status = _wait_for_json(
+        final_status = wait_for_gateway_json(
             status_url,
             token,
             process,
@@ -585,7 +548,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert final_status_data["restart_required"] is False
         assert final_status_data["active_revision"] == pending_data["pending_revision"] + 1
         assert candidate_ref not in {final_status_data.get("candidate_ref")}
-        replayed_gateway_events = _get_json(gateway_events_url, token)
+        replayed_gateway_events = read_gateway_json(gateway_events_url, token)
         replayed_gateway_data = replayed_gateway_events["data"]
         assert isinstance(replayed_gateway_data, dict)
         assert {
@@ -594,7 +557,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             if isinstance(event, dict)
             and event.get("event_id") in gateway_candidate_event_ids
         } == gateway_candidate_event_ids
-        promoted_gateway_events = _get_json(
+        promoted_gateway_events = read_gateway_json(
             f"{gateway_events_url}?after={gateway_event_cursor}",
             token,
         )

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -15,32 +16,32 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
-)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "phases", [("before-unload", "after-unload"), ("workspace-browser",)],
-    ids=["unload-restart", "workspace-browser"],
+    "phases", [("before-unload", "after-unload"), ("workspace-browser",), ("management-open",)],
+    ids=["unload-restart", "workspace-browser", "management-open"],
 )
 async def test_persistent_resources_through_real_workbench(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
-    web_workbench_assets: Path,
     prepared_developer_tools_package: Path,
     phases: tuple[str, ...],
 ) -> None:
@@ -49,13 +50,16 @@ async def test_persistent_resources_through_real_workbench(
     workspace = Path(integration_workspace_root_path)
     artifacts = scope.artifacts_dir
     runtime = scope.runtime_root_for_node(request.node.nodeid)
+    prepared_assets = os.getenv("BOXTEAM_RESOURCE_WEB_ASSETS")
+    assets = source_workbench_assets(request, prepared_assets)
+    assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file(), assets
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if chromium is None:
         pytest.fail("持久资源 Web Integration 需要真实 Chromium")
-    ports = integration_port_block_for_file(Path(request.node.path))
+    ports = integration_ports_for_file(Path(request.node.path))
     workspace_config_path = workspace / ".boxteam" / "workspace.jsonc"
     workspace_config = commentjson.loads(workspace_config_path.read_text(encoding="utf-8"))
-    workspace_config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
+    workspace_config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
     ] = f"http://127.0.0.1:{ports.port(21)}"
     workspace_config_path.write_text(
@@ -67,12 +71,12 @@ async def test_persistent_resources_through_real_workbench(
             artifacts, runtime_root=runtime, business_assertion="persistent-resource-lifecycle",
         ))
         gateway_home = scope.boxteam_home_for_node(request.node.nodeid)
-        copy_prepared_developer_tools_package(prepared_developer_tools_package, gateway_home)
+        seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(21),
             boxteam_home=gateway_home, artifacts_dir=artifacts / "gateway",
             extra_env=temporary_environment | replay.environment | {
-                "BOXTEAM_WEB_ASSETS": str(web_workbench_assets),
+                "BOXTEAM_WEB_ASSETS": str(assets),
                 "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(10)),
             },
             asgi_app="tests.support.e2e_control.gateway_app:app",
@@ -87,7 +91,7 @@ async def test_persistent_resources_through_real_workbench(
             gateway_id = owner["gateway_id"]
             await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("terminal", "browser"),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
         environment = os.environ | temporary_environment | replay.environment | {
             "BOXTEAM_BROWSER_BASE_URL": base_url, "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
@@ -95,13 +99,21 @@ async def test_persistent_resources_through_real_workbench(
             "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
         for phase in phases:
+            command = ["bun", "tests/integration/clients/web/persistent_resource_lifecycle.mjs", phase]
+            supervisor = project / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
+            supervised_command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+                                  "--timeout-seconds", "240", "--", *command]
             result = await asyncio.to_thread(
                 subprocess.run,
-                ["bun", "tests/integration/clients/web/persistent_resource_lifecycle.mjs", phase],
-                cwd=project, env=environment, capture_output=True, text=True, timeout=240, check=False,
+                supervised_command,
+                cwd=project, env=environment, capture_output=True, text=True, timeout=255, check=False,
             )
             (artifacts / f"{phase}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-            (artifacts / f"{phase}-process.json").write_text(json.dumps({"exit_code": result.returncode}) + "\n", encoding="utf-8")
+            (artifacts / f"{phase}-process.json").write_text(json.dumps({
+                "command": command, "supervised_command": supervised_command, "cwd": str(project),
+                "exit_code": result.returncode, "timeout_seconds": 240, "memory_limit_kb": 4194304,
+                "assets": str(assets),
+            }) + "\n", encoding="utf-8")
             phase_result = artifacts / f"{phase}.json"
             details = phase_result.read_text() if phase_result.is_file() else "阶段报告未生成"
             assert result.returncode == 0, f"{phase}: {result.stdout}\n{result.stderr}\n{details}"
@@ -126,9 +138,17 @@ async def test_persistent_resources_through_real_workbench(
         if phases == ("workspace-browser",):
             assert facts["workspace_browser_created_and_deleted"] is True
             return
+        if phases == ("management-open",):
+            assert facts["terminal_management"]["selected_output_visible"] is True
+            assert facts["browser_management"]["attached"] is True
+            assert facts["workspace_browser_created_and_deleted"] is True
+            return
         assert facts["kinds"] == ["terminal", "browser"]
         assert facts["real_model_job_completed"] is True
         assert facts["unload_associations_removed"] is True
         assert facts["other_thread_attach_detach"] is True
         assert facts["session_deleted_resources_accessible"] is True
+        assert facts["retained_browser_editor"] is True
+        assert facts["restored_browser_editor"] == {"movedToGroup": 2, "resource_id": facts["browser_id"]}
+        assert facts["no_browser_replacement"] is True
         assert facts["conflict_shown_and_owner_refetched"] is True

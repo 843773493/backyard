@@ -84,7 +84,7 @@ def seal_inputs(registry_db):
 
     def build(name, *, previous=None, reason=None, selected_tools=tools):
         transition = None
-        if previous is not None and reason in {None, EpochReason.COMPACTION, EpochReason.REWIND}:
+        if previous is not None and reason in {None, EpochReason.REWIND}:
             checkpoint = empty_checkpoint()
             checkpoint["id"] = "checkpoint:" + name
             messages = [HumanMessage(
@@ -93,12 +93,6 @@ def seal_inputs(registry_db):
             if reason is None:
                 messages.append(AIMessage(content="下一次请求前的真实回答", id="seal-input:" + name))
             checkpoint["channel_values"] = {"messages": messages}
-            if reason == EpochReason.COMPACTION:
-                checkpoint["channel_values"]["_summarization_event"] = {
-                    "cutoff_index": len(messages),
-                    "cutoff_message_id": messages[-1].id,
-                    "summary_message": HumanMessage(content="已完成对话的真实摘要", id="summary:" + name),
-                }
             checkpoint["channel_versions"] = {
                 key: checkpoint["id"] for key in checkpoint["channel_values"]
             }
@@ -185,11 +179,6 @@ def seal_inputs(registry_db):
             previous_assembly_id=None if previous is None else previous.assembly_id,
             source_revisions=applied, transition=transition,
         )
-        admission = saver.execution_admission(session, thread_id=thread, execution_id=str(accepted["initial_execution_id"]))
-        with saver._storage.storage.read_connection(session, thread, "") as connection:
-            notice_ref, _selection = saver._storage.executions.runtime_notice_acceptance(admission, connection=connection)
-        preparation = replace(preparation, notice_acceptance=notice_ref,
-                              transition=None if transition is None else replace(transition, notice_acceptance=notice_ref))
         registered = saver.create_context_plan(session, replace(
             plan, plan_creation_idempotency_key="create:" + name,
         ))
@@ -292,7 +281,7 @@ def test_success_applies_sources_tools_epoch_once_and_restart_retry_reuses_them(
 
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         monkeypatch.setattr(
-            "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.uuid4",
+            "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.create_uuid_hex",
             refuse_allocation,
         )
         monkeypatch.setattr(restarted._detail_store, "write", refuse_allocation)
@@ -471,7 +460,7 @@ def test_prepared_competing_assembly_uses_exact_predecessor_cas(registry_db, sea
     ).fetchone() == ("unsealed", None)
 
 
-@pytest.mark.parametrize("reason", [EpochReason.COMPACTION, EpochReason.REWIND])
+@pytest.mark.parametrize("reason", [EpochReason.REWIND])
 def test_rebuild_consumes_transition_only_in_successful_seal(registry_db, seal_inputs, reason):
     saver, session, connection, _accepted = registry_db
     first = _seal(registry_db, seal_inputs("first"))

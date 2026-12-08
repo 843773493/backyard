@@ -9,6 +9,12 @@ from dataclasses import dataclass
 from langchain_core.messages import BaseMessage
 
 from app.abstractions.session_context import SessionContextHistoryProjection
+from app.agents.providers.wire_finalize import ResponsesWireProfile
+from app.domain.context_compaction import (
+    ContextBudget,
+    InputTokenEstimate,
+    ModelCapacity,
+)
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.hashing import (
@@ -79,6 +85,30 @@ class ContextProjectionResult:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderContextRequest:
+    """封存前的同一次投影与最终发送正文；只在当前准备中使用。"""
+
+    projection: ContextProjectionResult
+    wire_request: dict[str, object]
+    semantic_messages: tuple[BaseMessage, ...]
+    input_estimate: InputTokenEstimate | None = None
+
+    def budget(self, capacity: ModelCapacity) -> ContextBudget:
+        """计数只消费本次最终正文；调用方提供与模型实例同快照的容量。"""
+        from app.agents.providers.request_budget import estimate_wire_input
+        from app.agents.providers.request_parameters import output_token_reservation
+
+        reservation = output_token_reservation(
+            self.wire_request, protocol="responses" if "input" in self.wire_request else "chat_completions",
+        )
+        capacity = ModelCapacity(
+            max_input_tokens=capacity.max_input_tokens, context_window=capacity.context_window,
+            output_reservation_tokens=reservation if reservation is not None else capacity.output_reservation_tokens,
+        )
+        return ContextBudget(capacity=capacity, estimate=self.input_estimate or estimate_wire_input(self.wire_request))
+
+
 class ContextProjectionOwnerMixin:
     """负责已 seal plan 的正文来源校验和 assembly detail locator 绑定。"""
 
@@ -129,7 +159,7 @@ class ContextProjectionOwnerMixin:
             entry
             for entry in snapshot.selection
             if entry.ref.ref_type == "canonical_item" and (
-                entry.included or snapshot.selection_policy == "summary_candidate"
+                entry.included or snapshot.selection_policy == "derived_request"
             )
         )
         for entry in entries:
@@ -199,7 +229,7 @@ class ContextProjectionOwnerMixin:
             refs = [
                 entry.ref
                 for entry in committed.selection
-                if (entry.included or committed.selection_policy == "summary_candidate")
+                if (entry.included or committed.selection_policy == "derived_request")
                 and isinstance(entry.ref, ContextRef)
                 and entry.ref.ref_type == "canonical_item"
             ]
@@ -224,6 +254,7 @@ class ContextProjectionOwnerMixin:
         items: Mapping[tuple[str, str, str], CanonicalItemRecord],
         request_content: Mapping[str, object],
         *, resource_refs: tuple[SessionContextResourceDTO, ...],
+        wire_profile: ResponsesWireProfile | None = None,
     ) -> tuple[list[BaseMessage] | None, dict[str, object]]:
         """只消费本次读取的材料，不自行重读或重新选择 context。"""
         from app.services.infrastructure.rollout_context.provider.native_request import (
@@ -234,6 +265,8 @@ class ContextProjectionOwnerMixin:
             context.plan, items, request_content,
             seal_binding=context.assembly.seal_binding,
             attachment_projector=lambda payload: self._storage.attachment_projection.project_attachment_payload(session_id, thread_id, payload),
+            target_source=wire_profile.model_source if wire_profile is not None else None,
+            target_capabilities=wire_profile.replay_capabilities() if wire_profile is not None else frozenset(),
         )
         # wire projector 只编码请求；同次已验证的 owner/hash 不再由它重算。
         native.update(
@@ -404,6 +437,10 @@ class ContextProjectionOwnerMixin:
                 actual_token = body_hash
                 if body_length != ref.content_length or actual_token != expected_token:
                     raise ValueError(f"source-mismatch: request-only ref: {ref_id}")
+                if contribution is not None and contribution.contribution_kind == "model_message":
+                    if contribution.source_binding is None or contribution.source_binding.summary_result_ref != DetailRef.from_dict(body["result_ref"]):
+                        raise ValueError("summary-source-mismatch: 合并结果与 typed source binding 不一致")
+                    self.validate_summary_result_source(session_id, thread_id, body, checkpoint_ns=checkpoint_ns)
         for contribution in plan.contributions:
             if not contribution.request_only:
                 continue
@@ -671,4 +708,4 @@ class ContextProjectionOwnerMixin:
         return plan, tuple(prepared_details), detail_by_ref
 
 
-__all__ = ["ContextProjectionInput", "ContextProjectionOwnerMixin", "ContextProjectionResult"]
+__all__ = ["ContextProjectionInput", "ContextProjectionOwnerMixin", "ContextProjectionResult", "ProviderContextRequest"]

@@ -1,5 +1,6 @@
-import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../../api/workspaceIdentity";
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatNumber, t } from '../../../../../shared/core/i18n/index.js';
+import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AddManagedGatewayWorkspaceRequest,
   GatewayWorkspace,
@@ -17,12 +18,11 @@ import AgentSessionsContextMenus, {
   type SessionContextMenu,
   type WorkspaceContextMenu,
 } from '../../agentSessions/AgentSessionsContextMenus';
-import AgentSessionsFilterMenu from '../../agentSessions/AgentSessionsFilterMenu';
 import AgentSessionsSessionTree from '../../agentSessions/AgentSessionsSessionTree';
 import { useAgentSessionsTreeState } from '../../agentSessions/useAgentSessionsTreeState';
 import WorkspaceRenameDialog from '../../workspace/WorkspaceRenameDialog';
+import WorkspaceDetailsDialog, { type WorkspaceDetailsTarget } from '../../workspace/WorkspaceDetailsDialog';
 import WorkspaceAddDialog from '../../workspace/WorkspaceAddDialog';
-import AnchoredOverlay from '../../overlays/AnchoredOverlay';
 import WarmActionDialog from '../../overlays/WarmActionDialog';
 import type {
   SessionCatalogOutboxRuntime,
@@ -33,10 +33,8 @@ import {
   buildTimeSections,
   buildWorkspaceSections,
   sortSessions,
-  type SessionFilterMode,
-  type SessionGroupingMode,
-  type SessionSortMode,
 } from '../../agentSessions/agentSessionsUtils';
+import type { SessionResourceExplorerActions } from '../../agentSessions/SessionResourceExplorer';
 import { errorMessage, isErrorReported } from "../../../utils/errorMessage";
 import type { CatalogRevealRequest } from '../../../hooks/sessionResourceExplorer/useCatalogReveal';
 
@@ -44,12 +42,21 @@ const SessionResourceExplorer = React.lazy(
   () => import('../../agentSessions/SessionResourceExplorer'),
 );
 
+/** 导航只公布操作，标题栏与右键菜单由原生 Workbench 承载。 */
+export interface SessionNavigationActions extends SessionResourceExplorerActions {
+  createSession: () => Promise<void>;
+  search: () => void;
+  addWorkspace: () => void;
+}
+
 interface AgentSessionsPanelProps {
+  onActionsChange: (actions?: SessionNavigationActions) => void;
   catalogReveal?: CatalogRevealRequest;
   apiPort: number;
   sessions: Session[];
   currentSessionId: string;
   currentSessionWorkspaceId: string | null;
+  selectedSessionKey: string | null;
   onSelectSession: (sessionId: string) => void;
   onRenameSession: (sessionId: string, currentTitle: string, workspaceId: string) => void;
   onDeleteSession: (sessionId: string, currentTitle: string, workspaceId: string) => void;
@@ -62,6 +69,9 @@ interface AgentSessionsPanelProps {
     workspaceId: string,
     sourceSessionId: string,
   ) => Promise<void>;
+  onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
+  onOpenArchivedSessions?: (workspaceId: string) => void;
+  onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
   onOpenDiagnostic: (title: string, detail: string) => void;
@@ -81,9 +91,15 @@ interface AgentSessionsPanelProps {
   onRemoveWorkspace: (workspaceId: string, workspaceName: string) => void;
   onAddWorkspace: (payload: AddManagedGatewayWorkspaceRequest) => Promise<void>;
   onOpenGatewayControl: () => void;
+  workspaceDetails: WorkspaceDetailsTarget | null;
+  onCloseWorkspaceDetails: () => void;
+  onOpenWorkspaceDetails: (workspaceKey: string) => Promise<void>;
+  onOpenWorkspaceSettings: (workspace: GatewayWorkspace, connectionId?: string) => Promise<void>;
+  onOpenWorkspaceLogs: (workspace: GatewayWorkspace, connectionId?: string) => Promise<void>;
   onReconnectWorkspace: (workspaceId: string) => Promise<void>;
-  onStartWorkspace: (workspaceId: string) => Promise<void>;
-  onStopWorkspace: (workspaceId: string) => Promise<void>;
+  onManageBackend: (workspaceId: string) => Promise<void>;
+  onSetDefaultWorkspace?: (workspaceId: string) => Promise<void>;
+  onMigrateWorkspace?: (workspaceId: string) => void;
   onRenameWorkspace: (workspaceId: string, name: string) => Promise<string>;
   onCopySessionInformation: (
     workspaceId: string,
@@ -92,15 +108,10 @@ interface AgentSessionsPanelProps {
   onCopyWorkspaceInformation: (workspaceId: string) => Promise<void>;
   onSelectWorkspaceSession: (workspaceId: string, sessionId: string) => void | Promise<void>;
   onPinSession?: (workspaceId: string, sessionId: string) => void;
-  activeSession: Session | null;
   sessionAttachmentSummaries: Map<string, SessionAttachmentSummary>;
   activeJobIdsBySession: ReadonlyMap<string, string>;
   unreadSessionKeys: ReadonlySet<string>;
-  onCreateSession: (workspaceId?: string | null) => Promise<void>;
-  onCreateSessionInFolder: (
-    workspaceId: string,
-    folderId: string,
-  ) => Promise<void>;
+  onCreateSession: (workspaceId?: string | null, parentNodeId?: string) => Promise<void>;
   onCreateSessionFolder: (
     workspaceId: string,
     parentNodeId: string | null,
@@ -110,8 +121,6 @@ interface AgentSessionsPanelProps {
     workspaceId: string,
     deletedCurrentSession: boolean,
   ) => Promise<void>;
-  onInvalidateSessionCatalog: (workspaceId: string) => void;
-  catalogSyncKeys: ReadonlyMap<string, string>;
   catalogRefreshVersions: ReadonlyMap<string, number>;
   sessionCatalogOutboxRuntime?: SessionCatalogOutboxRuntime | null;
   sessionCatalogOutboxSnapshot?: SessionCatalogOutboxSnapshot;
@@ -126,16 +135,19 @@ interface AgentSessionsPanelProps {
 }
 
 export default function AgentSessionsPanel({
+  onActionsChange,
   catalogReveal,
   apiPort,
   sessions,
   currentSessionId,
   currentSessionWorkspaceId,
+  selectedSessionKey,
   onSelectSession,
   onRenameSession,
   onDeleteSession,
   onSetSessionParent,
   onForkSessionContext,
+  onBindChannel, onArchiveSession, onOpenArchivedSessions,
   onStatusChange,
   onError,
   onOpenDiagnostic,
@@ -152,24 +164,26 @@ export default function AgentSessionsPanel({
   onRemoveWorkspace,
   onAddWorkspace,
   onOpenGatewayControl,
+  workspaceDetails,
+  onCloseWorkspaceDetails,
+  onOpenWorkspaceDetails,
+  onOpenWorkspaceSettings,
+  onOpenWorkspaceLogs,
   onReconnectWorkspace,
-  onStartWorkspace,
-  onStopWorkspace,
+  onManageBackend,
+  onSetDefaultWorkspace,
+  onMigrateWorkspace,
   onRenameWorkspace,
   onCopySessionInformation,
   onCopyWorkspaceInformation,
   onSelectWorkspaceSession,
   onPinSession,
-  activeSession,
   sessionAttachmentSummaries,
   activeJobIdsBySession,
   unreadSessionKeys,
   onCreateSession,
-  onCreateSessionInFolder,
   onCreateSessionFolder,
   onSessionFolderDeleted,
-  onInvalidateSessionCatalog,
-  catalogSyncKeys,
   catalogRefreshVersions,
   sessionCatalogOutboxRuntime,
   sessionCatalogOutboxSnapshot,
@@ -190,14 +204,12 @@ export default function AgentSessionsPanel({
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [workspaceAddOpen, setWorkspaceAddOpen] = useState(false);
-  const [startingWorkspaceIds, setStartingWorkspaceIds] = useState<Set<string>>(
-    new Set(),
-  );
+  const openWorkspaceAdd = useCallback(() => setWorkspaceAddOpen(true), []);
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (catalogReveal) { setSearchOpen(false); setSearchQuery(''); }
   }, [catalogReveal]);
-  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMode = preferences.filterMode;
   const sortMode = preferences.sortMode;
   const groupingMode = preferences.groupingMode;
@@ -215,27 +227,21 @@ export default function AgentSessionsPanel({
     preferences,
     onPreferencesChange,
   });
-  const filterButtonRef = useRef<HTMLButtonElement | null>(null);
-  const handleStartWorkspace = async (workspaceId: string) => {
-    setStartingWorkspaceIds((previous) => new Set(previous).add(workspaceId));
-    try {
-      await onStartWorkspace(workspaceId);
-      try {
-        await onRefreshWorkspaceSessions(workspaceId);
-      } catch (error) {
-        onError(
-          `工作区已启动，但刷新会话列表失败 (${workspaceId}): ${errorMessage(error)}`,
-        );
-      }
-      onInvalidateSessionCatalog(workspaceId);
-    } finally {
-      setStartingWorkspaceIds((previous) => {
-        const next = new Set(previous);
-        next.delete(workspaceId);
-        return next;
-      });
-    }
-  };
+  const treeActions = useRef<SessionResourceExplorerActions>();
+  useEffect(() => {
+    const tree = (): SessionResourceExplorerActions => {
+      if (!treeActions.current) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
+      return treeActions.current;
+    };
+    onActionsChange({
+      createSession: () => onCreateSession(),
+      search: () => { setSearchOpen(true); searchInput.current?.focus(); },
+      addWorkspace: openWorkspaceAdd,
+      refresh: () => tree().refresh(),
+      collapseAll: () => tree().collapseAll(),
+    });
+    return () => onActionsChange();
+  }, [onActionsChange, onCreateSession, openWorkspaceAdd]);
   const filteredSessions = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
     const matchingSessions = sessions.filter((session) => {
@@ -245,13 +251,6 @@ export default function AgentSessionsPanel({
       if (
         filterMode === 'attachments' &&
         !sessionAttachmentSummaries.get(sessionScopeKey(activeGatewayWorkspaceId, session.session_id))?.count
-      ) {
-        return false;
-      }
-      if (
-        filterMode === 'agent' &&
-        activeSession?.current_agent_id &&
-        session.current_agent_id !== activeSession.current_agent_id
       ) {
         return false;
       }
@@ -277,7 +276,6 @@ export default function AgentSessionsPanel({
     return matchingSessions;
   }, [
     activeGatewayWorkspaceId,
-    activeSession?.current_agent_id,
     currentSessionId,
     filterMode,
     searchQuery,
@@ -301,7 +299,6 @@ export default function AgentSessionsPanel({
     if (!isOpen) {
       setContextMenu(null);
       setWorkspaceContextMenu(null);
-      setFilterMenuOpen(false);
     }
   }, [isOpen]);
 
@@ -326,34 +323,25 @@ export default function AgentSessionsPanel({
     setWorkspaceContextMenu({
       workspaceId: gatewayWorkspaceKey(workspace),
       name: workspace.name,
-      parentWorkspaceId: nullableGatewayWorkspaceKey(workspace.parent_workspace),
-      removable: workspace.removable,
-      managed: workspace.managed,
-      systemDefault: workspace.system_default,
+      removable: workspace.removable && !workspace.system_default,
+      isDefault: workspace.connection_kind === "local" && workspace.system_default,
+      canSetDefault: workspace.connection_kind === "local" && workspace.managed && workspace.status === "ready",
+      canMigrate: workspace.connection_kind === "local" && workspace.managed,
+      canManageBackend: workspace.managed && workspace.runtime_action !== "reconnect_remote_gateway",
       status: workspace.status,
       x,
       y,
     });
   };
-  const applyFilterMode = (mode: SessionFilterMode, label: string) => {
-    onPreferencesChange(() => ({ filter_mode: mode }));
-    setFilterMenuOpen(false);
-    onStatusChange(`已筛选会话: ${label}`);
-  };
-  const applySortMode = (mode: SessionSortMode, label: string) => {
-    onPreferencesChange(() => ({ sort_mode: mode }));
-    setFilterMenuOpen(false);
-    onStatusChange(`已排序会话: ${label}`);
-  };
-  const applyGroupingMode = (mode: SessionGroupingMode, label: string) => {
-    onPreferencesChange(() => ({ grouping_mode: mode }));
-    setFilterMenuOpen(false);
-    onStatusChange(`已分组会话: ${label}`);
+  const createCatalogSession = (workspaceId: string, locationName: string, parentNodeId?: string) => {
+    void onCreateSession(workspaceId, parentNodeId).then(() => {
+      onStatusChange(t(parentNodeId ? 'navigation.sessions.createdInFolder' : 'navigation.sessions.createdInWorkspace', locationName));
+    }).catch((error: unknown) => {
+      if (!isErrorReported(error)) onError(t('navigation.sessions.createInWorkspaceFailed', workspaceId, errorMessage(error)));
+    });
   };
   const toggleWorkspaceGroupCapping = (capped: boolean) => {
     onPreferencesChange(() => ({ workspace_group_capped: capped }));
-    setFilterMenuOpen(false);
-    onStatusChange(capped ? '仅显示最近工作区会话' : '显示全部工作区会话');
   };
   const toggleSessionSection = (sectionId: string) => {
     onPreferencesChange((current) => ({
@@ -361,13 +349,6 @@ export default function AgentSessionsPanel({
         toggleUiSettingId(current.collapsed_section_ids, sectionId),
       ),
     }));
-  };
-  const collapseAllSessionSections = () => {
-    onPreferencesChange(() => ({
-      collapsed_section_ids: sessionSections.map((section) => section.id),
-    }));
-    setFilterMenuOpen(false);
-    onStatusChange('已折叠全部会话分组');
   };
   return (
     <aside
@@ -377,235 +358,140 @@ export default function AgentSessionsPanel({
       data-bt-surface="chrome"
     >
       <div className="agent-sessions-panel-shell">
-        <header className="panel-header agent-sessions-panel-header">
-          <span className="panel-title">会话</span>
-          <section className="sessions-sidebar-actions" aria-label="会话操作">
-            <button
-              type="button"
-              className="new-session-pill"
-              onClick={() => {
-                void onCreateSession().catch((error: unknown) => {
-                  if (isErrorReported(error)) return;
-                  const message = errorMessage(error);
-                  onError(`创建会话失败: ${message}`);
-                });
-              }}
-              title="新建会话"
-            >
-              <span>新</span>
-              <kbd>Ctrl+N</kbd>
-            </button>
-            <button
-              ref={filterButtonRef}
-              type="button"
-              className={`sidebar-icon-button${filterMenuOpen ? ' active' : ''}`}
-              title="筛选会话"
-              aria-label="筛选会话"
-              aria-haspopup="menu"
-              aria-expanded={filterMenuOpen}
-              onClick={() => setFilterMenuOpen((open) => !open)}
-            >
-              <span className="codicon codicon-filter" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className={`sidebar-icon-button${searchOpen ? ' active' : ''}`}
-              title="搜索会话"
-              aria-label="搜索会话"
-              aria-pressed={searchOpen}
-              onClick={() => {
-                setSearchOpen((open) => {
-                  const nextOpen = !open;
-                  if (!nextOpen) {
-                    setSearchQuery('');
-                  }
-                  return nextOpen;
-                });
-              }}
-            >
-              <span className="codicon codicon-search" aria-hidden="true" />
-            </button>
-            <AnchoredOverlay
-              open={filterMenuOpen}
-              anchorRef={filterButtonRef}
-              placement="bottom-end"
-              onClose={() => setFilterMenuOpen(false)}
-            >
-              <AgentSessionsFilterMenu
-                filterMode={filterMode}
-                sortMode={sortMode}
-                groupingMode={groupingMode}
-                workspaceGroupCapped={workspaceGroupCapped}
-                onApplyFilterMode={applyFilterMode}
-                onApplySortMode={applySortMode}
-                onApplyGroupingMode={applyGroupingMode}
-                onToggleWorkspaceGroupCapping={toggleWorkspaceGroupCapping}
-                onCollapseAllSessionSections={collapseAllSessionSections}
-              />
-            </AnchoredOverlay>
-          </section>
-        </header>
-
         <div className="panel-body agent-sessions-panel-body">
           {searchOpen ? (
             <label className="sessions-search-box">
-              <span>查找会话</span>
               <input
+                ref={searchInput}
                 autoFocus
                 type="search"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="按标题或 ID 搜索"
+                placeholder={t('navigation.search.placeholder')}
+                aria-label={t('navigation.search.findSessions')}
+                onKeyDown={event => { if (event.key === 'Escape') { setSearchOpen(false); setSearchQuery(''); } }}
               />
             </label>
           ) : null}
-          <section className="agent-sessions-sidebar-groups" aria-label="会话导航">
-            <button
-              type="button"
-              className="agent-sessions-nav-row"
-              aria-disabled="true"
-              title="已固定：Web 端暂未接入固定会话"
-              onClick={() => onStatusChange('已固定：Web 端暂未接入固定会话')}
-            >
-              <span className="codicon codicon-pinned agent-sessions-nav-icon" aria-hidden="true" />
-              <span>已固定</span>
-              <span className="agent-sessions-nav-unavailable">暂不可用</span>
-            </button>
-            <button type="button" className="agent-sessions-nav-row" onClick={() => applyFilterMode('all', 'Chats')}>
-              <span className="codicon codicon-comment-discussion agent-sessions-nav-icon" aria-hidden="true" />
-              <span>Chats</span>
-            </button>
-            {gatewayWorkspaces.length === 0 && matchingSessionCount === 0 ? (
-              <div className="agent-sessions-no-chats">No chats</div>
-            ) : null}
-          </section>
-
           {gatewayWorkspacesStale && gatewayWorkspaces.length > 0 ? (
             // 刷新失败时保留旧列表仅作过渡展示，必须显式告知「这份结构可能已过期」，
             // 不能让用户把陈旧的工作区结构当成当前权威数据。
-            <div className="agent-sessions-stale-notice" role="alert">
+            <div className="agent-sessions-stale-notice bt-error-notice" role="alert">
               <span className="codicon codicon-warning" aria-hidden="true" />
-              <span>工作区结构刷新失败，以下列表可能已过期</span>
+              <span>{t('navigation.workspace.staleStructure')}</span>
             </div>
           ) : null}
 
-          {gatewayWorkspaces.length > 0 ? (
-            <React.Suspense fallback={null}>
-              <SessionResourceExplorer
-                catalogReveal={catalogReveal}
-                apiPort={apiPort}
-                workspaces={gatewayWorkspaces}
-                activeWorkspaceId={activeGatewayWorkspaceId}
-                currentSessionId={currentSessionId}
-                currentSessionWorkspaceId={currentSessionWorkspaceId}
-                searchOpen={searchOpen}
-                searchQuery={searchQuery}
-                workspaceSwitching={workspaceSwitching}
-                startingWorkspaceIds={startingWorkspaceIds}
-                removingWorkspaceIds={removingGatewayWorkspaceIds}
-                onActivateWorkspace={onActivateWorkspace}
-                onSetWorkspaceParent={onSetWorkspaceParent}
-                onRefreshWorkspaceSessions={onRefreshWorkspaceSessions}
-                onCreateSessionInFolder={onCreateSessionInFolder}
-                onSessionFolderDeleted={onSessionFolderDeleted}
-                catalogSyncKeys={catalogSyncKeys}
-                catalogRefreshVersions={catalogRefreshVersions}
-                sessionCatalogOutboxRuntime={sessionCatalogOutboxRuntime}
-                sessionCatalogOutboxSnapshot={sessionCatalogOutboxSnapshot}
-                onSelectSession={onSelectWorkspaceSession}
-                onPinSession={onPinSession}
-                onStatusChange={onStatusChange}
-                onOpenDiagnostic={onOpenDiagnostic}
-                onOpenWorkspaceMenu={openWorkspaceMenu}
-                onOpenSessionMenu={openSessionMenu}
-                activeJobIdsBySession={activeJobIdsBySession}
-                unreadSessionKeys={unreadSessionKeys}
-                onRequestAddWorkspace={() => setWorkspaceAddOpen(true)}
-                onOpenConnectionManager={onOpenGatewayControl}
-                onReconnectWorkspace={onReconnectWorkspace}
-                onStartWorkspace={handleStartWorkspace}
-              />
-            </React.Suspense>
-          ) : null}
+          <React.Suspense fallback={null}>
+            <SessionResourceExplorer
+              onActionsChange={actions => { treeActions.current = actions; }}
+              catalogReveal={catalogReveal}
+              apiPort={apiPort}
+              workspaces={gatewayWorkspaces}
+              activeWorkspaceId={activeGatewayWorkspaceId}
+              currentSessionId={currentSessionId}
+              currentSessionWorkspaceId={currentSessionWorkspaceId}
+              selectedSessionKey={selectedSessionKey}
+              searchOpen={searchOpen}
+              searchQuery={searchQuery}
+              workspaceSwitching={workspaceSwitching}
+              removingWorkspaceIds={removingGatewayWorkspaceIds}
+              onActivateWorkspace={onActivateWorkspace}
+              onSetWorkspaceParent={onSetWorkspaceParent}
+              onRefreshWorkspaceSessions={onRefreshWorkspaceSessions}
+              onCreateCatalogSession={createCatalogSession}
+              onSessionFolderDeleted={onSessionFolderDeleted}
+              catalogRefreshVersions={catalogRefreshVersions}
+              sessionCatalogOutboxRuntime={sessionCatalogOutboxRuntime}
+              sessionCatalogOutboxSnapshot={sessionCatalogOutboxSnapshot}
+              onSelectSession={onSelectWorkspaceSession}
+              onCloseSearch={() => { setSearchOpen(false); setSearchQuery(''); }}
+              onPinSession={onPinSession}
+              onStatusChange={onStatusChange}
+              onOpenDiagnostic={onOpenDiagnostic}
+              onOpenWorkspaceMenu={openWorkspaceMenu}
+              onOpenSessionMenu={openSessionMenu}
+              activeJobIdsBySession={activeJobIdsBySession}
+              unreadSessionKeys={unreadSessionKeys}
+              onRequestAddWorkspace={openWorkspaceAdd}
+              onOpenConnectionManager={onOpenGatewayControl}
+              onReconnectWorkspace={onReconnectWorkspace}
+              onManageBackend={onManageBackend}
+            />
+          </React.Suspense>
 
-          {gatewayWorkspaces.length === 0 ? (
+          {gatewayWorkspaces.length === 0 && matchingSessionCount > 0 ? (
             <section className="agent-sessions-section agent-sessions-list-section">
-            {matchingSessionCount === 0 && gatewayWorkspaces.length === 0 ? (
-              <div className="empty-state small">暂无会话</div>
-            ) : (
-              <>
-                {sessionSections.map((section) => {
-                  const collapsed = collapsedSectionIds.has(section.id);
-                  return (
-                    <section className="agent-sessions-session-section" key={section.id}>
-                      <button
-                        type="button"
-                        className={`agent-sessions-section-title${collapsed ? ' collapsed' : ''}`}
-                        aria-expanded={!collapsed}
-                        onClick={() => toggleSessionSection(section.id)}
-                      >
-                        <span
-                          className={`codicon agent-sessions-section-chevron codicon-chevron-${collapsed ? "right" : "down"}`}
-                          aria-hidden="true"
+              {sessionSections.map((section) => {
+                const collapsed = collapsedSectionIds.has(section.id);
+                return (
+                  <section className="agent-sessions-session-section" key={section.id}>
+                    <button
+                      type="button"
+                      className={`agent-sessions-section-title${collapsed ? ' collapsed' : ''}`}
+                      aria-expanded={!collapsed}
+                      onClick={() => toggleSessionSection(section.id)}
+                    >
+                      <span
+                        className={`codicon agent-sessions-section-chevron codicon-chevron-${collapsed ? "right" : "down"}`}
+                        aria-hidden="true"
+                      />
+                      <span className="agent-sessions-section-label">{section.label}</span>
+                    </button>
+                    {!collapsed ? (
+                      <>
+                        <AgentSessionsSessionTree
+                          sessions={section.sessions}
+                          sortMode={sortMode}
+                          currentSessionId={currentSessionId}
+                          active
+                          workspaceId={
+                            activeGatewayWorkspaceId
+                          }
+                          activeJobIdsBySession={activeJobIdsBySession}
+                          unreadSessionKeys={unreadSessionKeys}
+                          treeId={`section:${section.id}`}
+                          collapsedSessionIds={collapsedSessionIds}
+                          showAllRoots={expandedRootTreeIds.has(
+                            `section:${section.id}`,
+                          )}
+                          onSelectSession={onSelectSession}
+                          onToggleSession={toggleSession}
+                          onToggleShowAllRoots={toggleRootList}
+                          onOpenMenu={(session, x, y) =>
+                            openSessionMenu(
+                              session,
+                              activeGatewayWorkspaceId ?? (() => { throw new Error(t('navigation.sessions.menuOwnerMissing')); })(),
+                              x,
+                              y,
+                            )
+                          }
                         />
-                        <span className="agent-sessions-section-label">{section.label}</span>
-                      </button>
-                      {!collapsed ? (
-                        <>
-                          <AgentSessionsSessionTree
-                            sessions={section.sessions}
-                            sortMode={sortMode}
-                            currentSessionId={currentSessionId}
-                            active
-                            workspaceId={
-                              activeGatewayWorkspaceId
-                            }
-                            activeJobIdsBySession={activeJobIdsBySession}
-                            unreadSessionKeys={unreadSessionKeys}
-                            treeId={`section:${section.id}`}
-                            collapsedSessionIds={collapsedSessionIds}
-                            showAllRoots={expandedRootTreeIds.has(
-                              `section:${section.id}`,
-                            )}
-                            onSelectSession={onSelectSession}
-                            onToggleSession={toggleSession}
-                            onToggleShowAllRoots={toggleRootList}
-                            onOpenMenu={(session, x, y) =>
-                              openSessionMenu(
-                                session,
-                                activeGatewayWorkspaceId ?? (() => { throw new Error('会话菜单缺少 Gateway／UUID 归属'); })(),
-                                x,
-                                y,
-                              )
-                            }
-                          />
-                          {groupingMode === 'workspace' && section.showMoreCount > 0 ? (
-                            <button
-                              type="button"
-                              className="session-show-more-button"
-                              onClick={() => toggleWorkspaceGroupCapping(false)}
-                            >
-                              显示全部 {section.showMoreCount} 个更多会话
-                            </button>
-                          ) : null}
-                          {groupingMode === 'workspace' &&
-                          !workspaceGroupCapped &&
-                          section.totalCount > WORKSPACE_SECTION_RECENT_LIMIT ? (
-                            <button
-                              type="button"
-                              className="session-show-more-button"
-                              onClick={() => toggleWorkspaceGroupCapping(true)}
-                            >
-                              仅显示最近会话
-                            </button>
-                          ) : null}
-                        </>
-                      ) : null}
-                    </section>
-                  );
-                })}
-              </>
-            )}
+                        {groupingMode === 'workspace' && section.showMoreCount > 0 ? (
+                          <button
+                            type="button"
+                            className="session-show-more-button"
+                            onClick={() => toggleWorkspaceGroupCapping(false)}
+                          >
+                            {t('navigation.sessions.showAllRemaining', formatNumber(section.showMoreCount))}
+                          </button>
+                        ) : null}
+                        {groupingMode === 'workspace' &&
+                        !workspaceGroupCapped &&
+                        section.totalCount > WORKSPACE_SECTION_RECENT_LIMIT ? (
+                          <button
+                            type="button"
+                            className="session-show-more-button"
+                            onClick={() => toggleWorkspaceGroupCapping(true)}
+                          >
+                            {t('navigation.filter.recentOnly')}
+                          </button>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </section>
+                );
+              })}
             </section>
           ) : null}
         </div>
@@ -621,7 +507,7 @@ export default function AgentSessionsPanel({
               (error: unknown) => {
                 if (isErrorReported(error)) return;
                 const message = errorMessage(error);
-                onError(`解除会话绑定失败 (${workspaceId}/${sessionId}): ${message}`);
+                onError(t('navigation.sessions.unbindFailed', workspaceId, sessionId, message));
               },
             );
           }}
@@ -629,13 +515,11 @@ export default function AgentSessionsPanel({
             onSetSessionParent(workspaceId, sessionId, parentSessionId)
           }
           onForkSessionContext={onForkSessionContext}
-          onCreateWorkspaceSession={async (workspaceId, targetWorkspaceName) => {
-            if (workspaceId !== activeGatewayWorkspaceId) {
-              await onActivateWorkspace(workspaceId);
-            }
-            await onCreateSession(workspaceId);
-            onStatusChange(`已在 ${targetWorkspaceName} 创建会话`);
-          }}
+          onBindChannel={onBindChannel}
+          onArchiveSession={onArchiveSession} onOpenArchivedSessions={onOpenArchivedSessions}
+          onCreateCatalogSession={createCatalogSession}
+          canCreateChildSession={!!contextMenu && !workspaceSwitching && !removingGatewayWorkspaceIds.has(contextMenu.workspaceId)
+            && gatewayWorkspaces.some(workspace => gatewayWorkspaceKey(workspace) === contextMenu.workspaceId && workspace.status === "ready")}
           onRequestCreateSessionFolder={(workspaceId, parentNodeId, locationName) => {
             setSessionFolderDialog({ workspaceId, parentNodeId, locationName });
           }}
@@ -645,16 +529,17 @@ export default function AgentSessionsPanel({
               (candidate) => gatewayWorkspaceKey(candidate) === workspaceId,
             );
             if (!workspace) {
-              onError(`无法重命名未知工作区: ${workspaceId}`);
+              onError(t('navigation.workspace.renameUnknown', workspaceId));
               return;
             }
             setRenamingWorkspace(workspace);
           }}
           onCopyWorkspaceInformation={onCopyWorkspaceInformation}
+          onOpenWorkspaceDetails={onOpenWorkspaceDetails}
           onRemoveWorkspace={onRemoveWorkspace}
-          onStartWorkspace={handleStartWorkspace}
-          onStopWorkspace={onStopWorkspace}
-          startingWorkspaceIds={startingWorkspaceIds}
+          onSetDefaultWorkspace={onSetDefaultWorkspace}
+          onMigrateWorkspace={onMigrateWorkspace}
+          onManageBackend={onManageBackend}
           onStatusChange={onStatusChange}
           onError={onError}
         />
@@ -663,6 +548,10 @@ export default function AgentSessionsPanel({
           onClose={() => setRenamingWorkspace(null)}
           onSubmit={onRenameWorkspace}
         />
+        {workspaceDetails ? <WorkspaceDetailsDialog key={workspaceDetails.workspaceKey} target={workspaceDetails}
+          workspaces={gatewayWorkspaces} onClose={onCloseWorkspaceDetails} onOpen={onActivateWorkspace}
+          onRename={setRenamingWorkspace} onRemove={onRemoveWorkspace}
+          onOpenSettings={onOpenWorkspaceSettings} onOpenLogs={onOpenWorkspaceLogs} /> : null}
         <WorkspaceAddDialog
           open={workspaceAddOpen}
           apiPort={apiPort}
@@ -673,17 +562,17 @@ export default function AgentSessionsPanel({
         />
         <WarmActionDialog
           open={sessionFolderDialog !== null}
-          title={sessionFolderDialog?.parentNodeId ? "新建子文件夹" : "新建会话文件夹"}
+          title={t('navigation.folder.newSessionFolder')}
           description={sessionFolderDialog
-            ? `创建位置：${sessionFolderDialog.locationName}`
+            ? t('navigation.folder.createLocation', sessionFolderDialog.locationName)
             : undefined}
-          inputLabel="文件夹名称"
-          initialValue="新建文件夹"
-          confirmText="创建"
+          inputLabel={t('navigation.folder.name')}
+          initialValue={t('navigation.folder.newName')}
+          confirmText={t('navigation.create')}
           onClose={() => setSessionFolderDialog(null)}
           onConfirm={async (name) => {
             if (!sessionFolderDialog) {
-              throw new Error("会话文件夹创建目标已失效");
+              throw new Error(t('navigation.folder.createTargetExpired'));
             }
             if (sessionFolderDialog.workspaceId !== activeGatewayWorkspaceId) {
               await onActivateWorkspace(sessionFolderDialog.workspaceId);
@@ -693,7 +582,7 @@ export default function AgentSessionsPanel({
               sessionFolderDialog.parentNodeId,
               name,
             );
-            onStatusChange(`文件夹 ${name} 已保存本地待同步变更，等待提交`);
+            onStatusChange(t('navigation.folder.createPending', name));
           }}
         />
       </div>

@@ -11,8 +11,9 @@ from app.agents.providers.wire_finalize import (
     WIRE_PROJECTOR_VERSION,
     ChatWireProfile,
     ResponsesWireProfile,
-    finalize_provider_wire,
 )
+from app.core.failures import mark_public_failure
+from app.domain.context_compaction import ContextCapacityError, ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.enums import SemanticKind
 from app.domain.itemized.hash.request_hash import _context_request_hash_preimage
@@ -21,11 +22,10 @@ from app.domain.itemized.hashing import (
     canonical_json_bytes_and_hash,
     sha256_jcs,
 )
-from app.domain.itemized.identity.refs import ref_identity
+from app.domain.itemized.identity.refs import ContextRef, ref_identity
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
-from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
     _ValidatedPredecessors,
 )
@@ -40,6 +40,7 @@ from app.services.infrastructure.rollout_context.assembly.seal_preflight import 
 from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
     ContextProjectionInput,
     ContextProjectionResult,
+    ProviderContextRequest,
 )
 from app.services.infrastructure.rollout_context.checkpoint.seal.cleanup import (
     record_failed_seal,
@@ -86,24 +87,24 @@ def _project_wire_snapshot(
     wire_params: Mapping[str, object],
     checkpoint_ns: str,
     activation: ResourceActivationSnapshotRef | None,
+    model_capacity: ModelCapacity | None,
+    prepared_request: ProviderContextRequest | None,
 ) -> tuple[ContextAssemblySnapshot, ContextProjectionResult]:
     """在 authority 读取已关闭后生成本次 wire；不重读 canonical 正文。"""
     bodies = owner._request_content_for_plan(
         snapshot.session_id, snapshot.thread_id, checkpoint_ns, sealed_plan, None,
         prepared_details=prepared_details,
     )
-    projection = owner._project_context_projection(
-        snapshot.session_id, snapshot.thread_id,
+    request = owner.project_frozen_context_request(
         ContextProjectionInput(snapshot, sealed_plan, activation), items, bodies,
-        include_runtime_notices=True, include_summaries=True,
-        target_format=snapshot.target_format,
-        include_native=isinstance(wire_profile, ResponsesWireProfile),
+        wire_profile=wire_profile, wire_params=wire_params,
+        prepared_request=prepared_request,
     )
-    preimage = normalize_wire_request(finalize_provider_wire(
-        messages=projection.messages, tools=projection.tools,
-        native_request=None if projection.native is None else projection.native["request"],
-        profile=wire_profile, params=wire_params,
-    ))
+    preimage = request.wire_request
+    if model_capacity is not None and model_capacity.capacity_known:
+        budget = request.budget(model_capacity)
+        if budget.exceeds_capacity:
+            raise mark_public_failure(ContextCapacityError(budget))
     # snapshot 来自本次 composer，只替换 wire；冷读仍独立验证所有 hash。
     snapshot = replace(
         snapshot, request_hash_preimage=preimage,
@@ -114,7 +115,7 @@ def _project_wire_snapshot(
             recomputed_plan_hash=snapshot.plan_hash,
         )),
     )
-    return snapshot, replace(projection, assembly=snapshot)
+    return snapshot, replace(request.projection, assembly=snapshot)
 
 
 def _activation_binding_callable(
@@ -161,11 +162,14 @@ def seal_snapshot(
     activation_binding: ActivationSealBinding | None = None,
     prepared_details: tuple[PreparedDetail, ...] = (),
     validated_predecessors: _ValidatedPredecessors | None = None,
+    model_capacity: ModelCapacity | None = None,
+    prepared_request: ProviderContextRequest | None = None,
+    composer_supplements: tuple[CanonicalItemRecord, ...] = (),
 ) -> tuple[ContextAssemblySealReceipt, ContextProjectionResult | None]:
     source_refs = tuple(
         entry.ref for entry in snapshot.selection
         if entry.ref.ref_type == "canonical_item" and (
-            entry.included or snapshot.selection_policy == "summary_candidate"
+            entry.included or snapshot.selection_policy == "derived_request"
         )
     )
     tool_refs = tuple(
@@ -183,12 +187,20 @@ def seal_snapshot(
                 raise ValueError("source-mismatch: wire seal 缺少已绑定 prefix")
             # wire 首次投影、tool preflight 与 source 验证只消费本次 fresh 读。
             # read_ref_items 返回前已关闭读 snapshot，后续 projector 不持有读锁。
+            transient = {
+                ref_identity(ContextRef.canonical_item(item, session_id=session_id, thread_id=thread_id)): item
+                for item in composer_supplements
+            }
             items = owner._storage.storage.read_ref_items(
-                session_id, thread_id, refs=source_refs, checkpoint_ns=checkpoint_ns,
+                session_id, thread_id, refs=tuple(ref for ref in source_refs if ref_identity(ref) not in transient),
+                checkpoint_ns=checkpoint_ns,
             )
+            items.update(transient)
             snapshot, projection = _project_wire_snapshot(
                 owner, snapshot, sealed_plan, items, prepared_details, wire[0], wire[1], checkpoint_ns,
                 activation_binding.snapshot if activation_binding is not None else None,
+                model_capacity,
+                prepared_request,
             )
         except BaseException as error:
             record_failed_seal(
@@ -329,6 +341,8 @@ def seal_snapshot(
             prepared_details=prepared_details + ((header,) if header is not None else ()),
             detail_store=owner._detail_store,
             validated_predecessors=validated_predecessors,
+            provider_preflight=prepared_request is not None and snapshot.selection_policy != "derived_request",
+            composer_supplements=composer_supplements,
         )
         return receipt, projection
     except BaseException as error:

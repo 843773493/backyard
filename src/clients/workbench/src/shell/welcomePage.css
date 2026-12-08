@@ -1,0 +1,139 @@
+.monaco-workbench .part.editor > .content .gettingStartedContainer .gettingStartedSlideCategories:has(> .boxteam-welcome) {
+  padding: clamp(12px, 2%, 24px);
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .boxteam-welcome {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+  color: var(--bt-reading-foreground, var(--vscode-foreground));
+  line-height: 1.45;
+
+  & h1 {
+    margin: 0;
+    padding: 0;
+    font-size: 36px;
+    font-weight: 650;
+    line-height: 1.15;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  & h2 {
+    margin: 0 0 8px;
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  & .boxteam-welcome-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 30px;
+    margin: 0;
+    padding: 4px 8px;
+    border: 1px solid var(--vscode-contrastBorder, transparent);
+    border-radius: var(--vscode-cornerRadius-medium, 6px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+
+  & .boxteam-welcome-button:hover {
+    background: var(--bt-hover-background, var(--vscode-list-hoverBackground));
+  }
+
+  & .boxteam-welcome-button.primary {
+    color: var(--vscode-textLink-foreground);
+    font-weight: 600;
+  }
+
+  & .boxteam-welcome-button[aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.65;
+  }
+
+  & .boxteam-welcome-button:focus-visible {
+    outline: 1px solid var(--bt-focus-border, var(--vscode-focusBorder));
+    outline-offset: -1px;
+  }
+
+  & [hidden] {
+    display: none;
+  }
+}
+
+.boxteam-welcome-header,
+.boxteam-welcome-workspace,
+.boxteam-welcome-content,
+.boxteam-welcome-settings,
+.boxteam-welcome-footer {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.boxteam-welcome-header {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.boxteam-welcome-workspace {
+  align-items: center;
+  gap: 6px;
+}
+
+.boxteam-welcome-workspace-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.boxteam-welcome-status {
+  display: block;
+  color: var(--bt-reading-muted, var(--vscode-descriptionForeground));
+}
+
+.boxteam-welcome-content {
+  align-items: start;
+  gap: 24px clamp(24px, 6%, 64px);
+}
+
+.boxteam-welcome-start,
+.boxteam-welcome-recent {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.boxteam-welcome-actions {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+}
+
+.monaco-workbench .part.editor > .content .gettingStartedContainer .boxteam-welcome-recent li {
+  margin-block: 2px;
+  white-space: normal;
+  overflow: visible;
+}
+
+.boxteam-welcome-settings {
+  gap: 2px 8px;
+}
+
+.boxteam-welcome-footer {
+  align-items: center;
+  justify-content: end;
+  gap: 8px 16px;
+  padding-block-start: 12px;
+  border-top: 1px solid var(--bt-settings-divider, var(--vscode-widget-border, transparent));
+}
+
+.boxteam-welcome-footer .showOnStartup {
+  margin: 0;
+}

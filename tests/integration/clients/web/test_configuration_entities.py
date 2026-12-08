@@ -1,0 +1,65 @@
+"""Provider／Agent 表单经正式 Workbench、Gateway 和原来源 writer 保存。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
+from tests.harness.python.web_workbench import (
+    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
+)
+from tests.support.mcp.plugin_lifecycle import McpPluginCase
+from tests.support.paths import chromium_temporary_environment
+
+
+@pytest.fixture(autouse=True)
+def entity_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    prepared = os.getenv("BOXTEAM_ENTITIES_WEB_ASSETS")
+    assets = source_workbench_assets(request, prepared)
+    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+
+@pytest.mark.parametrize("mcp_plugin_case", ["user:workspace_local"], indirect=True, ids=["explicit-user-chain"])
+async def test_configuration_entities_use_original_source_model(mcp_plugin_case: McpPluginCase, request: pytest.FixtureRequest) -> None:
+    case = mcp_plugin_case
+    executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert executable, "管理表单验收需要 Chromium"
+    command = ["bun", "tests/integration/clients/web/configuration_entities.mjs"]
+    with chromium_temporary_environment(case.context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
+        result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
+            capture_output=True, text=True, check=False, timeout=180,
+            env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
+                 "BOXTEAM_BROWSER_ARTIFACTS": str(case.context.artifacts_dir), "BOXTEAM_ENTITIES_FIXTURE": json.dumps({
+                     "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id, "workspaceId": case.workspace_id})})
+    (case.context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
+    (case.context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)
+    (case.context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command, "exit_code": result.returncode}) + "\n")
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{case.context.artifacts_dir}"
+    observed = json.loads((case.context.artifacts_dir / "result.json").read_text())
+    assert observed["phase"] == "completed"
+    assert observed["pageErrors"] == []
+    secret = observed["namedSecret"]
+    home = case.context.boxteam_home_for_node(request.node.nodeid)
+    vault = home / "state/gateway/credentials/secrets/vault.json"
+    assert b"integration-secret-" not in vault.read_bytes()
+    # 重启真实 Gateway 和所属后端，再核对同一稳定 ID、修订和可解密性。
+    await asyncio.to_thread(case.restart_gateway)
+    keys = await case.client.get("/api/gateway/secrets")
+    keys.raise_for_status()
+    restored = next(item for item in keys.json()["data"]["items"] if item["id"] == secret["id"])
+    assert restored == secret
+    resolved = await case.client.post("/api/gateway/internal/secrets/resolve", json={"ids": [secret["id"]]})
+    resolved.raise_for_status()
+    value = resolved.json()["data"]["items"][secret["id"]]
+    assert value["revision"] == 3 and value["value"].endswith("-rotated")
+    (case.context.artifacts_dir / "secret-restart.json").write_text(json.dumps({
+        "metadata": restored, "decrypted_after_restart": True, "request_id": resolved.json()["request_id"],
+    }, ensure_ascii=False) + "\n")

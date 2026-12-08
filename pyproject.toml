@@ -6,6 +6,7 @@ description = "BoxTeam AI 编程助手后端"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
+    "boxteam-plugin-sdk==0.0.58",
     "fastapi>=0.109.0",
     "httpx>=0.27.0",
     "httpx-sse>=0.4.3,<1",
@@ -22,6 +23,7 @@ dependencies = [
     "cachetools>=5.3.0",
     "cryptography>=48.0.0",
     "commentjson>=0.9.0",
+    "copyparty==1.20.28",
     "langchain>=1.3.1",
     "langchain-core>=1.0.0",
     "langchain-openai>=1.1.0",
@@ -33,7 +35,7 @@ dependencies = [
     "protobuf>=7.36.2,<8",
     "psutil>=5.9.0",
     "langchain-litellm==0.7.0",
-    "litellm>=1.100.0",
+    "litellm>=1.110.2",
     "langchain-community>=0.4.2",
     "langchain-mcp-adapters==0.3.0",
     "mcp>=1.27,<2",
@@ -52,6 +54,10 @@ dependencies = [
     "wcmatch>=10.1",
     "orjson>=3.11,<4",
     "jsonyx>=2.5,<3",
+    "cdifflib>=1.2.9,<2",
+    "readability-lxml>=0.9",
+    "markdownify>=1.2.4",
+    "lxml>=6.1.1",
 ]
 
 [project.optional-dependencies]
@@ -65,6 +71,9 @@ where = ["."]
 include = ["app", "app.*", "configs", "configs.*"]
 namespaces = false
 
+[tool.setuptools.package-data]
+"app.schemas.gateway" = ["button_theme_slots.json"]
+
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
@@ -74,8 +83,8 @@ norecursedirs = ["out"]
 markers = [
     "unit: 单元测试",
     "contract: 跨进程或跨语言公开协议契约测试",
-    "integration: 多模块集成测试，包含受控服务替身",
-    "e2e: 端到端测试",
+    "integration: 生产组件之间的协作、协议与故障边界测试，允许真实依赖或显式替身",
+    "e2e: 用户明确业务流程的完整验收，允许真实模型、上游重放或手工 SSE",
     "live_model: 需要真实外部模型的测试",
     "windows_gateway_server: Windows 远端 Gateway 生命周期验收的专用服务进程",
 ]
@@ -85,3 +94,6 @@ filterwarnings = [
     "ignore:module 'sre_parse' is deprecated:DeprecationWarning:lark.utils",
     "ignore:module 'sre_constants' is deprecated:DeprecationWarning:lark.utils",
 ]
+
+[tool.uv.sources]
+boxteam-plugin-sdk = { path = "sdk/python", editable = true }

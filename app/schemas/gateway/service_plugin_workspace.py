@@ -44,12 +44,17 @@ class WorkspacePluginCreation(BaseModel):
     intent_id: str = Field(min_length=1)
     revision: str = Field(min_length=1)
     bindings: list[PluginBinding]
+    follow_bundled: list[str] = Field(default_factory=list, exclude_if=lambda entries: not entries)
 
     @model_validator(mode="after")
     def template_has_no_workspace(self) -> WorkspacePluginCreation:
         keys = [(binding.package_id, binding.plugin_id) for binding in self.bindings]
         if len(keys) != len(set(keys)) or any(binding.workspace_id is not None for binding in self.bindings):
             raise ValueError("创建模板必须是唯一且不含 workspace_id 的插件绑定")
+        if not set(self.follow_bundled).issubset(
+            f"{binding.package_id}/{binding.plugin_id}" for binding in self.bindings if not binding.pinned
+        ):
+            raise ValueError("跟随内置版必须对应未固定的创建绑定")
         return self
 
 

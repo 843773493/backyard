@@ -119,7 +119,7 @@ async def test_cli_install_retry_and_rollback_keep_history_and_both_directory_ve
 
 
 async def test_image_install_keeps_original_preview_and_local_reliable_versions(legacy_case_factory) -> None:
-    case = legacy_case_factory("preview")
+    case = await legacy_case_factory("preview")
     backup.prepare_backup(case.workspace, case.output)
     directories.convert_backup(case.output)
     catalog.prepare_converted_catalog(case.output)
@@ -179,14 +179,12 @@ async def test_installed_catalog_starts_product_owner_preserves_history_and_acce
         container = _build_owned_container(case.workspace, monkeypatch, request)
         store = container.attachment_blob_store
         assert store._catalog.connection.execute("PRAGMA user_version").fetchone()[0] == 5
-        history = container.checkpointer.load_history(case.session_id, case.thread_id, TurnHistoryLoadRequest(direction="tail"))
-        original = next(message for turn in history.items for message in turn.user_messages if message.message_id == case.message_id)
-        (reference,) = original.attachments
-        assert reference.directory_uri is not None and reference.file_id == reference.directory_uri + "/original/content"
-        assert reference.availability == "available"
-        assert reference.name == canonical_attachment["name"] and reference.content_type == canonical_attachment["content_type"]
+        pending = await container.job_service.list_pending(case.session_id, thread_id=case.thread_id)
+        (original,) = pending.requests
+        assert original.message_id == case.message_id
+        (queued_reference,) = original.attachments
+        assert queued_reference.file_id == legacy_file_id
         assert store.read(case.session_id, legacy_file_id, owner_thread_id=case.thread_id).data == BODY
-        assert store.read(case.session_id, reference.file_id, owner_thread_id=case.thread_id).data == BODY
         assert canonical_path.read_bytes() == canonical_bytes
         with closing(sqlite3.connect(case.index_path)) as connection:
             assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
@@ -197,15 +195,14 @@ async def test_installed_catalog_starts_product_owner_preserves_history_and_acce
             )],
         ))
         accept_queued_message(container.message_service, new)
-        history = container.checkpointer.load_history(case.session_id, case.thread_id, TurnHistoryLoadRequest(direction="tail"))
-        restored = next(message for turn in history.items for message in turn.user_messages if message.message_id == new.message_id)
+        pending = await container.job_service.list_pending(case.session_id, thread_id=case.thread_id)
+        restored = next(message for message in pending.requests if message.message_id == new.message_id)
         assert [attachment.model_dump(mode="json", exclude_none=True, exclude={"availability"}) for attachment in restored.attachments] == [
             attachment.model_dump(mode="json", exclude_none=True, exclude={"data_url"}) for attachment in new.attachments
         ]
         (created,) = restored.attachments
-        assert created.availability == "available"
         assert created.directory_uri is not None and "/resources/attachments/" in created.file_id
-        assert created.file_id != reference.file_id
+        assert created.file_id != legacy_file_id
         assert store.read(case.session_id, created.file_id, owner_thread_id=case.thread_id).data == BODY
         assert canonical_path.read_bytes()[:len(canonical_bytes)] == canonical_bytes
         with closing(sqlite3.connect(case.index_path)) as connection:
@@ -216,6 +213,19 @@ async def test_installed_catalog_starts_product_owner_preserves_history_and_acce
             ))
             assert len(current_queue) == 2 and current_queue[:1] == queued
             assert current_queue[-1][3] == "queued" and json.loads(current_queue[-1][2])["message_id"] == new.message_id
+        # 当前 owner 首次领取队首时才将其发布到历史。迁移必须保留原队列并支持该转换。
+        container.checkpointer.claim_execution_queue(
+            case.session_id, case.thread_id, job_id=original.job_id,
+            claim_owner="attachment-migration-test", previous_generation=0,
+        )
+        history = container.checkpointer.load_history(case.session_id, case.thread_id, TurnHistoryLoadRequest())
+        (historical,) = (message for turn in history.items for message in turn.user_messages)
+        assert historical.message_id == case.message_id
+        (reference,) = historical.attachments
+        assert reference.directory_uri is not None and reference.file_id == reference.directory_uri + "/original/content"
+        assert reference.availability == "available"
+        assert reference.name == canonical_attachment["name"] and reference.content_type == canonical_attachment["content_type"]
+        assert store.read(case.session_id, reference.file_id, owner_thread_id=case.thread_id).data == BODY
     finally:
         offline.rename(retired)
 

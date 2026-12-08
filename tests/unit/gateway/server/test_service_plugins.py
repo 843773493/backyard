@@ -21,7 +21,7 @@ from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
-from app.gateway.proxy_upstream import UpstreamResponseBody
+from app.gateway.proxy_upstream import HOP_BY_HOP_HEADERS, UpstreamResponseBody
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime, PluginSlot
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
@@ -37,7 +37,10 @@ from app.schemas.gateway.plugin_installation import (
     PluginInstallOperationDTO,
 )
 from app.schemas.gateway.plugin_private_inputs import PluginPrivateInputWriteRequest
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import (
+    PluginBinding,
+    WorkspacePluginRefreshRequest,
+)
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginSnapshot
 from configs.plugin_parameters import PluginPrivateInputReference
 
@@ -210,14 +213,16 @@ async def test_service_path_cannot_escape_declared_service(plugin_proxy: tuple[F
     assert calls == []
 
 
-async def test_native_service_publishes_installed_package_identity(
-    plugin_proxy: tuple[FastAPI, list[httpx.Request]],
+@pytest.mark.parametrize("header", sorted(HOP_BY_HOP_HEADERS))
+async def test_native_service_publishes_identity_and_filters_hop_headers(
+    plugin_proxy: tuple[FastAPI, list[httpx.Request]], header: str,
 ) -> None:
     app, _ = plugin_proxy
     owner = app.state.service_plugins
     await owner.client.aclose()
     owner.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200,
-        headers={"X-BoxTeam-Plugin-Package-Digest": "forged", "X-BoxTeam-Plugin-Instance-Id": "forged"},
+        headers={"X-BoxTeam-Plugin-Package-Digest": "forged", "X-BoxTeam-Plugin-Instance-Id": "forged",
+                 header: "upstream-hop", "X-Kept": "end-to-end"},
         json={"result": "ready"})))
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
@@ -226,6 +231,32 @@ async def test_native_service_publishes_installed_package_identity(
     assert response.headers["X-BoxTeam-Plugin-Package-Digest"] == "a" * 64
     assert response.headers["X-BoxTeam-Plugin-Instance-Id"] == "original"
     assert response.headers["X-BoxTeam-Plugin-Gateway-Id"] == owner.gateway_id
+    assert header not in response.headers
+    assert response.headers["X-Kept"] == "end-to-end"
+    assert response.json() == {"result": "ready"}
+
+
+async def test_service_replaces_duplicate_request_ids_and_drops_caller_credentials(
+    plugin_proxy: tuple[FastAPI, list[httpx.Request]],
+) -> None:
+    app, calls = plugin_proxy
+    private_headers = ["X-Local-Token", "X-BoxTeam-Federation-Token", "Cookie",
+        "X-BoxTeam-Resource-Owner", "X-BoxTeam-Navigation-Actor", "X-BoxTeam-Service-Plugin-Runtime-Manage",
+        "X-BoxTeam-Error-Context"]
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/api/gateway/service-plugins/probe.tools/probe/instances/original/services/echo/read?package_version=1.0.0",
+            headers=[("X-Request-ID", "authoritative-request"), ("x-request-id", "forged-request"),
+                     *[(name, "attacker") for name in private_headers], ("Accept", "application/json")])
+    assert response.status_code == 502
+    assert response.headers.get_list("X-Request-ID") == ["authoritative-request"]
+    assert response.json()["request_id"] == "authoritative-request"
+    assert len(calls) == 1
+    assert calls[0].headers.get_list("X-Request-ID") == ["authoritative-request"]
+    assert calls[0].headers.get_list("X-Local-Token") == ["private"]
+    assert calls[0].headers["Accept"] == "application/json"
+    for name in private_headers[1:]:
+        assert name not in calls[0].headers
 
 
 @pytest.mark.parametrize(("workspace_id", "binding_workspace", "expected_status"), [
@@ -311,6 +342,35 @@ async def test_creation_handoff_observes_completed_start_before_marking_signatur
     coordinator._refresh.assert_awaited_once()
 
 
+async def test_creation_handoff_waits_for_original_managed_runtime() -> None:
+    target = WorkspaceTarget(gateway_id="gateway_" + "a" * 32,
+        workspace_id="12345678-1234-5678-1234-567812345678", name="new", root_path="/new",
+        backend_url="", connection_kind="local", managed=True, desired_running=True,
+        plugin_creation={"intent_id": "new-default", "revision": "template-v1", "bindings": []})
+    registry = Mock(spec=GatewayWorkspaceRegistry)
+    registry.gateway_id = target.gateway_id
+    registry.backend_topology_lock = asyncio.Lock()
+    registry.targets.return_value = (target,)
+    registry.backend_owner.return_value = None
+    registry.has_runtime.return_value = False
+    runtime = Mock(spec=GatewayPluginRuntime)
+    runtime.slots = {}
+    coordinator = WorkspacePluginBindings(registry, runtime)
+    coordinator._task = asyncio.current_task()
+    coordinator._initialize_creation = AsyncMock()
+    coordinator._refresh = AsyncMock()
+    await coordinator.reconcile()
+    coordinator._initialize_creation.assert_not_awaited()
+    coordinator._refresh.assert_not_awaited()
+    assert coordinator.states[target.workspace_id].state == "waiting"
+
+    registry.has_runtime.return_value = True
+    target.backend_url = "http://127.0.0.1:49152"
+    await coordinator.reconcile()
+    coordinator._initialize_creation.assert_awaited_once()
+    coordinator._refresh.assert_awaited_once()
+
+
 @pytest.fixture
 def startup_plugin_handoff():
     target = WorkspaceTarget(gateway_id="gateway_" + "a" * 32,
@@ -339,11 +399,11 @@ async def test_startup_handoff_reports_failed_binding_without_rejecting_authenti
         state="failed", error="插件包版本不存在")
     runtime.slots = {GatewayPluginRuntime.key(binding): slot}
     request = cast(Request, SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator)),
+        app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator, service_plugins=runtime)),
         headers={"X-BoxTeam-Backend-Generation": "original-generation"},
         state=SimpleNamespace(request_id="original-request"),
     ))
-    response = await management_plugins.refresh_workspace(target.workspace_id, request, wait_for_handoff=True)
+    response = await management_plugins.refresh_workspace(target.workspace_id, WorkspacePluginRefreshRequest(bindings=[]), request, wait_for_handoff=True)
     assert response.data is not None and response.data.state == "failed"
     assert response.data.workspace_id == target.workspace_id
     assert response.data.error and "missing.plugin/probe" in response.data.error
@@ -368,3 +428,42 @@ async def test_startup_handoff_still_rejects_unverified_configuration_owner(
     assert coordinator.snapshots == {}
     runtime.apply_scope.assert_not_awaited()
     assert coordinator.states[target.workspace_id].state == ("waiting" if failure == "transport" else "failed")
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_refresh_delivers_exact_static_service_ui_without_waiting_for_runtime(
+    startup_plugin_handoff, waiting: bool,
+) -> None:
+    """无密参交接也携带声明；waiting 不借旧运行 revision 切换文案。"""
+    import commentjson
+
+    from app.schemas.gateway.service_plugin import (
+        ServicePluginManifest,
+        WorkspacePluginConfigurationDTO,
+    )
+
+    target, runtime, coordinator = startup_plugin_handoff
+    manifest = commentjson.loads((Path.cwd() / "plugins/developer-tools/plugin.jsonc").read_text())
+    plugin = ServicePluginManifest.model_validate(next(item for item in manifest["plugins"] if item["id"] == "terminal"))
+    binding = PluginBinding(package_id=manifest["package_id"], plugin_id=plugin.id,
+        package_version=manifest["version"], workspace_id=target.workspace_id, enabled=True)
+    runtime.declaration = Mock(return_value=plugin)
+    state = WorkspacePluginConfigurationDTO(workspace_id=target.workspace_id,
+        state="waiting" if waiting else "ready", revision="older-runtime")
+    coordinator.request_refresh = Mock(return_value=state)
+    coordinator.refresh_startup = AsyncMock(return_value=state)
+    request = cast(Request, SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(workspace_plugin_bindings=coordinator, service_plugins=runtime)),
+        headers={"X-BoxTeam-Backend-Generation": "original-generation"},
+        state=SimpleNamespace(request_id="activity-ui"),
+    ))
+    response = await management_plugins.refresh_workspace(target.workspace_id,
+        WorkspacePluginRefreshRequest(bindings=[binding]), request, wait_for_handoff=not waiting)
+    assert response.data is not None
+    assert response.data.revision == "older-runtime"
+    declaration, = response.data.service_ui
+    assert declaration.binding == binding
+    assert declaration.services["http"].tools["exec_command"].activity.running["zh-cn"] == "正在执行命令"
+    assert "socket" not in declaration.services
+    runtime.declaration.assert_called_once_with(binding)
+    runtime.apply_scope.assert_not_awaited()

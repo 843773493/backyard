@@ -20,7 +20,7 @@ import psutil
 
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.federation.ports import principal_ref_for_gateway
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.config import GatewayConfigSourceDocumentDTO
 from app.schemas.gateway.plugin_commands import PluginCommandSnapshotDTO
 from app.schemas.gateway.plugin_installation import (
@@ -33,14 +33,12 @@ from app.schemas.gateway.service_plugin import (
     PluginConfigurationSchemasDTO,
     PluginRuntimeStatusDTO,
 )
-from tests.integration.gateway.test_service_plugin_streams import PLUGIN
-from tests.integration.gateway.test_target_gateway_routing import (
-    TargetGatewayNetwork,
-    _observations,
-)
 from tests.support.plugin_package import native_plugin_target
-
-pytest_plugins = ["tests.integration.gateway.test_target_gateway_routing"]
+from tests.support.service_plugin_stream_probe import STREAM_PLUGIN_SOURCE
+from tests.support.target_gateway_network import (
+    TargetGatewayNetwork,
+    read_http_observations,
+)
 
 
 def _plugin_archive(version: str, *, target: dict[str, object] | None = None) -> bytes:
@@ -85,7 +83,7 @@ def _plugin_archive(version: str, *, target: dict[str, object] | None = None) ->
     content = io.BytesIO()
     with zipfile.ZipFile(content, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest))
-        archive.writestr("server.py", PLUGIN.replace(
+        archive.writestr("server.py", STREAM_PLUGIN_SOURCE.replace(
             "app.include_router(plugin_command_router({}, shutdown=shutdown))",
             """from app.core.trace_middleware import TraceMiddleware
 app.add_middleware(TraceMiddleware)
@@ -234,7 +232,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         ]
 
         def update(document: dict[str, object]) -> None:
-            permissions = document.setdefault("permissions", {})
+            permissions = document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
             assert isinstance(permissions, dict)
             permissions["federation"] = {"default_effect": "deny", "rules": rules}
 
@@ -287,7 +285,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         source_path = "/api/gateway/config/sources/gateway_mutable_override"
         initial = client_b.get(source_path).raise_for_status().json()["data"]
         initial_document = commentjson.loads(initial["jsonc"])
-        initial_document.setdefault("plugins", {})["sources"] = {"entries": [{
+        initial_document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["sources"] = {"entries": [{
             "source_id": "relay-proof", "protocol_version": 1,
             "base_url": f"http://127.0.0.1:{source_server.server_port}", "enabled": True,
         }]}
@@ -307,7 +305,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         publish_policy(None)
         exchange(client_a, "/api/gateway/service-plugins/inventory", target,
                  "relay-inventory-denied", expected_status=403)
-        denied, = _observations(network.observation_paths["gateway-b"], "relay-inventory-denied")
+        denied, = read_http_observations(network.observation_paths["gateway-b"], "relay-inventory-denied")
         assert denied["status"] == 403
 
         publish_policy(["service_plugin_installation_manage", "configuration_read",
@@ -344,7 +342,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         assert isinstance(marker, dict) and marker["type"] == "string"
 
         def bind(document: dict[str, object], version: str = "1.0.0", *, enabled: bool = True) -> None:
-            plugins = document.setdefault("plugins", {})
+            plugins = document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})
             assert isinstance(plugins, dict)
             plugins["runtime"] = {"entries": [{
                 "package_id": "relay.management.probe", "plugin_id": "streams",
@@ -567,7 +565,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         assert "configuration:streams" in json.dumps(evidence[-1]["body"])
 
         def unbind(document: dict[str, object]) -> None:
-            plugins = document["plugins"]
+            plugins = document["settings"]["gateway"]["plugins"]
             assert isinstance(plugins, dict)
             plugins["runtime"] = {"entries": []}
 

@@ -1,3 +1,4 @@
+import { t } from '../../../shared/core/i18n/index.js';
 import { MessageType } from '../../upstream/src/vs/base/browser/ui/inputbox/inputBox.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import type { IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
@@ -5,6 +6,8 @@ import { SearchView } from '../../upstream/src/vs/workbench/contrib/search/brows
 import type { ISearchModel } from '../../upstream/src/vs/workbench/contrib/search/browser/searchTreeModel/searchTreeCommon.js';
 import type { ISearchComplete } from '../../upstream/src/vs/workbench/services/search/common/search.js';
 import { SearchWorkspaceContext, scopeFromQuery, type SearchScope } from './scope.js';
+import { errorSummary } from '../../../web/src/utils/errorMessage.js';
+import { failureSummary } from '../../../shared/core/failurePresentation.js';
 
 /** 保留原视图、全局结果模型和替换服务；只固定其后续查询使用的业务范围。 */
 export class ScopedSearchView extends SearchView {
@@ -28,13 +31,13 @@ export class ScopedSearchView extends SearchView {
     return pending.then(async scope => {
       if (generation !== this.scopeGeneration) return;
       const context = this.contextService;
-      if (!(context instanceof SearchWorkspaceContext)) throw new Error('搜索视图没有通过业务范围 child 创建');
+      if (!(context instanceof SearchWorkspaceContext)) throw new Error(t('quickAccess.search.contextMissing'));
       await context.updateScope(scope);
-      if (generation === this.scopeGeneration) this.updateTitleDescription(scope.workspaces.map(target => target.label).join('、'));
+      if (generation === this.scopeGeneration) this.updateTitleDescription(scope.workspaces.map(target => target.label).join(t('quickAccess.listSeparator')));
     }).catch(error => {
       if (generation !== this.scopeGeneration) return;
       this.scopeError = error;
-      this.updateTitleDescription(`搜索范围不可用：${error instanceof Error ? error.message : String(error)}`);
+      this.updateTitleDescription(failureSummary(t('quickAccess.search.scopeUnavailable', errorSummary(error))));
     });
   }
 
@@ -46,7 +49,7 @@ export class ScopedSearchView extends SearchView {
     void ready.then(() => {
       if (generation !== this.queryGeneration) return;
       if (this.scopeError) {
-        this.searchAndReplaceWidget.searchInput?.showMessage({ content: String(this.scopeError), type: MessageType.ERROR });
+        this.searchAndReplaceWidget.searchInput?.showMessage({ content: errorSummary(this.scopeError), type: MessageType.ERROR });
         return;
       }
       super.triggerQueryChange(options);

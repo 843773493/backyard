@@ -13,11 +13,11 @@ from typing import Literal
 import psutil
 import pytest
 
-from tests.harness.python import terminal_backend
+from tests.harness.python import developer_tools_process
 from tests.integration.gateway import (
     test_navigation_actor_scope_proxy as navigation_case,
 )
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     GatewayProcess,
     close_gateway_process,
@@ -41,7 +41,7 @@ def test_windows_python_service_stop_releases_actual_server_before_port_reuse(
     force: bool, tmp_path: Path,
 ) -> None:
     python = resolve_workspace_python_executable(Path.cwd())
-    port = integration_port_block_for_file(Path(__file__)).port(90)
+    port = integration_ports_for_file(Path(__file__)).port(62)
     script = tmp_path / "server.py"
     script.write_text(
         "import sys, uvicorn\n"
@@ -207,9 +207,10 @@ def test_backend_start_preserves_existing_port_owner(
     )
     with pytest.raises(RuntimeError, match="测试端口已被占用"):
         if service == "terminal":
-            terminal_backend.start_terminal_plugin_service(
-                backend_port=port, workspace_root=str(tmp_path),
+            developer_tools_process.start_developer_tools_plugin(
+                plugin_id="terminal", backend_port=port, workspace_root=str(tmp_path),
                 artifacts_dir=tmp_path / "artifacts",
+                prepared_package_root=tmp_path,
             )
         elif service == "navigation-scope":
             navigation_case._start_navigation_scope_backend(workspace_root=tmp_path, port=port)

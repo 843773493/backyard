@@ -6,6 +6,7 @@ import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { confirmContentCategories, expectLastSearchStatus } from './default_interactions.mjs';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
 import { searchReceipt } from '../../../../support/workbench/search-observation.mjs';
+import { newOperationId } from '../../../../support/operation_ids.mjs';
 
 const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
 if (!base || !output) throw new Error('消息正文验收缺少运行参数');
@@ -77,7 +78,7 @@ try {
     return response.data;
   };
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const health = await api('/api/gateway/health'), targets = await api('/api/gateway/workspaces?check_health=false');
   const owner = targets.active_workspace;
@@ -94,7 +95,7 @@ try {
   const send = async (thread, content) => {
     await testControl({ action: 'plan_model', session_id: sessionId, thread_id: thread,
       interactions: interactions.splice(0, interactions.length === 8 ? 2 : 1) });
-    const accepted = await api(messagePath(thread), owner, { message: { content }, run: {} });
+    const accepted = await api(messagePath(thread), owner, { operation_id: newOperationId(), message: { content }, run: {} });
     await expect.poll(async () => {
       const job = await api(`/api/v1/jobs/${accepted.job_id}`, owner);
       if (['failed', 'cancelled', 'timed_out', 'execution_lost'].includes(job.status)) throw new Error(JSON.stringify(job));
@@ -115,9 +116,9 @@ try {
   const child = fork.thread_id;
   expect(child).not.toBe(main);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   // 刷新按钮先于工作区镜像出现；等产品导航实际读到刚创建的 Session 后再发起搜索。
-  await expect(page.getByRole('treeitem', { name: /^消息原文定位验收/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^展开会话 消息原文定位验收/ })).toBeVisible();
   expect(await page.locator(threadSelector(child)).count()).toBe(0);
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   await command('workbench.action.quickOpen', query);
@@ -211,7 +212,9 @@ try {
     const response = page.waitForResponse(item => item.url().endsWith(`/threads/${child}/history`) && item.status() === 409);
     await quick.locator(`[data-quick-input-id^="${threadUri(child)}#"]`).first().click();
     expect((await (await response).json()).detail.code).toBe('stale_turn_reference');
-    await expect(thread).toContainText('消息命中已过期，请重新搜索');
+    const notice = thread.getByTestId('thread-status');
+    await notice.getByRole('button', { name: '提示', exact: true }).click();
+    await expect(notice.getByText('消息命中已过期，请重新搜索', { exact: false })).toBeVisible();
     await expect(mark).toHaveCount(0);
     await expect(thread.locator('textarea')).toBeEnabled();
     result.staleReferenceRejected = true;
@@ -220,8 +223,15 @@ try {
   await quick.locator('[data-quick-input-id="content-category-file"]').click();
   await expect(input).toHaveValue('%README');
   await expect(input).toHaveAttribute('placeholder', /搜索文件内容/);
-  await expect.poll(() => result.searches.find(search => search.body.queries.some(query => query.category === 'file'
-    && query.query === 'README'))?.receipt?.summary.state, { timeout: 20_000 }).toBe('complete');
+  const fileReceipt = () => result.searches.find(search => search.body.queries.some(query => query.category === 'file'
+    && query.query === 'README'))?.receipt;
+  await expect.poll(() => fileReceipt()?.summary.branches[0]?.provider_id, { timeout: 20_000 }).toBe('workspace-files-content');
+  // 完整工作区装具含图片和视频。原文件 provider 会明确报告跳过媒体，并继续返回文本命中。
+  expect(fileReceipt().summary).toMatchObject({ state: 'incomplete', branches: [
+    { state: 'limited', code: 'item_size_limit' },
+  ] });
+  expect(fileReceipt().pages[0].page.files).toMatchObject({ truncation_reason: 'skipped_files', skip_counts: { media: 2 } });
+  expect(fileReceipt().pages[0].page.files.matches.map(match => match.uri)).toContain(`${rootUri}/src/files.ts`);
   result.fileUsesOriginalProvider = true;
   await page.keyboard.press('Escape');
 

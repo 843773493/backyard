@@ -5,9 +5,13 @@ export type AttachmentMediaKind = "image" | "video" | "file";
 export type SelectedAttachment = AttachmentRef & {
   mediaKind: AttachmentMediaKind;
   previewUrl: string;
+  previewBlob?: Blob;
+  uploadState?: "uploading" | "processing" | "paused" | "failed";
+  transfer?: { resultKey: string; source?: File };
 };
 
-export const MEDIA_ONLY_PROMPT = "请查看这个附件并根据附件内容回应。";
+// 与 Codex CLI 一致，按单次粘贴的 Unicode 码点计数。
+const LARGE_PASTE_CHAR_THRESHOLD = 1000;
 
 const VIDEO_EXTENSION_CONTENT_TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
@@ -19,38 +23,6 @@ const VIDEO_EXTENSION_CONTENT_TYPES: Record<string, string> = {
 const SUPPORTED_VIDEO_CONTENT_TYPES = new Set(
   Object.values(VIDEO_EXTENSION_CONTENT_TYPES),
 );
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        reject(new Error("附件读取结果不是 data URL"));
-        return;
-      }
-      resolve(reader.result);
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error("附件读取失败"));
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-function normalizeDataUrlContentType(dataUrl: string, contentType: string): string {
-  const commaIndex = dataUrl.indexOf(",");
-  if (!dataUrl.startsWith("data:") || commaIndex === -1) {
-    throw new Error("附件读取结果不是合法 data URL");
-  }
-
-  const header = dataUrl.slice(0, commaIndex);
-  const encoding = header.includes(";base64") ? ";base64" : "";
-  const normalizedHeader = `data:${contentType}${encoding}`;
-  if (header === normalizedHeader) {
-    return dataUrl;
-  }
-  return `${normalizedHeader},${dataUrl.slice(commaIndex + 1)}`;
-}
 
 function extensionFromName(name: string): string {
   const match = name.toLowerCase().match(/\.[^.]+$/);
@@ -138,10 +110,10 @@ function inlineAttachmentFileId(name: string, index: number): string {
   return `inline:${uniqueId}:${name}`;
 }
 
-export async function fileToSelectedAttachment(
+export function fileToSelectedAttachment(
   file: File,
   fallbackIndex = 0,
-): Promise<SelectedAttachment> {
+): SelectedAttachment {
   const mediaKind = detectAttachmentMediaKind(file);
   const contentType = fallbackContentType(file, mediaKind);
   const name = generatedAttachmentName(
@@ -150,21 +122,17 @@ export async function fileToSelectedAttachment(
     contentType,
     fallbackIndex,
   );
-  const dataUrl = normalizeDataUrlContentType(
-    await readFileAsDataUrl(file),
-    contentType,
-  );
   return {
     file_id: inlineAttachmentFileId(name, fallbackIndex),
     name,
     content_type: contentType,
-    data_url: dataUrl,
     mediaKind,
-    previewUrl: dataUrl,
+    previewUrl: "",
+    previewBlob: mediaKind === "image" ? file : undefined,
   };
 }
 
-export function mediaFilesFromClipboard(data: DataTransfer): File[] {
+export function attachmentFilesFromClipboard(data: DataTransfer): File[] {
   const filesFromFileList = Array.from(data.files);
   if (filesFromFileList.length > 0) {
     return filesFromFileList;
@@ -176,5 +144,14 @@ export function mediaFilesFromClipboard(data: DataTransfer): File[] {
     const file = item.getAsFile();
     if (file !== null) filesFromItems.push(file);
   }
-  return filesFromItems;
+  if (filesFromItems.length > 0) return filesFromItems;
+
+  const text = data.getData("text/plain");
+  let charCount = 0;
+  for (const _character of text.replaceAll("\r\n", "\n")) {
+    if (++charCount > LARGE_PASTE_CHAR_THRESHOLD) {
+      return [new File([text], "pasted-text.txt", { type: "text/plain" })];
+    }
+  }
+  return [];
 }

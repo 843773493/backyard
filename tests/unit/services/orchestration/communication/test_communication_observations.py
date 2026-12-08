@@ -14,9 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservationError,
-)
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -27,6 +24,7 @@ from app.core.trace_middleware import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.domain.communication_observation import RemoteObservationError
 from app.schemas.internal_v2.communication import CommunicationObservationRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextItemDTO,
@@ -37,8 +35,10 @@ from app.services.business.communication.addresses import (
     ResolvedMainTargetBinding,
 )
 from app.services.business.communication.wait import WaitSelector
-from app.services.business.session_context_projection import SessionContextReadSnapshot
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.projection import (
+    SessionContextReadSnapshot,
+)
+from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
 )
@@ -128,7 +128,7 @@ class _Sessions:
         assert session_id in {SOURCE_SESSION, TARGET_SESSION}
 
     @asynccontextmanager
-    async def session_write_admission(self, session_id: str) -> AsyncIterator[None]:
+    async def session_write_admission(self, session_id: str, *, new_operation: bool = False) -> AsyncIterator[None]:
         async with self.gate.exclusive(session_id):
             if session_id == TARGET_SESSION:
                 self.target_writes += 1
@@ -227,6 +227,10 @@ class _Harness:
         self.service = SessionCommunicationService(
             sessions=self.sessions,
             saver=self.saver,
+            jobs=_RuntimeForbidden(),
+            interrupt=_RuntimeForbidden(),
+            messages=_RuntimeForbidden(),
+            persistent_tasks=_RuntimeForbidden(),
             query_service=self.query,
             transport=self.transport,
             dispatcher=_RuntimeForbidden(),
@@ -286,13 +290,18 @@ def harness(tmp_path: Path) -> AsyncIterator[_Harness]:
         node.mkdir(parents=True)
         with closing(SessionControlStore(node / CONTROL_DATABASE_NAME)) as store:
             store.initialize_main_thread(
-                thread, datetime(2026, 10, 7, tzinfo=UTC), TEST_THREAD_GRAPH_BINDING
+                thread, datetime(2026, 10, 7, tzinfo=UTC), TEST_THREAD_GRAPH_BINDING,
+                agent_id="default", model_plan_id="default",
             )
             store.initialize_fence("active", 1)
     saver, query, transport, clock = _Saver(), _Query(), _Transport(), _Clock()
     service = SessionCommunicationService(
         sessions=sessions,
         saver=saver,
+        jobs=_RuntimeForbidden(),
+        interrupt=_RuntimeForbidden(),
+        messages=_RuntimeForbidden(),
+        persistent_tasks=_RuntimeForbidden(),
         query_service=query,
         transport=transport,
         dispatcher=_RuntimeForbidden(),
@@ -558,7 +567,7 @@ async def test_pending_communication_observes_binding_notification(
             reply_to_communication_id=None,
             payload_hash="1" * 64,
             content="只观察",
-            delivery_policy="after_turn",
+            queue_dispatch_policy="after_execution",
             request_id="req_unit",
         )
     pending = asyncio.create_task(

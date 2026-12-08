@@ -24,7 +24,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.source_
     SourceObservation,
     build_source_lifecycle_decision,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
+from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
 from tests.unit.services.infrastructure.rollout_context.conftest import SourceSealCase

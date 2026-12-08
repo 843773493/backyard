@@ -1,105 +1,132 @@
-import React from "react";
+import { t } from "../../../../shared/core/i18n/index.js";
+import React, { useEffect, useState } from "react";
 import type { Agent } from "../../types/backend";
+import { useChatHover } from "../chat/itemContextMenu";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
+import TooltipButton from "../overlays/TooltipButton";
+
+function AgentOption({ agent, selected, onSelect }: {
+  agent: Agent;
+  selected: boolean;
+  onSelect: (agentId: string) => void;
+}) {
+  const name = agent.name || agent.agent_id;
+  const hoverRef = useChatHover([
+    { label: t("resources.input.agent"), value: name },
+    ...(agent.description ? [{ label: t("configuration.entities.description"), value: agent.description }] : []),
+  ], "side");
+  return (
+    <button ref={hoverRef} type="button" className="composer-agent-menu-item"
+      aria-pressed={selected} aria-description={agent.description || undefined}
+      onClick={() => onSelect(agent.agent_id)}>
+      <span className="codicon codicon-check" aria-hidden="true" />
+      <span className="composer-agent-menu-label">{name}</span>
+    </button>
+  );
+}
 
 export default function ComposerAgentControl({
   controlRef,
+  buttonId,
+  disabled,
   agents,
   currentAgent,
+  invalid,
+  pending,
   open,
   onToggle,
   onClose,
   onSelect,
-  onSetWorkspaceDefault,
   onKeyDown,
+  onManage,
+  onManageTools,
 }: {
   controlRef: React.RefObject<HTMLDivElement>;
+  buttonId?: string;
+  disabled?: boolean;
   agents: Agent[];
-  currentAgent: string;
+  currentAgent?: string;
+  invalid: boolean;
+  pending: boolean;
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
   onSelect: (agentId: string) => void;
-  onSetWorkspaceDefault: (agentId: string) => void;
   onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+  onManage?: () => void;
+  onManageTools?: () => void;
 }): React.ReactNode {
+  const [query, setQuery] = useState("");
+  useEffect(() => { if (!open) setQuery(""); }, [open]);
+  const name = agents.find(agent => agent.agent_id === currentAgent)?.name ?? currentAgent;
+  const label = name ? t("composer.agent.select", name) : t("workbench.settings.agents");
+  const hint = invalid ? `${label} · ${t("composer.agent.unavailable")}` : label;
+  const searchLabel = t("composer.agent.search");
+  const filter = query.trim().toLocaleLowerCase();
+  const matching = agents
+    .filter(agent => [agent.name, agent.agent_id, agent.description].some(
+      value => value?.toLocaleLowerCase().includes(filter),
+    ))
+    .sort((left, right) => Number(right.workspace_default) - Number(left.workspace_default));
   return (
     <div
       ref={controlRef}
       className="composer-agent-control"
       onKeyDown={onKeyDown}
     >
-      <button
-        id="agentSelectButton"
+      <TooltipButton
+        id={buttonId}
         type="button"
-        className="composer-agent-button"
-        title={`选择 Agent，当前：${currentAgent}`}
-        aria-label={`选择 Agent，当前：${currentAgent}`}
-        aria-haspopup="menu"
+        className="composer-agent-button button-with-icon"
+        tooltip={open ? undefined : hint}
+        aria-label={hint}
+        aria-busy={pending}
+        aria-haspopup="dialog"
         aria-expanded={open}
+        disabled={pending || disabled}
         onClick={onToggle}
       >
         <span
-          className="codicon codicon-sparkle composer-picker-button-icon"
+          className={`codicon codicon-${pending ? "loading codicon-modifier-spin" : invalid ? "warning composer-picker-warning" : "robot"} composer-picker-button-icon`}
           aria-hidden="true"
         />
-        <span className="composer-agent-label">{currentAgent}</span>
-      </button>
+        <span className="composer-agent-label button-label">{name ?? t("workbench.settings.agents")}</span>
+        <span className="codicon codicon-chevron-down composer-picker-chevron" aria-hidden="true" />
+      </TooltipButton>
       <AnchoredOverlay
         open={open}
         anchorRef={controlRef}
         placement="top-end"
+        manageFocus
         onClose={onClose}
       >
-        <div className="composer-agent-menu" role="menu">
-          {agents.length > 0 ? (
-            agents.map((agent) => (
-              <div
-                key={agent.agent_id}
-                className={`composer-agent-menu-item${
-                  agent.agent_id === currentAgent ? " active" : ""
-                }${agent.workspace_default ? " workspace-default" : ""}`}
-              >
-                <button
-                  type="button"
-                  className="composer-menu-item-main"
-                  role="menuitemradio"
-                  aria-checked={agent.agent_id === currentAgent}
-                  title={agent.description ?? agent.name}
-                  onClick={() => onSelect(agent.agent_id)}
-                >
-                  <span className="composer-agent-menu-label">
-                    {agent.name || agent.agent_id}
-                  </span>
-                  <span className="composer-agent-menu-description">
-                    {agent.agent_id}
-                    {agent.description ? ` · ${agent.description}` : ""}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="composer-workspace-default-button"
-                  title={agent.workspace_default
-                    ? "当前工作区默认 Agent"
-                    : "设为工作区默认 Agent，仅影响新会话"}
-                  aria-label={agent.workspace_default
-                    ? `${agent.name} 已是工作区默认 Agent`
-                    : `将 ${agent.name} 设为工作区默认 Agent`}
-                  aria-pressed={agent.workspace_default}
-                  onClick={() => onSetWorkspaceDefault(agent.agent_id)}
-                >
-                  <span className="codicon codicon-pin" aria-hidden="true" />
-                </button>
-              </div>
-            ))
-          ) : (
-            <button type="button" className="composer-agent-menu-item" disabled>
-              <span className="composer-agent-menu-label">暂无 Agent</span>
-              <span className="composer-agent-menu-description">
-                后端未返回可切换的 Agent
-              </span>
+        <div className="composer-agent-menu" role="dialog" aria-label={label}>
+          <div className="composer-agent-menu-filter">
+            <input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query}
+              onChange={event => setQuery(event.currentTarget.value)}
+              onKeyDown={event => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                if (matching[0]) onSelect(matching[0].agent_id);
+              }} />
+            {onManage && <button type="button" className="composer-agent-menu-manage"
+              title={t("workbench.settings.agents")} aria-label={t("workbench.settings.agents")} onClick={onManage}>
+              <span className="codicon codicon-gear" aria-hidden="true" />
+            </button>}
+          </div>
+          <div className="composer-agent-menu-list">
+            {matching.map(agent => <AgentOption key={agent.agent_id} agent={agent}
+              selected={agent.agent_id === currentAgent} onSelect={onSelect} />)}
+            {matching.length === 0 && <div className="composer-agent-menu-empty" role="status">
+              {t(agents.length ? "composer.agent.noMatches" : "composer.agent.empty")}
+            </div>}
+          </div>
+          {onManageTools && <div className="composer-agent-menu-footer">
+            <button type="button" className="composer-agent-menu-item" onClick={onManageTools}>
+              <span className="codicon codicon-tools" aria-hidden="true" />
+              <span className="composer-agent-menu-label">{t("configuration.entities.manageAgentTools")}</span>
             </button>
-          )}
+          </div>}
         </div>
       </AnchoredOverlay>
     </div>

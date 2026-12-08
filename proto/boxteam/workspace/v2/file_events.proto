@@ -10,12 +10,13 @@ message WorkspaceFileChange {
 }
 
 message WorkspaceFileChangeBatch {
+  reserved 4, 6;
+  reserved "event_id", "snapshots";
   repeated WorkspaceFileChange changes = 1;
   bool overflow = 2;
   repeated WorkspaceDirectoryRevisionDTO directories = 3;
-  int64 event_id = 4;
   repeated string invalidated_roots = 5;
-  repeated WorkspaceFileListDTO snapshots = 6;
+  repeated string operation_ids = 7;
 }
 
 message SseError {

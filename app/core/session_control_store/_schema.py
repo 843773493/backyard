@@ -52,12 +52,15 @@ from app.core.session_control_store.thread_creation_record import (
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     LIFECYCLE_FENCE_TABLE_DDL,
+    THREAD_ARCHIVE_DDLS,
     THREAD_CATALOG_TABLE_DDL,
 )
 from app.core.session_control_thread_owner_binding.thread_owner_binding import (
     THREAD_OWNER_BINDINGS_TABLE_DDL,
 )
 from app.core.sqlite_state import load_sql
+
+from .migrations.v25_sqlite_to_v26_sqlite import add_collaboration_columns
 
 
 class SchemaInitMixin:
@@ -72,6 +75,9 @@ class SchemaInitMixin:
         self._begin_immediate()
         try:
             self._connection.execute(THREAD_CATALOG_TABLE_DDL)
+            if current == 0:
+                for statement in THREAD_ARCHIVE_DDLS:
+                    self._connection.execute(statement)
             self._require_thread_catalog_graph_binding_columns()
             self._connection.execute(LIFECYCLE_FENCE_TABLE_DDL)
             self._connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)
@@ -91,6 +97,8 @@ class SchemaInitMixin:
             self._connection.execute(THREAD_OWNER_BINDINGS_TABLE_DDL)
             self._connection.execute(COMMUNICATION_OUTBOX_TABLE_DDL)
             self._connection.execute(COMMUNICATION_INBOX_TABLE_DDL)
+            if current == 0:
+                add_collaboration_columns(self._connection)
             self._connection.execute(REMOTE_OBSERVATIONS_DDL)
             self._connection.execute(REMOTE_OBSERVATION_PAGES_DDL)
             self._connection.execute(REMOTE_OBSERVATION_KEY_DDL)

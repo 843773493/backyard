@@ -20,13 +20,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from app.core.shielded_cleanup import run_cleanup_shielded
 from app.core.sqlite_state import SQLiteDiagnostics, utc_now_text
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannel,
+    EventChannelSpec,
+)
+
+logger = logging.getLogger(__name__)
+ACTIVITY_HEARTBEAT_SECONDS = 15
+_ACTIVITY_PAGE_SIZE = 100
 
 __all__ = [
     "WorkspaceActivityCursorGoneError",
@@ -82,10 +91,11 @@ class WorkspaceActivityMixin:
                 """
                 INSERT INTO workspace_activity(
                     event_id, session_id, status, summary, occurred_at
-                ) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(event_id) DO NOTHING
+                )
+                SELECT ?, ?, ?, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM workspace_activity WHERE event_id = ?)
                 """,
-                (event_id, session_id, status, summary, timestamp),
+                (event_id, session_id, status, summary, timestamp, event_id),
             )
             if cursor.rowcount == 0:
                 existing = connection.execute(
@@ -212,8 +222,10 @@ class WorkspaceActivityService:
 
         self.store = WorkspaceStateStore(workspace_root=workspace_root)
         self.retention_days = retention_days
-        self._subscribers: set[asyncio.Queue[WorkspaceActivityRecord]] = set()
-        self._subscriber_lock = asyncio.Lock()
+        self._changes = EventChannel[WorkspaceActivityRecord](spec=EventChannelSpec(
+            name="workspace.activity/committed", max_queue_size=32,
+        ))
+        self._delivery_failures = 0
 
     async def append(
         self,
@@ -231,12 +243,12 @@ class WorkspaceActivityService:
             summary=summary,
             occurred_at=occurred_at,
         )
-        async with self._subscriber_lock:
-            for subscriber in self._subscribers:
-                try:
-                    subscriber.put_nowait(record)
-                except asyncio.QueueFull as error:
-                    raise RuntimeError("Workspace 活动事件订阅者消费速度不足") from error
+        try:
+            self._changes.publish(record)
+        except Exception:
+            # 提交不受投递故障影响。各订阅在下一次等待边界从原游标补读。
+            self._delivery_failures += 1
+            logger.exception("工作区活动交接失败: event_id=%s", event_id)
         return record
 
     def list(self, *, after: int = 0, limit: int = 100) -> tuple[WorkspaceActivityRecord, ...]:
@@ -263,38 +275,38 @@ class WorkspaceActivityService:
                 )
         return records
 
-    async def stream(self, *, after: int = 0):
-        async with self._subscriber_lock:
-            initial = self.list(after=after)
-            subscriber: asyncio.Queue[WorkspaceActivityRecord] = asyncio.Queue(maxsize=100)
-            self._subscribers.add(subscriber)
+    async def stream(self, *, after: int = 0) -> AsyncIterator[WorkspaceActivityRecord | None]:
+        subscriber = self._changes.subscribe(label="workspace-activity")
+        failures = self._delivery_failures
         try:
-            for record in initial:
-                yield record
-            if initial:
-                after = initial[-1].event_seq
+            reconcile = True
             while True:
+                if failures != self._delivery_failures:
+                    failures = self._delivery_failures
+                    reconcile = True
+                if reconcile:
+                    page = self.list(after=after, limit=_ACTIVITY_PAGE_SIZE)
+                    for record in page:
+                        after = record.event_seq
+                        yield record
+                    reconcile = len(page) == _ACTIVITY_PAGE_SIZE
+                    if reconcile or failures != self._delivery_failures:
+                        continue
                 try:
-                    record = await asyncio.wait_for(subscriber.get(), timeout=15)
+                    delivery = await asyncio.wait_for(subscriber.next(), timeout=ACTIVITY_HEARTBEAT_SECONDS)
                 except TimeoutError:
-                    yield None
+                    if failures == self._delivery_failures:
+                        yield None
                     continue
-                if record.event_seq <= after:
+                record = delivery.event
+                if delivery.gap or (after > 0 and record.event_seq > after + 1):
+                    reconcile = True
                     continue
-                after = record.event_seq
-                yield record
+                if record.event_seq > after:
+                    after = record.event_seq
+                    yield record
         finally:
-            # 订阅者由 starlette StreamingResponse 驱动；客户端断开时后续 await
-            # 会被二次取消。注销必须屏蔽取消跑完，否则订阅者集合永久泄漏。
-            await run_cleanup_shielded(
-                lambda: self._discard_subscriber(subscriber)
-            )
-
-    async def _discard_subscriber(
-        self, subscriber: asyncio.Queue[WorkspaceActivityRecord]
-    ) -> None:
-        async with self._subscriber_lock:
-            self._subscribers.discard(subscriber)
+            self._changes.unsubscribe(subscriber)
 
     def prune(self) -> int:
         return self.store.prune_activity(retention_days=self.retention_days)

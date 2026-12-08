@@ -1,45 +1,62 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 from app.abstractions.job_service import JobServiceProtocol
-from app.agents.context_checkpoint_store import ContextCompactionCheckpointStore
-from app.agents.context_compaction_adapter import AgentSummarizationCompactor
+from app.agents.manual_compaction_checkpoint import ManualCompactionCheckpointAdapter
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.schemas.internal_v2.session import SessionCompactResultDTO
+from app.runtime.context_compaction import AgentSummarizationCompactor
+from app.schemas.internal_v2.session import (
+    SessionCompactResultDTO,
+    ThreadCompactionStatusDTO,
+)
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.config_service import ConfigService
 
 
 class ContextCompactionService:
+    """在 Thread 空闲窗口校验并登记手动压缩请求。"""
+
     def __init__(
         self,
         *,
-        checkpoint_store: ContextCompactionCheckpointStore,
+        checkpoint_adapter: ManualCompactionCheckpointAdapter,
         job_service: JobServiceProtocol,
         session_service: SessionService,
+        config_service: ConfigService,
         summarization_compactor: AgentSummarizationCompactor,
     ) -> None:
-        self._checkpoint_store = checkpoint_store
+        self._checkpoint_adapter = checkpoint_adapter
         self._job_service = job_service
         self._session_service = session_service
+        self._config = config_service
         self._summarization_compactor = summarization_compactor
 
-    async def compact(self, session_id: str) -> SessionCompactResultDTO:
+    async def observe_progress(self, session_id: str, thread_id: str) -> AsyncIterator[ThreadCompactionStatusDTO]:
+        owner = MutationIntentOwner(session_id, await self._session_service.resolve_thread(session_id, thread_id))
+        return self._summarization_compactor.observe_progress(owner)
+
+    async def request_compaction(
+        self, session_id: str, *, thread_id: str | None = None,
+    ) -> SessionCompactResultDTO:
         owner = MutationIntentOwner(
-            session_id, await self._session_service.resolve_main_thread(session_id),
+            session_id,
+            await self._session_service.resolve_main_thread(session_id) if thread_id is None
+            else await self._session_service.resolve_thread(session_id, thread_id),
         )
         return await self._job_service.run_thread_idle_operation(
-            session_id, owner.thread_id, lambda: self._compact_idle(owner),
+            session_id, owner.thread_id, lambda: self._request_when_idle(owner),
         )
 
-    async def _compact_idle(self, owner: MutationIntentOwner) -> SessionCompactResultDTO:
+    async def _request_when_idle(self, owner: MutationIntentOwner) -> SessionCompactResultDTO:
         session_id = owner.session_id
-        async with self._session_service.session_write_admission(session_id):
-            session = await self._session_service.get(session_id)
-        checkpoint = await self._checkpoint_store.load(owner)
-        if checkpoint is None:
+        snapshot = await self._checkpoint_adapter.load_snapshot(owner)
+        if snapshot is None:
             return SessionCompactResultDTO(
                 session_id=session_id,
+                thread_id=owner.thread_id,
                 status="skipped",
                 message="当前会话还没有可压缩的 checkpoint",
                 before_message_count=0,
@@ -50,42 +67,42 @@ class ContextCompactionService:
                 compacted_at=datetime.now(UTC),
             )
 
-        check = await self._summarization_compactor.check(
-            agent_id=session.current_agent_id,
-            raw_messages=checkpoint.raw_messages,
-            event=checkpoint.event,
-        )
-        if check.cutoff <= 0:
+        ids = await run_sync_shielded(self._summarization_compactor.source_item_ids, owner)
+        count = len(snapshot.raw_messages)
+        if not ids:
             return SessionCompactResultDTO(
                 session_id=session_id,
+                thread_id=owner.thread_id,
                 status="skipped",
                 message="当前上下文没有可安全摘要的旧消息",
-                before_message_count=len(check.messages),
-                effective_message_count_before=len(check.effective_messages),
-                effective_message_count_after=len(check.effective_messages),
+                before_message_count=count,
+                effective_message_count_before=count,
+                effective_message_count_after=count,
                 summarized_message_count=0,
-                retained_message_count=len(check.effective_messages),
+                retained_message_count=count,
                 compacted_at=datetime.now(UTC),
             )
 
-        # Thread 准入与 preparation 保护读取窗口；Session 短写只覆盖发布，
-        # 避免 main 的读取/判断阻塞 sibling 的 context-control lease。
-        async with self._session_service.session_write_admission(session_id):
-            await self._checkpoint_store.save_compaction_request(
-                checkpoint=checkpoint,
-            )
-
+        selection = await self._session_service.thread_selection(session_id, owner.thread_id)
+        handle = await self._summarization_compactor.request(
+            owner, agent_id=selection.agent_id,
+            model_plan=self._config.freeze_model_plan(selection.agent_id, selection.model_plan_id),
+            item_ids=ids, manual=True,
+        )
+        if handle is None:
+            raise RuntimeError("compaction-capacity-busy: 后台摘要额度已满，本次手动请求未受理")
         return SessionCompactResultDTO(
             session_id=session_id,
+            thread_id=owner.thread_id,
+            task_id=handle.task_id,
             status="scheduled",
             message=(
-                "已安排上下文压缩，将在下一次完整模型请求前执行；"
-                "优先保持缓存，找不到安全前缀时会替换旧前缀"
+                "已安排后台摘要；完整候选将在下一次模型请求通过预算核验后采用"
             ),
-            before_message_count=len(check.messages),
-            effective_message_count_before=len(check.effective_messages),
-            effective_message_count_after=len(check.effective_messages),
+            before_message_count=count,
+            effective_message_count_before=count,
+            effective_message_count_after=count,
             summarized_message_count=0,
-            retained_message_count=len(check.effective_messages),
+            retained_message_count=count,
             compacted_at=datetime.now(UTC),
         )

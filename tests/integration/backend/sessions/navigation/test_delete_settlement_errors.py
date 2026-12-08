@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 import app.core.session_subtree_delete as deletion
+from app.abstractions.terminal.resources import TerminalRequestError
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_store.contracts import SubtreeDeleteRecord
@@ -18,6 +19,7 @@ from app.schemas.internal_v2.session import SessionCreateRequest
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationReceiptDTO,
 )
+from app.services.business.workspace_resources.facts import public_error
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     navigation_api as navigation_api,  # noqa: PLC0414
 )
@@ -56,7 +58,7 @@ async def _settlement(
 
 
 @pytest.mark.parametrize("kind", ["delete_folder", "delete_session"])
-@pytest.mark.parametrize("error_kind", ["runtime", "os", "sqlite"])
+@pytest.mark.parametrize("error_kind", ["runtime", "os", "sqlite", "terminal"])
 async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
     navigation_api: tuple[AppContainer, httpx.AsyncClient, str],
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
@@ -86,6 +88,14 @@ async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
             connection.execute(f'SELECT * FROM "{_PRIVATE}"')
         failure = caught.value
         code = "sqlite_errorcode=1"
+    elif error_kind == "terminal":
+        code = "package_version=0.1.1+boxteam.0.0.50"
+        failure = TerminalRequestError(
+            method="DELETE", path="/api/terminals/test", status=500,
+            response_body=_PRIVATE, package_version="0.1.1+boxteam.0.0.50",
+        )
+        failure.__cause__ = RuntimeError(f"注入的终端传输故障: {_PRIVATE}")
+        public_error(failure)
     else:
         failure = RuntimeError(f"注入的收尾故障: {_PRIVATE}")
         failure.__cause__ = OSError(5, "保留底层异常链", _WINDOWS)
@@ -124,6 +134,8 @@ async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
         detail = str(failed.error_detail)
         for expected in (operation_id, str(target), "artifact=session-subtree", "stage=delete_settlement", type(failure).__name__, code):
             assert expected in detail
+        if error_kind == "terminal":
+            assert "终端管理器请求失败: method=DELETE, status=500" in detail
         assert failed.receipt_revision > pending.receipt_revision
         store = catalog.path_resolver.catalog_store
         journal = store.get_subtree_delete_record(operation_id)
@@ -143,11 +155,15 @@ async def test_delete_settlement_failure_is_safe_durable_and_recoverable(
         dump = _catalog_dump(store.database_path)
         for private in (_PRIVATE, _WINDOWS, str(container.workspace_root), str(store.database_path)):
             assert private not in detail and private not in dump
-        diagnostics = [record for record in caplog.records if record.name.endswith("session_navigation.executor") and record.exc_info]
-        assert any(record.exc_info[1] is failure for record in diagnostics)
-        assert str(failure) in caplog.text and _PRIVATE in caplog.text
+        diagnostics = [
+            record.getMessage() for record in caplog.records
+            if record.name.endswith("session_navigation.executor") and operation_id in record.getMessage()
+        ]
+        assert len(diagnostics) == 1
+        assert str(failure) in diagnostics[0] and _PRIVATE in diagnostics[0]
+        assert "in fail_drain" in diagnostics[0]
         if failure.__cause__ is not None:
-            assert str(failure.__cause__) in caplog.text
+            assert str(failure.__cause__) in diagnostics[0]
 
         events = await client.get("/api/v1/session-catalog/navigation-events")
         assert events.status_code == 200, events.text
@@ -240,7 +256,7 @@ async def test_delete_budget_returns_durable_receipt_and_keeps_navigation_worker
             assert failed.settlement == (None if stage == "before-mark" else "repair_required")
             assert str(source) not in str(failed.error_detail)
             assert source.is_dir() and _catalog_dump(source / "session-control.sqlite") == original_control
-            assert not (resolver._delete_service._deleting_dir(operation_id) / sid).exists()
+            assert not deletion.session_delete_isolation_directory(resolver.sessions_root, operation_id, sid).exists()
             if stage == "before-mark":
                 with pytest.raises(KeyError):
                     resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -317,7 +333,7 @@ async def test_preparation_and_subtree_delete_share_deadline_without_blocking_er
             })
             assert accepted.status_code == 202, accepted.text
             async with asyncio.timeout(5):
-                while sid not in jobs._deleting_sessions:
+                while (sid, None) not in jobs._closed_scopes:
                     await asyncio.sleep(0)
             assert (await _receipt(client, operation_id)).state == "running"
             assert resolver.catalog_store.get_node(sid).state == "active"
@@ -343,11 +359,11 @@ async def test_preparation_and_subtree_delete_share_deadline_without_blocking_er
             assert failed.error_code == ("delete_wait_timeout" if stage == "preparation" else "delete_settlement_repair_required")
             assert sid in str(failed.error_detail) and str(source) not in str(failed.error_detail)
             assert failed.settlement == (None if stage == "preparation" else "repair_required")
-            assert sid not in jobs._deleting_sessions
+            assert (sid, None) not in jobs._closed_scopes
             assert source.is_dir() and _catalog_dump(source / "session-control.sqlite") == original_control
-            assert not (resolver._delete_service._deleting_dir(operation_id) / sid).exists()
+            assert not deletion.session_delete_isolation_directory(resolver.sessions_root, operation_id, sid).exists()
             if stage == "preparation":
-                assert not preparation.done() and jobs._session_preparations[sid] == 1
+                assert not preparation.done() and jobs._preparations[(sid, None)] == 1
                 assert resolver.catalog_store.get_node(sid).state == "active"
                 with pytest.raises(KeyError):
                     resolver.catalog_store.get_subtree_delete_record(operation_id)
@@ -368,3 +384,35 @@ async def test_preparation_and_subtree_delete_share_deadline_without_blocking_er
     finally:
         release.set()
         await asyncio.gather(preparation, return_exceptions=True)
+
+
+async def test_deleting_session_detail_confirms_removal_before_physical_settlement(
+    navigation_api: tuple[AppContainer, httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container, client, _created_id = navigation_api
+    catalog = container.session_catalog_service
+    session = await container.session_service.create(SessionCreateRequest(title="删除准入与物理收尾"))
+    deletion_owner = catalog.path_resolver._delete_service
+    original_drain = deletion_owner._drain
+
+    async def blocked_drain(_record: SubtreeDeleteRecord, _idempotency_key: str) -> None:
+        raise RuntimeError("资源收尾尚未核实")
+
+    operation_id = create_prefixed_id("op")
+    monkeypatch.setattr(deletion_owner, "_drain", blocked_drain)
+    response = await client.post("/api/v1/session-catalog/operations:enqueue", json={"intents": [{
+        "client_operation_id": operation_id, "client_sequence": 2, "kind": "delete_session",
+        "target_node_id": session.session_id, "base_catalog_revision": catalog.path_resolver.revision,
+    }]})
+    assert response.status_code == 202, response.text
+    receipt = await _settlement(client, operation_id, "repair_required")
+    assert receipt.state == "committed"
+    detail = await client.get(f"/api/v1/sessions/{session.session_id}", headers={"X-Request-ID": "deleting-owner"})
+    assert detail.status_code == 409, detail.text
+    assert detail.json()["detail"]["code"] == "session_deletion_pending"
+    assert detail.json()["request_id"] == detail.headers["X-Request-ID"] == "deleting-owner"
+    monkeypatch.setattr(deletion_owner, "_drain", original_drain)
+    await catalog.operations.stop()
+    await catalog.operations.start()
+    assert (await _settlement(client, operation_id, "settled")).state == "committed"
+    assert (await client.get(f"/api/v1/sessions/{session.session_id}")).status_code == 404

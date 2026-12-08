@@ -18,12 +18,12 @@ from app.services.infrastructure.events.event_channel_service import EventChanne
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from app.services.infrastructure.mcp.catalog_activation import (
-    McpCatalogResourcePublisher,
-)
 from app.services.infrastructure.mcp.catalog_owner import (
     McpCatalogError,
     McpCatalogOwner,
+)
+from app.services.infrastructure.mcp.catalog_publication import (
+    McpCatalogResourcePublisher,
 )
 from app.services.infrastructure.mcp.config import parse_mcp_server_configs
 from app.services.infrastructure.mcp.oauth import McpOAuthProvider
@@ -33,8 +33,8 @@ from app.services.infrastructure.mcp.session_runtime import (
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
 )
-from tests.integration.workspace_services.mcp.oauth_server import OAuthEndpoint
-from tests.integration.workspace_services.mcp.oauth_server import (
+from tests.support.mcp.oauth_server import OAuthEndpoint
+from tests.support.mcp.oauth_server import (
     oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 共享真实 HTTP 资产
 )
 

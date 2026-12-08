@@ -42,8 +42,9 @@ class BrowserTransportFake:
         }
         return dict(self.records[browser_id])
 
-    async def list_resources(self) -> list[dict[str, object]]:
-        return [dict(item) for item in self.records.values()]
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        return [dict(record) for identifier, record in self.records.items()
+                if resource_ids is None or identifier in resource_ids]
 
     async def cancel_creation(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
         record = self.records.get(resource_id)
@@ -99,7 +100,7 @@ class BrowserOwnerFixture:
     owner: BrowserResourceOwner | None = field(init=False)
 
     def restart(self) -> BrowserResourceOwner:
-        self.leases = ExternalResourceLeaseLedger(state_path=self.root / ".boxteam" / "resources.json")
+        self.leases = ExternalResourceLeaseLedger(state_path=self.root / ".boxteam" / "resources.sqlite")
         self.owner = BrowserResourceOwner(
             workspace_root=self.root, workspace_id=WORKSPACE_ID, sessions=self.sessions,
             threads=self.sessions, transport=self.transport, leases=self.leases,

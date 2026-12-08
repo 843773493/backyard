@@ -38,7 +38,7 @@ export function session(): Session {
     uri: `boxteam://workspace/${WORKSPACE_ID}/resources/session/${SESSION_ID}`,
     scope: "workspace",
     title: "渐进 Turn 历史",
-    current_agent_id: "default",
+    archived_at: undefined,
     created_at: "2026-07-28T00:00:00Z",
     updated_at: "2026-07-28T00:00:00Z",
   };
@@ -103,6 +103,7 @@ export function bootstrap(
   return {
     session: session(),
     thread_id: THREAD_ID,
+    thread_selection: undefined,
     latest_turn: latestTurn(),
     active_job_id: null,
     active_jobs: [],
@@ -113,6 +114,14 @@ export function bootstrap(
     event_cursor: `event-${projectionEpoch}`,
     projection_epoch: projectionEpoch,
   };
+}
+
+export function emptyPendingResponse(threadId = THREAD_ID): Response {
+  return Response.json({
+    code: 0, message: "ok", request_id: "req_history_pending",
+    data: { session_id: SESSION_ID, thread_id: threadId, active_job_id: null,
+      requests: [], snapshot_version: 1 },
+  });
 }
 
 export function emptyHistoryPageResponse(
@@ -143,12 +152,13 @@ export function appState(): AppState {
     currentSessionWorkspaceId: WORKSPACE_KEY,
     eventQueuesBySession: new Map(),
     pendingConversations: new Map(),
+    pendingQueueVersions: new Map(),
     activeJobIdsBySession: new Map(),
-    unreadSessionKeys: new Set(),
     sessionAttachmentSummaries: new Map(),
     turnTimelinesBySession: new Map(),
     sessionHistoryReloadNonce: 0,
     status: "",
+    sessionExecutionSyncError: null,
   } as AppState;
 }
 

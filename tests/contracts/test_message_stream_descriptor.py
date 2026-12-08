@@ -6,8 +6,9 @@ from copy import deepcopy
 from typing import cast
 
 import pytest
-from google.protobuf import message_factory, struct_pb2, timestamp_pb2
-from google.protobuf.descriptor import Descriptor
+from boxteam.workspace.message.v1 import message_stream_pb2
+from google.protobuf import message_factory
+from google.protobuf.descriptor import Descriptor, FileDescriptor
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorProto
 from google.protobuf.descriptor_pool import DescriptorPool
 
@@ -16,7 +17,24 @@ from app.protocol.codecs.message_stream import (
     message_stream_to_json,
     message_stream_to_proto,
 )
-from app.protocol.generated.boxteam.workspace.message.v1 import message_stream_pb2
+
+
+def _event_descriptor_variant(file: FileDescriptorProto) -> Descriptor:
+    pool = DescriptorPool()
+    loaded: set[str] = set()
+
+    def register(dependency: FileDescriptor) -> None:
+        if dependency.name in loaded:
+            return
+        for source in dependency.dependencies:
+            register(source)
+        pool.AddSerializedFile(dependency.serialized_pb)
+        loaded.add(dependency.name)
+
+    for dependency in message_stream_pb2.DESCRIPTOR.dependencies:
+        register(dependency)
+    pool.Add(file)
+    return pool.FindMessageTypeByName(message_stream_pb2.MessageStreamEvent.DESCRIPTOR.full_name)
 
 
 @pytest.fixture
@@ -39,11 +57,7 @@ def extended_message_stream(monkeypatch: pytest.MonkeyPatch) -> None:
             type=FieldDescriptorProto.TYPE_STRING, proto3_optional=True,
             oneof_index=len(message.oneof_decl) - 1,
         )
-    pool = DescriptorPool()
-    for dependency in (struct_pb2.DESCRIPTOR, timestamp_pb2.DESCRIPTOR):
-        pool.AddSerializedFile(dependency.serialized_pb)
-    pool.Add(file)
-    descriptor = pool.FindMessageTypeByName("boxteam.workspace.message.v1.MessageStreamEvent")
+    descriptor = _event_descriptor_variant(file)
     monkeypatch.setattr(message_stream_pb2, "MessageStreamEvent", message_factory.GetMessageClass(descriptor))
 
 
@@ -58,11 +72,7 @@ def required_envelope_field(request: pytest.FixtureRequest, monkeypatch: pytest.
     message_stream_pb2.DESCRIPTOR.CopyToProto(file)
     envelope = next(message for message in file.message_type if message.name == "MessageStreamEvent")
     envelope.field.add(name=name, number=40, label=FieldDescriptorProto.LABEL_OPTIONAL, type=field_type)
-    pool = DescriptorPool()
-    for dependency in (struct_pb2.DESCRIPTOR, timestamp_pb2.DESCRIPTOR):
-        pool.AddSerializedFile(dependency.serialized_pb)
-    pool.Add(file)
-    descriptor = pool.FindMessageTypeByName("boxteam.workspace.message.v1.MessageStreamEvent")
+    descriptor = _event_descriptor_variant(file)
     monkeypatch.setattr(message_stream_pb2, "MessageStreamEvent", message_factory.GetMessageClass(descriptor))
     return name, value
 
@@ -224,11 +234,7 @@ def test_fresh_descriptor_adds_payload_without_another_dispatch_entry() -> None:
         type=FieldDescriptorProto.TYPE_MESSAGE, type_name=".boxteam.workspace.message.v1.ModelStarted",
         oneof_index=next(index for index, oneof in enumerate(envelope.oneof_decl) if oneof.name == "payload"),
     )
-    pool = DescriptorPool()
-    for dependency in (struct_pb2.DESCRIPTOR, timestamp_pb2.DESCRIPTOR):
-        pool.AddSerializedFile(dependency.serialized_pb)
-    pool.Add(file)
-    descriptor = pool.FindMessageTypeByName("boxteam.workspace.message.v1.MessageStreamEvent")
+    descriptor = _event_descriptor_variant(file)
     assert "model_paused" not in message_stream_pb2.MessageStreamEvent.DESCRIPTOR.fields_by_name
     field = event_payload_fields(descriptor)["model.paused"]
     assert field.containing_type is descriptor
@@ -330,11 +336,7 @@ def extended_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshot.field.add(name="samples", number=43, type=FieldDescriptorProto.TYPE_MESSAGE,
                        type_name=".boxteam.workspace.message.v1.SnapshotSample",
                        label=FieldDescriptorProto.LABEL_REPEATED)
-    pool = DescriptorPool()
-    for dependency in (struct_pb2.DESCRIPTOR, timestamp_pb2.DESCRIPTOR):
-        pool.AddSerializedFile(dependency.serialized_pb)
-    pool.Add(file)
-    descriptor = pool.FindMessageTypeByName("boxteam.workspace.message.v1.MessageStreamEvent")
+    descriptor = _event_descriptor_variant(file)
     monkeypatch.setattr(message_stream_pb2, "MessageStreamEvent", message_factory.GetMessageClass(descriptor))
 
 

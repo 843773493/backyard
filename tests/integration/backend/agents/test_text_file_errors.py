@@ -1,4 +1,4 @@
-"""真实文件预览和文本 owner 的系统错误使用 URI，不暴露原生文件名。"""
+"""真实文件预览和文本 owner 保留原生错误原因、URI 及发布效果。"""
 
 from __future__ import annotations
 
@@ -47,14 +47,12 @@ async def test_patch_filename_errors_are_path_free_before_any_publication(
     receipts = []
     for filename in filenames:
         for action in ("Add", "Update", "Delete", "Move"):
-            versions = {"patch-safe-first.txt": "absent", filename: "absent"}
             if action == "Move":
-                versions[source.name] = "sha256:" + hashlib.sha256(b"before\n").hexdigest()
                 operation = f"*** Update File: {source.name}\n*** Move to: {filename}\n@@\n-before\n+after\n"
             else:
                 operation = f"*** {action} File: {filename}\n" + ("+blocked\n" if action == "Add" else "")
             command = PatchText(target=uri, input="*** Begin Patch\n*** Add File: patch-safe-first.txt\n+first\n" + operation + "*** End Patch",
-                                expected_versions=versions, explanation="验证非法补丁文件名的失败边界")
+                                explanation="验证非法补丁文件名的失败边界")
             response = await integration_client.post("/api/v1/resources/text-mutations", json=
                 TextMutationRequest.from_command(command).model_dump(mode="json", exclude_none=True))
             assert response.status_code == 200, response.text
@@ -130,19 +128,21 @@ async def test_text_file_errors_keep_uri_original_bytes_and_effects(
         )
         assert response.status_code == 500, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
-        assert str(root) not in response.text
-        assert response.json()["message"] == "请求处理失败: stage=http_request, error=PermissionError, errno=13"
+        message = response.json()["message"]
+        stage = "read" if failure == "read" else "publish"
+        native_target = str(target) if failure == "read" else str(target.parent / f".{target.name}.")
+        assert uri in message and f"stage={stage}" in message
+        assert "error=PermissionError, errno=13" in message
+        assert "reason=" in message and os.strerror(13) in message and native_target in message
         with log_path.open("rb") as log:
             log.seek(log_offset)
             diagnostics = log.read().decode()
         assert uri in diagnostics
-        native_target = str(target) if failure == "read" else str(target.parent / f".{target.name}.")
         assert native_target in diagnostics
-        assert f"request_id={request_id} response_started=false" in diagnostics
+        assert f'request_id="{request_id}"' in diagnostics
         receipts.append({"preview": response.json()})
 
-    command = EditText(target=uri, old_string="before", new_string="after",
-                       expected_version="sha256:" + revision)
+    command = EditText(target=uri, old_string="before", new_string="after")
     result = await client.post("/api/v1/resources/text-mutations", json=
         TextMutationRequest.from_command(command).model_dump(mode="json", exclude_none=True))
     assert result.status_code == 200, result.text
@@ -151,7 +151,8 @@ async def test_text_file_errors_keep_uri_original_bytes_and_effects(
     assert receipt["status"] == "error" and receipt["effect"] == "not_executed"
     assert receipt["error_type"] == "PermissionError" and receipt["retryable"] is False
     assert uri in receipt["error"] and "errno=13" in receipt["error"]
-    assert str(root) not in result.text
+    assert f"stage={stage}" in receipt["error"]
+    assert os.strerror(13) in receipt["error"] and native_target in receipt["error"]
     if failure == "read":
         assert set(journal_root.glob("*.json")) == existing_journals
     else:

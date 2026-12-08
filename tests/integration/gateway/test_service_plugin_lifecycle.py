@@ -14,11 +14,18 @@ import httpx
 import psutil
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.gateway.test_plugin_install_operations import (
-    plugin_source as plugin_source,  # noqa: PLC0414 - 换代与普通安装共用真实来源响应及下载屏障。
+from tests.support.gateway_config import (
+    prepare_test_home,
+    write_source_launcher_manifest,
 )
 from tests.support.plugin_package import install_plugin, native_plugin_target
-from tests.support.processes.scope import register_test_process, unregister_test_process
+from tests.support.processes.scope import (
+    process_is_alive,
+    register_test_process,
+    unregister_test_process,
+)
+from tests.support.processes.workspace import resolve_workspace_python_executable
+from tests.support.workspaces import clear_test_provider_api_keys
 
 _PLUGIN_SOURCE = '''
 import asyncio, json, os, sys
@@ -26,9 +33,9 @@ sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import uvicorn
-from app.core.logging_config import configure_application_logging
+from boxteam_plugin_sdk.logging import configure_application_logging
 from app.core.trace_middleware import TraceMiddleware
-from app.runtime.plugin_commands import plugin_command_router
+from boxteam_plugin_sdk.commands import plugin_command_router
 
 configure_application_logging(service='lifecycle-probe')
 async def shutdown(): server.should_exit = True
@@ -160,7 +167,7 @@ def _install_and_enable(
     if not isinstance(document, dict):
         raise TypeError("Gateway 来源文档 data 无效")
     config = commentjson.loads(str(document["jsonc"]))
-    config.setdefault("plugins", {})["runtime"] = {"entries": [{
+    config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["runtime"] = {"entries": [{
         "package_id": "launcher.lifecycle",
         "plugin_id": "probe",
         "package_version": "1.0.0",
@@ -218,13 +225,6 @@ def _wait_for_plugin(
                 and item["binding"].get("workspace_id") == workspace_id)
 
 
-def _same_process(process: psutil.Process) -> bool:
-    try:
-        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
-
-
 def _stop_launcher(
     launcher: subprocess.Popen[str],
     *,
@@ -256,26 +256,27 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
     project_root = Path.cwd().resolve()
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     home = context.boxteam_home_for_node(request.node.nodeid)
-    home.mkdir(parents=True, exist_ok=True)
+    prepare_test_home(home)
     artifacts = context.artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
     workspace = Path(integration_workspace_root_path).resolve()
     # 生命周期验收不调用模型，隔离配置不能依赖开发机的 Provider 凭据。
     config_path = workspace / ".boxteam/workspace.jsonc"
     workspace_config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    for provider in workspace_config["llm"]["providers"]:
-        if "api_key" in provider:
-            provider["api_key"] = "lifecycle-test-unused-key"
-    workspace_config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = (
+    clear_test_provider_api_keys(workspace_config)
+    workspace_config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = (
         f"http://127.0.0.1:{unused_tcp_port}"
     )
     config_path.write_text(json.dumps(workspace_config), encoding="utf-8")
-    runtime_manifest = project_root / "out/development-runtime/runtime-manifest.json"
-    python = project_root / ".venv/bin/python"
+    python = resolve_workspace_python_executable(project_root)
     node = shutil.which("node")
     bun = shutil.which("bun")
-    if not runtime_manifest.is_file() or not python.is_file() or node is None or bun is None:
-        raise RuntimeError("Launcher lifecycle 集成需要现有 source-development runtime、venv、Node 与 Bun")
+    if node is None or bun is None:
+        raise RuntimeError("Launcher lifecycle 集成需要 Node 与 Bun")
+    runtime_manifest = write_source_launcher_manifest(
+        context.runtime_root_for_node(request.node.nodeid) / "runtime-manifest.json",
+        python_executable=python,
+    )
 
     token = "launcher-plugin-lifecycle-token"
     token_path = home / "state/gateway/credentials/local-token"
@@ -336,7 +337,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             workspace_document = _json_request(client, "GET", workspace_source_path)["data"]
             assert isinstance(workspace_document, dict)
             workspace_config = commentjson.loads(str(workspace_document["jsonc"]))
-            workspace_config.setdefault("plugins", {})["runtime"] = {"entries": [{
+            workspace_config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": [{
                 "package_id": "launcher.lifecycle", "plugin_id": "workspace-probe",
                 "package_version": "1.0.0", "enabled": True,
             }]}
@@ -401,7 +402,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             document = _json_request(client, "GET", source_path)["data"]
             assert isinstance(document, dict)
             config = commentjson.loads(str(document["jsonc"]))
-            config.setdefault("plugins", {})["sources"] = {"entries": [{
+            config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["sources"] = {"entries": [{
                 "source_id": "proof", "protocol_version": 1, "base_url": plugin_source["base_url"], "enabled": True,
             }]}
             source_saved = _json_request(client, "PUT", source_path, {
@@ -425,8 +426,11 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             document = _json_request(client, "GET", source_path)["data"]
             assert isinstance(document, dict)
             config = commentjson.loads(str(document["jsonc"]))
-            config["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] += 0.25
-            config["logging"]["runtime"] = {"level": "warning", "pretty": False}
+            gateway = config["settings"]["gateway"]
+            interval = document["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"]
+            health = gateway["runtime"].setdefault("gateway", {}).setdefault("process", {}).setdefault("health", {})
+            health["poll_interval_seconds"] = interval + 0.25
+            gateway.setdefault("logging", {})["runtime"] = {"level": "warning", "pretty": False}
             pending_save = _json_request(client, "PUT", source_path, {
                 "gateway_id": gateway_id,
                 "source_key": "gateway_mutable_override",
@@ -474,7 +478,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             except psutil.NoSuchProcess:
                 helper = None
             helper_deadline = time.monotonic() + 60
-            while helper is not None and _same_process(helper):
+            while helper is not None and process_is_alive(helper):
                 assert time.monotonic() < helper_deadline, "失败候选的辅助命令尚未退出"
                 time.sleep(0.1)
             still_active = _json_request(client, "GET", health_path)["data"]
@@ -554,9 +558,9 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 environment=environment)
             assert stopped.returncode == 0, stopped.stderr
             plugin_process.wait(timeout=20)
-            assert not _same_process(plugin_process)
+            assert not process_is_alive(plugin_process)
             workspace_process.wait(timeout=20)
-            assert not _same_process(workspace_process)
+            assert not process_is_alive(workspace_process)
             unregister_test_process(launcher)
 
             # 完整停机后的恢复沿已保存配置，不复用旧进程或手工补建运行状态。
@@ -581,7 +585,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             assert cold_stop.returncode == 0, cold_stop.stderr
             for process in cold_processes:
                 process.wait(timeout=20)
-                assert not _same_process(process)
+                assert not process_is_alive(process)
             (artifacts / "lifecycle.json").write_text(json.dumps({
                 "initial_gateway_pid": initial_gateway_pid,
                 "replaced_gateway_pid": next_data["process_id"],

@@ -2,7 +2,7 @@ import { describe, expect, test, spyOn } from 'bun:test';
 import { writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from '../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 
@@ -12,9 +12,10 @@ await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/
   outfile: bundle, bundle: true, format: 'esm', platform: 'browser', target: 'es2024',
   plugins: [buildSourcePlugin(resolve('src/clients/workbench'), sourceTransform(resolve('src/clients/workbench'), { commit: pinnedUpstreamCommit }, []))],
   tsconfig: resolve('src/clients/workbench/tsconfig.jsonc'), logLevel: 'silent' });
-const { URI, gateway, fixture, model, WorkspaceSearchService, WorkspaceSearchProvider,
+const { URI, gateway, fixture, model, WorkspaceSearchService, WorkspaceSearchProvider, WorkspaceSearchBranchError, workspaceSearchBranchErrors,
   workspaceFileUri, workspaceFileSource, textMatch, CancellationTokenSource, resourceInQuery,
-  ExtUri, extUri, textSearchResultToMatches, installSessionApiFetchMock, unwrapSessionApiFetch } = await import(pathToFileURL(bundle).href);
+  ExtUri, extUri, textSearchResultToMatches, installSessionApiFetchMock, unwrapSessionApiFetch,
+  workspaceContext, invalidateGatewayToken } = await import(pathToFileURL(bundle).href);
 const ownerA = { gatewayId: 'gateway-a', workspaceId: 'workspace-a' };
 const ownerB = { gatewayId: 'gateway-b', workspaceId: 'workspace-a' };
 const root = owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
@@ -23,8 +24,11 @@ const query = (extra = {}) => ({ type: 2, folderQueries: [{ folder: uri(ownerA) 
 const hit = (path, column = 1) => ({ uri: path, line: 1, column, end_line: 1, end_column: column + 6,
   utf16_column: column, utf16_end_column: column + 6, snippet_start_utf16_column: 1, text: 'needle', snippet_start_column: 1, truncated: false });
 const page = (path, hits = [], extra = {}) => ({ node: { uri: path, resource_shape: 'directory', operations: ['search'] },
-  entries: [], matches: hits, contexts: [], truncated: false, view: 'live', ...extra });
+  entries: [], matches: hits, contexts: [], counts: [], skip_counts: {}, skip_examples: [], effective_depth: null,
+  coverage: extra.truncated ? 'partial' : 'complete', truncated: false, view: 'live', ...extra });
 const files = (target, names, extra = {}) => page(target.uri, [], { entries: names.map(name => ({ uri: target.uri + '/' + name, resource_shape: 'file', operations: ['read'] })), ...extra });
+const exactPage = (target, hits = []) => page(target.uri, hits, { node: { uri: target.uri, resource_shape: 'file', operations: ['search'] },
+  entries: [{ uri: target.uri, resource_shape: 'file', operations: ['read'] }] });
 
 /** 仅提供显式领域页资产；生产 Provider、共享 SSE 消费及其校验均实际运行。 */
 async function withTransport(callback, asset = async target => page(target.uri), diagnostic = {}, expectedMetadata = [], metadataReply = paths => paths) {
@@ -39,7 +43,7 @@ async function withTransport(callback, asset = async target => page(target.uri),
     expect(Object.keys(request)).toEqual(['paths']); expect(request.paths.length).toBeLessThanOrEqual(100);
     expect(request.paths.every(path => path.startsWith(root(owner) + '/'))).toBe(true);
     metadata.push({ owner, paths: request.paths });
-    return { uris: metadataReply(request.paths, owner) };
+    return { uris: await metadataReply(request.paths, owner, init.signal) };
   });
   installSessionApiFetchMock(async ({ path, init }) => {
     paths.push(path);
@@ -88,6 +92,129 @@ async function withTransport(callback, asset = async target => page(target.uri),
 }
 
 describe('唯一 SearchService 文件联邦合同（网络页为显式资产）', () => {
+  test('凭据失效取消普通文件及正文实际请求，拒绝迟到结果；新查询使用新代身份', async () => {
+    for (const kind of ['file', 'text']) {
+      const f = fixture([]);
+      let started, release;
+      const reading = new Promise(resolve => { started = resolve; }), response = new Promise(resolve => { release = resolve; });
+      try {
+        await withTransport(async calls => {
+          const progress = [];
+          const pending = (kind === 'file' ? f.search.fileSearch({ type: 1, folderQueries: [{ folder: uri(ownerA) }], filePattern: 'late' })
+            : f.search.textSearch(query(), undefined, item => progress.push(item))).catch(error => error);
+          await reading; invalidateGatewayToken(0);
+          const aborted = calls[0].signal.aborted; release();
+          const error = await pending;
+          expect(aborted).toBe(true); expect(error).toBeInstanceOf(Error);
+          expect(error.message).toContain('Gateway 或访问凭据已改变'); expect(progress).toEqual([]);
+          await f.search.textSearch(query()); expect(calls).toHaveLength(2);
+        }, async (target, _cursor, _query, _signal, request) => {
+          if (!request.continuations.length) { started(); await response; }
+          return kind === 'file' ? files(target, ['late.txt']) : page(target.uri, [hit(target.uri + '/late.txt')]);
+        });
+      } finally { release(); f.instantiation.dispose(); }
+    }
+  });
+
+  test('凭据失效覆盖规范引用等待，文件与正文均不查询模型或分发搜索', async () => {
+    for (const kind of ['file', 'text']) {
+      const draft = model(uri(ownerA, 'folder/draft.txt'), 'needle'), f = fixture([draft]);
+      let started, received;
+      const reading = new Promise(resolve => { started = resolve; });
+      try {
+        await withTransport(async calls => {
+          const folderQueries = [{ folder: uri(ownerA, 'folder') }];
+          const pending = (kind === 'file' ? f.search.fileSearch({ type: 1, folderQueries, filePattern: 'draft' })
+            : f.search.textSearch(query({ folderQueries }))).catch(error => error);
+          await reading; invalidateGatewayToken(0);
+          const error = await pending;
+          expect(received.aborted).toBe(true); expect(error.message).toContain('Gateway 或访问凭据已改变');
+          expect(calls).toEqual([]); expect(draft.calls).toBe(0); expect(draft.watching).toBe(false);
+        }, undefined, {}, [{ owner: ownerA, paths: [root(ownerA) + '/folder'] }], async (paths, _owner, signal) => {
+          received = signal; started();
+          await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+          return paths;
+        });
+      } finally { f.instantiation.dispose(); draft.dispose(); }
+    }
+  });
+
+  test('凭据失效中止原Notebook排除等待，释放已覆盖模型监听且不分发文件搜索', async () => {
+    const draft = model(uri(ownerA, 'draft.txt'), 'removed'), f = fixture([draft]);
+    try {
+      await withTransport(async calls => {
+        const split = f.search.textSearchSplitSyncAsync(query(), undefined, undefined, undefined, new Promise(() => {}));
+        expect(draft.watching).toBe(true); invalidateGatewayToken(0);
+        await expect(split.asyncResults).rejects.toThrow('Gateway 或访问凭据已改变');
+        expect(calls).toEqual([]); expect(draft.watching).toBe(false);
+      });
+    } finally { f.instantiation.dispose(); draft.dispose(); }
+  });
+
+  for (const identity of ['credential', 'gateway']) test(`${identity}失效前后原失败项重试均拒绝；Gateway切走再切回不恢复旧代`, async () => {
+    for (const phase of ['before', 'during']) {
+      const previous = workspaceContext.getSnapshot();
+      workspaceContext.publish({ ...previous, gatewayId: ownerA.gatewayId, activeId: ownerA.workspaceId });
+      const f = fixture([]);
+      try {
+        await withTransport(async calls => {
+          const error = await f.search.textSearch(query()).catch(error => error), progress = [];
+          const invalidate = () => {
+            if (identity === 'credential') invalidateGatewayToken(0);
+            else {
+              workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: ownerB.gatewayId });
+              workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: ownerA.gatewayId });
+            }
+          };
+          if (phase === 'before') invalidate();
+          const retry = error.retry(undefined, item => progress.push(item));
+          if (phase === 'during') {
+            while (calls.length < 2) await new Promise(resolve => setTimeout(resolve, 0));
+            invalidate();
+          }
+          await expect(retry).rejects.toThrow('Gateway 或访问凭据已改变');
+          expect(calls).toHaveLength(phase === 'before' ? 1 : 2); expect(progress).toEqual([]);
+          if (phase === 'during') expect(calls[1].signal.aborted).toBe(true);
+        }, async (target, _cursor, _q, signal, request) => {
+          if (!request.continuations.length) return { failure: { code: 'execution_failed', message: '原分支拒绝', retryable: true } };
+          await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+          return page(target.uri, [hit(target.uri + '/late.txt')]);
+        });
+      } finally { f.instantiation.dispose(); workspaceContext.publish(previous); }
+    }
+  });
+
+  test('同Gateway活动工作区切换保留在途查询及原冻结owner，独立Provider同样中止旧身份', async () => {
+    const previous = workspaceContext.getSnapshot();
+    workspaceContext.publish({ ...previous, gatewayId: ownerA.gatewayId, activeId: ownerA.workspaceId });
+    const f = fixture([]);
+    let started, release;
+    const reading = new Promise(resolve => { started = resolve; }), response = new Promise(resolve => { release = resolve; });
+    try {
+      await withTransport(async calls => {
+        const pending = f.search.textSearch(query());
+        await reading;
+        workspaceContext.publish({ ...workspaceContext.getSnapshot(), activeId: 'another-workspace' });
+        expect(calls[0].signal.aborted).toBe(false); release();
+        const complete = await pending;
+        expect(complete.results.map(item => item.resource.toString())).toEqual([uri(ownerA, 'same-owner.txt').toString()]);
+        expect(calls[0].request.scope.owners).toEqual([{ gateway_id: ownerA.gatewayId, workspace_id: ownerA.workspaceId }]);
+      }, async target => { started(); await response; return page(target.uri, [hit(target.uri + '/same-owner.txt')]); });
+      const provider = new WorkspaceSearchProvider({ editors: [] }, { extUri });
+      try {
+        await withTransport(async calls => {
+          const pending = provider.textSearch(query()).catch(error => error);
+          while (!calls.length) await new Promise(resolve => setTimeout(resolve, 0));
+          invalidateGatewayToken(0);
+          expect((await pending).message).toContain('Gateway 或访问凭据已改变'); expect(calls[0].signal.aborted).toBe(true);
+        }, async (target, _cursor, _query, signal) => {
+          await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+          return page(target.uri, [hit(target.uri + '/late.txt')]);
+        });
+      } finally { provider.dispose(); }
+    } finally { release(); f.instantiation.dispose(); workspaceContext.publish(previous); }
+  });
+
   test('owner规范回执同时归一目录、局部排除和额外文件，按规范模型冻结覆盖且不查询B', async () => {
     const canonicalRoot = `boxteam://workspace/${ownerA.workspaceId}/resources/files/root`;
     const canonicalUri = (owner, name) => workspaceFileUri(owner, canonicalRoot + '/' + name, canonicalRoot);
@@ -196,12 +323,66 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
         const names = await f.search.fileSearch({ type: 1, folderQueries: [{ folder: uri(ownerA) }], filePattern: 'src/op', onlyOpenEditors: true });
         expect(names.results.map(m => m.resource.toString())).toEqual([disk.toString()]);
         expect(calls[1].request.queries[0].file_targets).toHaveLength(1);
-      }, async (target, _cursor, q) => q.operation === 'content' ? page(target.uri, [hit(target.uri)])
-        : page(target.uri, [], { entries: [{ uri: target.uri, resource_shape: 'file', operations: ['read'] }] }));
+      }, async (target, _cursor, q) => exactPage(target, q.operation === 'content' ? [hit(target.uri)] : []));
       const empty = fixture([], [uri(ownerB, 'other.txt')]);
       try { await withTransport(async calls => { expect((await empty.search.textSearch(query({ onlyOpenEditors: true }))).results).toEqual([]); expect(calls).toEqual([]); }); }
       finally { empty.instantiation.dispose(); }
     } finally { f.instantiation.dispose(); }
+  });
+
+  test('显式额外文件沿原精确正文分支，目录在分页前排除同一身份且不扩大到B', async () => {
+    const extra = uri(ownerA, 'node_modules/hidden.txt'), f = fixture([]);
+    try {
+      await withTransport(async calls => {
+        const progress = [], result = await f.search.textSearch(query({ extraFileResources: [extra, extra], maxResults: 2,
+          includePattern: { 'node_modules/*.txt': true }, maxFileSize: 2048 }), undefined, item => progress.push(item));
+        expect(result.results.map(item => item.resource.toString())).toEqual([extra.toString()]);
+        expect(progress.map(item => item.resource.toString())).toEqual([extra.toString()]);
+        expect(calls).toHaveLength(1);
+        const targets = calls[0].request.queries[0].file_targets;
+        expect(targets.map(item => item.target.uri)).toEqual([workspaceFileSource(extra).path, root(ownerA)]);
+        expect(targets.every(item => item.owner.gateway_id === ownerA.gatewayId)).toBe(true);
+        expect(targets[0].target.search_options.include_globs).toEqual([]);
+        expect(targets[0].target.search_options.excluded_resource_uris).toEqual([]);
+        expect(targets[1].target.search_options.include_globs).toEqual(['node_modules/*.txt']);
+        expect(targets[1].target.search_options.excluded_resource_uris).toEqual([workspaceFileSource(extra).path]);
+        expect(targets.every(item => item.target.max_bytes === 2048)).toBe(true);
+      }, async target => target.uri === workspaceFileSource(extra).path ? exactPage(target, [hit(target.uri)]) : page(target.uri), {},
+      [{ owner: ownerA, paths: [workspaceFileSource(extra).path, workspaceFileSource(extra).path] }]);
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('额外文件名称复用原路径匹配，重复身份只占一条；exists不启动目录扫描', async () => {
+    const extra = uri(ownerA, 'node_modules/hidden.txt'), f = fixture([]);
+    try {
+      for (const exists of [false, true]) await withTransport(async calls => {
+        const result = await f.search.fileSearch({ type: 1, folderQueries: [{ folder: uri(ownerA) }],
+          extraFileResources: [extra, extra], filePattern: 'node_modules/hid', maxResults: 1, exists });
+        expect(result.results.map(item => item.resource.toString())).toEqual(exists ? [] : [extra.toString()]);
+        expect(result.limitHit).toBe(exists); expect(calls).toHaveLength(exists ? 0 : 1);
+        if (!exists) {
+          expect(calls[0].request.queries[0].limit).toBe(1);
+          expect(calls[0].request.queries[0].file_targets).toHaveLength(1);
+          expect(calls[0].request.queries[0].file_targets[0].target.search_options.excluded_resource_uris).toEqual([workspaceFileSource(extra).path]);
+        }
+      }, undefined, {}, [{ owner: ownerA, paths: [workspaceFileSource(extra).path, workspaceFileSource(extra).path] }]);
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('打开模型不套磁盘ignore，零命中仍覆盖；显式glob与另一owner边界继续生效', async () => {
+    for (const contents of ['needle in open dependency', 'removed from open dependency']) {
+      const open = model(uri(ownerA, 'node_modules/hidden.txt'), contents), other = model(uri(ownerB, 'node_modules/hidden.txt'), 'needle B');
+      const excluded = model(uri(ownerA, 'node_modules/excluded.txt'), 'needle excluded'), f = fixture([open, other, excluded]);
+      try {
+        await withTransport(async calls => {
+          const result = await f.search.textSearch(query({ excludePattern: { '**/excluded.txt': true } }));
+          expect(result.results.map(item => item.resource.toString())).toEqual(contents.startsWith('needle') ? [open.uri.toString()] : []);
+          expect([open.calls, other.calls, excluded.calls]).toEqual([1, 0, 0]);
+          expect(calls[0].request.queries[0].file_targets[0].target.search_options.excluded_resource_uris).toEqual([workspaceFileSource(open.uri).path]);
+          expect(JSON.stringify(calls)).not.toContain(contents);
+        });
+      } finally { f.instantiation.dispose(); open.dispose(); other.dispose(); excluded.dispose(); }
+    }
   });
 
   test('同 owner 多根保留局部选项，普通查询仅续未完成根且页大小和总期限不变', async () => {
@@ -239,12 +420,13 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
         const targets = calls[0].request.queries[0].file_targets.map(item => item.target);
         expect(targets.map(item => item.uri)).toEqual([...(reversed ? nested.toReversed() : nested).map(item => workspaceFileSource(item.folder).path), root(ownerB)]);
         expect(targets.find(item => item.uri === root(ownerA)).search_options.excluded_subtree_uris).toEqual([root(ownerA) + '/src', root(ownerA) + '/src/nested']);
+        expect(targets.find(item => item.uri === root(ownerA)).search_options.excluded_resource_uris).toEqual([root(ownerA) + '/file.txt']);
         expect(targets.find(item => item.uri === root(ownerA) + '/src').search_options.excluded_subtree_uris).toEqual([root(ownerA) + '/src/nested']);
         expect(targets.find(item => item.uri === root(ownerB)).search_options.excluded_subtree_uris).toEqual([]);
         expect(result.results.map(item => item.resource.toString()).sort()).toEqual([
           ...['file.txt', 'src/file.txt', 'src/nested/file.txt'].map(name => uri(ownerA, name).toString()), uri(ownerB, 'file.txt').toString(),
         ].sort());
-      }, async target => files(target, ['file.txt']), {}, [{ owner: ownerA,
+      }, async target => files(target, target.uri === root(ownerA) ? [] : ['file.txt']), {}, [{ owner: ownerA,
         paths: [...(reversed ? ['src', 'src/nested'] : ['src/nested', 'src']), 'file.txt', 'file.txt'].map(name => root(ownerA) + '/' + name) }]);
     } finally { f.instantiation.dispose(); }
   });
@@ -292,7 +474,8 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
         expect(exact[0].target.uri).toBe(workspaceFileSource(disk).path);
         expect(exact[0].target.search_options.excluded_subtree_uris).toEqual([]);
         expect(exact[0].target.search_options.include_globs).toEqual([]);
-      }, undefined, {}, Array.from({ length: 2 }, () => ({ owner: ownerA, paths: [root(ownerA) + '/src'] })));
+      }, async target => target.uri === workspaceFileSource(disk).path ? exactPage(target) : page(target.uri), {},
+      Array.from({ length: 2 }, () => ({ owner: ownerA, paths: [root(ownerA) + '/src'] })));
       await withTransport(async () => {
         await expect(f.search.fileSearch({ type: 1, folderQueries: folders, filePattern: 'keep' })).rejects.toThrow('目录或过滤范围');
       }, async target => files(target, target.uri === root(ownerA) ? ['src/keep.md'] : []), {},
@@ -320,7 +503,7 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
       await withTransport(async calls => {
         const result = await f.search.fileSearch({ type: 1, folderQueries: [{ folder: uri(ownerA) }], onlyOpenEditors: true });
         expect(calls[0].request.queries[0].file_targets).toHaveLength(1); expect(result.results).toHaveLength(1);
-      }, async target => page(target.uri, [], { entries: [{ uri: target.uri.replace(/same\.txt$/, 'SAME.txt'), resource_shape: 'file', operations: ['read'] }] }));
+      }, async target => ({ ...exactPage(target), entries: [{ uri: target.uri.replace(/same\.txt$/, 'SAME.txt'), resource_shape: 'file', operations: ['read'] }] }));
     } finally { f.instantiation.dispose(); }
   });
 
@@ -400,17 +583,71 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
     } finally { f.instantiation.dispose(); }
   });
 
-  test('正则、整词、多行、ignore、context 和文件字节上限完整送至原 owner', async () => {
+  test('没有续点的部分结果保留命中并提示收窄范围，不循环请求', async () => {
     const f = fixture([]);
     try {
       await withTransport(async calls => {
-        await f.search.textSearch(query({ folderQueries: [{ folder: uri(ownerA), disregardIgnoreFiles: false }], contentPattern: { pattern: 'Need.*le', isRegExp: true,
+        const result = await f.search.textSearch(query());
+        expect(result.results).toHaveLength(1);
+        expect(result.limitHit).toBe(true);
+        expect(result.messages.some(message => message.text.includes('file-request-0'))).toBe(true);
+        expect(result.messages.every(message => message.text.length < 180 && !message.text.includes(root(ownerA)))).toBe(true);
+        expect(calls).toHaveLength(1);
+      }, async target => page(target.uri, [hit(target.uri + '/match.txt')], {
+        truncated: true, truncation_reason: 'work_budget', next_cursor: null,
+      }));
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('后续完整页不能抹掉前页的跳过文件和覆盖缺口', async () => {
+    const f = fixture([]);
+    try {
+      await withTransport(async calls => {
+        const result = await f.search.textSearch(query());
+        expect(result.results).toHaveLength(2);
+        expect(result.limitHit).toBe(true);
+        expect(result.messages.some(message => message.text.includes('invalid_encoding'))).toBe(true);
+        expect(calls).toHaveLength(2);
+      }, async (target, cursor) => page(target.uri, [hit(target.uri + (cursor ? '/b.txt' : '/a.txt'))], cursor ? {} : {
+        truncated: true, truncation_reason: 'entry_limit', next_cursor: 'next',
+        skip_counts: { invalid_encoding: 1 }, skip_examples: [target.uri + '/bad.txt'],
+      }));
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('正则、整词、多行、ignore、context 和文件字节上限完整送至原 owner', async () => {
+    const local = model(uri(ownerA, 'draft.txt'), '😀 Needle next'), f = fixture([local]);
+    try {
+      await withTransport(async calls => {
+        const result = await f.search.textSearch(query({ folderQueries: [{ folder: uri(ownerA), disregardIgnoreFiles: false }], contentPattern: { pattern: 'Need.*le', isRegExp: true,
           isWordMatch: true, wordSeparators: ' /', isCaseSensitive: false, isMultiline: true }, includePattern: { '*.txt': true }, excludePattern: { '**/hidden/**': true }, surroundingContext: 2, maxFileSize: 2048 }));
         const q = calls[0].request.queries[0]; expect(q.match_mode).toBe('regex');
         expect(q.file_targets[0].target).toEqual({ uri: root(ownerA), max_bytes: 2048, search_options: { case_mode: 'insensitive', is_regex: true,
-          whole_word: true, word_separators: ' /', is_multiline: true, all_matches: true, context_lines: 2, include_globs: ['*.txt'], exclude_globs: ['**/hidden/**'], ignore_mode: 'respect', excluded_resource_uris: [], excluded_subtree_uris: [] } });
+          whole_word: true, word_separators: ' /', is_multiline: true, all_matches: true, context_lines: 2, content_output: 'content', include_globs: ['*.txt'], exclude_globs: ['**/hidden/**'], ignore_mode: 'respect', excluded_resource_uris: [root(ownerA) + '/draft.txt'], excluded_subtree_uris: [] } });
+        expect(result.results.map(item => item.resource.toString())).toEqual([local.uri.toString()]);
+        expect(result.results[0].results[0].rangeLocations[0].source).toEqual({ startLineNumber: 0, startColumn: 3, endLineNumber: 0, endColumn: 9 });
       });
-    } finally { f.instantiation.dispose(); }
+    } finally { f.instantiation.dispose(); local.dispose(); }
+  });
+
+  test('已打开文件正则等待期间取消或修改模型会终止 worker，不发布迟到命中', async () => {
+    for (const mode of ['cancel', 'change']) {
+      const local = model(uri(ownerA, 'draft.txt'), 'needle'), pending = Promise.withResolvers(), started = Promise.withResolvers();
+      let disposed = false;
+      const f = fixture([local], undefined, undefined, { createWorkerClient: () => ({
+        proxy: { $findMatches: () => { started.resolve(); return pending.promise; } }, dispose() { disposed = true; },
+      }) });
+      const token = new CancellationTokenSource(), progress = [];
+      try {
+        const result = f.search.textSearch(query({ onlyOpenEditors: true, contentPattern: { pattern: 'need.*', isRegExp: true } }), token.token,
+          item => progress.push(item)).catch(error => error);
+        await started.promise;
+        if (mode === 'cancel') token.cancel(); else local.setValue('changed');
+        expect(await result).toBeInstanceOf(Error); expect(disposed).toBe(true);
+        pending.resolve({ count: 1, results: [] });
+        await Promise.resolve(); expect(progress).toEqual([]);
+      } finally { token.dispose(); f.instantiation.dispose(); local.dispose(); }
+    }
   });
 
   test('非法和未支持选项在任何 progress 与 HTTP 前失败；原生容器沿原服务', async () => {
@@ -475,19 +712,137 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
           message: '无法读取 /target/project/secret.txt：权限不足', retryable: false },
         { state: 'cancelled', code: 'cancelled', error_owner: 'workspace_files', reason: 'request_cancelled',
           message: '原目标文件查询已停止', retryable: true },
+        { state: 'failed', code: 'deadline', message: '原目标超过期限', retryable: true },
+        { state: 'failed', code: 'execution_failed', message: '原线协议空值', retryable: false, http_status: null, error_owner: null, reason: null },
       ]) await withTransport(async calls => {
         const error = await f.search.textSearch(query()).then(() => undefined, failure => failure);
         expect(error).toBeInstanceOf(Error);
         expect(error.cause).toMatchObject({ type: 'branch', request_id: 'file-request-0', branch: diagnostic });
         expect(error.message).toContain(diagnostic.state === 'cancelled' ? '文件搜索已取消：' : '文件搜索失败：');
         expect(error.message).toContain(diagnostic.message);
+        if (diagnostic.code === 'deadline') expect(error.message).toContain('查询超时：');
         for (const field of ['code', 'error_owner', 'reason', 'http_status']) {
-          if (diagnostic[field] === undefined) expect(error.message).not.toContain(`${field}:`);
+          if (diagnostic[field] == null) expect(error.message).not.toContain(`${field}:`);
           else expect(error.message).toContain(`${field}: ${diagnostic[field]}`);
         }
         expect(error.message).toContain('request_id: file-request-0');
         expect(calls).toHaveLength(1);
       }, async () => ({ failure: diagnostic }));
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('首分支失败不截断成功兄弟，明确重试只读原失败cursor并保留原页大小和冻结owner顺序', async () => {
+    const f = fixture([]), progress = [];
+    try {
+      for (const state of ['failed', 'cancelled']) await withTransport(async calls => {
+        const input = query({ folderQueries: [{ folder: uri(ownerA) }, { folder: uri(ownerB) }], maxResults: 12 });
+        const error = await f.search.textSearch(input, undefined, item => progress.push(item)).catch(error => error);
+        expect(error).toBeInstanceOf(WorkspaceSearchBranchError);
+        expect(progress.slice(-3).map(item => item.resource.toString())).toEqual([
+          uri(ownerA, 'a0.txt').toString(), uri(ownerB, 'b.txt').toString(), uri(ownerA, 'a1.txt').toString()]);
+        expect(error.cause.branch.state).toBe(state); expect(error.cause.branch.cursor).toBe('a-page-2');
+        expect(error.message).toContain('retryable: true');
+        expect(error.message).toContain(root(ownerA)); expect(error.message).toContain(ownerA.gatewayId);
+        expect(calls).toHaveLength(3);
+        const retryProgress = [], result = await error.retry(undefined, item => retryProgress.push(item));
+        expect(result.results.map(item => item.resource.toString())).toEqual([uri(ownerA, 'a2.txt').toString()]);
+        expect(retryProgress).toHaveLength(1); expect(calls).toHaveLength(4);
+        const initial = calls[0].request, retry = calls[3].request;
+        expect(retry.scope.mode).toBe('resume'); expect(retry.scope.scope.owners).toEqual(initial.scope.owners);
+        expect(retry.continuations).toEqual([{ branch: error.cause.branch.branch, cursor: 'a-page-2' }]);
+        expect(retry.queries[0].limit).toBe(initial.queries[0].limit);
+        expect(retry.queries[0].file_targets).toEqual([initial.queries[0].file_targets[0]]);
+        expect(retry.deadline_at).toBeGreaterThanOrEqual(initial.deadline_at);
+      }, async (target, cursor, _q, _signal, request) => {
+        if (target.uri === root(ownerB)) return page(target.uri, [hit(target.uri + '/b.txt')]);
+        if (!cursor) return page(target.uri, [hit(target.uri + '/a0.txt')], { truncated: true, next_cursor: 'a-page-1' });
+        if (cursor === 'a-page-1') return page(target.uri, [hit(target.uri + '/a1.txt')], { truncated: true, next_cursor: 'a-page-2' });
+        if (request.queries[0].file_targets.length === 2) return { failure: { state, code: 'execution_failed', reason: 'read_failed',
+          error_owner: 'workspace_files', message: '原第三页拒绝', retryable: true, cursor } };
+        return page(target.uri, [hit(target.uri + '/a2.txt')]);
+      });
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('多个错误保留原分支事件；成功配额扣减、不可重试与本地取消保持明确边界', async () => {
+    const f = fixture([]);
+    try {
+      await withTransport(async calls => {
+        const error = await f.search.textSearch(query({ folderQueries: [{ folder: uri(ownerA) }, { folder: uri(ownerB) }] })).catch(error => error);
+        const errors = workspaceSearchBranchErrors(error);
+        expect(error).toBeInstanceOf(AggregateError); expect(errors).toHaveLength(2);
+        expect(errors.map(error => error.cause.branch.branch.owner.gateway_id)).toEqual([ownerA.gatewayId, ownerB.gatewayId]);
+        expect(errors[0].retry).toBeUndefined(); expect(typeof errors[1].retry).toBe('function'); expect(calls).toHaveLength(1);
+      }, async target => ({ failure: { state: target.uri === root(ownerA) ? 'failed' : 'cancelled', code: 'execution_failed',
+        message: '具名拒绝', retryable: target.uri !== root(ownerA) } }));
+      await withTransport(async calls => {
+        const progress = [], error = await f.search.textSearch(query({ folderQueries: [{ folder: uri(ownerA) }, { folder: uri(ownerB) }], maxResults: 2 }),
+          undefined, item => progress.push(item)).catch(error => error);
+        expect(progress).toHaveLength(1);
+        const result = await error.retry(undefined, item => progress.push(item));
+        expect(result.limitHit).toBe(true); expect(progress).toHaveLength(2);
+        expect(progress.map(item => item.resource.toString())).toEqual([uri(ownerB, 'ok.txt').toString(), uri(ownerA, 'new-0.txt').toString()]);
+        await expect(error.retry(undefined, () => {})).rejects.toThrow('本次查询覆盖受限');
+        expect(calls).toHaveLength(3);
+        expect(calls[2].request.continuations[0].cursor).toBe('next');
+      }, async (target, cursor, _q, _signal, request) => target.uri === root(ownerB) ? page(target.uri, [hit(target.uri + '/ok.txt')])
+        : request.continuations.length ? page(target.uri, [hit(target.uri + (cursor ? '/new-1.txt' : '/new-0.txt'))], cursor ? {} : { truncated: true, next_cursor: 'next' })
+          : { failure: { code: 'execution_failed', retryable: true, message: '首轮拒绝' } });
+      await withTransport(async calls => {
+        const error = await f.search.textSearch(query()).catch(error => error), source = new CancellationTokenSource(), progress = [];
+        const retry = error.retry(source.token, item => progress.push(item));
+        while (calls.length < 2) await new Promise(resolve => setTimeout(resolve, 0));
+        source.cancel();
+        await expect(retry).rejects.toThrow('Canceled'); expect(calls[1].signal.aborted).toBe(true); expect(progress).toEqual([]);
+        source.dispose();
+      }, async (target, _cursor, _q, signal, request) => {
+        if (!request.continuations.length) return { failure: { code: 'execution_failed', retryable: true, message: '原分支拒绝' } };
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        return page(target.uri, [hit(target.uri + '/late.txt')]);
+      });
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('原模型覆盖的版本变化使旧重试明确拒绝，在途变化取消实际请求且不交付迟到匹配', async () => {
+    for (const action of ['before', 'during', 'dispose']) {
+      const draft = model(uri(ownerA, 'draft.txt'), 'removed'), f = fixture([draft]);
+      try {
+        await withTransport(async calls => {
+          const error = await f.search.textSearch(query()).catch(error => error), progress = [];
+          expect(draft.watching).toBe(false);
+          if (action === 'before') draft.setValue('needle new');
+          if (action === 'dispose') draft.dispose();
+          const retry = error.retry(undefined, item => progress.push(item));
+          if (action === 'during') {
+            while (calls.length < 2) await new Promise(resolve => setTimeout(resolve, 0));
+            expect(draft.watching).toBe(true); draft.setValue('needle changed');
+          }
+          await expect(retry).rejects.toThrow('已打开文件发生变化');
+          expect(progress).toEqual([]); expect(draft.watching).toBe(false);
+          expect(calls).toHaveLength(action === 'during' ? 2 : 1);
+          if (action === 'during') expect(calls[1].signal.aborted).toBe(true);
+        }, async (target, _cursor, _q, signal, request) => {
+          if (!request.continuations.length) return { failure: { code: 'execution_failed', message: '原拒绝', retryable: true } };
+          await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+          return page(target.uri, [hit(target.uri + '/late.txt')]);
+        });
+      } finally { f.instantiation.dispose(); draft.dispose(); }
+    }
+  });
+
+  test('onlyOpenEditors重试冻结原精确目标，不因后来打开文件改变失败输入', async () => {
+    const original = uri(ownerA, 'original.txt'), f = fixture([], [original]);
+    try {
+      await withTransport(async calls => {
+        const error = await f.search.textSearch(query({ onlyOpenEditors: true })).catch(error => error);
+        f.editors.editors = [{ resource: uri(ownerA, 'later.txt') }];
+        const result = await error.retry(undefined, () => {});
+        expect(result.results.map(item => item.resource.toString())).toEqual([original.toString()]);
+        expect(calls).toHaveLength(2);
+        expect(calls[1].request.queries[0].file_targets).toEqual(calls[0].request.queries[0].file_targets);
+        expect(calls[1].request.continuations[0].branch.resource_uri).toBe(workspaceFileSource(original).path);
+      }, async (target, _cursor, _q, _signal, request) => request.continuations.length ? exactPage(target, [hit(target.uri)])
+        : { failure: { code: 'execution_failed', message: '原精确文件拒绝', retryable: true } });
     } finally { f.instantiation.dispose(); }
   });
 
@@ -506,6 +861,30 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
         }
         expect(warning.text).not.toContain('http_status:'); expect(calls).toHaveLength(1);
       }, async target => page(target.uri, [], { truncated: true, truncation_reason: 'response_byte_limit' }), diagnostic);
+    } finally { f.instantiation.dispose(); }
+  });
+
+  test('普通信息和警告沿原SearchComplete展示，不变成失败、受限或命令授权', async () => {
+    const f = fixture([]), diagnostics = [
+      { severity: 'info', code: 'preview_truncated', owner: 'workspace_files', message: '原始预览说明' },
+      { severity: 'warning', code: 'source_warning', owner: 'workspace_files',
+        message: '原警告 [不执行](command:workbench.action.closeWindow) <b>正文</b>' },
+    ];
+    try {
+      await withTransport(async calls => {
+        const progress = [], result = await f.search.textSearch(query(), undefined, item => progress.push(item));
+        expect(result.limitHit).toBe(false); expect(result.results).toHaveLength(1);
+        expect(progress).toHaveLength(1); expect(result.messages).toHaveLength(2);
+        expect(result.messages.map(message => message.type)).toEqual([1, 2]);
+        for (const [index, notice] of diagnostics.entries()) {
+          const message = result.messages[index];
+          expect(message.trusted).toBe(false);
+          for (const value of [notice.message, `code: ${notice.code}`, `owner: ${notice.owner}`, 'request_id: file-request-0']) {
+            expect(message.text).toContain(value);
+          }
+        }
+        expect(calls).toHaveLength(1);
+      }, async target => page(target.uri, [hit(target.uri + '/one.txt')]), { diagnostics });
     } finally { f.instantiation.dispose(); }
   });
 
@@ -538,7 +917,7 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
           if (mode === 'change') a.setValue('needle new generation');
           else if (mode === 'model-dispose') a.dispose();
           else f.instantiation.dispose();
-          await expect(pending).rejects.toThrow();
+          await expect(pending).rejects.toThrow(mode === 'service-dispose' ? 'Canceled' : '已打开文件发生变化');
           expect(calls[0].signal.aborted).toBe(true); expect(a.watching).toBe(false);
           release.resolve(); await new Promise(resolve => setTimeout(resolve, 5));
           expect(progress).toEqual([]); expect(calls).toHaveLength(1);
@@ -557,7 +936,7 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
         const pendingB = f.search.textSearch(query({ folderQueries: [{ folder: uri(ownerB) }] }), undefined, item => progressB.push(item));
         await Promise.all(entered.map(item => item.promise));
         a.setValue('needle in next generation');
-        await expect(pendingA).rejects.toThrow();
+        await expect(pendingA).rejects.toThrow('已打开文件发生变化');
         expect(calls[0].signal.aborted).toBe(true); expect(calls[1].signal.aborted).toBe(false);
         expect(a.watching).toBe(false); expect(b.watching).toBe(true);
         release[1].resolve();

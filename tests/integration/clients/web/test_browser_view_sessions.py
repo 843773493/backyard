@@ -5,10 +5,9 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator
 from pathlib import Path
 
-import commentjson
 import httpx
 import pytest
 
@@ -20,17 +19,13 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
 )
-from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
+from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
-)
-from tests.support.processes.workspace import (
-    close_backend_process,
-    start_backend_process,
 )
 from tests.support.rollout.web_boundary_seeding import (
     boundary_item,
@@ -39,6 +34,9 @@ from tests.support.rollout.web_boundary_seeding import (
     tool_result_payload,
 )
 from tests.support.session_catalog_owner import fixture_catalog_scope
+from tests.support.workbench.view_backend import (
+    browser_backend as browser_backend,  # noqa: PLC0414
+)
 
 
 def _seed_rollout(workspace_root: Path, session_id: str, count: int) -> None:
@@ -68,51 +66,6 @@ def _seed_rollout(workspace_root: Path, session_id: str, count: int) -> None:
             seed_boundary_turn(sessions_dir, session_id=session_id, turn_id=turn_id,
                 user_content=f"用户问题 {turn_index}", items=items, outcome="completed",
                 turn_status="completed", final_item_id=final_id)
-
-
-@pytest.fixture(scope="module")
-def browser_backend(
-    request: pytest.FixtureRequest,
-    integration_workspace_root_path: str,
-    integration_workspace_config_path: str,
-) -> Generator[tuple[str, Path, ModelStreamReplay], None, None]:
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
-    workspace_root = Path(integration_workspace_root_path).resolve()
-    config_path = Path(integration_workspace_config_path)
-    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    for provider in config["llm"]["providers"]:
-        provider.update({
-            "endpoint": f"http://127.0.0.1:{port_block.port(10)}/v1",
-            "model": "e2e-stub-model", "api_key": "e2e-local-model-key",
-            "custom_llm_provider": "openai",
-            "api_mode": {"protocol": "chat_completions", "model_info": {
-                "supports_function_calling": True, "supports_reasoning": True,
-            }, "supports_reasoning": {"reasoning_content": True}},
-        })
-        provider.pop("auth", None)
-        provider.pop("request_options", None)
-    for agent in config["agents"].values():
-        agent["model"]["fallback_providers"] = []
-    config_path.write_text(
-        json.dumps(config, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    with model_stream_replay(
-        context.artifacts_dir / "model-replay", runtime_root=context.runtime_root_for_node(request.node.nodeid),
-        business_assertion="browser-view-isolation-and-real-background-result-notification",
-    ) as replay:
-        backend = start_backend_process(
-            workspace_root=str(workspace_root),
-            port=port_block.port(0),
-            log_name="browser-view-backend",
-            asgi_app="tests.support.e2e_control.backend_app:app",
-            env_overrides={**replay.environment, "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}"},
-        )
-        try:
-            yield f"http://127.0.0.1:{backend.port}", workspace_root, replay
-        finally:
-            close_backend_process(backend)
 
 
 @pytest.fixture
@@ -164,7 +117,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
     history = await browser_backend_client.post(f"/api/v1/sessions/{unopened_session_id}/threads/{unopened_thread_id}/history", json={})
     assert history.status_code == 200, history.text
     assert history.json()["data"]["items"] == [], "通知会话的执行状态必须由后续真实消息产生"
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     replay = browser_backend[2]
     interaction = build_cassette(
         asset_id="browser-view-background-notification", model="e2e-stub-model",

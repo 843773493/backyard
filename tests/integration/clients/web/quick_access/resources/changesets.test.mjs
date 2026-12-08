@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/changesets.test.mjs').prepare();
 const workbench = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'changesets.mjs');
 await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/resources/changesets.fixture.mjs')],
-  outfile: bundle, bundle: true, format: 'esm', platform: 'browser', target: 'es2024', tsconfig: join(workbench, 'tsconfig.jsonc'),
+  outfile: bundle, bundle: true, format: 'esm', platform: 'browser', target: 'es2024', loader: { '.css': 'empty' }, tsconfig: join(workbench, 'tsconfig.jsonc'),
   plugins: [buildSourcePlugin(workbench, sourceTransform(workbench, { commit: pinnedUpstreamCommit }, []))], logLevel: 'silent' });
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
   return new URL(request.url).pathname === '/' ? new Response('<!doctype html><title>来源合同</title>')
@@ -20,7 +20,7 @@ beforeAll(async () => { browser = await chromium.launch({ executablePath: proces
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] }); run.addCleanup('Chromium', () => browser.close()); });
 afterAll(() => run.close());
 async function exercise(mode, kind = 'changeset') {
-  const page = await browser.newPage(), errors = [];
+  const page = await browser.newPage({ permissions: ['clipboard-read', 'clipboard-write'] }), errors = [];
   page.on('pageerror', cause => errors.push(String(cause)));
   try {
     await page.goto(server.url.href);
@@ -41,9 +41,9 @@ for (const mode of ['open', 'side', 'pinned', 'background', 'no-preview', 'freez
   const result = await exercise(mode);
   expect(result.errors).toEqual([]); expect(result.opened).toEqual([{ owner: { ...result.owner,
     workspaceKey: JSON.stringify([result.owner.gatewayId, result.owner.workspaceId]), title: result.owner.threadId },
-    group: mode === 'side' ? 8 : 7, options: { pinned: ['pinned', 'background', 'no-preview'].includes(mode),
+    group: mode === 'side' ? -2 : -1, options: { sourceGroup: 7, pinned: ['pinned', 'background', 'no-preview'].includes(mode),
       preserveFocus: mode === 'background', viewState: { resourcesVisible: true, resourceTab: 'changes', selectedChangesetId: 'turn:chosen' } } }]);
-  expect(lists(result)).toHaveLength(1); expect(result.groupsAdded).toBe(mode === 'side' ? 1 : 0);
+  expect(lists(result)).toHaveLength(1); expect(result.groupsAdded).toBe(0);
   expect(result.requests.every(item => item.method === 'GET' && !item.path.includes('/changesets/'))).toBe(true);
 });
 for (const mode of ['no-thread', 'excluded']) test(`${mode}没有明确且入选的Session时零变更发现`, async () => {
@@ -52,7 +52,7 @@ for (const mode of ['no-thread', 'excluded']) test(`${mode}没有明确且入选
 for (const mode of ['denied', 'wrong-owner']) test(`${mode}保留原拒绝，不能发布错误会话候选`, async () => {
   const result = await exercise(mode); expect(result.opened).toEqual([]);
   expect(result.rows.some(item => item.label.includes(mode === 'denied' ? '原变更读取权限已撤销' : '变更目录响应不属于发起会话'))).toBe(true);
-  if (mode === 'denied') expect(result.rows.some(item => item.detail === 'request_id: changeset-denied')).toBe(true);
+  if (mode === 'denied') expect(result.diagnostic).toContain('request_id: changeset-denied');
 });
 for (const mode of ['close', 'identity']) test(`${mode}取消实际目录请求，不发布迟到候选`, async () => {
   const result = await exercise(mode); expect(result.aborted).toBe(true); expect(result.opened).toEqual([]);
@@ -64,6 +64,17 @@ test('发起组已关闭时不创建空分屏或改投活动组', async () => {
 });
 
 const attachmentLists = result => result.requests.filter(item => item.path.includes('/attachments?'));
+for (const mode of ['attach', 'attach-closed', 'attach-not-ready', 'attach-identity', 'attach-select', 'attach-select-cancel']) test(`${mode}附件引用复用原Composer并保持发起者与取消边界`, async () => {
+  const result = await exercise(mode, 'attachment');
+  expect(result.opened).toEqual([]); expect(result.copied).toEqual([]); expect(result.drafts[1]).toEqual([]);
+  expect(result.recipientSelections).toBe(mode.startsWith('attach-select') ? 1 : 0);
+  const writes = mode === 'attach' || mode === 'attach-select';
+  expect(result.drafts[0]).toEqual(writes ? [`boxteam://${result.owner.gatewayId}/workspace/${result.owner.workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content`] : []);
+  expect(result.errors.length).toBe(['attach-closed', 'attach-not-ready', 'attach-identity'].includes(mode) ? 1 : 0);
+  const parsed = result.requests.filter(item => item.path.endsWith('/resource-addresses/parse'));
+  expect(parsed.length).toBe(['attach-closed', 'attach-not-ready', 'attach-select-cancel'].includes(mode) ? 0 : 1);
+  expect(result.requests.every(item => item.method === 'GET' || item.path.endsWith('/resource-addresses/parse'))).toBe(true);
+});
 test('附件只读精确Thread元数据，浏览筛选不读取或重建原件', async () => {
   const result = await exercise('browse', 'attachment');
   expect(attachmentLists(result)).toHaveLength(1); expect(result.opened).toEqual([]); expect(result.errors).toEqual([]);
@@ -74,7 +85,7 @@ for (const mode of ['open', 'side', 'pinned', 'background', 'no-preview', 'freez
   const result = await exercise(mode, 'attachment');
   expect(result.errors).toEqual([]); expect(result.opened).toEqual([{ owner: { ...result.owner,
     workspaceKey: JSON.stringify([result.owner.gatewayId, result.owner.workspaceId]), title: result.owner.threadId },
-    group: mode === 'side' ? 8 : 7, options: { pinned: ['pinned', 'background', 'no-preview'].includes(mode),
+    group: mode === 'side' ? -2 : -1, options: { sourceGroup: 7, pinned: ['pinned', 'background', 'no-preview'].includes(mode),
       preserveFocus: mode === 'background', viewState: { resourcesVisible: true, resourceTab: 'files', selectedAttachment: result.attachment } } }]);
   expect(attachmentLists(result)).toHaveLength(1);
 });
@@ -84,6 +95,23 @@ for (const mode of ['no-thread', 'excluded']) test(`${mode}附件没有明确入
 for (const mode of ['denied', 'wrong-owner', 'unavailable']) test(`${mode}附件不发布可接受的错误来源`, async () => {
   const result = await exercise(mode, 'attachment'); expect(result.opened).toEqual([]);
   expect(result.rows.every(item => !item.selectable)).toBe(true);
+  expect(result.rows.every(item => !item.copyable)).toBe(true);
+});
+test('附件候选直接复制原URI，保持来源Gateway而不打开媒体或读取原件', async () => {
+  const result = await exercise('copy', 'attachment');
+  expect(result.errors).toEqual([]); expect(result.opened).toEqual([]); expect(result.groupsAdded).toBe(0);
+  expect(result.copied).toEqual([`boxteam://${result.owner.gatewayId}/workspace/${result.owner.workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content`]);
+  expect(result.requests.filter(item => item.method !== 'GET')).toEqual([{
+    path: '/api/gateway/resource-addresses/parse', method: 'POST', gatewayId: null, workspaceId: null,
+    body: { uri: result.attachment.file_id, local_gateway_id: `gateway_${'a'.repeat(32)}`, resource_gateway_id: result.owner.gatewayId },
+  }]);
+  expect(result.requests.some(item => item.path.endsWith('/content') || item.path === '/api/v1/resources/navigation')).toBe(false);
+});
+for (const mode of ['copy-mismatch', 'copy-identity']) test(`${mode}附件错误或迟到地址不写剪贴板`, async () => {
+  const result = await exercise(mode, 'attachment');
+  expect(result.copied).toEqual([]); expect(result.opened).toEqual([]);
+  expect(result.errors[0]).toContain(mode === 'copy-mismatch' ? '归属不匹配' : 'Gateway 或访问凭据已改变');
+  expect(result.requests.filter(item => item.method === 'POST')).toHaveLength(1);
 });
 for (const mode of ['close', 'identity']) test(`${mode}附件取消真实目录请求并丢弃迟到结果`, async () => {
   const result = await exercise(mode, 'attachment'); expect(result.aborted).toBe(true); expect(result.opened).toEqual([]);

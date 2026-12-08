@@ -37,12 +37,12 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container as production_fork_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -93,7 +93,7 @@ async def test_published_fork_confirmation_settles_before_cancellation_releases_
 
     async def queue_worker(operation, *args, **kwargs):
         tasks.append(loop.run_in_executor(None, pool_step.block))
-        await _entered(pool_step)
+        await wait_for_native_step(pool_step)
         queued.set()
         return await worker(operation, *args, **kwargs)
 
@@ -111,7 +111,7 @@ async def test_published_fork_confirmation_settles_before_cancellation_releases_
                     await asyncio.wait_for(queued.wait(), 2)
                     assert not mark_threads
                 else:
-                    await _entered(native_step)
+                    await wait_for_native_step(native_step)
                 capture = catalog.get_fork_source_capture(creation_key=key)
                 assert capture is not None and capture.state == "materialized"
                 assert capture.source_session_id == source.session_id
@@ -143,12 +143,12 @@ async def test_published_fork_confirmation_settles_before_cancellation_releases_
 
                 tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
                 creating.cancel("取消原fork发布确认")
-                await _turns()
+                await yield_event_loop_turns()
                 assert not creating.done() and not any(event.is_set() for event in entered)
                 assert callback_threads == [loop_thread]
                 pool_step.release.set()
                 if stage == "pool":
-                    await _entered(native_step)
+                    await wait_for_native_step(native_step)
                     assert not creating.done() and not any(event.is_set() for event in entered)
                 native_step.release.set()
                 with pytest.raises(asyncio.CancelledError, match="取消原fork发布确认"):

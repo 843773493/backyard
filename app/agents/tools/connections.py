@@ -4,14 +4,19 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
+from boxteam_plugin_sdk.request_context import get_current_request_id
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.abstractions.mcp_connection_wait import McpWaitPayload, mcp_wait_task_id
+from app.abstractions.mcp_connection_wait import (
+    MCP_CONNECTION_WAIT_KIND,
+    McpWaitPayload,
+    mcp_wait_task_id,
+)
 from app.agents.custom_tools import CustomToolFactoryContext
-from app.core.background_task_contracts import BackgroundTaskDescriptor
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.trace_middleware import get_current_gateway_id, get_current_request_id
+from app.core.trace_middleware import get_current_gateway_id
+from app.domain.background_work import BackgroundTaskDescriptor
 from app.schemas.internal_v2.mcp import McpConnectionRequestDTO
 
 
@@ -74,11 +79,11 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
                 if operation.action != "connect":
                     raise ValueError("只有连接操作支持授权后的 continuation")
                 binding = context.invocation_context.thread_binding
-                if binding is None or binding.session_id != context.session_id:
+                if binding is None:
                     raise RuntimeError("MCP 长等待缺少匹配的精确 thread binding")
                 admission = require_current_execution_admission(langgraph_thread_id=binding.thread_id)
-                task_id = mcp_wait_task_id(context.session_id, binding.thread_id, operation.operation_id)
-                existing = context.background_task_registry.get_handle(context.session_id, task_id)
+                task_id = mcp_wait_task_id(binding.session_id, binding.thread_id, operation.operation_id)
+                existing = context.background_task_registry.get_handle(binding.session_id, task_id)
                 if existing is not None:
                     previous = McpWaitPayload.model_validate(existing.descriptor.payload)
                     if previous.continuation != request.continuation:
@@ -94,13 +99,13 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
                         gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
                     )
                     handle = await context.background_task_registry.spawn(
-                        session_id=context.session_id, thread_id=binding.thread_id, agent_id=context.agent_id,
+                        session_id=binding.session_id, thread_id=binding.thread_id, agent_id=context.agent_id,
                         task_id=task_id, descriptor=BackgroundTaskDescriptor(
-                            kind="mcp_connection_wait", version=1, payload=payload.model_dump(mode="json"),
+                            kind=MCP_CONNECTION_WAIT_KIND, version=1, payload=payload.model_dump(mode="json"),
                         ),
                     )
                 result["wait"] = {"task_id": handle.task_id, "status": handle.status, "thread_id": handle.thread_id,
-                                  "deadline": operation.deadline, "delivery_policy": "after_turn"}
+                                  "deadline": operation.deadline, "queue_dispatch_policy": "after_execution"}
             return result
         except (LookupError, PermissionError, ValueError) as error:
             raise ToolException(str(error)) from error

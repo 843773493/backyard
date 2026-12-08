@@ -7,11 +7,9 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import AsyncIterator, Iterator
-from contextlib import ExitStack
+from collections.abc import AsyncIterator
 from pathlib import Path
 
-import commentjson
 import httpx
 import pytest
 
@@ -20,135 +18,43 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式模块产物
 )
-from tests.support.e2e_control.harness import E2EProcessLease
-from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
+from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
-    close_gateway_process,
-    start_gateway_process,
 )
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.processes.workspace import (
     wait_for_http_ok,
 )
-from tests.support.workspaces import (
-    install_test_workspace_config,
-    prepare_default_test_workspace,
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
 )
-
-
-@pytest.fixture(autouse=True)
-def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
-
-
-@pytest.fixture
-def metadata_port_reservations() -> Iterator[ExitStack]:
-    with ExitStack() as reservations:
-        yield reservations
-
-
-@pytest.fixture
-async def metadata_case(
-    request: pytest.FixtureRequest, metadata_port_reservations: ExitStack,
-) -> AsyncIterator[tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay]]:
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    ports = integration_port_block_for_file(Path(request.node.path))
-    lease, gateway_probes = E2EProcessLease.acquire_available(
-        context.runtime_root_for_node(request.node.nodeid) / "gateway-port.json", range(ports.start, ports.end + 1),
-    )
-    metadata_port_reservations.callback(lease.release)
-    gateway_port = lease.ports[0]
-    provider_port = ports.port(10)
-    (context.artifacts_dir / "port-allocation.json").write_text(
-        json.dumps(
-            {
-                "test_file": ports.test_file.as_posix(),
-                "block_index": ports.index,
-                "block": {"start": ports.start, "end": ports.end},
-                "gateway": {
-                    "port": gateway_port,
-                    "bind_probes": [
-                        {"port": port, "available": available}
-                        for port, available in gateway_probes
-                    ],
-                },
-                "provider": {"port": provider_port, "transport": "model_stream_replay"},
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n"
-    )
-    workspace = prepare_default_test_workspace(
-        workspace_root=context.workspace_root / context.run_root.name / context.runtime_root_for_node(request.node.nodeid).name / "metadata",
-        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-    )
-    (workspace / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
-    config_path = install_test_workspace_config(
-        workspace_root=workspace, config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
-        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
-    )
-    config = commentjson.loads(config_path.read_text())
-    for provider in config["llm"]["providers"]:
-        provider.update({
-            "endpoint": f"http://127.0.0.1:{provider_port}/v1", "model": "e2e-stub-model",
-            "api_key": "e2e-local-model-key", "custom_llm_provider": "openai",
-            "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True, "supports_reasoning": False},
-                         "supports_reasoning": {"reasoning_content": False}},
-        })
-        provider.pop("auth", None)
-        provider.pop("request_options", None)
-    for agent in config["agents"].values():
-        agent["model"]["fallback_providers"] = []
-    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    with model_stream_replay(
-        context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),
-        business_assertion="metadata-and-unregistered-native-directory-without-model-call",
-    ) as provider:
-        gateway = await asyncio.to_thread(
-            start_gateway_process, workspace_root=workspace, default_backend_url=None, port=gateway_port,
-            boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-            extra_env=provider.environment,
-        )
-        try:
-            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=90) as client:
-                yield client, context, workspace, provider
-        finally:
-            await asyncio.to_thread(close_gateway_process, gateway)
-
-
-async def metadata_data(client: httpx.AsyncClient, path: str):
-    response = await client.get(path)
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert response.headers["X-Request-ID"] == payload["request_id"]
-    return payload["data"]
+from tests.support.workbench.metadata import (
+    metadata_data,
+)
+from tests.support.workbench.metadata import (
+    metadata_web_assets as metadata_web_assets,  # noqa: PLC0414
+)
 
 
 @pytest.fixture(params=["static", "vite"])
 async def metadata_frontend(
     request: pytest.FixtureRequest,
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
-    metadata_port_reservations: ExitStack,
 ) -> AsyncIterator[str]:
     client, context, _workspace, _provider = metadata_case
     if request.param == "static":
         yield str(client.base_url).rstrip("/")
         return
     runtime = context.runtime_root_for_node(request.node.nodeid)
-    ports = integration_port_block_for_file(Path(request.node.path))
-    lease, port_probes = E2EProcessLease.acquire_available(runtime / "vite-port.json", range(ports.start, ports.end + 1))
-    metadata_port_reservations.callback(lease.release)
-    port = lease.ports[0]
+    ports = integration_ports_for_file(Path(request.node.path))
+    port = ports.port("vite")
     allocation_path = context.artifacts_dir / "port-allocation.json"
     allocation = json.loads(allocation_path.read_text())
-    allocation["frontend"] = {"port": port, "transport": "vite", "bind_probes": [
-        {"port": candidate, "available": available} for candidate, available in port_probes
-    ]}
-    allocation_path.write_text(json.dumps(allocation, ensure_ascii=False, indent=2) + "\n")
+    allocation["frontend"] = {"port": port, "transport": "vite"}
+    allocation_path.write_text(json.dumps(allocation, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     base_url = f"http://127.0.0.1:{port}"
     node = shutil.which("node")
     assert node is not None, "Workbench 源码开发入口需要 Node"
@@ -174,7 +80,7 @@ async def metadata_frontend(
             html = await frontend.get("/")
             assert html.status_code == 200
             assert 'src="/@vite/client"' in html.text
-            assert 'src="/src/main.ts"' in html.text
+            assert 'src="/src/bootstrap.ts"' in html.text
             assert 'src="/out/main.js"' not in html.text
         (context.artifacts_dir / "vite-initialization.json").write_text(json.dumps({
             "command": command, "pid": process.pid, "base_url": base_url,
@@ -218,7 +124,10 @@ async def test_workspace_metadata_without_root_initializes_real_web(
         data = await metadata_data(client, endpoint)
         assert data["workspace_id"] == active["workspace_id"]
         assert "root_path" not in data and "root" not in data["git"]
-        assert str(workspace) not in json.dumps(data, ensure_ascii=False)
+        locations_removed = dict(data)
+        if endpoint == "/api/v1/workspace":
+            assert locations_removed.pop("data_directory") == str(workspace / ".boxteam")
+        assert str(workspace) not in json.dumps(locations_removed, ensure_ascii=False)
         responses[endpoint] = data
     (context.artifacts_dir / "metadata-http.json").write_text(json.dumps(responses, ensure_ascii=False, indent=2) + "\n")
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -228,6 +137,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
         **os.environ,
         "BOXTEAM_BROWSER_BASE_URL": metadata_frontend,
         "BOXTEAM_BROWSER_FIXTURE": json.dumps({"workspaceId": active["workspace_id"], "gatewayId": active["gateway_id"],
+            "workspaceName": active["name"],
             "nativeDirectory": {"sessionId": session_id, "threadId": thread_id, "rootUri": root_uri, "fileName": external_file.name,
                                 "content": "未注册目录原正文\n", "edited": "浏览器修改后的未注册目录正文 Ω\n"}}),
         "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
@@ -244,7 +154,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     (context.artifacts_dir / "playwright.log").write_text(process.stdout + process.stderr)
     assert process.returncode == 0, process.stdout + process.stderr
     result = json.loads(result_path.read_text())
-    assert result["metadata"]["data"]["workspace_id"] == active["workspace_id"]
+    assert result["metadata"]["data"]["session"]["workspace_id"] == active["workspace_id"]
     assert result["page_errors"] == []
     assert result["route_stubs"] == []
     assert result["workspace_navigation_visible"] is True
@@ -255,7 +165,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     assert theme_warning["asset_id"] == "0" * 64
     assert theme_warning["url"].endswith("/api/gateway/ui-assets/" + "0" * 64)
     assert theme_warning["notification"] == (
-        "主题背景图加载失败，已回退为无背景图：背景图片加载失败: " + theme_warning["url"]
+        "背景图加载失败，已清除展示图片，配置仍保留：背景图片加载失败: " + theme_warning["url"]
     )
     assert theme_warning["hosts"] >= 2
     assert result["settings_reload_rounds"] == [

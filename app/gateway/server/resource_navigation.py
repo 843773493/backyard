@@ -6,6 +6,7 @@ import asyncio
 import time
 from typing import Annotated
 
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 
@@ -14,13 +15,18 @@ from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
 )
-from app.core.trace_middleware import get_request_id
 from app.gateway.auth import (
     GatewayAuthContext,
     verify_gateway_access,
     verify_gateway_token,
 )
-from app.gateway.federation.errors import (
+from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
+from app.gateway.proxy_upstream import parse_target_gateway_id
+from app.gateway.server.workspace_proxy import (
+    _proxy_workspace_request,
+    _registry,
+)
+from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CAPABILITY_DENIED,
     FEDERATION_HARDENING_ACTIVE,
@@ -30,28 +36,22 @@ from app.gateway.federation.errors import (
     FEDERATION_TARGET_OWNER_REJECTED,
     FederationError,
 )
-from app.gateway.federation.grants import ResourceNavigationGrantTarget
-from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
-from app.gateway.server.workspace_proxy import (
-    _proxy_workspace_request,
-    _registry,
-)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.schemas.gateway.federation_targets import ResourceNavigationGrantTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ResourceNavigationRelayRequest
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
-from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
-    qualify_navigation_result,
-)
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
     ResourceFileOperationError,
-    ResourceNavigation,
+    check_navigation_deadline,
     navigation_deadline,
     navigation_deadline_at,
+    qualify_navigation_result,
+    reserve_navigation_envelope,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -68,7 +68,7 @@ async def _navigate(
         deadline = navigation_deadline(payload, deadline_at=request.headers.get(NAVIGATION_DEADLINE_HEADER))
         async with asyncio.timeout(max(0, deadline - time.monotonic())):
             response = await _navigate_target(payload, request, auth=auth, workspace_id=workspace_id, deadline=deadline)
-            ResourceNavigation._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             return response
     except TimeoutError as error:
         raise HTTPException(400, detail=ResourceFileOperationError(
@@ -156,10 +156,12 @@ async def _navigate_target(
                     request_body=payload.model_dump_json(exclude_unset=True).encode("utf-8"),
                     navigation_deadline_at=navigation_deadline_at(deadline),
                 )
-            result = await request.app.state.skill_source_owner.navigate(payload, deadline=deadline, workspace_id=skill_workspace_id)
+            result = await request.app.state.skill_source_owner.navigate(
+                reserve_navigation_envelope(payload, get_request_id(request)), deadline=deadline, workspace_id=skill_workspace_id)
         else:
             if resource.scope not in {"workspace", "gateway"}:
                 raise ResourceUriResolveError("scope_mismatch", "远端导航 scope 需要明确的目标 owner")
+            payload = payload.model_copy(update={"response_uri_prefix_bytes": len(resource.gateway_authority) + 1})
             target = ResourceNavigationGrantTarget(gateway_id=resource.gateway_authority, uri=resource.display_uri)
             envelope = ResourceNavigationRelayRequest(source_gateway_id=gateway_id, navigation_target=target,
                                                      navigation=payload, workspace_id=skill_workspace_id)

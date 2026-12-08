@@ -345,7 +345,7 @@ async def test_coordinator_freezes_through_protected_body_port(
             session_id=SESSION_ID, thread_id=thread_id,
             execution_id="execution-body-port", job_id="job-body-port",
             admission_idempotency_key="admission-body-port",
-            execution_origin="user_turn", turn_id="turn-body-port",
+            execution_origin="turn", turn_id="turn-body-port",
         ),
         policy=policy,
     )

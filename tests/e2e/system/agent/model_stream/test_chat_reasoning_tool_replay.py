@@ -9,9 +9,14 @@ import httpx
 import pytest
 
 from app.testing.model_stream import load_scenario
+from tests.support.api_helpers import patch_main_thread_selection
+from tests.support.api_helpers import (
+    read_llm_request_logs,
+    with_message_run_operation_id,
+)
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.messages import last_assistant_message
-from tests.support.paths import output_root_for_test
+from tests.harness.python.run_context import TestRunContext
 from tests.support.sse import read_sse_events_until
 from tests.support.trace import get_trace_payload
 
@@ -89,8 +94,7 @@ def _load_and_validate_recorded_data() -> dict[str, object]:
 
 def _write_review_artifact(review: dict[str, object]) -> Path:
     output_path = (
-        output_root_for_test(Path(__file__), test_layer="e2e")
-        / "artifacts"
+        TestRunContext.from_test_file(Path(__file__)).artifacts_dir
         / "chat-reasoning-tool-e2e-review.json"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -126,12 +130,9 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
     assert create_response.status_code == 200, create_response.text
     session_id = create_response.json()["data"]["session_id"]
 
-    provider_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"provider_id": "primary"},
-    )
+    provider_response = await patch_main_thread_selection(client, session_id, model_plan_id="default")
     assert provider_response.status_code == 200, provider_response.text
-    assert provider_response.json()["data"]["current_provider_id"] == "primary"
+    assert provider_response.json()["data"]["model_plan_id"] == "default"
 
     async with client.stream(
         "GET",
@@ -141,7 +142,7 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
         assert stream_response.status_code == 200, await stream_response.aread()
         message_response = await client.post(
             f"/api/v1/sessions/{session_id}/messages",
-            json={
+            json=with_message_run_operation_id({
                 "message": {
                     "content": (
                         "请先读取当前工作区的 README.md，然后只回复工具调用完成，"
@@ -152,7 +153,7 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
                     "mode": "single_agent",
                     "agent_id": "default",
                 },
-            },
+            }),
         )
         assert message_response.status_code == 200, message_response.text
         job_id = message_response.json()["data"]["job_id"]
@@ -211,11 +212,7 @@ async def test_chat_replay_records_reasoning_and_tool_call_loop(
         "再整理一份 Chat Completions 可复查的最终答复。"
     )
 
-    logs_response = await client.get(
-        f"/api/v1/sessions/{session_id}/llm-request-logs"
-    )
-    assert logs_response.status_code == 200, logs_response.text
-    logs = logs_response.json()["data"]
+    logs = await read_llm_request_logs(client, session_id)
     assert len(logs) == 2
     assert all(log["job_id"] == job_id for log in logs)
     upstream_attempts = [

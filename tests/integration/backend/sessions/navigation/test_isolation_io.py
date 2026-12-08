@@ -27,12 +27,12 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -109,13 +109,13 @@ async def test_navigation_isolation_wait_preserves_original_owner_and_recovery(
             }],
         })
         assert accepted.status_code == 202, accepted.text
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         pending = await _receipt(client, operation_id)
         assert pending.state == "committed" and pending.settlement == "pending"
         if stop_worker:
             stopping = asyncio.create_task(operations.stop())
         gate_waiter = asyncio.create_task(same_gate())
-        await _turns()
+        await yield_event_loop_turns()
         assert not worker.done()
         # 目标前序探测尚未取得Session gate；其它阶段的原gate继续覆盖I/O。
         assert gate_entered.is_set() == (stage == "target-probe")

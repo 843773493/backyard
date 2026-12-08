@@ -3,12 +3,13 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { HttpRequestError } from "../../api/http";
 import { sessionScopeKey } from "../../state/session/sessionScope";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { PendingRequestList, Session } from "../../types/backend";
 import type { AppState } from "../../types/frontend";
 import { usePendingRequestActions } from "./usePendingRequestActions";
 
 const PORT = 49_508;
-const WORKSPACE_ID = "gw_pending_error";
+const WORKSPACE_ID = gatewayWorkspaceKey({ gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" });
 const SESSION_ID = "ses_pending_error";
 const CACHE_KEY = sessionScopeKey(WORKSPACE_ID, SESSION_ID);
 
@@ -17,6 +18,7 @@ const originalFetch = globalThis.fetch;
 type Route = (
   path: string,
   method: string,
+  payload?: unknown,
 ) => Response;
 
 let route: Route = () => {
@@ -50,7 +52,7 @@ function installFetch(): void {
       }
       calls.push(`${method} ${path}`);
       queries.push(url.search);
-      return route(path, method);
+      return route(path, method, typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
     },
     { preconnect: originalFetch.preconnect },
   );
@@ -59,14 +61,15 @@ function installFetch(): void {
 function session(): Session {
   return {
     session_id: SESSION_ID,
+    thread_id: "thr_018f0000000070008000000000000001",
     workspace_id: "ws_local",
     resource_identity: `fixture-${SESSION_ID}`,
     uri: `boxteam://workspace/ws_local/resources/session/${SESSION_ID}`,
     scope: "workspace",
     title: "待处理队列错误语义",
     title_source: "user",
-    current_agent_id: "default",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-09-22T00:00:00Z",
     updated_at: "2026-09-22T00:00:00Z",
   };
@@ -76,8 +79,8 @@ function state(): AppState {
   return {
     eventQueuesBySession: new Map(),
     pendingConversations: new Map(),
+    pendingQueueVersions: new Map(),
     activeJobIdsBySession: new Map(),
-    unreadSessionKeys: new Set(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),
@@ -97,6 +100,7 @@ function snapshot(
     active_job_id: `job_${messageId}`,
     thread_id: "thr_018f0000000070008000000000000001",
     snapshot_version: version,
+    thread_revision: version,
     requests: [{
       job_id: `job_${messageId}`,
       message_id: messageId,
@@ -105,8 +109,8 @@ function snapshot(
       turn_id: `turn_${messageId}`,
       execution_binding: { job_id: `job_${messageId}`, turn_id: `turn_${messageId}`, admission_idempotency_key: `admission_${messageId}` },
       content,
-      delivery_policy: "after_turn",
-      enqueue_sequence: 1,
+      queue_dispatch_policy: "after_execution",
+      reorderable: true, enqueue_sequence: 1,
       position: 0,
       status: "queued",
       agent_id: "default",
@@ -158,19 +162,44 @@ afterEach(() => {
 });
 
 describe("待处理请求动作的失败补偿", () => {
+  test("重排冲突时静默重读完整权威快照", async () => {
+    currentThreadId = "thr_018f0000000070008000000000000001";
+    await mount();
+    route = (path, method) => {
+      if (method === "PUT") {
+        return Response.json({ detail: "消息已被领取" }, { status: 409 });
+      }
+      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
+        return apiResponse(snapshot("msg_remaining", "后端剩余消息", 8));
+      }
+      throw new Error(`未预期请求: ${method} ${path}`);
+    };
+    await actions.reorderPendingRequests(["msg_remaining", "msg_claimed"], 6);
+    expect(calls).toEqual([
+      `PUT /api/v1/sessions/${SESSION_ID}/threads/${currentThreadId}/pending-requests/order`,
+      `GET /api/v1/sessions/${SESSION_ID}/pending-requests`,
+    ]);
+    expect(queries.at(-1)).toBe(`?thread_id=${currentThreadId}`);
+    const pending = currentState.pendingConversations.get(CACHE_KEY);
+    expect(pending).toHaveLength(1);
+    expect(pending?.[0].conversationId).toBe("msg_remaining");
+    expect(pending?.[0].queueThreadRevision).toBe(8);
+    expect(currentState.status).toBe("");
+  });
+
   test("变更失败且补偿重取成功时抛出原始错误", async () => {
     await mount();
     route = (path, method) => {
       if (method === "PATCH") {
         return Response.json({ detail: "队列快照已过期" }, { status: 409 });
       }
-      if (path === `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`) {
+      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
         return apiResponse(snapshot("msg_a", "服务端真值", 3));
       }
       throw new Error(`未预期请求: ${method} ${path}`);
     };
 
-    const error = await actions.updatePendingRequestPolicy("msg_a", "after_interrupt", 1)
+    const error = await actions.updatePendingRequestPolicy("msg_a", "after_execution_interrupt", 1)
       .then(() => null, (thrown: unknown) => thrown);
 
     expect(error).toBeInstanceOf(HttpRequestError);
@@ -180,7 +209,7 @@ describe("待处理请求动作的失败补偿", () => {
     // 补偿成功时必须用后端真值整表替换本地快照。
     expect(calls).toEqual([
       `PATCH /api/v1/sessions/${SESSION_ID}/pending-requests/msg_a/policy`,
-      `GET /api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`,
+      `GET /api/v1/sessions/${SESSION_ID}/pending-requests`,
     ]);
     expect(currentState.pendingConversations.get(CACHE_KEY)?.[0].conversationId)
       .toBe("msg_a");
@@ -193,7 +222,7 @@ describe("待处理请求动作的失败补偿", () => {
       if (method === "PATCH") {
         return Response.json({ detail: "队列快照已过期" }, { status: 409 });
       }
-      if (path === `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`) {
+      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
         return Response.json(
           { detail: "待处理队列服务不可用" },
           { status: 500 },
@@ -202,7 +231,7 @@ describe("待处理请求动作的失败补偿", () => {
       throw new Error(`未预期请求: ${method} ${path}`);
     };
 
-    const error = await actions.updatePendingRequestPolicy("msg_b", "after_interrupt", 1)
+    const error = await actions.updatePendingRequestPolicy("msg_b", "after_execution_interrupt", 1)
       .then(() => null, (thrown: unknown) => thrown);
 
     // 必须仍是原始 HttpRequestError 对象：上层按 status 判断语义，不能被包装。
@@ -211,30 +240,31 @@ describe("待处理请求动作的失败补偿", () => {
     expect((error as Error).name).toBe("HttpRequestError");
     expect((error as Error).message).toContain("队列快照已过期");
     expect((error as Error).message)
-      .toContain("重新读取待处理队列也失败: 请求失败 500");
+      .toContain("重新读取待处理队列也失败: 待处理队列服务不可用");
   });
 
-  test("变更成功后读取 main 快照，Session 返回中的 child 不进入主视图", async () => {
+  test.each([false, true])("修改回执按目标范围交接（错误范围：%s）", async (wrongOwner) => {
     await mount();
-    route = (path, method) => {
+    route = (path, method, payload) => {
       if (method === "PATCH") {
-        const child = snapshot("msg_child", "child 内容", 5);
-        return apiResponse({
-          ...child, thread_id: null,
-          requests: child.requests?.map((request) => ({ ...request, thread_id: "thr_child" })),
-        });
+        expect(payload).toEqual({ queue_dispatch_policy: "after_execution_interrupt",
+          thread_id: "thr_018f0000000070008000000000000001", expected_thread_revision: 1 });
+        const result = snapshot("msg_c", "服务端返回内容", 5);
+        return apiResponse(wrongOwner ? { ...result, thread_id: "thr_child" } : result);
       }
-      if (path === `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`) {
+      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
         return apiResponse(snapshot("msg_c", "服务端返回内容", 5));
       }
       throw new Error(`未预期请求: ${method}`);
     };
 
-    await actions.updatePendingRequestPolicy("msg_c", "after_interrupt", 1);
+    const action = actions.updatePendingRequestPolicy("msg_c", "after_execution_interrupt", 1);
+    if (wrongOwner) await expect(action).rejects.toThrow("Session / Thread 归属不一致");
+    else await action;
 
     expect(calls).toEqual([
       `PATCH /api/v1/sessions/${SESSION_ID}/pending-requests/msg_c/policy`,
-      `GET /api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`,
+      ...(wrongOwner ? [`GET /api/v1/sessions/${SESSION_ID}/pending-requests`] : []),
     ]);
     const conversations = currentState.pendingConversations.get(CACHE_KEY);
     expect(conversations).toHaveLength(1);
@@ -243,11 +273,11 @@ describe("待处理请求动作的失败补偿", () => {
     expect(conversations?.[0].queueSnapshotVersion).toBe(5);
     expect(currentState.activeJobIdsBySession.get(CACHE_KEY)).toBe("job_msg_c");
   });
-  test("Thread 全部撤回请求和后续重取均指定同一 owner，完整替换队列镜像", async () => {
+  test("Thread 全部撤回直接采用同一 owner 回执，完整替换队列镜像", async () => {
     currentThreadId = "thr_018f0000000070008000000000000001";
     await mount();
     route = () => apiResponse({ ...snapshot("msg_removed", "等待撤回", 6), active_job_id: "job_active" });
-    await actions.updatePendingRequestPolicy("msg_removed", "after_turn");
+    await actions.updatePendingRequestPolicy("msg_removed", "after_execution", 6);
     expect(currentState.pendingConversations.get(CACHE_KEY)).toHaveLength(1);
     calls.length = 0;
     queries.length = 0;
@@ -255,9 +285,8 @@ describe("待处理请求动作的失败补偿", () => {
     await actions.clearPendingRequests();
     expect(calls).toEqual([
       `DELETE /api/v1/sessions/${SESSION_ID}/pending-requests`,
-      `GET /api/v1/sessions/${SESSION_ID}/pending-requests`,
     ]);
-    expect(queries).toEqual([`?thread_id=${currentThreadId}`, `?thread_id=${currentThreadId}`]);
+    expect(queries).toEqual([`?thread_id=${currentThreadId}`]);
     expect(currentState.pendingConversations.has(CACHE_KEY)).toBe(false);
     expect(currentState.activeJobIdsBySession.get(CACHE_KEY)).toBe("job_active");
   });

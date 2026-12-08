@@ -7,10 +7,11 @@ from time import time
 from typing import NoReturn
 
 import httpx
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from pydantic import ValidationError
 
 from app.core.failures import report_failure
-from app.core.shielded_cleanup import run_cleanup_shielded
+from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.diagnostic_log_transport import read_diagnostic_log_target
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -19,6 +20,7 @@ from app.gateway.search.scheduler import SearchBranchError, SearchJob, SearchPag
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogQueryRequest
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import (
+    SearchDiagnosticDTO,
     WorkspaceSearchRequest,
     WorkspaceSearchResultDTO,
 )
@@ -44,12 +46,15 @@ class SearchTransport:
             assert isinstance(job.request, GatewayDiagnosticLogQueryRequest)
             try:
                 return SearchPage(await read_diagnostic_log_target(self.registry, job.request,
-                    gateway_id=job.key.diagnostics.gateway_id, request_id=self.request_id, max_bytes=job.max_bytes))
+                    gateway_id=job.key.diagnostics.gateway_id, request_id=self.request_id,
+                    gateway_connection_id=job.key.diagnostics.gateway_connection_id, max_bytes=job.max_bytes))
             except RuntimeLogQueryError as error:
                 raise SearchBranchError(error.code, str(error), retryable=True, error_owner="runtime_log",
                                         reason=error.reason, http_status=error.http_status) from error
             except LookupError as error:
                 raise SearchBranchError("owner_unavailable", str(error), retryable=True) from error
+            except ValueError as error:
+                raise SearchBranchError("owner_mismatch", str(error)) from error
             except httpx.HTTPStatusError as error:
                 self._raise_owner_error(error.response.status_code, bytearray(error.response.content))
             except httpx.RequestError as error:
@@ -63,7 +68,7 @@ class SearchTransport:
         except SearchBranchError as error:
             if error.code != "target_unavailable" or not job.allow_catalog_mirror:
                 raise
-            return self._query_mirror(job, error)
+            return await run_sync_shielded(self._query_mirror, job, error)
 
     def _query_mirror(self, job: SearchJob, unavailable: SearchBranchError) -> SearchPage:
         assert job.key.owner is not None
@@ -86,6 +91,10 @@ class SearchTransport:
             category="catalog", operation="name", contract_version=1,
             state="limited" if page.cursor else "complete", limited_reason="result_limit" if page.cursor else None,
             catalog=page,
+            diagnostics=(SearchDiagnosticDTO(
+                severity="warning", code="stale_catalog_mirror", owner="gateway_catalog_mirror",
+                message=f"目标不可达，本次使用已登记目录镜像，更新时间 {updated_at.isoformat()}；{unavailable}",
+            ),),
         )
         # 镜像没有网络接收边界，在此限制完整领域页，不截断后推进原 cursor。
         if len(result.model_dump_json().encode()) > job.max_bytes:
@@ -122,7 +131,7 @@ class SearchTransport:
             try:
                 await run_cleanup_shielded(settle)
             finally:
-                self.registry.release_route_reference(target_id, streaming=False)
+                self.registry.release_route_reference(lease, streaming=False)
 
     async def _read(self, job: SearchJob, url: str, headers: dict[str, str]) -> WorkspaceSearchResultDTO:
         assert job.key.owner is not None

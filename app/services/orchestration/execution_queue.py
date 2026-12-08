@@ -1,0 +1,464 @@
+"""聚合 Thread rollout 执行队列、协调领取与持有权，并投影待处理请求。"""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable, Iterator
+from contextlib import AsyncExitStack, contextmanager
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+from app.abstractions.execution_queue import ExecutionQueueLoad, ExecutionQueueOwner
+from app.core.path_utils import get_session_path_resolver
+from app.core.phase_observer import observe_phase
+from app.core.session_lifecycle_gate import (
+    NavigationTopologyGate,
+    SessionLifecycleGate,
+    ThreadExecutionHolderGate,
+)
+from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
+from app.domain.itemized.execution_queue import (
+    ComposerDelivery,
+    ComposerPendingRecord,
+    ExecutionQueueDispatch,
+    ExecutionQueueInput,
+    ExecutionQueuePause,
+    ExecutionQueueRecord,
+    ExecutionQueueSnapshot,
+    QueueOrderConflictError,
+)
+from app.domain.itemized.execution_steering import ExecutionSteerSnapshot
+from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.schemas.internal_v2.attachment import AttachmentRef
+from app.schemas.internal_v2.message import MessageDTO
+from app.schemas.internal_v2.pending_request import (
+    PendingRequestControl,
+    PendingRequestDTO,
+    PendingRequestListDTO,
+    PendingRequestSummaryDTO,
+    PendingRequestSummaryListDTO,
+)
+from app.services.business.message_display import project_message_for_display
+from app.services.mapping.user_message_content_projection import (
+    user_content_projection,
+)
+
+
+class ExecutionQueueClaim:
+    """持有精确 Thread 的 OS 执行权，直到所有写入与终态结算完成。"""
+
+    def __init__(self, record: ExecutionQueueRecord, holder, owner: ExecutionQueueOwner) -> None:
+        self.record = record
+        self._holder = holder
+        self._owner = owner
+        self._closed = False
+
+    async def start(self, *, completed_execution_id: str | None = None) -> None:
+        if self._closed:
+            raise RuntimeError("执行 holder 已释放")
+        record = self.record
+        admission = record.cursor.admission
+        await asyncio.to_thread(
+            self._owner.start_execution_queue, admission.session_id, admission.thread_id,
+            job_id=admission.job_id, claim_owner=record.claim_owner, claim_generation=record.claim_generation,
+            completed_execution_id=completed_execution_id,
+        )
+        await observe_phase(admission.job_id, "execution.queue.started", details={
+            "session_id": admission.session_id, "thread_id": admission.thread_id,
+            "execution_id": admission.execution_id, "claim_generation": record.claim_generation,
+        })
+
+    async def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            await self._holder.__aexit__(None, None, None)
+
+
+class ExecutionQueueService:
+    """执行事实始终归 rollout owner，本服务不另存队列或消息正文。"""
+
+    async def steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
+        return await run_sync_shielded(self._owner.execution_steer_snapshot, session_id, thread_id)
+
+    def __init__(self, *, sessions_dir: Path, owner: ExecutionQueueOwner,
+                 input_reader: Callable[[PendingRequestControl], MessageDTO]) -> None:
+        self._path_resolver = get_session_path_resolver(sessions_dir)
+        self._owner = owner
+        self._input_reader = input_reader
+        self._holder = ThreadExecutionHolderGate(sessions_dir)
+        self._topology_gate = NavigationTopologyGate(sessions_dir)
+        self._session_gate = SessionLifecycleGate(sessions_dir)
+        self._claim_owner = uuid4().hex
+
+    def _legacy_path(self, session_id: str) -> Path:
+        return self._path_resolver.resolve_session_node_for_runtime(session_id) / "pending_requests.json"
+
+    def _require_current_input(self, session_id: str) -> None:
+        if self._legacy_path(session_id).exists():
+            raise RuntimeError(
+                f"pending-migration-required: session_id={session_id}; "
+                "当前版本未登记旧 pending 输入转换，原件保持不变"
+            )
+
+    def _owners(self, session_id: str) -> tuple[MutationIntentOwner, ...]:
+        owners = self._owner.execution_queue_owners(session_id=session_id)
+        for identity in dict.fromkeys(owner.session_id for owner in owners):
+            self._require_current_input(identity)
+        return owners
+
+    def _snapshots(self, session_id: str, *, include_composer_payloads: bool = False) -> tuple[tuple[MutationIntentOwner, ExecutionQueueSnapshot], ...]:
+        snapshots = []
+        for owner in self._owners(session_id):
+            with self._access(owner.session_id, owner.thread_id, "read_control"):
+                snapshots.append((owner, self._owner.execution_queue_snapshot(
+                    owner.session_id, owner.thread_id, validate_inputs=True, include_composer_payloads=include_composer_payloads,
+                )))
+        return tuple(snapshots)
+
+    @staticmethod
+    @contextmanager
+    def _access(session_id: str, thread_id: str, stage: str) -> Iterator[None]:
+        """API 诊断按逻辑 owner 定位；原生路径与未校验正文只保留在原因链。"""
+        try:
+            yield
+        except Exception as error:
+            detail = (f"session_id={session_id}, thread_id={thread_id}, artifact=execution_queue, "
+                      f"stage={stage}, error={type(error).__name__}")
+            if isinstance(error, OSError):
+                raise type(error)(error.errno, f"{detail}, errno={error.errno}") from error
+            if isinstance(error, json.JSONDecodeError):
+                detail += f", line={error.lineno}, column={error.colno}"
+            raise RuntimeError(detail) from error
+
+    async def record(self, session_id: str, thread_id: str, job_id: str) -> ExecutionQueueRecord:
+        return await asyncio.to_thread(self._owner.execution_queue_record, session_id, thread_id, job_id)
+
+    async def dispatch(self, session_id: str, thread_id: str, job_id: str) -> tuple[ExecutionQueueDispatch, int]:
+        def read() -> tuple[ExecutionQueueDispatch, int]:
+            target = self._owner.execution_queue_dispatch(session_id, thread_id, job_id)
+            return target, target.revision
+
+        return await run_sync_shielded(read)
+
+    async def _workspace_snapshots(self) -> tuple[tuple[MutationIntentOwner, ExecutionQueueSnapshot], ...]:
+        snapshots = []
+        nodes = await run_sync_shielded(self._path_resolver.list_nodes)
+        for candidate in nodes:
+            if candidate.kind != "session" or candidate.state != "active":
+                continue
+            async with AsyncExitStack() as admission:
+                async with self._topology_gate.shared():
+                    await admission.enter_async_context(self._session_gate.shared(candidate.node_id))
+                    try:
+                        current = await run_sync_shielded(self._path_resolver.get_node, candidate.node_id)
+                    except KeyError:
+                        # 枚举后删除已提交；不能再打开该 owner 的物理目录。
+                        continue
+                    if current.state != "active":
+                        continue
+                # 删除必须等原 worker 关闭全部读取句柄；取消也不能提前归还 guard。
+                snapshots.extend(await run_sync_shielded(self._snapshots, candidate.node_id))
+        return tuple(snapshots)
+
+    async def records(self, session_id: str | None = None) -> tuple[ExecutionQueueRecord, ...]:
+        snapshots = (await self._workspace_snapshots() if session_id is None
+                     else await asyncio.to_thread(self._snapshots, session_id))
+        return tuple(record for _owner, snapshot in snapshots for record in snapshot.records)
+
+    async def pending_sessions(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            owner.session_id for owner, snapshot in await self._workspace_snapshots() if snapshot.entries
+        ))
+
+    async def unpaused_composer_inputs(self) -> tuple[ComposerPendingRecord, ...]:
+        return tuple(
+            entry for _, snapshot in await self._workspace_snapshots() if snapshot.pause is None
+            for entry in snapshot.entries if isinstance(entry, ComposerPendingRecord)
+        )
+
+    async def composer_head(self, session_id: str, thread_id: str) -> ComposerPendingRecord | None:
+        return await run_sync_shielded(self._owner.composer_queue_head, session_id, thread_id)
+
+    async def update_composer_delivery(
+        self, entry: ComposerPendingRecord, delivery: ComposerDelivery, *, expected_revision: int,
+    ) -> None:
+        await run_sync_shielded(
+            self._owner.update_composer_delivery, entry.session_id, entry.thread_id,
+            message_id=entry.message_id, delivery=delivery, expected_revision=expected_revision,
+        )
+
+    async def withdraw_composer(self, entry: ComposerPendingRecord) -> None:
+        if not await run_sync_shielded(
+            self._owner.withdraw_composer_input, entry.session_id, entry.thread_id, message_id=entry.message_id,
+        ):
+            raise QueueOrderConflictError("Composer 输入已不再等待")
+
+    async def pauses(self) -> tuple[ExecutionQueuePause, ...]:
+        return tuple(snapshot.pause for _owner, snapshot in await self._workspace_snapshots() if snapshot.pause is not None)
+
+    async def pause_state(self, session_id: str, thread_id: str) -> ExecutionQueuePause | None:
+        return await run_sync_shielded(self._owner.execution_queue_pause, session_id, thread_id)
+
+    async def pause(self, session_id: str, thread_id: str, *, execution_id: str | None) -> ExecutionQueuePause:
+        return await run_sync_shielded(self._owner.pause_execution_queue, session_id, thread_id, execution_id=execution_id)
+
+    async def resume(self, session_id: str, thread_id: str, *, pause_id: str, continuation_job_id: str | None = None) -> None:
+        await run_sync_shielded(self._owner.resume_execution_queue, session_id, thread_id,
+                                pause_id=pause_id, continuation_job_id=continuation_job_id)
+
+    async def snapshot_version(self, session_id: str, *, thread_id: str | None = None) -> int:
+        if thread_id is not None:
+            with self._access(session_id, thread_id, "read_revision"):
+                return await asyncio.to_thread(self._owner.execution_queue_revision, session_id, thread_id)
+        return await asyncio.to_thread(self._revision_sum, session_id)
+
+    def _revision_sum(self, session_id: str) -> int:
+        revision = 0
+        for owner in self._owners(session_id):
+            with self._access(owner.session_id, owner.thread_id, "read_revision"):
+                revision += self._owner.execution_queue_revision(owner.session_id, owner.thread_id)
+        return revision
+
+    @staticmethod
+    def _control(record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestControl:
+        admission = record.cursor.admission
+        frozen = record.input
+        binding = frozen.execution_binding
+        return PendingRequestControl(
+            job_id=admission.job_id, execution_binding=binding, message_id=frozen.message_id,
+            session_id=admission.session_id, thread_id=admission.thread_id,
+            turn_id=binding.turn_id if isinstance(binding, TurnExecutionIdentity) else None,
+            agent_id=frozen.agent_id, gateway_id=frozen.gateway_id, request_id=frozen.request_id,
+            queue_dispatch_policy=record.queue_dispatch_policy, enqueue_sequence=record.cursor.commit_id,
+            position=position, status="queued", snapshot_version=snapshot_version,
+            created_at=datetime.fromisoformat(frozen.created_at), updated_at=datetime.fromisoformat(record.updated_at),
+        )
+
+    async def read_input(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
+        reference = self._control(record, position=position, snapshot_version=snapshot_version)
+        with self._access(reference.session_id, reference.thread_id, "project_input"):
+            message = await run_sync_shielded(self._input_reader, reference)
+        if (message.session_id, message.thread_id, message.message_id) != (
+            reference.session_id, reference.thread_id, reference.message_id,
+        ):
+            raise RuntimeError("canonical 输入与执行队列 owner 不一致")
+        return PendingRequestDTO(
+            **reference.model_dump(), content=message.content, attachments=message.attachments,
+            reorderable=record.reorderable, execution_id=record.cursor.admission.execution_id,
+            task_trigger=record.task_trigger,
+            message_created_at=message.created_at.isoformat(),
+            message_metadata={**message.metadata, "boxteam_model_plan_id": record.input.model_plan_id},
+        )
+
+    async def project(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
+        request = await self.read_input(record, position=position, snapshot_version=snapshot_version)
+        display = project_message_for_display(request.content, request.message_metadata)
+        return request.model_copy(update={
+            "content": display.content,
+            "attachments": request.attachments if display.visible else [],
+            "message_metadata": display.metadata,
+        })
+
+    def _project_composer(self, entry: ComposerPendingRecord, *, position: int, version: int, waiting_reason: str | None) -> PendingRequestDTO:
+        frozen = entry.projection_input
+        assert frozen is not None  # 只有完整展示快照读取待发正文。
+        # 待发正文还不是历史 Item；只用已冻结身份与公共用户正文投影。
+        payload = frozen.payload
+        display = (user_content_projection(payload["content"], payload)
+                   if isinstance(payload, dict) else user_content_projection(payload))
+        return PendingRequestDTO(
+            job_id=None, turn_id=None, execution_binding=None, operation_id=entry.operation_id,
+            session_id=entry.session_id, thread_id=entry.thread_id, message_id=entry.message_id,
+            queue_dispatch_policy=entry.queue_dispatch_policy, enqueue_sequence=entry.received_commit_id,
+            reorderable=True, position=position, snapshot_version=version, agent_id=frozen.agent_id,
+            waiting_reason=waiting_reason,
+            gateway_id=frozen.gateway_id, request_id=frozen.request_id, created_at=datetime.fromisoformat(entry.created_at),
+            updated_at=datetime.fromisoformat(entry.updated_at), content=display.visible_text,
+            attachments=[AttachmentRef.model_validate(ref) for ref in display.attachments],
+            message_created_at=frozen.created_at,
+            message_metadata={"updated_at": frozen.created_at, "boxteam_model_plan_id": frozen.model_plan_id,
+                              **({"message_skills": list(display.skills)} if display.skills else {})},
+        )
+
+    @staticmethod
+    def _pending(entry: ExecutionQueueRecord | ComposerPendingRecord) -> bool:
+        return isinstance(entry, ComposerPendingRecord) or entry.phase == "queued"
+
+    async def load(self, session_id: str) -> ExecutionQueueLoad:
+        snapshots = await run_sync_shielded(self._snapshots, session_id)
+        return ExecutionQueueLoad(
+            tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries if self._pending(entry)),
+            sum(snapshot.revision for _owner, snapshot in snapshots),
+        )
+
+    async def load_summaries(self, session_id: str, *, limit: int, thread_id: str | None = None) -> PendingRequestSummaryListDTO:
+        if not 1 <= limit <= 8:
+            raise ValueError("待处理摘要 limit 必须在 1..8 范围内")
+        snapshots = await asyncio.to_thread(self._snapshots, session_id)
+        entries = tuple(entry for owner, snapshot in snapshots if thread_id is None or owner.thread_id == thread_id
+                        for entry in snapshot.entries)
+        pending = [entry for entry in entries if self._pending(entry)]
+        summaries = []
+        for entry in pending[:limit]:
+            if isinstance(entry, ComposerPendingRecord):
+                job_id, message_id, target, sequence = None, entry.message_id, entry.thread_id, entry.received_commit_id
+            else:
+                job_id, message_id = entry.cursor.admission.job_id, entry.input.message_id
+                target, sequence = entry.cursor.admission.thread_id, entry.cursor.commit_id
+            summaries.append(PendingRequestSummaryDTO(
+                job_id=job_id, message_id=message_id, thread_id=target, enqueue_sequence=sequence,
+                queue_dispatch_policy=entry.queue_dispatch_policy, status="queued", updated_at=datetime.fromisoformat(entry.updated_at),
+            ))
+        return PendingRequestSummaryListDTO(
+            session_id=session_id, thread_id=thread_id, active_job_id=self._active_job(entries), requests=summaries,
+            request_count=len(pending), snapshot_version=sum(snapshot.revision for _owner, snapshot in snapshots),
+            truncated=len(summaries) < len(pending),
+        )
+
+    @staticmethod
+    def _active_job(entries: tuple[ExecutionQueueRecord | ComposerPendingRecord, ...]) -> str | None:
+        return next((entry.cursor.admission.job_id for entry in entries if isinstance(entry, ExecutionQueueRecord)
+                     and entry.phase in {"claimed", "started"}), None)
+
+    async def update_policy(self, session_id: str, thread_id: str, job_id: str, policy: ComposerDelivery,
+                            *, expected_thread_revision: int) -> None:
+        await run_sync_shielded(self._owner.update_execution_queue_policy,
+                                session_id, thread_id, job_id=job_id,
+                                policy=policy, expected_revision=expected_thread_revision)
+
+    async def snapshot(self, session_id: str, thread_id: str | None, *,
+                       selected: ExecutionQueueSnapshot | None = None) -> PendingRequestListDTO:
+        def read() -> tuple[tuple[ExecutionQueueRecord | ComposerPendingRecord, ...], int | None, int, frozenset[str]]:
+            if thread_id is None:
+                snapshots = self._snapshots(session_id, include_composer_payloads=True)
+                return (
+                    tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries),
+                    None, sum(snapshot.revision for _owner, snapshot in snapshots),
+                    frozenset(owner.thread_id for owner, snapshot in snapshots if snapshot.pause is not None),
+                )
+            target = selected
+            if target is None:
+                with self._access(session_id, thread_id, "read_control"):
+                    target = self._owner.execution_queue_snapshot(
+                        session_id, thread_id, validate_inputs=True, include_composer_payloads=True,
+                    )
+            return target.entries, target.revision, target.revision, frozenset({thread_id} if target.pause is not None else ())
+
+        entries, revision, version, paused_threads = await run_sync_shielded(read)
+        active = {entry.cursor.admission.thread_id for entry in entries if isinstance(entry, ExecutionQueueRecord)
+                  and entry.phase in {"claimed", "started"}}
+        queued_threads: set[str] = set()
+        requests = []
+        for position, entry in enumerate(entry for entry in entries if self._pending(entry)):
+            if isinstance(entry, ComposerPendingRecord):
+                reason = ("Thread 已暂停" if entry.thread_id in paused_threads else
+                          "等待前方队首" if entry.thread_id in queued_threads else
+                          "等待可用的请求准备点" if entry.queue_dispatch_policy == "supplement" and entry.thread_id in active else
+                          "等待前序执行打断" if entry.queue_dispatch_policy == "after_execution_interrupt" else
+                          "等待当前执行结清" if entry.thread_id in active else None)
+                request = self._project_composer(entry, position=position, version=version, waiting_reason=reason)
+            else:
+                request = await self.project(entry, position=position, snapshot_version=version)
+            requests.append(request)
+            queued_threads.add(request.thread_id)
+        return PendingRequestListDTO(
+            session_id=session_id, thread_id=thread_id, thread_revision=revision, snapshot_version=version,
+            active_job_id=self._active_job(entries),
+            requests=requests,
+        )
+
+    async def reorder(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
+                      expected_revision: int) -> ExecutionQueueSnapshot:
+        return await run_sync_shielded(self._owner.reorder_execution_queue, session_id, thread_id,
+                                      message_ids=message_ids, expected_revision=expected_revision)
+
+    async def before_dispatch(self, record: ExecutionQueueRecord) -> bool:
+        return await asyncio.to_thread(self._owner.execution_queue_before_dispatch, record)
+
+    async def claim(
+        self, record: ExecutionQueueRecord | ComposerPendingRecord, *, completed_execution_id: str | None = None,
+    ) -> ExecutionQueueClaim | None:
+        if isinstance(record, ComposerPendingRecord):
+            session_id, thread_id = record.session_id, record.thread_id
+            take = self._owner.claim_composer_root
+            identity = {"operation_id": record.operation_id}
+        else:
+            admission = record.cursor.admission
+            session_id, thread_id = admission.session_id, admission.thread_id
+            take = self._owner.claim_execution_queue
+            identity = {"job_id": admission.job_id, "previous_generation": record.claim_generation}
+        holder = self._holder.lock_for(session_id, thread_id)
+        await holder.__aenter__()
+        if not holder.acquired:
+            return None
+        try:
+            claimed = await run_sync_shielded(
+                take, session_id, thread_id, **identity,
+                claim_owner=self._claim_owner, completed_execution_id=completed_execution_id,
+            )
+            admission = claimed.cursor.admission
+            await observe_phase(admission.job_id, "execution.queue.claimed", details={
+                "session_id": session_id, "thread_id": thread_id,
+                "execution_id": admission.execution_id, "claim_generation": claimed.claim_generation,
+            })
+        except QueueOrderConflictError:
+            await holder.__aexit__(None, None, None)
+            return None
+        except BaseException:
+            await holder.__aexit__(None, None, None)
+            raise
+        return ExecutionQueueClaim(claimed, holder, self._owner)
+
+    async def migrate_schema(self, session_id: str, *, source_model_plan_id: str | None = None) -> None:
+        """只接受已登记 v5 控制引用；逐 Thread 原子导入，全部成功才删除输入。"""
+        from app.services.infrastructure.pending_queue_migration import (
+            PendingQueueV5Migration,
+        )
+
+        path = self._legacy_path(session_id)
+        if not path.exists():
+            return
+        from app.services.infrastructure.rollout_context.storage.schema import (
+            ROLLOUT_SCHEMA_VERSION,
+        )
+
+        PendingQueueV5Migration.require_target(target_version=ROLLOUT_SCHEMA_VERSION)
+        original = path.read_bytes()
+        _header, references = PendingQueueV5Migration._read_control_snapshot(session_id, path)
+        groups: dict[str, list[tuple[str, ExecutionQueueInput]]] = {}
+        for reference in references:
+            if reference.provider_id is not None:
+                raise ValueError(
+                    f"pending v5 缺少完整模型引用，无法迁移 Provider 选择: "
+                    f"session_id={session_id}, job_id={reference.job_id}, provider_id={reference.provider_id}"
+                )
+            # 原 canonical reader 同时校验正文和 typed admission，不从旧 JSON 补正文。
+            await asyncio.to_thread(self._input_reader, reference)
+            if source_model_plan_id is None:
+                raise ValueError("pending v5 转换需要停写备份中的原 Session 模型方案")
+            groups.setdefault(reference.thread_id, []).append((reference.job_id, ExecutionQueueInput(
+                execution_binding=reference.execution_binding, message_id=reference.message_id,
+                agent_id=reference.agent_id, model_plan_id=source_model_plan_id,
+                queue_dispatch_policy=reference.delivery_policy, gateway_id=reference.gateway_id,
+                request_id=reference.request_id, created_at=reference.created_at.isoformat(),
+            )))
+        for thread_id, inputs in groups.items():
+            await asyncio.to_thread(self._owner.import_execution_queue, session_id, thread_id, tuple(inputs))
+        if path.read_bytes() != original:
+            raise RuntimeError("迁移期间 pending v5 原件已变化，保留原件")
+        path.unlink()
+
+    async def migrate_all(self, *, source_model_plans: dict[str, str] | None = None) -> int:
+        migrated = 0
+        for node in self._path_resolver.list_nodes(kind="session"):
+            if self._legacy_path(node.node_id).exists():
+                await self.migrate_schema(node.node_id, source_model_plan_id=(source_model_plans or {}).get(node.node_id))
+                migrated += 1
+        return migrated
+
+    async def check_legacy_inputs(self) -> None:
+        """启动只检查旧输入，离线转换不能由工作区启动隐式执行。"""
+        for node in self._path_resolver.list_nodes(kind="session"):
+            self._require_current_input(node.node_id)

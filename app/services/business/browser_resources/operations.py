@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 class BrowserOperations(ResourceOperations):
     _owner: BrowserResourceOwner
+    activity_source: dict[str, str] | None = None
 
     async def create_browser(
         self, *, retention_scope: RetentionScope = "thread", title: str = "Agent browser",
@@ -38,6 +39,7 @@ class BrowserOperations(ResourceOperations):
 
     async def list_resources(self) -> list[ResourceSnapshot]:
         self._assert_open()
+        assert self._thread is not None  # 工作区显式打开只接入创建；工具列表必须有 Thread。
         return await self._owner.list_resources(
             session_id=self._thread.session_id, thread_id=self._thread.thread_id,
         )
@@ -46,8 +48,11 @@ class BrowserOperations(ResourceOperations):
         self, browser_id: str, action: BrowserAction, payload: ResourceSnapshot | None = None,
     ) -> ResourceSnapshot:
         async with self._resource(browser_id) as record:
+            values = payload or {}
+            if record.source_thread is None and self.activity_source is not None:
+                values = {**values, "_admitted_browser_activity": self.activity_source}
             return await self.call_locked(
-                self._owner, record, action, payload or {},
+                self._owner, record, action, values,
                 actor="agent", lease_id=self._lease_refs[browser_id], operation=self,
             )
 
@@ -94,5 +99,6 @@ class BrowserOperations(ResourceOperations):
                 raise error from failure
             raise
         if failure is not None:
+            failure.operation_confirmed = True
             raise failure
         return projected

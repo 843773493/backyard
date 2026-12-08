@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -12,6 +13,8 @@ const require = createRequire(import.meta.url);
 const PLATFORM_RUNTIME_PACKAGES = new Map([
   ["linux:x64", "@boxteam/runtime-linux-x64"],
   ["win32:x64", "@boxteam/runtime-windows-x64"],
+  ["darwin:arm64", "@boxteam/runtime-macos-arm64"],
+  ["darwin:x64", "@boxteam/runtime-macos-x64"],
 ]);
 
 function platformKey(platform, architecture) {
@@ -23,6 +26,25 @@ export function runtimePackageName(
   architecture = process.arch,
 ) {
   return PLATFORM_RUNTIME_PACKAGES.get(platformKey(platform, architecture)) ?? null;
+}
+
+export function discoverNpmComponentRelease(version) {
+  const { platform, arch } = process;
+  const packageName = runtimePackageName(platform, arch);
+  if (!packageName || (platform === "linux" && !process.report.getReport().header.glibcVersionRuntime)) {
+    throw new Error(`当前平台没有匹配的 BoxTeam 运行时: os=${platform} cpu=${arch}${platform === "linux" ? "，需要 GNU libc" : ""}`);
+  }
+  let file;
+  try {
+    file = require.resolve(`${packageName}/component-release.json`);
+  } catch (error) {
+    throw new Error(`缺少 ${packageName}@${version}；请重新安装 boxteam@${version} 并允许匹配的平台依赖。`, { cause: error });
+  }
+  const release = JSON.parse(readFileSync(file, "utf8"));
+  if (`@boxteam/runtime-${release.target}` !== packageName || release.version !== version) {
+    throw new Error(`npm 运行时选择与 Launcher 不一致: ${file}，应为 ${packageName}@${version}`);
+  }
+  return release;
 }
 
 export function discoverRuntimeManifestPath({

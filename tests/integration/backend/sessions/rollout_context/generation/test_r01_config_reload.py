@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import tests.integration.backend.sessions.test_thread_runtime_runner as runner_module
-from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY, GraphBinding
+from app.agents import agent_factory
 from app.agents.instruction_producers import InstructionProducerSpec
 from app.agents.model_call_execution import ModelCallExecution
 from app.core.execution_admission_context import execution_admission_scope
@@ -57,7 +57,7 @@ def instruction_file_input(input_kind: str, producer_id: str, monkeypatch: pytes
                                        kind="files", tail_segments=("root", path.name))
             config_path = workspace / ".boxteam/workspace.jsonc"
             payload = read_jsonc_object(config_path)
-            instructions = payload.setdefault("agents", {}).setdefault("default", {}).setdefault("instructions", {})
+            instructions = payload["settings"].setdefault("workspace", {}).setdefault("agents", {}).setdefault("default", {}).setdefault("instructions", {})
             if producer_id == "R01":
                 instructions["system_prompt_file"] = uri
             else:
@@ -87,6 +87,10 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     before = config.get_snapshot()
     # Runner fixture 已在建容器前写入配置，初始来源必须与该真实文件和权威记录一致。
     workspace_source_key = "workspace_root_mutable_override"
+    workspace_source_uri = resource_display_uri(
+        scope="workspace", scope_id=case.runner.container.workspace_id,
+        kind="config", tail_segments=(workspace_source_key,),
+    )
     source_store = case.runner.container.workspace_activity_service.store
     before_workspace_sources = [
         source for source in before.source_details if source.layer == "workspace"
@@ -105,7 +109,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         before_workspace_source.layer_revision,
         before_workspace_source.layer_digest,
         before_workspace_source.source_generation,
-    ) == (3, workspace_source_key, "present", True, None, initial_layer.layer_revision,
+    ) == (1, workspace_source_key, "present", True, workspace_source_uri, initial_layer.layer_revision,
           sha256(initial_config_path.read_bytes()).hexdigest(), initial_layer.source_generation)
     before_source_generation = source_store.source_generation_high_water_mark(
         source_key=workspace_source_key
@@ -117,7 +121,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert new_content != old_content
     produced: list[InstructionProducerSpec] = []
     projections = []
-    resolve = GRAPH_FACTORY_REGISTRY.resolve
+    register_instruction = agent_factory.register_instruction_producer
     project = ModelCallExecution._project_prepared
     wrap = ModelCallExecution.aexecute
     first_record = None
@@ -126,24 +130,15 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     first_seal_bytes = None
     retry_checked = False
 
-    def record_generation(binding: GraphBinding):
-        builder = resolve(binding)
-
-        def compile_generation(**kwargs):
-            r01 = [
-                spec for spec in kwargs["instruction_producers"]
-                if spec.producer_id == producer_id
-            ]
-            assert len(r01) == 1 and isinstance(r01[0], InstructionProducerSpec)
-            publication = r01[0].update_binding
+    def record_instruction(manager, spec: InstructionProducerSpec):
+        if spec.producer_id == producer_id:
+            publication = spec.update_binding
             assert publication is not None
             assert (publication.owner, publication.publication_revision, publication.activation_boundary) == (
                 "workspace_config", config.get_revision(), "next_job",
             )
-            produced.append(r01[0])
-            return builder(**kwargs)
-
-        return compile_generation
+            produced.append(spec)
+        return register_instruction(manager, spec)
 
     def source_state():
         return next(
@@ -163,11 +158,11 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
             assert pending is not None
             changed = [delta for delta in pending.deltas if delta.source_id == source_id]
             assert len(changed) == 1
-            assert changed[0].previous_revision == produced[0].revision_token()
-            assert changed[0].revision == produced[1].revision_token()
+            assert changed[0].previous_revision == produced[0].revision
+            assert changed[0].revision == produced[1].revision
             state_before_retry = source_state()
-            assert state_before_retry.latest_visible_committed_revision == produced[0].revision_token()
-            assert state_before_retry.latest_revision == produced[1].revision_token()
+            assert state_before_retry.latest_visible_committed_revision == produced[0].revision
+            assert state_before_retry.latest_revision == produced[1].revision
             read_sources = manager.prepare_sources
             source_reads = 0
 
@@ -231,7 +226,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         ))
         return prepared, messages, tools
 
-    monkeypatch.setattr(GRAPH_FACTORY_REGISTRY, "resolve", record_generation)
+    monkeypatch.setattr(agent_factory, "register_instruction_producer", record_instruction)
     monkeypatch.setattr(ModelCallExecution, "aexecute", record_call)
     monkeypatch.setattr(ModelCallExecution, "_project_prepared", record_projection)
     session_id, thread_id = await _session(case.runner)
@@ -245,7 +240,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     first_seal_bytes = canonical_json_bytes(first_snapshot.to_dict())
     first_generation = case.tracker.snapshot(session_id, thread_id).generation
     if producer_id == "R01":
-        assert produced[0].content == old_content and produced[0].revision == before.revision
+        assert produced[0].content == old_content
     else:
         assert json.loads(produced[0].content)["text"] == old_content
     assert produced[0].source_id == source_id and produced[0].root_placement == "root_eligible"
@@ -258,18 +253,19 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         if source.source_identity == source_id
     ]
     assert len(root_sources) == 1
-    assert root_sources[0].revision == produced[0].revision_token()
+    assert root_sources[0].revision == produced[0].revision
     assert case.compiled[0][0] == (session_id, thread_id)
     first_wire = first_snapshot.request_hash_preimage
     assert isinstance(first_wire, dict)
     assert len(case.model_requests) == 1
     assert canonical_json_bytes(case.model_requests[0]["messages"]) == canonical_json_bytes(first_wire["messages"])
-    assert source_state().latest_visible_committed_revision == produced[0].revision_token()
+    assert source_state().latest_visible_committed_revision == produced[0].revision
 
     # 写入正式测试工作区的真实 source 层，由 ConfigService 发布并激活快照。
     config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
-    source_config = read_jsonc_object(config_path) if config_path.exists() else {}
-    source_config.setdefault("agents", {}).setdefault("default", {}).setdefault(
+    source_config = read_jsonc_object(config_path)
+    workspace_settings = source_config["settings"].setdefault("workspace", {})
+    workspace_settings.setdefault("agents", {}).setdefault("default", {}).setdefault(
         "instructions", {}
     )
     if input_kind == "file":
@@ -277,9 +273,9 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         instruction_file_input[0].write_text(new_content, encoding="utf-8")
     else:
         if producer_id == "R01":
-            source_config["agents"]["default"]["instructions"]["system_prompt"] = new_content
+            workspace_settings["agents"]["default"]["instructions"]["system_prompt"] = new_content
         else:
-            source_config["agents"]["default"]["instructions"].setdefault("runtime_identity", {})["description"] = new_content
+            workspace_settings["agents"]["default"]["instructions"].setdefault("runtime_identity", {})["description"] = new_content
         config_path.write_text(json.dumps(source_config, ensure_ascii=False), encoding="utf-8")
     assert await config.reload(idempotency_key="r01-instructions-refresh")
     after = config.get_snapshot()
@@ -302,7 +298,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         workspace_source.presence,
         workspace_source.loaded,
         workspace_source.uri,
-    ) == (3, workspace_source_key, "present", True, None)
+    ) == (1, workspace_source_key, "present", True, workspace_source_uri)
     assert (
         workspace_source.layer_revision,
         workspace_source.layer_digest,
@@ -321,12 +317,12 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert retry_checked and len(projections) == len(produced) == len(case.compiled) == 2
     assert source_state().binding_revision == after.revision
     if producer_id == "R01":
-        assert produced[1].content == new_content and produced[1].revision == after.revision
+        assert produced[1].content == new_content and produced[1].revision != produced[0].revision
     else:
         before_identity, after_identity = json.loads(produced[0].content), json.loads(produced[1].content)
         assert after_identity["text"] == new_content
         assert after_identity["runtime_facts"] == before_identity["runtime_facts"]
-        assert produced[1].revision_token() != produced[0].revision_token()
+        assert produced[1].revision != produced[0].revision
     assert case.tracker.snapshot(session_id, thread_id).generation == first_generation + 1
     assert case.compiled[1][0] == (session_id, thread_id)
     assert case.compiled[1][1] is not case.compiled[0][1]
@@ -344,7 +340,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert second_binding.previous_assembly_id == first_snapshot.assembly_id
     changed_frames = [
         frame for frame in second_binding.prefix.state.frames
-        if any(ref.source_identity == source_id and ref.source_revision == produced[1].revision_token()
+        if any(ref.source_identity == source_id and ref.source_revision == produced[1].revision
                for ref in frame.item_refs)
     ]
     assert len(changed_frames) == 1 and changed_frames[0].role == "user"
@@ -366,10 +362,10 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
     assert actual_second["messages"].count(changed_messages[0]) == 1
     applied = [revision for revision in second_binding.source_revisions if revision.source_id == source_id]
     assert len(applied) == 1
-    assert applied[0].previous_revision == produced[0].revision_token()
-    assert applied[0].revision == produced[1].revision_token()
+    assert applied[0].previous_revision == produced[0].revision
+    assert applied[0].revision == produced[1].revision
     applied_state = source_state()
-    assert applied_state.latest_revision == applied_state.latest_visible_committed_revision == produced[1].revision_token()
+    assert applied_state.latest_revision == applied_state.latest_visible_committed_revision == produced[1].revision
 
     # seal 只确认启用策略的来源；完整 sources 中保留已应用来源，pending 以 deltas 为准。
     second_manager = projections[1][0]._context_source_manager
@@ -427,7 +423,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
         stable_prefix_bytes(second_binding.prefix.state.frames)
     )
     assert sum(
-        ref.source_identity == source_id and ref.source_revision == produced[1].revision_token()
+        ref.source_identity == source_id and ref.source_revision == produced[1].revision
         for frame in third_binding.prefix.state.frames for ref in frame.item_refs
     ) == 1
     assert all(revision.source_id != source_id for revision in third_binding.source_revisions)

@@ -31,8 +31,8 @@ import { IManagedSettingsPresentationService } from '../../../../src/clients/wor
 import { SettingValueType } from '../../../../src/clients/workbench/upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import * as preferences from '../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/preferences/common/preferences.js';
 import { ITargetSettingsContext } from '../../../../src/clients/workbench/src/settings/scope.js';
-import { SourceSettings } from '../../../../src/clients/workbench/src/settings/editor.ts';
-import { settingsTreeScopeSourcePaths, transformSettingsTreeScope } from '../../../../src/clients/workbench/scripts/settingsTreeScopeTransform.mjs';
+import { SourceSettings } from '../../../../src/clients/workbench/src/settings/sources/editor.ts';
+import { settingsTreeScopeSourcePaths, transformSettingsTreeScope } from '../../../../src/clients/workbench/scripts/settings/settingsTreeScopeTransform.mjs';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/settings_tree_scope.test.mjs').prepare();
@@ -86,9 +86,6 @@ const tree = evaluate(treeParsed, {
   escapeRegExpCharacters, isFalsyOrWhitespace, isUndefinedOrNull, localize: (_key, text) => text,
 }, ['SettingsTreeModel', 'SearchResultModel', 'SettingsTreeSettingElement', 'inspectSetting', 'SearchResultIdx']);
 
-const selected = name => ({ _serviceBrand: undefined, target: { location: { version: 1, gateway_id: 'gateway-A', backend_id: 'backend-A',
-  profile_id: 'profile-A', view_id: 'view-A', workspace_ids: ['workspace-A'], name }, configuration: {} } });
-
 function fixture(targetContext = { _serviceBrand: undefined, target: undefined }, remoteAuthority, inspect) {
   const calls = [], hostLabels = [], configuration = {
     inspect(key, overrides) { calls.push({ key, overrides }); return inspect?.(key, overrides) ?? { defaultValue: false, userRemoteValue: true }; },
@@ -122,15 +119,16 @@ const setting = (key, scope, extension = true) => ({ key, scope, type: 'boolean'
   ...(extension ? { extensionInfo: { id: 'sample.extension' } } : {}) });
 function scenario(name, callback) { registered.push(name); test(name, async () => { await callback(); passed.push(name); }); }
 
-scenario('来源设置上下文禁用原 scope picker，不依赖全窗口 remoteAuthority', async () => {
-  const f = fixture(selected('Linux A'));
+scenario('业务来源目标不改变原窗口设置范围或伪造 remoteAuthority', () => {
+  const f = fixture({ _serviceBrand: undefined, target: { location: { version: 2, gateway_id: 'gateway-A',
+    workspace_id: 'workspace-A', source_key: 'workspace_mutable_override', name: 'Linux A' } } });
   try {
     const widget = f.widget();
     expect(widget.userLocalSettings.label).toBe('User');
     expect(widget.userRemoteSettings.label).toBe('Remote');
-    expect(widget.userLocalSettings.enabled).toBe(false);
+    expect(widget.userLocalSettings.enabled).toBe(true);
     expect(widget.userRemoteSettings.enabled).toBe(false);
-    expect(widget.workspaceSettings.enabled).toBe(false);
+    expect(widget.workspaceSettings.enabled).toBe(true);
     expect(widget.folderSettings.action.enabled).toBe(false);
     expect(f.hostLabels).toEqual([]); expect(f.environment.remoteAuthority).toBeUndefined();
   } finally { f.close(); }
@@ -206,15 +204,19 @@ scenario('原 Widget dispose 后迟到的前置保存不能改目标或发布目
   } finally { gate.resolve(); f.close(); }
 });
 
-scenario('SourceSettings.inspect 驱动来源树，不读取窗口配置服务', () => {
+function sourceDraft() {
   const source = Object.create(SourceSettings.prototype);
-  source.location = { source_key: 'mutable_override' };
+  source.location = { version: 2, gateway_id: 'gateway-A', workspace_id: 'workspace-A', source_key: 'workspace_mutable_override' };
   source.fields = new Map([['agents.runtime.model', { path: ['agents', 'runtime', 'model'], schema: { default: 'schema-default' } }]]);
-  source.model = { textEditorModel: { getValue: () => '{"agents":{"runtime":{"model":"draft-value"}}}' } };
-  Object.defineProperty(source, 'document', { value: { writable: true,
+  source.model = { textEditorModel: { getValue: () => '{"settings":{"workspace":{"agents":{"runtime":{"model":"draft-value"}}}}}' } };
+  Object.defineProperty(source, 'document', { value: { gateway_id: 'gateway-A', workspace_id: 'workspace-A', writable: true,
     source_effective: { agents: { runtime: { model: 'effective-value' } } },
-    layers: [{ source_key: 'inline', precedence: 0, payload: { agents: { runtime: { model: 'inline-default' } } } },
-      { source_key: 'mutable_override', precedence: 1, payload: { agents: { runtime: { model: 'stored-value' } } } }] } });
+    source_inherited: { agents: { runtime: { model: 'inherited-value' } } } } });
+  return source;
+}
+
+scenario('SourceSettings.inspect 驱动来源树，不读取窗口配置服务', () => {
+  const source = sourceDraft();
   const f = fixture({ _serviceBrand: undefined, target: source });
   try {
     const model = f.model(ConfigurationTarget.USER_REMOTE);
@@ -223,7 +225,7 @@ scenario('SourceSettings.inspect 驱动来源树，不读取窗口配置服务',
     element.inspectSelf();
     expect(element).toBeInstanceOf(tree.SettingsTreeSettingElement);
     expect(element.value).toBe('draft-value'); expect(element.scopeValue).toBe('draft-value');
-    expect(element.defaultValue).toBe('inline-default'); expect(element.isConfigured).toBe(true);
+    expect(element.defaultValue).toBe('inherited-value'); expect(element.isConfigured).toBe(true);
     expect(element.isSourceReadOnly).toBe(false); expect(f.calls).toEqual([]);
   } finally { f.close(); }
 });
@@ -249,15 +251,9 @@ scenario('inspectSetting 的语言 override 保留同一 folder resource，区�
 });
 
 scenario('来源设置 inspect 只读取当前来源层正文，不读取语言覆盖', () => {
-  const source = Object.create(SourceSettings.prototype);
-  source.location = { source_key: 'mutable_override' };
-  source.fields = new Map([['agents.runtime.model', { path: ['agents', 'runtime', 'model'], schema: { default: 'schema-default' } }]]);
-  source.model = { textEditorModel: { getValue: () => '{"agents":{"runtime":{"model":"draft-value"}}}' } };
-  Object.defineProperty(source, 'document', { value: { source_effective: { agents: { runtime: { model: 'effective-value' } } },
-    layers: [{ source_key: 'inline', precedence: 0, payload: { agents: { runtime: { model: 'inline-default' } } } },
-      { source_key: 'mutable_override', precedence: 1, payload: { agents: { runtime: { model: 'stored-value' } } } }] } });
-  expect(source.inspect('agents.runtime.model')).toEqual({ defaultValue: 'inline-default', userRemoteValue: 'draft-value',
-    userRemote: { value: 'draft-value' }, value: 'draft-value', default: { value: 'inline-default' } });
+  const source = sourceDraft();
+  expect(source.inspect('agents.runtime.model')).toEqual({ defaultValue: 'inherited-value', userRemoteValue: 'draft-value',
+    userRemote: { value: 'draft-value' }, value: 'draft-value', default: { value: 'inherited-value' } });
   expect(source.inspect('agents.runtime.model', 'javascript')).toEqual({});
   expect(source.inspect('agents.runtime.unknown')).toEqual({});
 });

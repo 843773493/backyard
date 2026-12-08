@@ -21,8 +21,7 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
-from app.api.deps import get_config_service, get_event_service, get_session_service
-from app.api.jobs import router as jobs_router
+from app.api.deps import get_config_service, get_session_service
 from app.api.sessions import router as sessions_router
 from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import EventType, JobEventBus
@@ -34,18 +33,18 @@ from app.schemas.internal_v2.message import MessageDTO
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
-from app.services.event_service import EventService
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.pending_request_store import PendingRequestStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.trace_event_recorder import TraceEventRecorder
-from app.services.infrastructure.trace_event_store import TraceEventStore
+from app.services.infrastructure.session_trace.recorder import TraceEventRecorder
+from app.services.infrastructure.session_trace.store import TraceEventStore
+from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.trace_storage import trace_bytes
 from tests.unit.core.catalog_workspace_helper import build_catalog_workspace
 
 
@@ -122,8 +121,8 @@ async def producer_case(request: pytest.FixtureRequest) -> AsyncIterator[TracePr
         job_event_bus=bus, job_executor=_NoModelExecutor(),
         session_lifecycle_guard=assert_active, input_owner=input_owner,
         terminal_status_writer=saver,
-        pending_request_store=PendingRequestStore(sessions_dir=workspace.sessions_root, owner=saver,
-            input_reader=lambda ref: input_owner.accepted_job_message(ref, display=False)),
+        execution_queue_service=ExecutionQueueService(sessions_dir=workspace.sessions_root, owner=saver,
+            input_reader=lambda ref: input_owner.accepted_job_message(ref)),
     )
     sessions = SessionService(
         config_service=ConfigService(), trace_event_store=store,
@@ -148,15 +147,12 @@ async def producer_case(request: pytest.FixtureRequest) -> AsyncIterator[TracePr
 
 
 @pytest.fixture
-async def job_events_client(
+async def trace_client(
     producer_case: TraceProducerCase,
 ) -> AsyncIterator[httpx.AsyncClient]:
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
-    application.include_router(jobs_router, prefix="/api/v1")
     application.include_router(sessions_router, prefix="/api/v1")
-    event_service = EventService(bus=producer_case.bus)
-    application.dependency_overrides[get_event_service] = lambda: event_service
     application.dependency_overrides[get_session_service] = lambda: producer_case.sessions
     application.dependency_overrides[get_config_service] = lambda: ConfigService()
     async with httpx.AsyncClient(
@@ -169,7 +165,7 @@ async def job_events_client(
 @pytest.mark.asyncio
 async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace(
     producer_case: TraceProducerCase,
-    job_events_client: httpx.AsyncClient,
+    trace_client: httpx.AsyncClient,
 ) -> None:
     case = producer_case
     expected: dict[str, str] = {}
@@ -183,7 +179,7 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
         )
         case.input_owner.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
             execution_binding=identity, message_id=message.message_id, agent_id="default",
-            provider_id=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
+            model_plan_id="default", queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
             created_at=message.created_at.isoformat(),
         ))
         dispatch = await case.jobs.start_job(
@@ -195,7 +191,7 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
         expected[dispatch.job_id] = thread_id
 
     assert len(set(expected.values())) == 2
-    raw_trace = (case.trace_dir / "events.jsonl").read_bytes()
+    raw_trace = trace_bytes(case.trace_dir / "trace.sqlite")
     (case.artifacts_dir / "events.jsonl").write_bytes(raw_trace)
     raw_events = [
         json.loads(line)
@@ -214,16 +210,17 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
     } == expected
     for job_id, thread_id in expected.items():
         request_id = f"req_created_{job_id}"
-        response = await job_events_client.get(
-            f"/api/v1/jobs/{job_id}/events", headers={"X-Request-ID": request_id},
+        response = await trace_client.get(
+            f"/api/v1/sessions/{case.session_id}/traces",
+            params={"thread_id": thread_id}, headers={"X-Request-ID": request_id},
         )
         (case.artifacts_dir / f"{job_id}-http.json").write_bytes(response.content)
         assert response.status_code == 200
         assert response.headers["X-Request-ID"] == request_id
         assert response.json()["request_id"] == request_id
         published = [
-            event for event in response.json()["data"]
-            if event["type"] == EventType.JOB_CREATED
+            item["raw"] for item in response.json()["data"]["items"]
+            if item["type"] == EventType.JOB_CREATED and item["job_id"] == job_id
         ]
         assert len(published) == 1
         assert published[0]["job_id"] == job_id
@@ -233,10 +230,10 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
     tasks = [job.task for job in case.jobs._jobs.values() if job.task is not None]
     await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
     # 冷重开读取端，不能依赖 Recorder 或 JobService 的进程内 owner map。
-    cold_store = TraceEventStore(sessions_dir=case.store._sessions_dir)
+    cold_store = TraceEventStore(sessions_dir=case.sessions.path_resolver.sessions_root)
     case.sessions._trace_event_store = cold_store
     base = f"/api/v1/sessions/{case.session_id}/traces"
-    aggregate = await job_events_client.get(base)
+    aggregate = await trace_client.get(base)
     assert aggregate.status_code == 200, aggregate.text
     all_items = aggregate.json()["data"]["items"]
     assert {item["thread_id"] for item in all_items} == set(case.thread_ids)
@@ -245,14 +242,15 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
         assert item["thread_id"] == expected[item["job_id"]]
 
     for thread_id in case.thread_ids:
-        # limit 限定物理扫描条数，稀疏页即使为空也必须按 Session 水位向前。
+        # limit 限定目标 Thread 的事件数量，无关 Thread 不占页。
         params = {"thread_id": thread_id, "limit": 1}
         collected = []
         first_cursor = None
         while True:
-            response = await job_events_client.get(base, params=params)
+            response = await trace_client.get(base, params=params)
             assert response.status_code == 200, response.text
             page = response.json()["data"]
+            assert len(page["items"]) == 1
             collected.extend(page["items"])
             cursor = page["next_cursor"]
             if cursor is None:
@@ -265,9 +263,9 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
         assert all(item["thread_id"] == thread_id for item in collected)
         assert len({item["event_id"] for item in collected}) == len(collected)
         other = next(value for value in case.thread_ids if value != thread_id)
-        rejected = await job_events_client.get(base, params={"thread_id": other, "cursor": first_cursor})
+        rejected = await trace_client.get(base, params={"thread_id": other, "cursor": first_cursor})
         assert rejected.status_code == 410, rejected.text
-        aggregate_rejected = await job_events_client.get(base, params={"cursor": first_cursor})
+        aggregate_rejected = await trace_client.get(base, params={"cursor": first_cursor})
         assert aggregate_rejected.status_code == 410
 
         stream = case.sessions.stream_trace_events(case.session_id, thread_id=thread_id)
@@ -280,11 +278,11 @@ async def test_real_job_created_preserves_main_and_child_thread_in_durable_trace
         assert second.event_id != first.event_id
         assert second.thread_id == thread_id
         await resumed.aclose()
-        wrong_stream = await job_events_client.get(
+        wrong_stream = await trace_client.get(
             base + "/stream", params={"thread_id": other, "after_event_id": stream_cursor},
         )
         assert wrong_stream.status_code == 410, wrong_stream.text
-        page_as_stream = await job_events_client.get(
+        page_as_stream = await trace_client.get(
             base + "/stream", params={"thread_id": thread_id, "after_event_id": first_cursor},
         )
         assert page_as_stream.status_code == 410
@@ -301,6 +299,5 @@ async def test_job_created_missing_thread_is_rejected_before_durable_write(
             payload={"session_id": case.session_id, "message": "无 owner", "agent_id": "default"},
         )
 
-    assert await case.bus.list_events("job_missing_thread") == []
     assert case.store.read_events(case.session_id) == []
     assert not case.trace_dir.exists()

@@ -15,16 +15,16 @@ from app.schemas.internal_v2.session_resource import (
     SessionResourceDTO,
 )
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceDTO
-from app.services.mapping.session_resource_mapper import SessionResourceMapper
-from tests.integration.backend.sessions.test_attachment_directory_shell import (
-    process_running,
-)
+from app.services.mapping import session_resource_mapper
 from tests.integration.backend.sessions.test_persistent_tasks import _target
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 沿当前文件路径隔离真实 Terminal。
+)
+from tests.support.terminal_runtime.attachment_shell import (
+    process_running,
 )
 
 
@@ -72,7 +72,7 @@ async def test_resource_publication_failure_keeps_same_pty_and_owner_facts(
     assert ledger_path is not None
     leases = ledger_path.read_bytes()
     original_projection = WorkspaceResourceDTO.from_owner
-    original_mapping = SessionResourceMapper.terminal_to_resource
+    original_mapping = session_resource_mapper.terminal_to_session_resource
     failures: list[dict[str, object]] = []
     for native in (str(directory.resolve()), r"C:\private\runtime-secret",
                    r"\\target\private\runtime-secret", directory.resolve().as_uri()):
@@ -84,17 +84,17 @@ async def test_resource_publication_failure_keeps_same_pty_and_owner_facts(
             return result
 
         def damaged_mapping(
-            mapper: SessionResourceMapper, terminal: dict[str, object], *, available_actions: list[SessionResourceAction],
+            terminal: dict[str, object], *, available_actions: list[SessionResourceAction],
             native: str = native,
         ) -> SessionResourceDTO:
-            result = original_mapping(mapper, terminal, available_actions=available_actions)
+            result = original_mapping(terminal, available_actions=available_actions)
             result.metadata["log_path"] = native
             return result
 
         with monkeypatch.context() as patch:
             # 只补充原入口产生后的展示信息，不代建 PTY、Session、关联或 lease。
             patch.setattr(WorkspaceResourceDTO, "from_owner", classmethod(damaged_projection))
-            patch.setattr(SessionResourceMapper, "terminal_to_resource", damaged_mapping)
+            patch.setattr(session_resource_mapper, "terminal_to_session_resource", damaged_mapping)
             for route in routes:
                 rejected = await client.get(route, headers={"X-Request-ID": "resource-publication-rejected"})
                 assert rejected.status_code == 200, rejected.text
@@ -112,8 +112,8 @@ async def test_resource_publication_failure_keeps_same_pty_and_owner_facts(
 
     # 原生清单也必须拒绝 file URL；不能先发布该观察或改变持久资源状态。
     listing = owner._transport.list_resources
-    async def damaged_listing() -> list[dict[str, object]]:
-        result = await listing()
+    async def damaged_listing(**query) -> list[dict[str, object]]:
+        result = await listing(**query)
         result[0]["cwd_relative"] = directory.resolve().as_uri()
         return result
 

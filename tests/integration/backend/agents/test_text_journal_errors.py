@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,8 +28,7 @@ async def test_text_journal_create_permission_keeps_file_and_recovers(
     uri, = reference.json()["data"]["uris"]
 
     async def edit(before: str, after: str, request_id: str):
-        command = EditText(target=uri, old_string=before, new_string=after,
-                           expected_version="sha256:" + hashlib.sha256((before + "\n").encode()).hexdigest())
+        command = EditText(target=uri, old_string=before, new_string=after)
         return await integration_client.post("/api/v1/resources/text-mutations",
             json=TextMutationRequest.from_command(command).model_dump(mode="json", exclude_none=True),
             headers={"X-Request-ID": request_id})

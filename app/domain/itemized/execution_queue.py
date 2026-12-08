@@ -5,18 +5,91 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from app.domain.itemized.execution_admission import (
     ExecutionAdmissionCursor,
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 
-DeliveryPolicy = Literal["after_turn", "after_tool_result", "after_interrupt"]
-DeliveryBoundary = Literal["idle", "after_turn", "after_tool_result", "after_interrupt"]
+QueueDispatchPolicy = Literal["after_execution", "after_execution_interrupt"]
+ComposerDelivery = Literal["after_execution", "after_execution_interrupt", "supplement"]
+ComposerDisposition = Literal["queued", "opened", "applied", "withdrawn"]
+QueueDispatchBoundary = Literal["idle", "execution_finished", "execution_interrupted"]
 ExecutionQueuePhase = Literal["queued", "claimed", "started", "terminal"]
+
+
+class TurnExecutionState(NamedTuple):
+    job_id: str
+    execution_id: str
+    phase: ExecutionQueuePhase
+    outcome: str
+    pause_execution_id: str | None
+
+
+class MessageSubmissionConflictError(ValueError):
+    """同一消息操作身份不能对应另一份输入。"""
+
+
+class QueueOrderConflictError(RuntimeError):
+    """领取或排序期间队列已被其他已提交操作推进。"""
+
+
+@dataclass(frozen=True, slots=True)
+class InterruptDependency:
+    """这条输入仅依赖一个精确执行的原打断命令。"""
+
+    execution_id: str
+    request_id: str
+    turn_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerQueueReceipt:
+    """同一队列项在受理、开轮及封存后的权威结果，不假定有待发 Job。"""
+
+    operation_id: str
+    message_id: str
+    received_commit_id: int
+    submission_hash: str
+    delivery: ComposerDelivery
+    disposition: ComposerDisposition
+    job_id: str | None
+    execution_id: str | None
+    turn_id: str | None
+    assembly_id: str | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerQueueInput:
+    """待发项引用的冻结内容；调度状态由同一 Thread 的队列行持有。"""
+
+    agent_id: str
+    model_plan_id: str
+    gateway_id: str | None
+    request_id: str | None
+    created_at: str
+    payload: object
+    payload_kind: str
+    extensions: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerPendingRecord:
+    """不读取正文即可参与调度、摘要及有序队列投影。"""
+
+    session_id: str
+    thread_id: str
+    operation_id: str
+    message_id: str
+    received_commit_id: int
+    queue_dispatch_policy: ComposerDelivery
+    created_at: str
+    updated_at: str
+    projection_input: ComposerQueueInput | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,27 +99,38 @@ class ExecutionQueueInput:
     execution_binding: ExecutionBinding
     message_id: str
     agent_id: str
-    provider_id: str | None
-    delivery_policy: DeliveryPolicy
+    model_plan_id: str
+    queue_dispatch_policy: QueueDispatchPolicy
     gateway_id: str | None
     request_id: str | None
     created_at: str
+    # 普通消息操作复用 admission key；hash 只校验同身份的原始请求，不复制正文。
+    submission_hash: str | None = None
+    # 提交方显式将持续任务设为后台；其余按 execution binding 区分用户输入和内部通知。
+    # background 只影响下一项领取，不抢占正在运行的执行。
+    background: bool = False
+    interrupt_dependency: InterruptDependency | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.execution_binding, (UserExecutionIdentity, InternalExecutionIntent)):
+        if not isinstance(self.execution_binding, (TurnExecutionIdentity, InternalExecutionIntent)):
             raise TypeError("队列输入必须携带完整 execution binding")
-        for name in ("message_id", "agent_id", "created_at"):
+        if (isinstance(self.execution_binding, InternalExecutionIntent)
+                and self.execution_binding.derived_reference is not None):
+            raise ValueError("摘要派生 execution 不得进入普通 Agent Job 队列")
+        for name in ("message_id", "agent_id", "model_plan_id", "created_at"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value:
                 raise ValueError(f"队列输入 {name} 必须是非空字符串")
-        for name in ("provider_id", "gateway_id", "request_id"):
+        for name in ("gateway_id", "request_id"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value):
                 raise ValueError(f"队列输入 {name} 必须是非空字符串或 None")
-        if self.delivery_policy not in {"after_turn", "after_tool_result", "after_interrupt"}:
-            raise ValueError("队列输入 delivery_policy 非法")
+        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt"}:
+            raise ValueError("队列输入 queue_dispatch_policy 非法")
         if isinstance(self.execution_binding, InternalExecutionIntent) and self.execution_binding.message_id != self.message_id:
             raise ValueError("队列输入与 internal message identity 不一致")
+        if not isinstance(self.background, bool):
+            raise TypeError("队列后台优先级必须是布尔值")
         datetime.fromisoformat(self.created_at)
 
     @classmethod
@@ -54,8 +138,10 @@ class ExecutionQueueInput:
         binding = value.get("execution_binding")
         if not isinstance(binding, dict):
             raise TypeError("队列输入缺少 execution binding")
-        identity = UserExecutionIdentity if "turn_id" in binding else InternalExecutionIntent
-        return cls(**{**value, "execution_binding": identity(**binding)})
+        identity = TurnExecutionIdentity if "turn_id" in binding else InternalExecutionIntent
+        dependency = value.get("interrupt_dependency")
+        return cls(**{**value, "execution_binding": identity(**binding),
+                      "interrupt_dependency": InterruptDependency(**dependency) if dependency is not None else None})
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,15 +150,24 @@ class ExecutionQueueRecord:
 
     cursor: ExecutionAdmissionCursor
     input: ExecutionQueueInput
-    delivery_policy: DeliveryPolicy
+    queue_dispatch_policy: QueueDispatchPolicy
     phase: ExecutionQueuePhase
     claim_owner: str | None
     claim_generation: int
     updated_at: str
     outcome: str
+    # 仅由原准入事务确定，恢复和策略变更不重新授予。
+    idle_eligible: bool
+    queue_position: int = 0
+    priority: int = 0
+    turn_started_at: str | None = None
+    task_trigger: str | None = None
+    reorderable: bool = False
 
     def __post_init__(self) -> None:
-        if self.delivery_policy not in {"after_turn", "after_tool_result", "after_interrupt"}:
+        if not isinstance(self.idle_eligible, bool):
+            raise TypeError("执行队列空闲准入资格必须是布尔值")
+        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt"}:
             raise ValueError("执行队列 policy 非法")
         if self.phase not in {"queued", "claimed", "started", "terminal"}:
             raise ValueError("执行队列 phase 非法")
@@ -87,8 +182,34 @@ class ExecutionQueueRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ExecutionQueuePause:
+    """Thread 暂停意图；原执行终态仍从 executions 读取。"""
+
+    session_id: str
+    thread_id: str
+    pause_id: str
+    execution_id: str | None
+    outcome: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionQueueSnapshot:
-    records: tuple[ExecutionQueueRecord, ...]
+    entries: tuple[ExecutionQueueRecord | ComposerPendingRecord, ...]
+    revision: int
+    pause: ExecutionQueuePause | None = None
+
+    @property
+    def records(self) -> tuple[ExecutionQueueRecord, ...]:
+        """仅供已绑定执行的生命周期消费者；面向输入的读写使用 entries。"""
+        return tuple(entry for entry in self.entries if isinstance(entry, ExecutionQueueRecord))
+
+
+class ExecutionQueueDispatch(NamedTuple):
+    phase: ExecutionQueuePhase
+    outcome: str
+    queue_dispatch_policy: QueueDispatchPolicy
+    active_job_id: str | None
+    queued_job_ids: tuple[str, ...]
     revision: int
 
 

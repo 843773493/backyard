@@ -19,44 +19,31 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.browser_plugin_runtime import (
+    resource_workspace as resource_workspace,  # noqa: PLC0414
+)
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
+from tests.support.resource_owners.lease_storage import observe_lease_commits
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
-from tests.support.workspaces import render_test_workspace_config
-
-
-@pytest.fixture
-def resource_workspace(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
-) -> tuple[BrowserManagerClient, Path, TestRunContext]:
-    _browser, root, _run = browser_client
-    # 此测试不调用模型，仅覆盖资源入口；隔离配置不能依赖个人 Provider 凭据。
-    config_path = root / ".boxteam/workspace.jsonc"
-    config = json.loads(render_test_workspace_config(config_path.read_text(encoding="utf-8")))
-    for provider in config["llm"]["providers"]:
-        provider["api_key"] = "resource-record-unused-key"
-        provider["endpoint"] = "http://127.0.0.1:1/v1"
-        provider.pop("auth", None)
-    config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
-    return browser_client
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("log_failure", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explicit_retry(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
     log_failure: bool,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             endpoint = f"/api/v1/resources/{kind}s"
@@ -87,7 +74,7 @@ async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explici
 
             request_id = f"resource-record-{kind}-failure"
             with monkeypatch.context() as patch:
-                patch.setattr(Path, "replace", fail_publication)
+                observe_lease_commits(patch, fail_publication)
                 if log_failure:
                     patch.setattr(logging.Logger, "callHandlers", fail_owner_log)
                 failed = await client.post(endpoint, json={"session_id": sid, "title": "未发布的资源"},
@@ -96,7 +83,7 @@ async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explici
             assert failed.headers["X-Request-ID"] == failed.json()["request_id"] == request_id
             assert failed.json()["message"] == "请求处理失败: stage=http_request, error=PermissionError, errno=13"
             assert "stage=write" in caplog.text and f"kind={kind}" in caplog.text
-            assert str(root) not in failed.text and str(pending) not in failed.text
+            assert str(root) not in failed.text and str(ledger_path) not in failed.text
             assert "owner-log-secret" not in failed.text
             if log_failure:
                 assert any(str(sink_error) in note for note in native_error.__notes__)
@@ -120,10 +107,10 @@ async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explici
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_dispatch(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             response = await client.post(f"/api/v1/resources/{kind}s", json={"session_id": sid})
@@ -140,16 +127,13 @@ async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_d
                 assert ledger_path is not None
                 records, ledger = owner._store.path.read_bytes(), ledger_path.read_bytes()
                 external = await owner._transport.get_resource(rid)
-                pending = ledger_path.with_suffix(".tmp")
-                native = PermissionError(errno.EACCES, "lease 发布失败", str(pending))
-                replace = Path.replace
+                native = PermissionError(errno.EACCES, "lease 发布失败", str(ledger_path))
                 issue = owner._transport.issue_transport_grant
                 issued: list[str] = []
 
-                def fail_publication(path: Path, target: Path) -> Path:
-                    if path == pending:
+                def fail_publication(target: Path, _changes) -> None:
+                    if target == ledger_path:
                         raise native
-                    return replace(path, target)
 
                 async def observe_grant(resource_id: str, **kwargs):
                     issued.append(resource_id)
@@ -158,13 +142,13 @@ async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_d
                 request_id = f"lease-failure-{kind}"
                 arguments = {"expected_revision": 1, "thread": response.json()["data"]["source_thread"]}
                 with monkeypatch.context() as patch:
-                    patch.setattr(Path, "replace", fail_publication)
+                    observe_lease_commits(patch, fail_publication)
                     patch.setattr(owner._transport, "issue_transport_grant", observe_grant)
                     failed = await client.post(f"/api/v1/resources/{rid}/transport-grant", json=arguments,
                                                headers={"X-Request-ID": request_id})
                 assert failed.status_code == 500, failed.text
                 assert failed.headers["X-Request-ID"] == failed.json()["request_id"] == request_id
-                assert str(root) not in failed.text and str(pending) not in failed.text
+                assert str(root) not in failed.text and str(ledger_path) not in failed.text
                 assert failed.json()["message"] == "请求处理失败: stage=http_request, error=PermissionError, errno=13"
                 assert "artifact=external_resource_leases" in caplog.text and "stage=write" in caplog.text
                 assert not issued and ledger_path.read_bytes() == ledger
@@ -192,11 +176,11 @@ async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_d
 @pytest.mark.parametrize("log_failure", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_creation_receipt_failure_preserves_origin_and_stop_reconciliation(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api,
+    resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api,
     kind: str, caplog: pytest.LogCaptureFixture, log_failure: bool,
 ) -> None:
     _browser, root, run = resource_workspace
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         async with resource_api(container, kind) as client:
             create = cast(Callable[..., Awaitable[dict[str, object]]], getattr(owner._transport, f"create_{kind}"))
@@ -247,7 +231,7 @@ async def test_resource_creation_receipt_failure_preserves_origin_and_stop_recon
             assert pending.status == "reconcile_required" and pending.operation_id == request_id
             assert pending.turn_stream_id == f"request:{request_id}" and pending.resource_id == rid
             assert pending.holder_session_id == sid and pending.holder_thread_id == record.source_thread.thread_id
-            ledger_path = root / ".boxteam/resources.json"
+            ledger_path = root / ".boxteam/resources.sqlite"
             assert ExternalResourceLeaseLedger(state_path=ledger_path).get_lease(pending.lease_id) == pending
             assert "/private/" not in owner._store.path.read_text()
             found = await client.get(f"/api/v1/resources/{rid}")

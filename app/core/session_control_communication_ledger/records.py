@@ -52,7 +52,7 @@ class CommunicationOutboxRecord:
     reply_to_communication_id: str | None
     payload_hash: str
     content: str
-    delivery_policy: str
+    queue_dispatch_policy: str
     request_id: str
     target_ref: str
     state: str
@@ -60,6 +60,7 @@ class CommunicationOutboxRecord:
     abort_reason: str | None
     created_at: str
     updated_at: str
+    collaboration_json: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +89,7 @@ class CommunicationInboxRecord:
     reply_to_communication_id: str | None
     payload_hash: str
     content: str
-    delivery_policy: str
+    queue_dispatch_policy: str
     request_id: str
     admission_id: str
     wakeup_key: str
@@ -102,6 +103,7 @@ class CommunicationInboxRecord:
     terminal_outcome: str | None
     created_at: str
     updated_at: str
+    collaboration_json: str | None = None
 
 
 # 行投影字段表：列名与 dataclass 字段名同名，故只列「需要非 str 还原」的列；

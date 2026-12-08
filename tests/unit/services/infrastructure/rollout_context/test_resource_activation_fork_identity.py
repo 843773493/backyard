@@ -12,7 +12,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.sessions.itemized_projection_helpers import (
+from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
 from tests.unit.services.infrastructure.rollout_context.test_resource_activation_retention import (
@@ -26,12 +26,12 @@ TARGET_SESSION_ID = "ses_019c49da91667f7b842224c1bfc58b01"
 @pytest.mark.asyncio
 @pytest.mark.parametrize("internal", (False, True), ids=("user-turn", "internal-null-turn"))
 async def test_full_copy_preserves_original_activation_identity_and_local_bodies(
-    tmp_path, session_bundle_factory, fork_deadlines, internal,
+    tmp_path, session_bundle_factory, fork_deadlines, frozen_provider_wire, internal,
 ):
     sessions = tmp_path / "sessions"
     for session in (SESSION_ID, TARGET_SESSION_ID):
         session_bundle_factory(sessions, session)
-    saver, original, sealed = _sealed_with_activation(sessions, internal=internal)
+    saver, original, sealed = await _sealed_with_activation(sessions, frozen_provider_wire, internal=internal)
     source_thread = saver._storage.storage.main_thread_id(SESSION_ID)
     target_thread = saver._storage.storage.main_thread_id(TARGET_SESSION_ID)
     with saver._storage.storage.read_connection(SESSION_ID, source_thread, "") as connection:
@@ -65,12 +65,12 @@ async def test_full_copy_preserves_original_activation_identity_and_local_bodies
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corruption", ("missing", "hash"))
 async def test_full_copy_rewind_rejects_invalid_historical_scope_without_writes(
-    tmp_path, session_bundle_factory, fork_deadlines, corruption,
+    tmp_path, session_bundle_factory, fork_deadlines, frozen_provider_wire, corruption,
 ):
     sessions = tmp_path / "sessions"
     for session in (SESSION_ID, TARGET_SESSION_ID):
         session_bundle_factory(sessions, session)
-    saver, _original, _sealed = _sealed_with_activation(sessions)
+    saver, _original, _sealed = await _sealed_with_activation(sessions, frozen_provider_wire)
     source_thread = saver._storage.storage.main_thread_id(SESSION_ID)
     target_thread = saver._storage.storage.main_thread_id(TARGET_SESSION_ID)
     await copy_rollout_snapshot(

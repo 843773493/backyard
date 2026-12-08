@@ -8,14 +8,14 @@ from copy import deepcopy
 import pytest
 
 from app.api import message_stream as message_stream_api
-from app.api.message_stream import _stream_message_sse
+from app.api.message_stream import _stream_message_events
 
 SESSION_ID = "ses_019bef80066f7038ae8e88ccb2e5e2ea"
 THREAD_ID = "thr_019bef80066f7038ae8e88ccb2e5e2ea"
 
 
 class _Request:
-    """只实现 ``_stream_message_sse`` 需要的断开探测。"""
+    """只实现 ``_stream_message_events`` 需要的断开探测。"""
 
     def __init__(self, disconnected: bool = False) -> None:
         self._disconnected = disconnected
@@ -118,9 +118,10 @@ def test_http_and_sse_snapshot_projections_share_exact_integer_values(sequence: 
     snapshot = message_stream_api._public_snapshot(
         session_id=SESSION_ID, turn_id="job_snapshot", turn_stream_id="str_snapshot", snapshot=event["payload"],
     ).model_dump(mode="json", exclude_none=True)
-    frame = message_stream_api._sse_frame(event)
-    assert frame.startswith(f"id: {sequence}\nevent: stream.snapshot\ndata: ")
-    streamed = json.loads(frame.split("data: ", 1)[1])
+    frame = message_stream_api._event_frame(event)
+    assert json.loads(frame)["id"] == str(sequence)
+    assert json.loads(frame)["event"] == "stream.snapshot"
+    streamed = json.loads(frame)["data"]
     assert type(streamed["event_seq"]) is int and streamed["event_seq"] == sequence
     for field in ("session_id", "thread_id", "turn_id", "turn_stream_id"):
         assert streamed[field] == snapshot.pop(field)
@@ -140,7 +141,7 @@ def test_http_and_sse_snapshot_projections_share_exact_integer_values(sequence: 
 async def test_message_stream_sse_emits_heartbeat_while_idle() -> None:
     """无事件时在心跳间隔后收到 SSE 注释心跳。"""
     records = _IdleRecords()
-    stream = _stream_message_sse(
+    stream = _stream_message_events(
         records,
         request=_Request(),
         heartbeat_interval_seconds=0.01,
@@ -148,7 +149,7 @@ async def test_message_stream_sse_emits_heartbeat_while_idle() -> None:
 
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
-    assert frame == ": heartbeat\n\n"
+    assert frame == '{"type":"heartbeat"}\n'
     # 心跳必须是 SSE 注释，不得伪装成业务事件（否则前端会收到未知 type）。
     assert "event:" not in frame
     assert "data:" not in frame
@@ -190,7 +191,7 @@ async def test_message_stream_sse_emits_event_block_without_heartbeat() -> None:
         for event in events:
             yield event
 
-    stream = _stream_message_sse(
+    stream = _stream_message_events(
         event_records(), request=_Request(), heartbeat_interval_seconds=1
     )
 
@@ -198,9 +199,11 @@ async def test_message_stream_sse_emits_event_block_without_heartbeat() -> None:
     for _ in range(2):
         frames.append(await asyncio.wait_for(anext(stream), timeout=0.5))
 
-    assert frames[0].startswith("id: 1\nevent: stream.opened\ndata: ")
-    assert frames[1].startswith("id: 2\nevent: block.started\ndata: ")
-    assert all(frame.endswith("\n\n") for frame in frames)
+    assert json.loads(frames[0])["id"] == '1'
+    assert json.loads(frames[0])["event"] == "stream.opened"
+    assert json.loads(frames[1])["id"] == '2'
+    assert json.loads(frames[1])["event"] == "block.started"
+    assert all(frame.endswith("\n") for frame in frames)
     assert all(": heartbeat" not in frame for frame in frames)
     await stream.aclose()
 
@@ -209,7 +212,7 @@ async def test_message_stream_sse_emits_event_block_without_heartbeat() -> None:
 async def test_message_stream_sse_stops_heartbeat_after_disconnect() -> None:
     """客户端断开时不再发心跳并清理记录流。"""
     records = _IdleRecords()
-    stream = _stream_message_sse(
+    stream = _stream_message_events(
         records,
         request=_Request(disconnected=True),
         heartbeat_interval_seconds=0.01,

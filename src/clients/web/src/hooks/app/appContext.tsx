@@ -1,14 +1,15 @@
+import type { ProcessDetailSelection } from "../../api/session/sessionTurnHistory";
 import type { LoadAroundTurn } from "../../api/session/sessionTurnHistory";
 import React, { createContext, useContext } from "react";
 import type { TurnHistoryInclude } from "../../api/session/sessionTurnHistory";
 import type {
   AddManagedGatewayWorkspaceRequest,
-  AddSshGatewayWorkspaceRequest,
+  AddRemoteGatewayConnectionRequest,
   GatewayRuntimeRestartResult,
   GatewayRuntimeGroupRequest,
   AttachmentRef,
   MessageReplayRequest,
-  DeliveryPolicy,
+  ComposerDelivery,
   SessionResourceAction,
   SessionResourceKind,
   SessionFileChange,
@@ -28,6 +29,8 @@ import type {
 } from "../../types/frontend";
 import type { SessionViewStatePayload } from "../session/useSessionViewState";
 import type { ComposerStateSnapshot } from "../../state/composerState";
+import type { ModelPickerRequest } from "../../state/modelPicker";
+import type { SessionCreationOptions } from "../../api/session/sessions";
 import type {
   SessionCatalogOutboxRuntime,
   SessionCatalogOutboxSnapshot,
@@ -42,14 +45,15 @@ export interface AppContextType {
   sendMessage: (
     content: string,
     attachments?: AttachmentRef[],
-    deliveryPolicy?: DeliveryPolicy,
+    queueDispatchPolicy?: ComposerDelivery,
+    skillRefs?: string[],
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   clearPendingRequests: () => Promise<void>;
   updatePendingRequestPolicy: (
     messageId: string,
-    deliveryPolicy: DeliveryPolicy,
-    expectedSnapshotVersion?: number,
+    queueDispatchPolicy: ComposerDelivery,
+    expectedThreadRevision?: number,
   ) => Promise<void>;
   loadAroundTurn: LoadAroundTurn;
   loadNewerMessages: () => Promise<void>;
@@ -60,6 +64,7 @@ export interface AppContextType {
     refreshAfterInFlight?: boolean,
     include?: TurnHistoryInclude[],
     toolCallIds?: string[],
+    selection?: ProcessDetailSelection,
   ) => Promise<void>;
   loadAgentStateMessageRawContent: (
     sessionId: string,
@@ -76,6 +81,7 @@ export interface AppContextType {
     displayContent: string,
     content?: string,
     attachments?: AttachmentRef[],
+    skillRefs?: string[],
   ) => Promise<void>;
   compactSession: () => Promise<SessionCompactResult>;
   refreshGoal: () => Promise<SessionGoal | null>;
@@ -85,16 +91,10 @@ export interface AppContextType {
   ) => Promise<SessionGoal>;
   clearGoal: (
     target?: { sessionId: string; threadId: string; workspaceId: string | null },
+    expectedControlRevision?: number,
   ) => Promise<void>;
   switchAgent: (agentId: string) => Promise<void>;
-  switchModel: (providerId: string) => Promise<void>;
-  refreshAgents: (workspaceId: string) => Promise<void>;
-  setWorkspaceDefaultAgent: (agentId: string) => Promise<void>;
-  setWorkspaceDefaultProvider: (
-    agentId: string,
-    providerId: string,
-  ) => Promise<void>;
-  interruptSession: () => Promise<void>;
+  switchModelPlan: (modelPlanId?: string | null) => Promise<void>;
   selectSession: (sessionId: string) => void;
   selectWorkspaceSession: (
     workspaceId: string,
@@ -107,6 +107,7 @@ export interface AppContextType {
     title?: string,
     workspaceId?: string | null,
     folderId?: string | null,
+    options?: SessionCreationOptions,
   ) => Promise<Session>;
   forkSessionContext: (
     workspaceId: string,
@@ -169,8 +170,8 @@ export interface AppContextType {
   addManagedGatewayWorkspace: (
     payload: AddManagedGatewayWorkspaceRequest,
   ) => Promise<void>;
-  addSshGatewayWorkspace: (
-    payload: AddSshGatewayWorkspaceRequest,
+  addRemoteGatewayConnection: (
+    payload: AddRemoteGatewayConnectionRequest,
   ) => Promise<void>;
   removeGatewayWorkspace: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest, force?: boolean) => Promise<void>;
   renameGatewayWorkspace: (workspaceId: string, name: string) => Promise<string>;
@@ -208,16 +209,13 @@ type ComposerContextActions = Pick<
   AppContextType,
   | "setStatus"
   | "sendMessage"
+  | "refreshTurnHistory"
   | "compactSession"
   | "refreshGoal"
   | "updateGoal"
   | "clearGoal"
-  | "interruptSession"
   | "switchAgent"
-  | "switchModel"
-  | "refreshAgents"
-  | "setWorkspaceDefaultAgent"
-  | "setWorkspaceDefaultProvider"
+  | "switchModelPlan"
   | "switchContentView"
   | "createSession"
   | "renameSession"
@@ -227,6 +225,8 @@ type ComposerContextActions = Pick<
 export interface ComposerContextType extends ComposerContextActions {
   state: ComposerStateSnapshot;
   getLatestAssistantContent: () => string | null;
+  onPickModel?: (request: ModelPickerRequest) => Promise<void>;
+  onManageConfiguration?: (kind: "agents" | "modelPlans", id: string, modelId?: string, revealAgentTools?: boolean) => void;
 }
 
 export const ComposerContext: React.Context<ComposerContextType | null> = hotReloadContextStore?.composerContext

@@ -95,7 +95,7 @@ async def test_cli_materializes_shared_blob_as_independent_directories_without_t
 
 
 async def test_product_image_preview_is_copied_without_regeneration(legacy_case_factory) -> None:
-    case = legacy_case_factory("preview")
+    case = await legacy_case_factory("preview")
     import base64
 
     preview = base64.b64decode(case.evidence["preview_base64"])

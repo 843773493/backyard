@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, TypeVar
 
 from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBindingSnapshotDTO,
     NodeDebugBreakpointDTO,
     NodeDebugLaunchClaimDTO,
+    NodeDebugRunClaim,
+    NodeDebugWorkspaceLaunchClaimDTO,
 )
 
 ACTIVE_CLAIM_PHASES: frozenset[str] = frozenset({"launch_pending", "running", "stopping"})
@@ -25,8 +27,8 @@ class NodeDebugClaimRecoveryDecision:
 
 def new_launch_claim(
     *,
-    session_id: str,
-    thread_id: str,
+    session_id: str | None,
+    thread_id: str | None,
     run_id: str,
     configuration_id: str,
     debugger_binding: NodeDebugBindingSnapshotDTO,
@@ -36,34 +38,39 @@ def new_launch_claim(
     working_directory: str,
     launch_profile_name: str | None,
     breakpoints: list[NodeDebugBreakpointDTO],
-) -> NodeDebugLaunchClaimDTO:
+) -> NodeDebugRunClaim:
     now = datetime.now(UTC)
-    return NodeDebugLaunchClaimDTO(
-        session_id=session_id,
-        thread_id=thread_id,
-        run_id=run_id,
-        process_instance_id=create_prefixed_id("node-debug-proc"),
-        phase="launch_pending",
-        configuration_id=configuration_id,
-        debugger_binding=debugger_binding,
-        script_path=script_path,
-        args=list(args),
-        node_executable=node_executable,
-        working_directory=working_directory,
-        launch_profile_name=launch_profile_name,
-        breakpoints=[item.model_copy(deep=True) for item in breakpoints],
-        created_at=now,
-        updated_at=now,
-    )
+    fields = {
+        "run_id": run_id,
+        "process_instance_id": create_prefixed_id("node-debug-proc"),
+        "phase": "launch_pending",
+        "configuration_id": configuration_id,
+        "debugger_binding": debugger_binding,
+        "script_path": script_path,
+        "args": list(args),
+        "node_executable": node_executable,
+        "working_directory": working_directory,
+        "launch_profile_name": launch_profile_name,
+        "breakpoints": [item.model_copy(deep=True) for item in breakpoints],
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    if session_id is None and thread_id is None:
+        return NodeDebugWorkspaceLaunchClaimDTO(**fields)
+    return NodeDebugLaunchClaimDTO(session_id=session_id, thread_id=thread_id, **fields)
 
 
-def claim_with_target_pid(claim: NodeDebugLaunchClaimDTO, *, pid: int) -> NodeDebugLaunchClaimDTO:
+ClaimT = TypeVar("ClaimT", bound=NodeDebugRunClaim)
+
+
+def claim_with_target_pid(claim: ClaimT, *, pid: int) -> ClaimT:
     if claim.phase != "launch_pending":
         raise RuntimeError(f"只有 launch_pending claim 可以登记目标 PID: phase={claim.phase}")
     return claim.model_copy(update={"pid": pid, "updated_at": datetime.now(UTC)})
 
 
-def claim_running(claim: NodeDebugLaunchClaimDTO) -> NodeDebugLaunchClaimDTO:
+def claim_running(claim: ClaimT) -> ClaimT:
     if claim.phase != "launch_pending" or claim.pid is None:
         raise RuntimeError("Debug run 进入 running 前必须收到插件进程身份回执")
     return claim.model_copy(update={"phase": "running", "reconcile_reason": None,
@@ -71,11 +78,11 @@ def claim_running(claim: NodeDebugLaunchClaimDTO) -> NodeDebugLaunchClaimDTO:
 
 
 def claim_marked(
-    claim: NodeDebugLaunchClaimDTO,
+    claim: ClaimT,
     *,
     phase: Literal["stopping", "execution_lost", "settled"],
     reason: str | None = None,
-) -> NodeDebugLaunchClaimDTO:
+) -> ClaimT:
     if phase == "execution_lost" and not reason:
         raise ValueError("execution_lost 必须记录插件运行事实查询结果")
     return claim.model_copy(update={

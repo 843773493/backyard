@@ -13,10 +13,11 @@ from importlib.resources import files
 from pathlib import Path
 from typing import BinaryIO, Final, Self
 from urllib.parse import quote
+from uuid import uuid4
 
 import portalocker
 
-from app.core.atomic_fs import native_io_path
+from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.failures import failure_detail
 
@@ -26,6 +27,30 @@ SQLITE_BUSY_TIMEOUT_MS: Final = 5000
 def load_sql(package: str, resource: str) -> str:
     """读取随 owner 分发的 SQL；资产缺失或不可读时直接报错。"""
     return files(package).joinpath(resource).read_text(encoding="utf-8")
+
+
+def backup_sqlite_for_upgrade(path: Path, version: int) -> Path:
+    """调用方持写事务期间，备份原库及已提交的 WAL。"""
+    backup = path.with_name(f"{path.name}.v{version}-{uuid4().hex}.bak")
+    native_io_path(backup).touch(mode=0o600, exist_ok=False)
+    with (closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as source,
+          closing(sqlite3.connect(sqlite_file_uri(backup), uri=True)) as target):
+        source.backup(target)
+    fsync_file(backup)
+    fsync_directory(backup.parent)
+    return backup
+
+
+def _execute_migration_sql(connection: sqlite3.Connection, script: str) -> None:
+    # executescript 会隐式提交；使用 SQLite 自身的语句边界识别保留外层事务。
+    pending: list[str] = []
+    for character in script:
+        pending.append(character)
+        if character == ";" and sqlite3.complete_statement("".join(pending)):
+            connection.execute("".join(pending))
+            pending.clear()
+    if remainder := "".join(pending).strip():
+        connection.execute(remainder)
 
 
 class _SQLiteVFSHeader(ctypes.Structure):
@@ -315,11 +340,11 @@ class SQLiteStateDatabase:
         schema_version: int,
         migrations: tuple[Migration, ...],
         allow_shared_processes: bool = False,
+        require_current: bool = False,
     ) -> None:
         if schema_version != len(migrations):
             raise ValueError("SQLite schema_version 必须等于迁移数量")
         self.path = path.expanduser().resolve()
-        require_settled_config_migration(self.path)
         self._schema_version = schema_version
         self._migrations = migrations
         self._ownership = SQLiteProcessOwnership(self.path)
@@ -336,19 +361,24 @@ class SQLiteStateDatabase:
             if not self._allow_shared_processes:
                 self._ownership.acquire()
                 acquired = True
-            self._initialize()
+            # 离线发布使用同一 owner 锁；启动必须在取得锁后核对迁移屏障。
+            require_settled_config_migration(self.path)
+            if require_current:
+                self._check_current_schema()
+            else:
+                self._initialize()
         except BaseException:
             if acquired:
                 self._ownership.release()
             raise
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
         if self._closed:
             error = RuntimeError("SQLite 状态库已关闭")
             raise RuntimeError(_sqlite_runtime_failure(self.path, "SQLite 状态库已关闭", "connection", error)) from error
         with _sqlite_access(self.path, "connection_open"):
             connection = sqlite3.connect(
-                sqlite_file_uri(self.path), uri=True,
+                sqlite_file_uri(self.path) + ("?mode=ro" if read_only else ""), uri=True,
                 timeout=SQLITE_BUSY_TIMEOUT_MS / 1000,
                 isolation_level=None,
                 check_same_thread=False,
@@ -360,6 +390,9 @@ class SQLiteStateDatabase:
                 connection.row_factory = sqlite3.Row
                 connection.execute("PRAGMA foreign_keys = ON")
                 connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
+                if read_only:
+                    pending.pop_all()
+                    return connection
                 journal_mode = str(connection.execute("PRAGMA journal_mode = WAL").fetchone()[0])
             if journal_mode.lower() != "wal":
                 pending.close()
@@ -379,80 +412,103 @@ class SQLiteStateDatabase:
         with _sqlite_access(self.path, "connection_close"):
             connection.close()
 
+    def _check_current_schema(self) -> None:
+        with closing(self._connect(read_only=True)) as connection:
+            connection.execute("BEGIN")
+            if self._read_current_version(connection, path=self.path, target=self._schema_version) != self._schema_version:
+                raise RuntimeError(f"维护要求 SQLite 已处于当前结构，保留原件: {self.path}")
+            self._require_migrated_tables(connection, self._schema_version, path=self.path, migrations=self._migrations)
+
+    @classmethod
+    def preview_upgrade(cls, path: Path, migrations: tuple[Migration, ...]) -> int | None:
+        """用原 owner 的账本和结构规则预检，不创建、迁移或修复数据库。"""
+        if not path.exists():
+            return None
+        with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
+            connection.execute("BEGIN")
+            current = cls._read_current_version(connection, path=path, target=len(migrations))
+            cls._require_migrated_tables(connection, current, path=path, migrations=migrations)
+        return current if current < len(migrations) else None
+
+    @staticmethod
+    def _read_current_version(connection: sqlite3.Connection, *, path: Path, target: int) -> int:
+        ledger = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        applied = tuple(row[0] for row in connection.execute(
+            "SELECT version FROM schema_migrations ORDER BY version"
+        )) if ledger else ()
+        if not applied and connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name!='schema_migrations' LIMIT 1"
+        ).fetchone():
+            reason, stage = "SQLite 迁移来源未知，现有对象没有已登记版本，原件保留", "migration_ledger"
+        elif any(type(version) is not int or version < 1 for version in applied):
+            reason, stage = f"SQLite 迁移账本版本未知: applied={applied}", "migration_ledger"
+        else:
+            current = applied[-1] if applied else 0
+            if current > target:
+                reason = f"SQLite 迁移账本版本未知，schema 版本高于当前程序支持范围: current={current}, supported={target}"
+                stage = "schema_version"
+            elif applied != tuple(range(1, current + 1)):
+                reason, stage = f"SQLite 迁移账本被外部改写，缺少已声明应用的版本: applied={applied}", "migration_ledger"
+            else:
+                return current
+        error = RuntimeError(reason)
+        raise RuntimeError(_sqlite_runtime_failure(path, reason, stage, error)) from error
+
     def _initialize(self) -> None:
+        if self.path.exists():
+            # 来源版本错误须在修改 journal mode 或建立迁移账本前被拒绝。
+            with closing(self._connect(read_only=True)) as source, _sqlite_access(self.path, "initialize"):
+                source.execute("BEGIN")
+                current = self._read_current_version(source, path=self.path, target=self._schema_version)
+                self._require_migrated_tables(source, current, path=self.path, migrations=self._migrations)
         connection = self._connect()
         try:
             with _sqlite_access(self.path, "initialize"):
-                connection.execute(
-                    load_sql(__package__, "sqlite_state.sql")
-                )
-                applied = tuple(
-                    int(row[0])
-                    for row in connection.execute(
-                        "SELECT version FROM schema_migrations ORDER BY version"
-                    ).fetchall()
-                )
-                current = applied[-1] if applied else 0
-                if current > self._schema_version:
-                    reason = (
-                        "SQLite schema 版本高于当前程序支持范围: "
-                        f"current={current}, supported={self._schema_version}"
-                    )
-                    error = RuntimeError(reason)
-                    raise RuntimeError(_sqlite_runtime_failure(
-                        self.path, reason, "schema_version", error,
-                    )) from error
-                # 迁移账本必须是连续的 1..current；任何缺号都说明有人绕过软件
-                # 直接改写了 schema_migrations，继续打开会让缺号迁移永久不生效，
-                # 因此明确报错而不是静默忽略。
-                expected_applied = tuple(range(1, current + 1))
-                if applied != expected_applied:
-                    missing = tuple(
-                        version
-                        for version in expected_applied
-                        if version not in set(applied)
-                    )
-                    reason = (
-                        "SQLite 迁移账本被外部改写，缺少已声明应用的版本: "
-                        f"applied={applied}, missing={missing}"
-                    )
-                    error = RuntimeError(reason)
-                    raise RuntimeError(_sqlite_runtime_failure(
-                        self.path, reason, "migration_ledger", error,
-                    )) from error
+                connection.execute("BEGIN IMMEDIATE")
+                current = self._read_current_version(connection, path=self.path, target=self._schema_version)
+                connection.execute(load_sql(__package__, "sqlite_state.sql"))
                 if current:
-                    self._require_migrated_tables(connection, current)
-                for version, migration in enumerate(self._migrations, start=1):
-                    if version <= current:
-                        continue
-                    try:
+                    self._require_migrated_tables(connection, current, path=self.path, migrations=self._migrations)
+                if current == self._schema_version:
+                    connection.commit()
+                    return
+                if current and self._allow_shared_processes:
+                    raise RuntimeError("SQLite 旧结构不能在新旧服务共享运行时升级；请沿 Launcher 正常停止并重启服务")
+                try:
+                    backup = backup_sqlite_for_upgrade(self.path, current) if current else None
+                    for version, migration in enumerate(self._migrations, start=1):
+                        if version <= current:
+                            continue
                         if isinstance(migration, str):
-                            connection.executescript(
-                                "BEGIN IMMEDIATE;\n"
-                                f"{migration}\n"
-                                "INSERT INTO schema_migrations(version, applied_at) "
-                                f"VALUES ({version}, '{utc_now_text()}');\n"
-                                "COMMIT;"
-                            )
+                            _execute_migration_sql(connection, migration)
                         else:
-                            connection.execute("BEGIN IMMEDIATE")
                             migration(connection)
-                            connection.execute(
-                                "INSERT INTO schema_migrations(version, applied_at) "
-                                "VALUES (?, ?)",
-                                (version, utc_now_text()),
+                        connection.execute(
+                            "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                            (version, utc_now_text()),
+                        )
+                    self._require_migrated_tables(connection, self._schema_version, path=self.path, migrations=self._migrations)
+                    if backup is not None:
+                        integrity = tuple(row[0] for row in connection.execute("PRAGMA integrity_check"))
+                        foreign_keys = connection.execute("PRAGMA foreign_key_check").fetchall()
+                        if integrity != ("ok",) or foreign_keys:
+                            raise RuntimeError(
+                                f"SQLite 升级校验失败，服务不开放写入；原件: {backup}; "
+                                f"integrity={integrity}, foreign_keys={foreign_keys}"
                             )
-                            connection.execute("COMMIT")
-                    except Exception:
-                        connection.rollback()
-                        raise
+                    connection.commit()
+                except BaseException:
+                    connection.rollback()
+                    raise
         finally:
             self._close_connection(connection)
 
+    @staticmethod
     def _require_migrated_tables(
-        self,
         connection: sqlite3.Connection,
-        current: int,
+        current: int, *, path: Path, migrations: tuple[Migration, ...],
     ) -> None:
         """校验已登记迁移建出的表确实存在；缺表说明库被外部改写。
 
@@ -460,7 +516,7 @@ class SQLiteStateDatabase:
         ``version <= current`` 跳过，表会永久缺失，直到首次真实查询才以
         ``no such table`` 失败。缺表一律响亮失败并列出缺失表名。
         """
-        required = _required_tables(self._migrations, current)
+        required = _required_tables(migrations, current)
         if not required:
             return
         present = {
@@ -477,7 +533,7 @@ class SQLiteStateDatabase:
             )
             error = RuntimeError(reason)
             raise RuntimeError(_sqlite_runtime_failure(
-                self.path, reason, "migration_tables", error,
+                path, reason, "migration_tables", error,
             )) from error
 
     def connection(self) -> sqlite3.Connection:

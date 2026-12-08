@@ -13,7 +13,6 @@ import type {
   TraceEvent,
 } from "../../types/backend";
 import {
-  reconcileActiveJob,
   refreshTerminalSession,
 } from "./sessionJobReconciliation";
 import {
@@ -21,10 +20,11 @@ import {
   upsertTurn,
 } from "../../state/session/turnTimeline";
 import { invalidateGatewayToken } from "../../api/http";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 
 const originalFetch = globalThis.fetch;
 const SESSION_ID = "ses_reconciliation";
-const WORKSPACE_ID = "gw_reconciliation";
+const WORKSPACE_ID = gatewayWorkspaceKey({ gatewayId: "gw_reconciliation", workspaceId: "ws_local" });
 const SESSION_CACHE_KEY = `${WORKSPACE_ID}::${SESSION_ID}`;
 const ACTIVE_JOB_ID = "job_reconciliation";
 const ACTIVE_TURN_ID = "turn_reconciliation";
@@ -38,8 +38,8 @@ function session(): Session {
     scope: "workspace",
     title: "连接恢复测试",
     title_source: "user",
-    current_agent_id: "default",
     parent_session_id: null,
+    archived_at: undefined,
     created_at: "2026-07-24T00:00:00Z",
     updated_at: "2026-07-24T00:01:00Z",
   };
@@ -136,6 +136,7 @@ function appState(): AppState {
     },
   );
   return {
+    threadSelection: null,
     apiPort: 49_100,
     gatewayWorkspaces: [],
     activeGatewayWorkspaceId: WORKSPACE_ID,
@@ -172,7 +173,6 @@ function appState(): AppState {
     currentSession,
     currentSessionWorkspaceId: WORKSPACE_ID,
     turnTimelinesBySession: new Map([[SESSION_CACHE_KEY, turnTimeline]]),
-    traceEvents: [],
     llmRequestLogs: [],
     llmRequestLogsLoadedAt: null,
     llmRequestLogsLoading: false,
@@ -192,10 +192,10 @@ function appState(): AppState {
     pendingConversations: new Map([
       [SESSION_CACHE_KEY, [pendingConversation()]],
     ]),
+    pendingQueueVersions: new Map(),
     activeJobIdsBySession: new Map([
       [SESSION_CACHE_KEY, ACTIVE_JOB_ID],
     ]),
-    unreadSessionKeys: new Set(),
     status: "正在处理",
     error: null,
     isBootstrapping: false,
@@ -211,8 +211,11 @@ function appState(): AppState {
     lastCompactResult: null,
     currentGoal: null,
     currentGoalSessionId: null,
+    currentGoalControlRevision: 0,
+    currentGoalSyncVersion: 0,
     goalLoading: false,
     goalError: null,
+    sessionExecutionSyncError: null,
   };
 }
 
@@ -249,6 +252,7 @@ function installMockBackend({
   pendingSnapshot = {
     session_id: SESSION_ID,
     thread_id: "thr_018f0000000070008000000000000001",
+    snapshot_version: 1,
     active_job_id: null,
     requests: [],
   },
@@ -377,320 +381,7 @@ describe("运行中 Job 对账", () => {
     expect(requests.filter((path) => path.endsWith("/pending-requests"))).toHaveLength(1);
   });
 
-  test("Job 终态结束实时 Turn 且不自动读取详情", async () => {
-    const port = 49_100;
-    const requests = installMockBackend({
-      port,
-      activeJob: job("completed"),
-      traces: [completedTrace()],
-    });
-    const harness = stateHarness(appState());
 
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    expect(harness.current().traceEvents).toEqual([]);
-    expect(harness.current().activeJobIdsBySession.has(SESSION_CACHE_KEY)).toBe(
-      false,
-    );
-    const turn = harness.current().turnTimelinesBySession
-      .get(SESSION_CACHE_KEY)?.turnsById[ACTIVE_TURN_ID];
-    expect(turn?.revision).toBe(1);
-    expect(turn && "final_response" in turn).toBe(false);
-    expect(harness.current().status).toBe("任务已完成");
-    expect(requests.filter((path) => path.endsWith("/history"))).toHaveLength(0);
-  });
-
-  test("终态 Trace 丢失时仍以 completed Job 结束实时 Turn", async () => {
-    const port = 49_101;
-    const requests = installMockBackend({
-      port,
-      activeJob: job("completed"),
-      traces: [],
-    });
-    const harness = stateHarness(appState());
-
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    expect(harness.current().activeJobIdsBySession.has(SESSION_CACHE_KEY)).toBe(
-      false,
-    );
-    expect(harness.current().pendingConversations.has(SESSION_CACHE_KEY)).toBe(
-      true,
-    );
-    expect(harness.current().status).toBe("任务已完成");
-    expect(requests).toEqual([
-      `/api/v1/jobs/${ACTIVE_JOB_ID}`,
-      `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`,
-      `/api/v1/sessions/${SESSION_ID}`,
-    ]);
-  });
-
-  test("终态对账期间保留实时 Turn，不回读历史详情", async () => {
-    const port = 49_107;
-    installMockBackend({
-      port,
-      activeJob: job("completed"),
-      traces: [],
-    });
-    const harness = stateHarness(appState());
-    const reconciliation = reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
-    expect(harness.current().pendingConversations.has(SESSION_CACHE_KEY)).toBe(
-      true,
-    );
-    await reconciliation;
-  });
-
-  test("所有终态 Job 都结束实时镜像但不读取历史详情", async () => {
-    const terminalStatuses = [
-      "completed",
-      "failed",
-      "timed_out",
-      "cancelled",
-    ] as const;
-
-    for (const [index, status] of terminalStatuses.entries()) {
-      const port = 49_108 + index;
-      installMockBackend({
-        port,
-        activeJob: job(
-          status,
-          status === "failed" || status === "timed_out"
-            ? "终态回归错误"
-            : null,
-        ),
-        traces: [],
-      });
-      const harness = stateHarness(appState());
-      const reconciliation = reconcileActiveJob(
-        port,
-        SESSION_ID,
-        WORKSPACE_ID,
-        SESSION_CACHE_KEY,
-        ACTIVE_JOB_ID,
-        harness.setState,
-      );
-
-      await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
-      expect(harness.current().pendingConversations.has(SESSION_CACHE_KEY)).toBe(
-        true,
-      );
-      await reconciliation;
-    }
-  });
-
-  test("终态对账不会因为未读取历史而触发 bootstrap", async () => {
-    const port = 49_106;
-    installMockBackend({
-      port,
-      activeJob: job("completed"),
-      turnProjectionEpoch: 2,
-    });
-    const harness = stateHarness(appState());
-
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    const turn = harness.current().turnTimelinesBySession
-      .get(SESSION_CACHE_KEY)?.turnsById[ACTIVE_TURN_ID];
-    expect(turn?.revision).toBe(1);
-    expect(turn && "final_response" in turn).toBe(false);
-    expect(harness.current().sessionHistoryReloadNonce).toBe(0);
-    expect(harness.current().status).toBe("任务已完成");
-  });
-
-  test("后台会话任务完整结束后标记为未读", async () => {
-    const port = 49_105;
-    installMockBackend({
-      port,
-      activeJob: job("completed"),
-      traces: [completedTrace()],
-    });
-    const initialState = appState();
-    initialState.currentSession = null;
-    const harness = stateHarness(initialState);
-
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    expect(harness.current().activeJobIdsBySession.has(SESSION_CACHE_KEY)).toBe(
-      false,
-    );
-    expect(harness.current().unreadSessionKeys.has(SESSION_CACHE_KEY)).toBe(true);
-  });
-
-  test("失败 Job 在缺少终态 Trace 时保留可见错误回合", async () => {
-    const port = 49_102;
-    const requests = installMockBackend({
-      port,
-      activeJob: job("failed", "上游模型连接失败"),
-      traces: [],
-      messages: [],
-    });
-    const harness = stateHarness(appState());
-
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    expect(harness.current().activeJobIdsBySession.has(SESSION_CACHE_KEY)).toBe(
-      false,
-    );
-    expect(harness.current().status).toBe("任务失败: 上游模型连接失败");
-    expect(harness.current().pendingConversations.has(SESSION_CACHE_KEY)).toBe(
-      true,
-    );
-    expect(requests.filter((path) => path.endsWith("/history"))).toHaveLength(0);
-  });
-
-  test("终态回合无需历史回填也显示终态", async () => {
-    const port = 49_109;
-    installMockBackend({
-      port,
-      activeJob: job("failed", "模型响应等待超时"),
-      traces: [],
-    });
-    const harness = stateHarness(appState());
-
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    expect(harness.current().pendingConversations.has(SESSION_CACHE_KEY)).toBe(
-      true,
-    );
-    expect(harness.current().activeJobIdsBySession.has(SESSION_CACHE_KEY)).toBe(
-      false,
-    );
-    expect(harness.current().status).toBe("任务失败: 模型响应等待超时");
-  });
-
-  test("Job 仍在运行时只发一个轻量请求且不修改状态", async () => {
-    const port = 49_103;
-    const requests = installMockBackend({
-      port,
-      activeJob: job("running"),
-    });
-    const initialState = appState();
-    const harness = stateHarness(initialState);
-
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-
-    expect(requests).toEqual([`/api/v1/jobs/${ACTIVE_JOB_ID}`]);
-    expect(harness.current()).toBe(initialState);
-  });
-
-  test("SSE 业务事件停滞时不回读完整或增量 Trace", async () => {
-    const port = 49_106;
-    const requests = installMockBackend({
-      port,
-      activeJob: job("running"),
-      traces: [textDeltaTrace()],
-    });
-    const harness = stateHarness(appState());
-
-    const result = await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-      {
-        afterCursor: "evt_previous",
-      },
-    );
-
-    expect(requests).toEqual([
-      `/api/v1/jobs/${ACTIVE_JOB_ID}`,
-    ]);
-    expect(result).toEqual({
-      jobStatus: "running",
-      lastEventCursor: "evt_previous",
-      recoveredEventCount: 0,
-    });
-    expect(harness.current().traceEvents).toEqual([]);
-    expect(harness.current().status).toBe("正在处理");
-  });
-
-  test("Job API 已终止时清理仍标记运行中的旧 pending 镜像", async () => {
-    const port = 49_104;
-    installMockBackend({
-      port,
-      activeJob: job("completed"),
-      pendingSnapshot: {
-        session_id: SESSION_ID,
-        thread_id: "thr_018f0000000070008000000000000001",
-        active_job_id: ACTIVE_JOB_ID,
-        requests: [],
-      },
-    });
-    const harness = stateHarness(appState());
-
-    await reconcileActiveJob(
-      port,
-      SESSION_ID,
-      WORKSPACE_ID,
-      SESSION_CACHE_KEY,
-      ACTIVE_JOB_ID,
-      harness.setState,
-    );
-    expect(harness.current().activeJobIdsBySession.has(SESSION_CACHE_KEY)).toBe(
-      false,
-    );
-    expect(harness.current().status).toBe("任务已完成");
-  });
 });
 
 test("同一 Thread 的两个 Editor 收尾分别更新镜像，不被全局请求合并跳过", async () => {

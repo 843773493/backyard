@@ -78,7 +78,8 @@ def harness(tmp_path: Path) -> Iterator[StoreHarness]:
     session_store = SessionControlStore(tmp_path / "session-control.sqlite")
     try:
         session_store.initialize_main_thread(
-            f"thr_{create_uuid_hex()}", DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+            f"thr_{create_uuid_hex()}", DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         session_store.initialize_fence("active", 1)
         yield StoreHarness(
@@ -108,7 +109,7 @@ def seed_pending_inbox(
         reply_to_communication_id=None,
         payload_hash=payload_hash,
         content="fixture content",
-        delivery_policy="after_turn",
+        queue_dispatch_policy="after_execution",
         request_id="req-communication-test",
         target_gateway_id="gw_b",
         target_workspace_id="ws_b",

@@ -6,5 +6,8 @@ CREATE TABLE IF NOT EXISTS thread_catalog (
     graph_id TEXT,
     graph_revision INTEGER CHECK (graph_revision >= 1),
     graph_schema_hash TEXT,
-    capability_profile_hash TEXT
+    capability_profile_hash TEXT,
+    agent_id TEXT NOT NULL CHECK (length(agent_id) > 0),
+    model_plan_id TEXT NOT NULL CHECK (length(model_plan_id) > 0),
+    selection_revision INTEGER NOT NULL DEFAULT 1 CHECK (selection_revision >= 1)
 )

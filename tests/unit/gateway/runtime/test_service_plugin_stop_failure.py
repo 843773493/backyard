@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -24,6 +24,7 @@ from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginInstanceStatus,
     PluginSlotStatusDTO,
+    ServicePluginManifest,
 )
 from tests.support.plugin_package import native_plugin_target
 
@@ -87,6 +88,97 @@ async def blocked_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             process.close.side_effect = None
         await owner.close()
         await skills.close()
+
+
+async def test_status_reads_use_exit_notification_without_polling_process(
+    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, processes, binding = blocked_plugin
+    slot = owner.slots[owner.key(binding)]
+    process = processes[0]
+    process.is_alive.side_effect = AssertionError("状态读取不应重复探活")
+    process.process = Mock()
+    process.process.poll.return_value = 23
+    exited = asyncio.Event()
+
+    async def wait_exit(process_id: int) -> None:
+        assert slot.receipt is not None and process_id == slot.receipt.process_id
+        await exited.wait()
+
+    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.wait_process_exit", wait_exit)
+    owner._watch_exit(slot)
+    try:
+        for _ in range(3):
+            assert PluginSlotStatusDTO.model_validate(slot.describe()).state == "ready"
+        changed = owner.changed
+        exited.set()
+        assert slot.exit_waiter is not None
+        await slot.exit_waiter
+        status = PluginSlotStatusDTO.model_validate(slot.describe())
+        assert status.state == "failed" and status.instance is not None
+        assert status.instance.instance_id == "instance-1"
+        assert status.error == "插件进程已退出: exit_code=23；需显式重启，不自动重放在途操作"
+        assert slot.stopped.is_set() and changed.is_set()
+        process.process.poll.assert_called_once_with()
+    finally:
+        process.is_alive.side_effect = None
+
+
+async def test_ready_checks_runtime_services_independent_of_display_and_order(blocked_plugin):
+    owner, _, binding = blocked_plugin
+    slot = owner.slots[owner.key(binding)]
+    declaration = slot.declaration.model_dump()
+    services = [
+        {"service_id": "echo", "service_type": "terminal", "protocol": "http"},
+        {"service_id": "socket", "service_type": "terminal", "protocol": "websocket"},
+    ]
+    declaration["contributes"]["services"] = [{**service, "ui": {"tools": {
+        "inspect": {"activity": {"running": {"en": "Inspecting"}}},
+    }}} for service in services]
+    slot.declaration = ServicePluginManifest.model_validate(declaration)
+    payload = {**slot.receipt.model_dump(), "services": list(reversed(services)),
+        "capabilities": ["status", "shutdown", "observation"]}
+    receipt = PluginInstanceStatus.model_validate(payload)
+    owner._check_receipt(slot, receipt, receipt.instance_id)
+    for change in (
+        {"gateway_id": "other"}, {"instance_id": "other"}, {"package_version": "9.0.0"},
+        {"services": services[:1]}, {"services": [*services, {**services[0], "service_id": "extra"}]},
+        {"services": [services[0], {**services[1], "protocol": "http"}]},
+        {"capabilities": ["status", "shutdown"]},
+    ):
+        with pytest.raises(ValueError, match="身份、合同或服务清单|必需管理能力"):
+            owner._check_receipt(slot, PluginInstanceStatus.model_validate({**payload, **change}), receipt.instance_id)
+
+
+async def test_command_registrations_allow_extensions_and_order_but_check_routes(blocked_plugin):
+    owner, _, binding = blocked_plugin
+    slot = owner.slots[owner.key(binding)]
+    declaration = slot.declaration.model_dump()
+    declaration["requires"].append({"extension_point": "commands", "version": 1})
+    declaration["contributes"]["commands"] = [{"id": key, "title": key, "handler": key,
+        "arguments_schema": {}, "result_schema": {}} for key in ("first", "second")]
+    slot.declaration = ServicePluginManifest.model_validate(declaration)
+    commands = [{"command_id": key, "handler": key, "registration_id": key,
+        "future_optional": {"hint": key}} for key in ("second", "first")]
+    payload = {"instance_id": slot.receipt.instance_id, "commands": commands, "future_optional": True}
+    original_client = owner.client
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))) as client:
+        owner.client = client
+        try:
+            actual = await owner._command_registrations(slot, slot.receipt.instance_id, "http://plugin", "private")
+            assert set(actual) == {"first", "second"}
+            assert actual["first"].registration_id == "first"
+            for change in (
+                {"instance_id": "other"}, {"commands": commands[:1]}, {"commands": commands * 2},
+                {"commands": [{**command, "registration_id": "duplicate"} for command in commands]},
+                {"commands": [{**command, "handler": "wrong"} for command in commands]},
+            ):
+                payload = {"instance_id": slot.receipt.instance_id, "commands": commands, **change}
+                with pytest.raises(ValueError, match="实际注册与精确清单或实例不符"):
+                    await owner._command_registrations(slot, slot.receipt.instance_id, "http://plugin", "private")
+        finally:
+            owner.client = original_client
 
 
 @pytest.mark.parametrize("workspace_id", [None, "workspace-owner"])
@@ -165,6 +257,61 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
         assert restarted.instance.package_version == "2.0.0"
         assert restarted.instance.instance_id == "instance-2" and len(processes) == 2
         assert owner.references("stop.probe", "1.0.0") == []
+
+
+async def test_adopted_channel_slot_reconciles_unchanged_accounts_once(
+    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _, binding = blocked_plugin
+    slot = owner.slots[owner.key(binding)]
+    declaration = ServicePluginManifest.model_validate({
+        "id": "probe",
+        "name": "Probe",
+        "instance_scope": "gateway",
+        "runtime": "python",
+        "entrypoint": ["entry.py"],
+        "management_protocol_version": 1,
+        "requires": [
+            {"extension_point": "configuration", "version": 1},
+            {"extension_point": "services", "version": 1},
+            {"extension_point": "channels", "version": 1},
+        ],
+        "contributes": {
+            "configuration": {"type": "object", "additionalProperties": False},
+            "services": [{
+                "service_id": "channels",
+                "service_type": "channel",
+                "protocol": "http",
+            }],
+            "channels": [{
+                "id": "probe.mock",
+                "name": "Probe",
+                "service_id": "channels",
+                "contract_version": 1,
+                "registration_methods": ["credentials"],
+                "capabilities": ["direct_text"],
+            }],
+        },
+    })
+    slot.declaration = declaration
+    slot.channel_registrations = {"probe.mock": object()}
+    slot.channel_configuration_revision = None
+    hooks = Mock()
+    hooks.reconcile = AsyncMock()
+    hooks.deactivate = AsyncMock()
+    owner.channel_hooks = hooks
+    monkeypatch.setattr(owner, "declaration", lambda _binding: declaration)
+    persist = Mock()
+    monkeypatch.setattr(owner, "_persist_record", persist)
+
+    await owner.apply_binding(binding, revision="adopted-current", parameters={})
+    await owner.apply_binding(binding, revision="unrelated", parameters={})
+
+    hooks.reconcile.assert_awaited_once_with(slot, {}, "adopted-current")
+    assert slot.channel_configuration_revision == "adopted-current"
+    assert slot.revision == "unrelated"
+    persist.assert_called_once_with(owner.key(binding), slot)
 
 
 @pytest.mark.parametrize("stage", ["start", "publish"])
@@ -334,3 +481,73 @@ async def test_adoption_checks_process_identity_before_loading_saved_package(
     assert owner.key(binding) not in owner.slots
     assert owner.slots[owner.key(original)].state == "ready"
     assert len(processes) == 1 and processes[0].close.call_count == 0
+
+
+@pytest.fixture
+async def noisy_plugin(tmp_path: Path) -> AsyncIterator[tuple[GatewayPluginRuntime, PluginBinding, bytes, Path]]:
+    """真实子进程输出大块第三方 stderr；原日志不参与公共失败摘要。"""
+    source = tmp_path / "noisy-package"
+    source.mkdir()
+    head = b"third-party-stderr-head https://user:raw-secret@host/path\n"
+    tail = b"\nthird-party-stderr-tail\n"
+    payload = head + b"x" * (2 * 1024 * 1024) + tail
+    (source / "entry.py").write_text(
+        "import os\n"
+        f"payload = {head!r} + b'x' * {2 * 1024 * 1024} + {tail!r}\n"
+        "while payload:\n"
+        "    written = os.write(2, payload)\n"
+        "    payload = payload[written:]\n"
+        "raise SystemExit(42)\n",
+        encoding="utf-8",
+    )
+    (source / "plugin.jsonc").write_text(json.dumps({
+        "package_id": "stderr.probe", "version": "1.0.0", "name": "Stderr probe",
+        "target": native_plugin_target("python"),
+        "plugins": [{"id": "probe", "name": "Probe", "instance_scope": "gateway",
+                     "runtime": "python", "entrypoint": ["entry.py"], "management_protocol_version": 1,
+                     "requires": [{"extension_point": "services", "version": 1},
+                                  {"extension_point": "configuration", "version": 1}],
+                     "contributes": {"configuration": {"type": "object", "additionalProperties": False},
+                                     "services": [{"service_id": "echo", "service_type": "terminal", "protocol": "http"}]}}],
+    }), encoding="utf-8")
+    packages = PluginPackageStore(tmp_path / "packages")
+    packages.install_directory(source)
+    skills = GatewaySkillSourceOwner(gateway_id="gateway_" + "b" * 32, skills_root=tmp_path / "skills")
+    await skills.start()
+    home = tmp_path / "home"
+    owner = GatewayPluginRuntime(home=home, gateway_id=skills.gateway_id, packages=packages,
+        settings=lambda: {"logging": {}, "observation": {}}, workspace_root=lambda _: tmp_path, skill_sources=skills)
+    try:
+        yield owner, PluginBinding(package_id="stderr.probe", package_version="1.0.0", plugin_id="probe", enabled=True), payload, home / "state/logs"
+    finally:
+        await owner.close()
+        await skills.close()
+
+
+async def test_large_stderr_is_not_read_or_copied_into_failure_status(
+    noisy_plugin: tuple[GatewayPluginRuntime, PluginBinding, bytes, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, binding, payload, logs = noisy_plugin
+    original_open = Path.open
+    reads: list[Path] = []
+
+    def open_without_reading_raw_log(path: Path, mode: str = "r", *args, **kwargs):
+        if path.is_relative_to(logs) and path.suffix == ".log" and ("r" in mode or "+" in mode):
+            reads.append(path)
+            raise AssertionError("公共失败状态不得读取第三方原日志")
+        return original_open(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", open_without_reading_raw_log)
+        status = await owner.apply_binding(binding, revision="noisy-exit", parameters={})
+        reread = owner.slots[owner.key(binding)].describe()
+    assert reads == []
+    assert status == reread
+    assert status["state"] == "failed"
+    assert status["error"] == "启动实例失败: 插件在 ready 前退出: exit_code=42"
+    assert isinstance(status["log_id"], str) and status["log_id"].startswith("gateway:file:")
+    assert len(json.dumps(status, ensure_ascii=False).encode()) < 8192
+    assert "third-party-stderr" not in str(status) and "raw-secret" not in str(status)
+    raw_logs = list(logs.rglob("*.log"))
+    assert len(raw_logs) == 1
+    assert raw_logs[0].read_bytes() == payload

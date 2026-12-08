@@ -3,8 +3,9 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Virtuoso, VirtuosoMockContext } from "react-virtuoso";
 import ChatPanel from "./ChatPanel";
-import type { InternalDisplayProvenance, InternalExecutionDisplayPart } from "../../types/backend";
+import type { InternalDisplayProvenance, InternalExecutionDisplayItem } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
+import { TranscriptTestView } from "../../tests/fixtures/transcriptView";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 
 /** 真实 react-virtuoso 只在需要浏览器尺寸测量时才拒绝无 DOM 环境；
@@ -36,6 +37,8 @@ function createVirtuosoHostNode(): unknown {
     setAttribute: () => {},
     removeAttribute: () => {},
     querySelector: () => null,
+    getRootNode: () => ({activeElement:null}),
+    contains: () => false,
     getBoundingClientRect: () => ({
       x: 0,
       y: 0,
@@ -128,13 +131,11 @@ function panelProps(
     historyError: null,
     onLoadAroundTurn: async () => {},
     onLoadNewerMessages: async () => {},
+    onLoadLatestMessages: async () => {},
     onLoadOlderMessages: async () => {},
     onLoadTurnDetails: async () => {},
     onLoadAgentStateMessageRawContent: async () => "",
-    onRetryHistory: () => {},
     onReplayTurn: async () => {},
-    onRemovePending: async () => {},
-    onChangePendingPolicy: async () => {},
     ...overrides,
   };
 }
@@ -160,7 +161,25 @@ function virtuosoProps(renderer: ReactTestRenderer): Record<string, unknown> {
 }
 
 describe("ChatPanel Virtuoso 渲染引用", () => {
-  test("轮次候选展示序号和用户正文摘要，仅接纳已提交历史 Turn", () => {
+  test("无 Turn 执行按原终态提交收起，不按关联 Job 或 unknown outcome 猜测", () => {
+    installVirtuosoEnvironment();
+    const execution = {execution_id:"execution",job_id:"job",session_id:"session-1",thread_id:"thread-main",status:"unknown" as const,
+      created_at:"2026-11-23T00:00:00Z",updated_at:"2026-11-23T00:00:00Z",display_items:[],
+      response_items:[{id:"part",kind:"reasoning" as const,projection:"detail" as const,text:"内部执行正文",
+        source:{message_sequence:1,item_id:"item",item_sequence:1,logical_item_ordinal:0,}}]};
+    let renderer!: ReactTestRenderer, item!: ReactTestRenderer;
+    const panel = (terminal?:number) => withVirtuosoMock(<ChatPanel {...panelProps([])} internalExecutions={[{...execution,terminal_commit_id:terminal}]} />);
+    act(()=>{renderer=create(panel(),{createNodeMock:createVirtuosoHostNode});});
+    const renderItem=()=>{const props=renderer.root.findByType(Virtuoso).props;return <TranscriptTestView>{props.itemContent(0,props.data[0],props.context)}</TranscriptTestView>;};
+    act(()=>{item=create(renderItem());});
+    const header=()=>item.root.findAllByType("button").find(node=>JSON.parse(node.props["data-transcript-node"]??"null")?.source_ref.kind === "execution")!;
+    expect(header().props["aria-expanded"]).toBe(true);
+    act(()=>renderer.update(panel(7)));
+    act(()=>item.update(renderItem()));
+    expect(header().props["aria-expanded"]).toBe(false);
+    act(()=>{item.unmount();renderer.unmount();});
+  });
+  test("历史 Turn 保留稳定定位身份，活动投影不伪造 Turn，普通排队消息不进入时间线", () => {
     installVirtuosoEnvironment();
     const history: ConversationView = {
       ...conversation(""), conversationId: "turn-history", turnId: "turn-history", displayMode: "history", status: "done",
@@ -185,10 +204,6 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
     ])} />), {
       createNodeMock: createVirtuosoHostNode,
     }); });
-    const options = renderer!.root.findAllByType("option");
-    expect(options).toHaveLength(1);
-    expect(options[0].props.value).toBe("turn-history");
-    expect(options[0].children.join("")).toBe("第 9 轮 · 真实 用户 摘要");
     const virtuoso = virtuosoProps(renderer!);
     const items = virtuoso.data as Array<{ key: string; conversation: ConversationView }>;
     const computeItemKey = virtuoso.computeItemKey as (
@@ -220,7 +235,7 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
     act(() => renderer!.unmount());
   });
 
-  test("流式更新和取消后重试保持回调引用，同时读取最新历史状态", () => {
+  test("流式更新和分页保持回调引用，同时读取最新的加载状态", () => {
     installVirtuosoEnvironment();
     const first = panelProps([conversation("第一段")]);
     let renderer: ReactTestRenderer;
@@ -247,49 +262,36 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
     expect(streamingProps.computeItemKey).toBe(initialProps.computeItemKey);
     expect(streamingProps.context).toBe(initialProps.context);
 
-    let retryCount = 0;
-    const retry = () => {
-      retryCount += 1;
-    };
     act(() => {
       renderer!.update(
         withVirtuosoMock(
           <ChatPanel
             {...first}
-            conversations={[conversation("取消后重试的流式正文")]}
+            conversations={[conversation("分页期间的流式正文")]}
             hasOlderMessages
             loadingOlderMessages
-            historyError="历史加载仍在进行"
-            onRetryHistory={retry}
           />,
         ),
       );
     });
-    const retryProps = virtuosoProps(renderer!);
+    const pagingProps = virtuosoProps(renderer!);
 
-    expect(retryProps.components).toBe(initialProps.components);
-    expect(retryProps.itemContent).toBe(initialProps.itemContent);
-    expect(retryProps.computeItemKey).toBe(initialProps.computeItemKey);
-    expect(retryProps.context).not.toBe(streamingProps.context);
-
-    expect(renderer!.root.findAllByProps({ role: "alert" })).toHaveLength(1);
-    expect(renderer!.root.findAll(
-      (node) => node.children.includes("正在加载更早消息…"),
-    )).toHaveLength(1);
-    const retryButton = renderer!.root.findByProps({ children: "重试" });
-    retryButton.props.onClick();
-    expect(retryCount).toBe(1);
+    expect(pagingProps.components).toBe(initialProps.components);
+    expect(pagingProps.itemContent).toBe(initialProps.itemContent);
+    expect(pagingProps.computeItemKey).toBe(initialProps.computeItemKey);
+    expect(pagingProps.context).not.toBe(streamingProps.context);
+    expect(renderer!.root.findByProps({ "aria-label": "正在加载更早消息…" })).toBeDefined();
 
     act(() => renderer!.unmount());
   });
 });
 
-  test("汇报入口只回传当前 Session 精确 child/execution 来源，DOM 不暴露来源身份", () => {
+  test("汇报入口只回传当前 Session 精确 child/Turn 来源，DOM 不暴露来源身份", () => {
     installVirtuosoEnvironment();
     const source: InternalDisplayProvenance = {
-      source_session_id: "session-1", source_thread_id: "child-private", source_execution_id: "execution-private",
+      source_session_id: "session-1", source_thread_id: "child-private", source_turn_id: "turn-private", source_execution_id: "execution-private",
     };
-    const display: InternalExecutionDisplayPart = {
+    const display: InternalExecutionDisplayItem = {
       kind: "generated_session_result", text: "子线程已提交报告。", item_id: "notice-private", item_sequence: 1,
       logical_item_ordinal: 0, created_at: "2026-10-22T00:00:00Z", provenance: source,
     };
@@ -298,7 +300,7 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
     act(() => { renderer = create(withVirtuosoMock(<ChatPanel {...panelProps([])}
       internalExecutions={[{ execution_id: "target-execution", job_id: "job-report", session_id: "session-1",
         thread_id: "thread-main", status: "completed", created_at: display.created_at, updated_at: display.created_at,
-        display_parts: [display], response_parts: [] }]}
+        display_items: [display], response_items: [] }]}
       onOpenChildReport={(target) => opened.push(target)} />), { createNodeMock: createVirtuosoHostNode }); });
     const props = renderer.root.findByType(Virtuoso).props;
     const renderItem = (provenance: InternalDisplayProvenance) => props.itemContent(0, {
@@ -317,7 +319,7 @@ describe("ChatPanel Virtuoso 渲染引用", () => {
       { ...source, source_session_id: "copied-source-session" },
       { ...source, source_thread_id: "thread-main" },
       { ...source, source_thread_id: undefined },
-      { ...source, source_execution_id: undefined },
+      { ...source, source_turn_id: undefined },
     ]) {
       act(() => { item = create(renderItem(invalid)); });
       expect(item.root.findAllByType("button")).toHaveLength(0);

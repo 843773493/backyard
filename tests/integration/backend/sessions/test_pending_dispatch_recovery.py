@@ -21,15 +21,16 @@ from app.core.job_event_bus import JobEventBus
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.schemas.event import Event
 from app.schemas.internal_v2.common import JobStatus, MessageRole
 from app.schemas.internal_v2.job import JobControlRequest
 from app.schemas.internal_v2.message import MessageDTO
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
-from app.services.infrastructure.pending_request_store import PendingRequestStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
@@ -47,6 +48,7 @@ class _HeldExecutor:
     async def run(self, job: JobRuntimeStateProtocol) -> str:
         assert job.progress_reporter is not None
         job.progress_reporter("agent_loop_ready")
+        job.protected_operations_settled.set()
         self.started.put_nowait(job.job_id)
         await asyncio.Future()
         raise AssertionError("执行屏障不应自行结束")
@@ -55,10 +57,13 @@ class _HeldExecutor:
 async def _stop_jobs(jobs: JobService) -> None:
     jobs.close_admission()
     tasks = [job.task for job in jobs._jobs.values() if job.task is not None]
-    # 用产品暂停使旧执行端口安静退出；取消会按既有语义启动下一项。
-    for job in jobs._jobs.values():
-        if job.task is not None and not job.task.done():
+    # 暂停保留原 task；暂停后取消当前执行，关闭推进门以保留后续队列。
+    for job in tuple(jobs._jobs.values()):
+        live = job.task is not None and not job.task.done()
+        if live and job.status != JobStatus.cancelling:
             await jobs.control(job.job_id, JobControlRequest(action="pause"))
+        if live or job.status == JobStatus.cancelling:
+            await jobs.control(job.job_id, JobControlRequest(action="cancel"))
     if tasks:
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
     await jobs.drain_finalizations()
@@ -71,9 +76,10 @@ class PendingRecoveryCase:
     queued: tuple[tuple[str, str], tuple[str, str]]
     jobs: JobService
     executor: _HeldExecutor
-    store: PendingRequestStore
+    store: ExecutionQueueService
     workspace_id: str
     workspace_root: Path
+    events: list[Event]
 
 
 @pytest.fixture
@@ -110,15 +116,15 @@ async def pending_recovery_case(request: pytest.FixtureRequest, monkeypatch: pyt
         main_thread_resolver=workspace.resolver.main_thread_id, checkpointer=saver,
         workspace_root=workspace_root,
     )
-    store = PendingRequestStore(
+    store = ExecutionQueueService(
         sessions_dir=workspace.sessions_root,
-        owner=saver, input_reader=lambda reference: messages.accepted_job_message(reference, display=False),
+        owner=saver, input_reader=lambda reference: messages.accepted_job_message(reference),
     )
 
     def scheduler(executor: _HeldExecutor) -> JobService:
         return JobService(
             job_event_bus=JobEventBus(), job_executor=executor,
-            pending_request_store=store, input_owner=messages, terminal_status_writer=saver,
+            execution_queue_service=store, input_owner=messages, terminal_status_writer=saver,
             session_lifecycle_guard=workspace.resolver.resolve_session_node_for_runtime,
         )
 
@@ -126,6 +132,12 @@ async def pending_recovery_case(request: pytest.FixtureRequest, monkeypatch: pyt
     source = scheduler(source_executor)
     cold_executor = _HeldExecutor()
     cold = scheduler(cold_executor)
+    observed: list[Event] = []
+
+    async def record(event: Event) -> None:
+        observed.append(event)
+
+    await cold._bus.register_durable_listener(record)
     try:
         queued = []
         for thread_id in threads:
@@ -139,8 +151,8 @@ async def pending_recovery_case(request: pytest.FixtureRequest, monkeypatch: pyt
                     created_at=now, updated_at=now,
                 )
                 messages.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
-                    execution_binding=identity, message_id=message.message_id, agent_id="default", provider_id=None,
-                    delivery_policy="after_turn", gateway_id=None, request_id=None, created_at=now.isoformat(),
+                    execution_binding=identity, message_id=message.message_id, agent_id="default", model_plan_id="default",
+                    queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=now.isoformat(),
                 ))
                 dispatch = await source.start_job(
                     session_id, message.content, thread_id=thread_id,
@@ -158,14 +170,20 @@ async def pending_recovery_case(request: pytest.FixtureRequest, monkeypatch: pyt
         # 通过产品取消终结占位执行；旧运行面停派发，保留其后的真实等待项。
         async def stopped_dispatch(*_args, **_kwargs):
             return False
-        monkeypatch.setattr(source, "_start_next_pending", stopped_dispatch)
+        monkeypatch.setattr(source, "_dispatch_next_queued_execution", stopped_dispatch)
         for state in tuple(source._jobs.values()):
             if state.status == JobStatus.paused:
                 await source.control(state.job_id, JobControlRequest(action="cancel"))
-        assert [item.job_id for item in await store.load(session_id)] == [job for group in queued for job in group]
+        # 本装具验证可派发队列的恢复；关闭旧运行面用过的暂停门须显式恢复。
+        # 派发入口已在上面禁用，只清除同一 owner 的原持久门，不启动旧面任务。
+        for thread_id in threads:
+            await source.control_thread_advancement(
+                session_id, thread_id, action="resume", expected_execution_id=None,
+            )
+        assert [item.cursor.admission.job_id for item in (await store.load(session_id)).records] == [job for group in queued for job in group]
         yield PendingRecoveryCase(
             session_id, threads, tuple(queued), cold, cold_executor, store,
-            workspace.workspace_id, workspace_root,
+            workspace.workspace_id, workspace_root, observed,
         )
     finally:
         await _stop_jobs(source)
@@ -179,19 +197,26 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
     pending_recovery_case: PendingRecoveryCase, monkeypatch: pytest.MonkeyPatch, failure: str,
 ) -> None:
     case = pending_recovery_case
-    original_save = case.jobs._pending_requests.refresh_version
+    original_refresh = case.jobs._pending_requests.refresh_version
+    original_load = case.jobs._load_pending_records
     original_start = case.jobs._start_job_task
-    save_calls = 0
     starts: list[str] = []
-    failing_save = {"load_projection": 1, "first_dispatch_projection": 2, "sibling_dispatch_projection": 3}.get(failure)
+    fail_projection = failure not in {"load_projection", "sibling_task"}
+    target = 1 if failure == "sibling_dispatch_projection" else 0
+    target_active_job = None if failure == "load_projection" else case.queued[target][0]
     fail_task = failure == "sibling_task"
 
-    async def save_once(session_id):
-        nonlocal save_calls
-        save_calls += 1
-        if save_calls == failing_save:
+    async def refresh_once(session_id):
+        nonlocal fail_projection
+        active_job = case.jobs._thread_current_job.get((session_id, case.threads[target]))
+        if fail_projection and active_job == target_active_job:
+            fail_projection = False
             raise OSError("injected queue persistence failure")
-        await original_save(session_id)
+        await original_refresh(session_id)
+
+    async def fail_load_once(*args, **kwargs):
+        monkeypatch.setattr(case.jobs, "_load_pending_records", original_load)
+        raise OSError("injected queue load failure")
 
     def start_once(job):
         nonlocal fail_task
@@ -201,21 +226,24 @@ async def test_real_pending_queue_retries_without_replacing_or_replaying_sibling
         starts.append(job.job_id)
         original_start(job)
 
-    monkeypatch.setattr(case.jobs._pending_requests, "refresh_version", save_once)
+    monkeypatch.setattr(case.jobs._pending_requests, "refresh_version", refresh_once)
+    if failure == "load_projection":
+        monkeypatch.setattr(case.jobs, "_load_pending_records", fail_load_once)
     monkeypatch.setattr(case.jobs, "_start_job_task", start_once)
     with pytest.raises(OSError, match="injected"):
-        await case.jobs.list_pending(case.session_id)
+        await case.jobs.start_restored_executions()
     initial = dict(case.jobs._jobs)
     initial_tasks = {key: job.task for key, job in initial.items() if job.task is not None}
     if failure.startswith("sibling"):
         assert starts == [case.queued[0][0]]
         assert list(initial_tasks) == [case.queued[0][0]]
+    await case.jobs.start_restored_executions()
     snapshot = await case.jobs.list_pending(case.session_id)
     assert starts == [group[0] for group in case.queued]
     assert all(case.jobs._jobs[key] is job for key, job in initial.items())
     assert all(case.jobs._jobs[key].task is task for key, task in initial_tasks.items())
     assert [item.job_id for item in snapshot.requests] == [group[1] for group in case.queued]
-    assert [item.job_id for item in await case.store.load(case.session_id)] == [group[1] for group in case.queued]
+    assert [item.cursor.admission.job_id for item in (await case.store.load(case.session_id)).records] == [group[1] for group in case.queued]
     for group in case.queued:
         assert await asyncio.wait_for(case.executor.started.get(), 5) == group[0]
     assert case.executor.started.empty()
@@ -237,7 +265,8 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
 ) -> None:
     """派发硬错误后直接取消；冷 owner 必须看到取消，不能恢复成原请求。"""
     case = pending_recovery_case
-    references = {item.job_id: item for item in await case.store.load(case.session_id)}
+    references = {item.cursor.admission.job_id: item.cursor.admission
+                  for item in (await case.store.load(case.session_id)).records}
     original_save = case.jobs._pending_requests.refresh_version
     original_start = case.jobs._start_job_task
     saves = 0
@@ -246,7 +275,7 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
     async def fail_dispatch_projection(session_id: str) -> None:
         nonlocal saves
         saves += 1
-        if failure == "dispatch_projection" and saves == 2:
+        if failure == "dispatch_projection" and saves == 1:
             raise OSError("injected dispatch save failure")
         await original_save(session_id)
 
@@ -259,7 +288,7 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
     monkeypatch.setattr(case.jobs._pending_requests, "refresh_version", fail_dispatch_projection)
     monkeypatch.setattr(case.jobs, "_start_job_task", fail_task_start)
     with pytest.raises(OSError, match="injected"):
-        await case.jobs.list_pending(case.session_id)
+        await case.jobs.start_restored_executions()
     first, successor = case.queued[0]
     job = case.jobs._jobs[first]
     successor_job = case.jobs._jobs[successor]
@@ -290,11 +319,11 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
             await cancel()
         assert job.status == JobStatus.cancelling
         assert case.jobs._thread_current_job[(case.session_id, case.threads[0])] == first
-        assert case.jobs._input_owner.accepted_job_outcome(references[first]) == "unknown"
+        assert (await case.store.record(case.session_id, case.threads[0], first)).outcome == "unknown"
         assert starts == []
         if fail_queued:
             assert successor_job.status == JobStatus.cancelled
-            events = await case.jobs._bus.list_events(successor)
+            events = [event for event in case.events if event.job_id == successor]
             assert [event.type for event in events].count("job_cancelled") == 1
     result = await cancel()
     assert job.status == JobStatus.cancelled
@@ -310,7 +339,7 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
         assert all(item.status == JobStatus.cancelled for item in case.jobs._jobs.values())
         assert case.jobs._thread_current_job == {}
         assert starts == []
-    events = await case.jobs._bus.list_events(first)
+    events = [event for event in case.events if event.job_id == first]
     assert [event.type for event in events].count("job_cancelled") == 1
     cold_saver = RolloutCheckpointSaver(sessions_dir=case.store._path_resolver.sessions_root)
     admission = cold_saver.execution_admission_for_job(
@@ -319,12 +348,12 @@ async def test_cancel_unstarted_recovery_commits_terminal_and_wakes_original_fif
     assert cold_saver.runtime_execution_outcome(
         case.session_id, case.threads[0], admission.execution_id,
     ) == "cancelled"
-    remaining = await case.store.load(case.session_id)
-    assert [item.job_id for item in remaining] == (list(case.queued[1]) if operation == "cancel" else [])
+    remaining = (await case.store.load(case.session_id)).records
+    assert [item.cursor.admission.job_id for item in remaining] == (list(case.queued[1]) if operation == "cancel" else [])
     if operation == "force_interrupt":
         for identity, reference in references.items():
-            assert case.jobs._input_owner.accepted_job_outcome(reference) == "cancelled"
-            events = await case.jobs._bus.list_events(identity)
+            assert (await case.store.record(reference.session_id, reference.thread_id, identity)).outcome == "cancelled"
+            events = [event for event in case.events if event.job_id == identity]
             assert [event.type for event in events].count("job_cancelled") == 1
 
 
@@ -336,8 +365,7 @@ async def test_live_cancel_write_failure_retains_owner_and_retry_uses_original_f
 ) -> None:
     """真实准入和执行端口生成取消故障；失败不能变业务失败或释放原槽。"""
     case = pending_recovery_case
-    references = {item.job_id: item for item in await case.store.load(case.session_id)}
-    await case.jobs.list_pending(case.session_id)
+    await case.jobs.start_restored_executions()
     for group in case.queued:
         assert await asyncio.wait_for(case.executor.started.get(), 5) == group[0]
     first, successor = case.queued[0]
@@ -366,7 +394,7 @@ async def test_live_cancel_write_failure_retains_owner_and_retry_uses_original_f
                 return await case.jobs.force_interrupt_active(reason="runtime_restart")
         return await case.jobs.control(first, JobControlRequest(action="cancel"))
 
-    if operation == "cancel_active":
+    if operation != "force_paused":
         result = await cancel()
         assert result.status == JobStatus.cancelling
         with pytest.raises(OSError) as raised:
@@ -375,41 +403,53 @@ async def test_live_cancel_write_failure_retains_owner_and_retry_uses_original_f
         with pytest.raises(OSError) as raised:
             await cancel()
     assert raised.value is fault
-    assert attempts == ["cancelled"], "失败后不能在同一次取消中隐式重试"
+    outcome = "execution_lost" if operation == "force_paused" else "cancelled"
+    assert attempts == [outcome], "失败后不能在同一次取消中隐式重试"
     assert case.jobs._jobs[first] is job and job.task is original_task
     assert job.status == JobStatus.cancelling and job.ended_at is None
     assert case.jobs._thread_current_job[(case.session_id, case.threads[0])] == first
-    assert case.jobs._input_owner.accepted_job_outcome(references[first]) == "unknown"
-    events = await case.jobs._bus.list_events(first)
+    assert (await case.store.record(case.session_id, case.threads[0], first)).outcome == "unknown"
+    events = [event for event in case.events if event.job_id == first]
     assert not {"job_failed", "job_cancelled"}.intersection(event.type for event in events)
     assert case.executor.started.empty()
     if operation == "force_paused":
-        assert all(other.status == JobStatus.cancelled for key, other in case.jobs._jobs.items() if key != first)
-        assert await case.store.load(case.session_id) == []
+        assert successor_job.status == JobStatus.queued
+        assert all(other.status == JobStatus.cancelled for key, other in case.jobs._jobs.items()
+                   if key not in {first, successor})
+        assert [item.cursor.admission.job_id for item in (await case.store.load(case.session_id)).records] == [successor]
     else:
         assert successor_job.status == JobStatus.queued
         # drain 必须暴露背景写入错误；先让仍正常运行的 sibling 通过产品暂停退出。
         sibling = case.jobs._jobs[case.queued[1][0]]
         await case.jobs.control(sibling.job_id, JobControlRequest(action="pause"))
+        await case.jobs.control(sibling.job_id, JobControlRequest(action="cancel"))
     with pytest.raises(BaseExceptionGroup) as drained:
         await case.jobs.drain_finalizations()
     assert drained.value.exceptions == (fault,)
 
     result = await cancel()
     assert job.status == JobStatus.cancelled and job.ended_at is not None
-    assert attempts == ["cancelled", "cancelled"]
+    assert attempts == [outcome, outcome]
     assert job.task is original_task and case.jobs._jobs[successor] is successor_job
     if operation == "force_paused":
         assert result == 1
         assert case.jobs._thread_current_job == {}
     else:
         assert result.status == JobStatus.cancelled
+        if operation == "cancel_paused":
+            assert case.jobs.advancement_paused(case.session_id, case.threads[0])
+            assert successor_job.status == JobStatus.queued and job.task is original_task
+            assert case.executor.started.empty()
+            await case.jobs.control_thread_advancement(
+                case.session_id, case.threads[0], action="resume", expected_execution_id=None,
+            )
         assert case.jobs._thread_current_job[(case.session_id, case.threads[0])] == successor
         assert await asyncio.wait_for(case.executor.started.get(), 5) == successor
         assert case.executor.started.empty()
         await case.jobs.control(successor, JobControlRequest(action="pause"))
+        await case.jobs.control(successor, JobControlRequest(action="cancel"))
     await case.jobs.drain_finalizations()
-    events = await case.jobs._bus.list_events(first)
+    events = [event for event in case.events if event.job_id == first]
     assert [event.type for event in events].count("job_cancelled") == 1
     assert not any(event.type == "job_failed" for event in events)
     cold_saver = RolloutCheckpointSaver(sessions_dir=case.store._path_resolver.sessions_root)
@@ -418,7 +458,7 @@ async def test_live_cancel_write_failure_retains_owner_and_retry_uses_original_f
     )
     assert cold_saver.runtime_execution_outcome(
         case.session_id, case.threads[0], admission.execution_id,
-    ) == "cancelled"
+    ) == outcome
 
 
 @pytest.mark.asyncio
@@ -452,11 +492,12 @@ async def test_prebody_cancel_write_failure_clears_only_after_original_job_retry
     if defer_callback:
         monkeypatch.setattr(case.jobs, "_on_finalization_done", defer_done)
     monkeypatch.setattr(case.jobs, "_run_job_background", wait_before_body)
-    await case.jobs.list_pending(case.session_id)
+    await case.jobs.start_restored_executions()
     await asyncio.wait_for(entered.wait(), 5)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == case.queued[1][0]
     sibling = case.jobs._jobs[case.queued[1][0]]
     await case.jobs.control(sibling.job_id, JobControlRequest(action="pause"))
+    await case.jobs.control(sibling.job_id, JobControlRequest(action="cancel"))
     job = case.jobs._jobs[first]
     original_task = job.task
     writer = case.jobs._terminal_status_writer
@@ -485,7 +526,7 @@ async def test_prebody_cancel_write_failure_clears_only_after_original_job_retry
     assert case.jobs._thread_current_job[(case.session_id, case.threads[0])] == first
     assert case.jobs._jobs[successor].status == JobStatus.queued
     assert case.executor.started.empty()
-    events = await case.jobs._bus.list_events(first)
+    events = [event for event in case.events if event.job_id == first]
     assert not {"job_failed", "job_cancelled"}.intersection(event.type for event in events)
 
     result = await case.jobs.control(first, JobControlRequest(action="cancel"))
@@ -496,7 +537,8 @@ async def test_prebody_cancel_write_failure_clears_only_after_original_job_retry
         original_callback(deferred[0], records_errors=True)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == successor
     await case.jobs.control(successor, JobControlRequest(action="pause"))
+    await case.jobs.control(successor, JobControlRequest(action="cancel"))
     await case.jobs.drain_finalizations()
-    events = await case.jobs._bus.list_events(first)
+    events = [event for event in case.events if event.job_id == first]
     assert [event.type for event in events].count("job_cancelled") == 1
     assert not any(event.type == "job_failed" for event in events)

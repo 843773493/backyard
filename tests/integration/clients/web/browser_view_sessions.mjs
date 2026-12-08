@@ -5,6 +5,8 @@ import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { gatewayWorkspaceKey } from "../../../../src/clients/web/src/api/workspaceIdentity.ts";
 import { browserViewKey } from "../../../../src/clients/web/src/state/browserViewStore.ts";
+import { SESSION_VIEW_PROJECTION_VERSION } from "../../../../src/clients/web/src/state/sessionViewState.ts";
+import { newOperationId } from "../../../support/operation_ids.mjs";
 
 function required(name) {
   const value = process.env[name];
@@ -76,7 +78,7 @@ function observe(page, name) {
 
 async function initialize(page) {
   await page.goto(new URL("/", baseUrl).href, { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("button", { name: "刷新资源树", exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const workspaces = await api(page, "/api/gateway/workspaces");
   assert.deepEqual(workspaces.active_workspace, { gateway_id: gatewayId, workspace_id: workspaceId });
   assert.equal((await api(page, "/api/v1/workspace")).workspace_id, workspaceId);
@@ -118,13 +120,20 @@ async function assertRestored(thread, saved) {
   await expect(thread.getByRole("button", { name: "切换会话资源", exact: true })).toHaveAttribute("aria-expanded", "true");
   await expect(thread.getByRole("tab", { name: "更改", exact: true })).toHaveAttribute("aria-selected", "true");
   const scroller = thread.locator(".chat-virtual-list");
-  const anchor = thread.locator(`article.chat-turn[data-turn-id="${saved.turn_anchor}"]`);
-  await expect(anchor).toBeVisible();
-  await waitUntil(async () => {
-    const viewport = await scroller.boundingBox();
-    const item = await anchor.boundingBox();
-    return viewport && item && Math.abs(viewport.y - item.y - saved.scroll_offset) < 5;
-  }, "真实滚动锚点恢复");
+  assert.equal(saved.projection_version, SESSION_VIEW_PROJECTION_VERSION);
+  assert.ok(saved.reading_anchor?.node_key);
+  await waitUntil(() => scroller.evaluate((element, anchor) => {
+    const node = [...element.querySelectorAll('[data-transcript-node]')]
+      .find(node => node.dataset.transcriptNode === JSON.stringify(anchor.node_key));
+    if (!node || !node.getBoundingClientRect().height) return false;
+    const blocks = [...node.querySelectorAll('p, pre, li, blockquote, h1, h2, h3, h4, table, img')]
+      .filter(block => block.closest('[data-transcript-node]') === node
+        && !block.parentElement?.closest('p, pre, li, blockquote, h1, h2, h3, h4, table, img')?.closest('[data-transcript-node]')?.isSameNode(node));
+    const target = blocks[anchor.content_position.block] ?? node;
+    const box=target.getBoundingClientRect(), viewport=element.getBoundingClientRect();
+    const point=box.top+Math.min(anchor.content_position.offset_px,box.height);
+    return Math.abs(point-viewport.top-anchor.viewport_offset_px)<5;
+  }, saved.reading_anchor), "真实展示节点和节点内位置恢复");
 }
 
 /** 只暂停真实请求；新页面没有旧 JS 内存，先显内容只能来自浏览器持久缓存。 */
@@ -160,10 +169,14 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
     let cachedControlCount = 0;
     if (expectCache) {
       await expect(cached).toBeVisible();
-      await expect(cached.locator(".native-thread-status")).toHaveText("已显示上次历史缓存，正在同步会话…");
+      const sync = cached.locator('[data-status-section="system"]');
+      await expect(sync).toHaveText("提示 1");
+      await sync.click();
+      await expect(cached.locator('[data-status-panel="system"]')).toContainText("正在显示本机历史缓存");
+      assert.equal(await cached.locator(".native-thread-status").count(), 0, "同步状态不插入 transcript 顶部");
       // Playwright 的 disabled matcher 只识别表单控件，不识别 fieldset 自身。
       await expect(cached.locator("fieldset")).toHaveJSProperty("disabled", true);
-      const controls = await cached.locator("button, input, select, textarea").evaluateAll(nodes =>
+      const controls = await cached.locator("fieldset button, fieldset input, fieldset select, fieldset textarea").evaluateAll(nodes =>
         nodes.map(node => ({ tag: node.tagName, disabled: node.matches(":disabled") })));
       cachedControlCount = controls.length;
       assert.ok(cachedControlCount > 0, "缓存正文必须包含真实操作控件，不能用空集合证明只读");
@@ -223,9 +236,9 @@ try {
   await threadA.getByRole("button", { name: "切换会话资源", exact: true }).click();
   await threadA.getByRole("tab", { name: "更改", exact: true }).click();
   const scroller = threadA.locator(".chat-virtual-list");
+  // 资源列重排后以用户仍可见的最新回合为基准。
+  await expect(scroller.locator('.chat-turn[data-turn-id="job-0008"]')).toBeInViewport();
   await scroller.hover();
-  // 资源列展开会改变聊天宽度；以重排后真实尾部为滚轮基准。
-  await waitUntil(async () => await scroller.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop) < 2, "资源列重排后的聊天尾部");
   const before = await scroller.evaluate(node => node.scrollTop);
   scrollMeasurements.push({ phase: "before-wheel", ...await scroller.evaluate(node => ({ top: node.scrollTop, height: node.scrollHeight, viewport: node.clientHeight })) });
   assert.ok(before > 20, "装具必须产生真实可滚动聊天内容");
@@ -238,7 +251,7 @@ try {
   let saved;
   await waitUntil(async () => {
     saved = await readView(pageA, gatewayId);
-    return saved?.follow_latest === false && saved.turn_anchor !== null;
+    return saved?.follow_latest === false && saved.reading_anchor?.node_key !== undefined;
   }, "浏览器持久化滚动位置");
   assert.equal(saved.gateway_id, gatewayId);
   assert.equal(saved.workspace_id, workspaceId);
@@ -275,7 +288,7 @@ try {
   await expect(pageB.locator(`section.boxteam-thread[data-session-id="${unopenedSessionId}"]`)).toHaveCount(0);
   const accepted = await api(pageB, `/api/v1/sessions/${unopenedSessionId}/threads/${unopenedThreadId}/messages`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message: { role: "user", content: "后台完成通知测试" }, run: { mode: "single_agent", agent_id: "default" } }),
+    body: JSON.stringify({ operation_id: newOperationId(), message: { role: "user", content: "后台完成通知测试" }, run: { mode: "single_agent", agent_id: "default" } }),
   });
   assert.equal(accepted.thread_id, unopenedThreadId);
   let job;
@@ -285,13 +298,15 @@ try {
     return ["completed", "succeeded"].includes(job.status);
   }, "后台任务完成", 60_000);
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(pageA.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible({ timeout: 30_000 });
   await pageB.bringToFront();
   let releaseRead;
   const readReleased = new Promise(resolve => { releaseRead = resolve; });
-  const matchesRead = url => url.pathname === `/api/v1/sessions/${unopenedSessionId}/main-thread`;
+  const matchesRead = url => url.pathname === `/api/v1/sessions/${unopenedSessionId}`;
   await pageB.route(matchesRead, async route => {
     const request = route.request();
     if (request.method() !== "GET" || request.headers()["x-boxteam-workspace-id"] !== workspaceId
@@ -305,7 +320,7 @@ try {
   });
   try {
     await pageB.locator(`button[data-session-id="${unopenedSessionId}"]`).dblclick();
-    await waitUntil(() => unreadReadProof.heldRequests.length > 0, "未读会话的真实 main-thread 查询进入延迟点");
+    await waitUntil(() => unreadReadProof.heldRequests.length > 0, "未读会话携带主 Thread 身份的真实 Session 查询进入延迟点");
     await expect(threadB.getByTestId("composer-input")).toBeVisible();
     await expect(pageB.locator(`section.boxteam-thread[data-session-id="${unopenedSessionId}"]`)).toHaveCount(0);
     const openingRow = pageB.locator(`button[data-session-id="${unopenedSessionId}"]`);
@@ -355,6 +370,7 @@ try {
     assert.equal(response.status(), 200, await response.text());
     const payload = await response.json();
     assert.equal(payload.data.session_id, unopenedSessionId);
+    assert.equal(payload.data.workspace_id, workspaceId);
     assert.equal(payload.data.thread_id, unopenedThreadId);
     assert.ok(payload.request_id);
     assert.equal(response.headers()["x-request-id"], payload.request_id);
@@ -371,11 +387,13 @@ try {
   await expect(readThread).toContainText("后台完成通知已生成。");
   await expect(pageB.getByRole("region", { name: "跨工作区搜索结果", exact: true })
     .getByRole("status", { name: "会话有未读结果", exact: true })).toHaveCount(0);
-  await pageB.getByRole("button", { name: "搜索会话", exact: true }).click();
+  await pageB.getByRole("searchbox", { name: "查找会话", exact: true }).press("Escape");
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)).toBeVisible();
   await expect(pageB.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toHaveCount(0);
   await expect(pageA.locator(`button[data-session-id="${unopenedSessionId}"]`)
+    .locator("..")
     .getByRole("status", { name: "会话有未读结果", exact: true })).toBeVisible();
   const activity = await api(pageB, "/api/v1/session-catalog/events?after=0&limit=100");
   const event = activity.items.find(item => item.session_id === unopenedSessionId);

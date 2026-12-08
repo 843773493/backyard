@@ -26,6 +26,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 使用当前文件的隔离工作区。
 )
+from tests.support.api_helpers import read_llm_request_logs
 
 
 @pytest.fixture
@@ -179,13 +180,13 @@ async def test_canonical_rejection_keeps_dynamic_fields_out_of_public_execution_
     assert result.payload["tool_outcome"] == "unknown" and result.payload["execution_confirmed"] is False
     root = f"/api/v1/sessions/{session_id}/turns/{accepted['turn_id']}/message-stream"
     snapshot = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
-    logs = await case.client.get(f"/api/v1/sessions/{session_id}/llm-request-logs")
+    logs = await read_llm_request_logs(case.client, session_id)
     traces = await case.client.get(f"/api/v1/sessions/{session_id}/traces", params={"thread_id": thread_id})
-    for response in (snapshot, logs, traces):
+    for response in (snapshot, traces):
         assert response.status_code == 200, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
     assert snapshot.json()["data"]["stream_status"] == "failed"
-    public = json.dumps([failed, result.payload, snapshot.json(), logs.json(), traces.json()], ensure_ascii=False)
+    public = json.dumps([failed, result.payload, snapshot.json(), logs, traces.json()], ensure_ascii=False)
     assert "private-canonical-field.sqlite" not in public
     checkpoints = list(case.container.checkpointer.list(None))
     assert "private-canonical-field.sqlite" not in repr(checkpoints)
@@ -232,11 +233,11 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     failing = True
     observed: list[str] = []
 
-    def search(_self: object, query: str) -> list[dict[str, str]]:
+    def search(query: str, **_kwargs: object) -> list[dict[str, str]]:
         observed.append(query)
         if failing:
             raise dependency_error
-        return [{"title": "恢复后的搜索结果", "link": url, "snippet": "外部依赖恢复"}]
+        return [{"title": "恢复后的搜索结果", "url": url, "snippet": "外部依赖恢复"}]
 
     handle = httpx.AsyncHTTPTransport.handle_async_request
 
@@ -248,42 +249,52 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
             return httpx.Response(200, request=request, headers={"content-type": "text/plain"}, text="外部依赖恢复")
         return await handle(transport, request)
 
-    monkeypatch.setattr(web_tools.DuckDuckGoSearchResults, "invoke", search)
+    monkeypatch.setattr(web_tools, "search_web", search)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fetch)
     arguments = {"query": "Python documentation"} if tool_name == "web_search" else {"urls": [url]}
     reply = _tool_reply("invoke_extension_tool", {"tool_name": tool_name, "arguments": arguments}, "web-dependency")
-    calls = await case.plan(session_id, [reply])
+    calls = await case.plan(session_id, [reply, {"content": "网页暂不可用，已保留原因。"}])
     with caplog.at_level(logging.ERROR):
         accepted = await _send(case, session_id, "验证网页工具依赖失败，保留明确的恢复依据。")
         job_id = accepted["job_id"]
         assert isinstance(job_id, str)
-        job = await _job(case, job_id, expected="failed")
+        job = await _job(case, job_id)
     assert observed == ["Python documentation" if tool_name == "web_search" else url]
-    assert case.call_count(session_id, thread_id) == 1
+    assert case.call_count(session_id, thread_id) == 2
     items = case.container.checkpointer._storage.storage.read_items(session_id, thread_id)
-    result, = [item for item in items if item.semantic_kind == "tool_result"]
+    result, = [item for item in items
+               if item.semantic_kind == "tool_result" and item.producer_ref["producer_kind"] == "tool"]
     assert isinstance(result.payload, Mapping)
     assert result.payload["tool_call_id"] == calls[0] + ":tool-call:web-dependency"
     assert result.payload["name"] == "invoke_extension_tool"
-    assert result.payload["tool_outcome"] == "unknown" and result.payload["execution_confirmed"] is False
+    assert result.payload["tool_outcome"] == "failure"
+    message, = [message for message in case.request(calls[1])["messages"] if message["role"] == "tool"]
+    assert message["content"] == result.payload["content"]
+    assert ("stage=web-search" if tool_name == "web_search" else "stage=web-fetch") in message["content"]
     root = f"/api/v1/sessions/{session_id}/turns/{accepted['turn_id']}/message-stream"
     snapshot = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
     assert snapshot.status_code == 200, snapshot.text
     frozen_stream = snapshot.json()["data"]
-    assert frozen_stream["stream_status"] == "failed"
-    logs = await case.client.get(f"/api/v1/sessions/{session_id}/llm-request-logs")
+    assert frozen_stream["stream_status"] == "completed" and frozen_stream.get("failure") is None
+    events = await case.container.message_stream_store.list_events(
+        session_id=session_id, turn_stream_id=frozen_stream["turn_stream_id"], after_seq=0,
+    )
+    completion, = [event["payload"] for event in events if event["type"] == "tool.completed"]
+    assert completion["status"] == "failed" and completion["result"] == message["content"]
+    logs = await read_llm_request_logs(case.client, session_id)
     traces = await case.client.get(f"/api/v1/sessions/{session_id}/traces", params={"thread_id": thread_id})
-    for response in (snapshot, logs, traces):
+    for response in (snapshot, traces):
         assert response.status_code == 200, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
-    public = json.dumps([job, result.payload, frozen_stream, logs.json(), traces.json(), case.requests()], ensure_ascii=False)
+    public = json.dumps([job, result.payload, frozen_stream, logs, traces.json(), case.requests()], ensure_ascii=False)
     assert location.name not in public and str(location) not in public
     checkpoints = list(case.container.checkpointer.list(None))
     assert location.name not in repr(checkpoints)
     storage = case.container.checkpointer._storage.storage
     with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
         assert location.name not in "\n".join(connection.iterdump())
-    assert any(record.name == "app.core.failures" and record.exc_info and record.exc_info[1] is dependency_error for record in caplog.records)
+    assert any(record.name == "app.core.failures" and str(dependency_error) in record.getMessage()
+               for record in caplog.records)
     assert str(location) in caplog.text
     original_items = case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")
 
@@ -294,8 +305,87 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     successor_job = successor["job_id"]
     assert isinstance(successor_job, str)
     await _job(case, successor_job)
-    assert len(observed) == 2 and case.call_count(session_id, thread_id) == 3
+    assert len(observed) == 2 and case.call_count(session_id, thread_id) == 4
     original = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
     assert original.status_code == 200 and original.json()["data"] == frozen_stream
     assert case.sql(session_id, thread_id, "SELECT item_id,content_hash FROM item_catalog ORDER BY item_sequence")[:len(original_items)] == original_items
     case.write_actual(tool_name + "-dependency-failure", {"job": job, "tool_result": result.payload, "message_stream": frozen_stream})
+
+
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_tool_configuration_failure_before_first_item_keeps_one_terminal_reason(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """真实发送在工具配置解析失败；快照、回放和历史读取同一原提交。"""
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    monkeypatch.setattr(case.container.config_service, "get_agent_tool_config",
+        lambda _agent_id: {"custom": [{"name": "broken", "factory": 7}]})
+    accepted = await _send(case, session_id, "工具配置错误应保留具体原因。")
+    await _job(case, str(accepted["job_id"]), expected="failed")
+    turn_id = str(accepted["turn_id"])
+    root = f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream"
+    response = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
+    assert response.status_code == 200, response.text
+    snapshot = response.json()["data"]
+    assert snapshot["stream_status"] == "failed" and snapshot["blocks"] == []
+    failure = {key: snapshot["failure"][key] for key in ("code", "message", "details")}
+    assert failure["code"] == "execution_error" and "factory" in failure["message"]
+    assert failure["details"]["error_type"] == "ValueError"
+    assert case.call_count(session_id, thread_id) == 0
+    history_url = f"/api/v1/sessions/{session_id}/threads/{thread_id}/history"
+    history = await case.client.post(history_url, json={"turn_ids": [turn_id]})
+    assert history.status_code == 200, history.text
+    detail = history.json()["data"]["items"][0]
+    assert detail["activity_stats"]["item_count"] == 0
+    assert detail["failure"] == failure
+    summary = await case.client.post(history_url, json={"include": ["user"]})
+    assert summary.status_code == 200, summary.text
+    page = summary.json()["data"]
+    rows = [*page["items"], *page["summaries"]]
+    assert next(row for row in rows if row["turn_id"] == turn_id)["failure"] == failure
+    events = await case.container.message_stream_store.list_events(
+        session_id=session_id, turn_stream_id=snapshot["turn_stream_id"], after_seq=0,
+    )
+    final = events[-1]
+    assert final["type"] == "stream.failed"
+    assert {key: final["payload"][key] for key in failure} == failure
+    assert final["payload"]["terminal_commit_id"] == snapshot["terminal_commit_id"]
+    refreshed = await case.client.get(root + "/snapshot", params={"thread_id": thread_id})
+    assert refreshed.json()["data"] == snapshot
+
+
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_tool_business_error_followed_by_success_has_no_turn_failure(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    await case.plan(session_id, [
+        _tool_reply("read_file", {"path": "does-not-exist.txt"}, "missing-file"),
+        _tool_reply("wait_for_session", {
+            "target_session_id": session_id, "job_id": "job_invalid", "turn_id": "turn_invalid",
+        }, "too-many-selectors"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "pause"}, "no-active-goal"),
+        {"content": "文件不存在，当前也没有进行中的 Goal。"},
+    ])
+    accepted = await _send(case, session_id, "读取不存在的文件并说明结果。")
+    await _job(case, str(accepted["job_id"]))
+    assert case.call_count(session_id, thread_id) == 4
+    history = await case.client.post(f"/api/v1/sessions/{session_id}/threads/{thread_id}/history",
+        json={"turn_ids": [accepted["turn_id"]]})
+    assert history.status_code == 200, history.text
+    turn = history.json()["data"]["items"][0]
+    assert turn["status"] == "completed" and turn.get("failure") is None
+    results = [item.payload for item in case.container.checkpointer._storage.storage.read_items(session_id, thread_id)
+               if item.semantic_kind == "tool_result" and item.producer_ref["producer_kind"] == "tool"]
+    assert [(result["name"], result["tool_outcome"]) for result in results] == [
+        ("read_file", "failure"), ("wait_for_session", "failure"), ("manage_task", "failure"),
+    ]
+    assert "wait selector 至多传一个" in results[1]["content"]
+    assert "当前没有进行中的 Goal" in results[2]["content"]
+    snapshot = await case.client.get(
+        f"/api/v1/sessions/{session_id}/turns/{accepted['turn_id']}/message-stream/snapshot",
+        params={"thread_id": thread_id},
+    )
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["data"]["stream_status"] == "completed"
+    assert snapshot.json()["data"].get("failure") is None

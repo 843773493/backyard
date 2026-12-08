@@ -4,6 +4,7 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
+import type { ActivityTiming, ToolUi } from "../../../common/v1/tool_ui_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
 /**
@@ -19,6 +20,16 @@ export declare type StreamOpened = Message<"boxteam.workspace.message.v1.StreamO
    * @generated from field: boxteam.workspace.message.v1.StreamStatus status = 1;
    */
   status: StreamStatus;
+
+  /**
+   * @generated from field: optional string execution_id = 2;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string started_at = 3;
+   */
+  startedAt?: string | undefined;
 };
 
 /**
@@ -143,6 +154,11 @@ export declare type ModelFailed = Message<"boxteam.workspace.message.v1.ModelFai
    * @generated from field: optional bool retryable = 6;
    */
   retryable?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string completion_reason = 7;
+   */
+  completionReason?: string | undefined;
 };
 
 /**
@@ -174,6 +190,11 @@ export declare type BlockStarted = Message<"boxteam.workspace.message.v1.BlockSt
    * @generated from field: string projection = 4;
    */
   projection: string;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 6;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**
@@ -352,6 +373,18 @@ export declare type ToolCall = Message<"boxteam.workspace.message.v1.ToolCall"> 
    * @generated from field: optional string tool_attempt_id = 14;
    */
   toolAttemptId?: string | undefined;
+
+  /**
+   * 仅为 Provider 调用数组的来源顺序，不是 Item 身份或消息组 ordinal。
+   *
+   * @generated from field: optional int32 provider_call_index = 15;
+   */
+  providerCallIndex?: number | undefined;
+
+  /**
+   * @generated from field: optional string model_call_id = 16;
+   */
+  modelCallId?: string | undefined;
 };
 
 /**
@@ -398,6 +431,11 @@ export declare type ToolCallDelta = Message<"boxteam.workspace.message.v1.ToolCa
    * @generated from field: optional string tool_attempt_id = 7;
    */
   toolAttemptId?: string | undefined;
+
+  /**
+   * @generated from field: optional int32 provider_call_index = 8;
+   */
+  providerCallIndex?: number | undefined;
 };
 
 /**
@@ -480,6 +518,23 @@ export declare type ToolStarted = Message<"boxteam.workspace.message.v1.ToolStar
    * @generated from field: optional string tool_attempt_id = 5;
    */
   toolAttemptId?: string | undefined;
+
+  /**
+   * 原工具 callback 的开始观察；缺来源时不以镜像时间补造。
+   *
+   * @generated from field: google.protobuf.Timestamp started_at = 6;
+   */
+  startedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 7;
+   */
+  ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 8;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**
@@ -541,6 +596,28 @@ export declare type ToolCompleted = Message<"boxteam.workspace.message.v1.ToolCo
    * @generated from field: optional string tool_attempt_id = 10;
    */
   toolAttemptId?: string | undefined;
+
+  /**
+   * 原 owner 的真实完成观察，不是本事件的 emitted_at。
+   *
+   * @generated from field: google.protobuf.Timestamp execution_completed_at = 11;
+   */
+  executionCompletedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 12;
+   */
+  ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 13;
+   */
+  activityTiming?: ActivityTiming | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp started_at = 14;
+   */
+  startedAt?: Timestamp | undefined;
 };
 
 /**
@@ -599,6 +676,16 @@ export declare type StreamCompleted = Message<"boxteam.workspace.message.v1.Stre
    * @generated from field: boxteam.workspace.message.v1.StreamStatus status = 1;
    */
   status: StreamStatus;
+
+  /**
+   * @generated from field: optional int64 terminal_commit_id = 2;
+   */
+  terminalCommitId?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string terminal_outcome = 3;
+   */
+  terminalOutcome?: string | undefined;
 };
 
 /**
@@ -620,6 +707,16 @@ export declare type StreamInterrupted = Message<"boxteam.workspace.message.v1.St
    * @generated from field: boxteam.workspace.message.v1.StreamStatus status = 2;
    */
   status: StreamStatus;
+
+  /**
+   * @generated from field: optional int64 terminal_commit_id = 3;
+   */
+  terminalCommitId?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string terminal_outcome = 4;
+   */
+  terminalOutcome?: string | undefined;
 };
 
 /**
@@ -651,6 +748,21 @@ export declare type StreamFailure = Message<"boxteam.workspace.message.v1.Stream
    * @generated from field: optional bool resumable = 4;
    */
   resumable?: boolean | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Struct details = 5;
+   */
+  details?: JsonObject | undefined;
+
+  /**
+   * @generated from field: optional int64 terminal_commit_id = 6;
+   */
+  terminalCommitId?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string terminal_outcome = 7;
+   */
+  terminalOutcome?: string | undefined;
 };
 
 /**
@@ -747,6 +859,11 @@ export declare type MessageBlockSnapshot = Message<"boxteam.workspace.message.v1
    * @generated from field: google.protobuf.Timestamp completed_at = 17;
    */
   completedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 18;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**
@@ -838,6 +955,21 @@ export declare type ToolExecutionSnapshot = Message<"boxteam.workspace.message.v
    * @generated from field: optional string tool_attempt_id = 16;
    */
   toolAttemptId?: string | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp execution_completed_at = 17;
+   */
+  executionCompletedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ToolUi ui = 18;
+   */
+  ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional boxteam.common.v1.ActivityTiming activity_timing = 19;
+   */
+  activityTiming?: ActivityTiming | undefined;
 };
 
 /**
@@ -1320,6 +1452,26 @@ export declare type StreamSnapshot = Message<"boxteam.workspace.message.v1.Strea
    * @generated from field: optional string workspace_id = 19;
    */
   workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 terminal_commit_id = 20;
+   */
+  terminalCommitId?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string terminal_outcome = 21;
+   */
+  terminalOutcome?: string | undefined;
+
+  /**
+   * @generated from field: optional string execution_id = 22;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string started_at = 23;
+   */
+  startedAt?: string | undefined;
 };
 
 /**
@@ -1411,6 +1563,11 @@ export declare type MessageStreamEvent = Message<"boxteam.workspace.message.v1.M
    * @generated from field: string thread_id = 16;
    */
   threadId: string;
+
+  /**
+   * @generated from field: optional string execution_id = 17;
+   */
+  executionId?: string | undefined;
 
   /**
    * @generated from oneof boxteam.workspace.message.v1.MessageStreamEvent.payload
@@ -1652,6 +1809,11 @@ export enum ModelCallOutcome {
    * @generated from enum value: MODEL_CALL_OUTCOME_USER_INTERRUPT = 5;
    */
   USER_INTERRUPT = 5,
+
+  /**
+   * @generated from enum value: MODEL_CALL_OUTCOME_INTERRUPTED = 6;
+   */
+  INTERRUPTED = 6,
 }
 
 /**
@@ -1717,6 +1879,11 @@ export enum ToolExecutionOutcome {
    * @generated from enum value: TOOL_EXECUTION_OUTCOME_OUTCOME_UNKNOWN = 4;
    */
   OUTCOME_UNKNOWN = 4,
+
+  /**
+   * @generated from enum value: TOOL_EXECUTION_OUTCOME_CANCELLED = 5;
+   */
+  CANCELLED = 5,
 }
 
 /**

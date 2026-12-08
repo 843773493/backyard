@@ -3,12 +3,9 @@ import {
   appendTraceEventsToPendingConversations,
   PENDING_CONVERSATION_EVENT_LIMIT,
 } from "./conversations";
-import { aggregateConversationEvents } from "./trace/traceAggregation";
 import {
-  appendBoundedLiveTraceEvents,
   appendReceivedEvents,
   FRONTEND_EVENT_QUEUE_LIMIT,
-  LIVE_TRACE_EVENT_LIMIT,
 } from "./traceEvents";
 import type { TraceEvent } from "../types/backend";
 import type { ConversationView, FrontendReceivedEvent } from "../types/frontend";
@@ -40,18 +37,15 @@ function createTraceEvent(
 }
 
 describe("Live Trace 有界保留", () => {
-  test("全局镜像和事件视图队列均保持固定上限且保留终态", () => {
+  test("事件视图队列保持固定上限且保留终态", () => {
     const incoming = Array.from(
-      { length: LIVE_TRACE_EVENT_LIMIT * 3 },
+      { length: FRONTEND_EVENT_QUEUE_LIMIT * 3 },
       (_, index) => createTraceEvent(index),
     );
     incoming.push(createTraceEvent(incoming.length, "job_completed"));
-    const live = appendBoundedLiveTraceEvents([], incoming);
     const eventQueues = new Map<string, FrontendReceivedEvent[]>();
     appendReceivedEvents(eventQueues, SESSION_ID, incoming, "sse");
 
-    expect(live).toHaveLength(LIVE_TRACE_EVENT_LIMIT);
-    expect(live[live.length - 1]?.type).toBe("job_completed");
     expect(eventQueues.get(SESSION_ID)?.length).toBeLessThanOrEqual(
       FRONTEND_EVENT_QUEUE_LIMIT,
     );
@@ -113,7 +107,7 @@ describe("Live Trace 有界保留", () => {
     ]);
   });
 
-  test("pending Job 压实 delta 对象但保持完整流式正文", () => {
+  test("pending Job 只保留最近的真实事件，正文不在 Trace 中重复累积", () => {
     const conversation: ConversationView = {
       conversationId: "message-live-bound",
       displayMode: "live",
@@ -136,10 +130,11 @@ describe("Live Trace 有界保留", () => {
     );
 
     const events = pending.get(SESSION_ID)?.[0]?.events ?? [];
-    const response = aggregateConversationEvents(events, JOB_ID, true).find(
-      (item) => item.kind === "aggregated_text" && item.partKind === "markdown",
+    expect(events.map(event => event.event_id)).toEqual(
+      Array.from({ length: PENDING_CONVERSATION_EVENT_LIMIT }, (_, index) =>
+        `event-${deltaCount - PENDING_CONVERSATION_EVENT_LIMIT + index}`),
     );
-    expect(events.length).toBeLessThanOrEqual(PENDING_CONVERSATION_EVENT_LIMIT);
-    expect(response && "text" in response ? response.text.length : 0).toBe(deltaCount);
+    expect(events.reduce((sum, event) => sum + (event.content?.length ?? 0), 0))
+      .toBe(PENDING_CONVERSATION_EVENT_LIMIT);
   });
 });

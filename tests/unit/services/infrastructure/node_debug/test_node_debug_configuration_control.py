@@ -28,6 +28,7 @@ from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
+from configs.installer import install_workspace_configuration
 from tests.support.node_debug_dependencies import (
     TEST_THREAD_ID,
     node_debug_file_paths,
@@ -62,6 +63,7 @@ class _SessionCatalogResolverStub:
 def _service(tmp_path: Path) -> NodeDebugService:
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir(exist_ok=True)
+    install_workspace_configuration(workspace_root=workspace_root)
     (workspace_root / "entry.mjs").write_text(
         "const value = 1;\nconsole.log(value);\nexport {};\n",
         encoding="utf-8",

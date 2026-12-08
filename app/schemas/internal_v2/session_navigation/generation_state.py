@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.session_navigation.models import (
     SessionGenerationExecuteResultDTO,
@@ -24,7 +24,7 @@ class GenerationActionState(BaseModel):
     session_id: str | None = None
     thread_id: str | None = None
     message_id: str | None = None
-    execution_identity: UserExecutionIdentity | None = None
+    execution_identity: TurnExecutionIdentity | None = None
     prepared_message: MessageDTO | None = None
     report_back_job_id: str | None = None
 

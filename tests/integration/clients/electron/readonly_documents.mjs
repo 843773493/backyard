@@ -61,6 +61,9 @@ export function readonlyDocumentProbe(reads, checks) {
       expect(reads.filter(read => read.phase === phase && read.kind === 'source')).toHaveLength(1);
       await selectThread(page, target, 0);
       await showDiff(page, 1);
+      phase = 'closing';
+    },
+    restarting() {
       phase = 'restart';
     },
     async restored(page) {

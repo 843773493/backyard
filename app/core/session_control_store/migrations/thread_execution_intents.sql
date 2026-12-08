@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS thread_execution_intents (
     thread_id TEXT NOT NULL,
     creation_idempotency_key TEXT NOT NULL,
     initial_state TEXT NOT NULL CHECK (initial_state IN ('running', 'idle')),
-    state TEXT NOT NULL CHECK (state IN ('pending', 'bound')),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'bound', 'cancelled')),
     execution_binding_id TEXT NOT NULL UNIQUE,
     job_id TEXT NOT NULL UNIQUE,
     binding_preimage_hash TEXT NOT NULL,

@@ -1,40 +1,49 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
+from boxteam.gateway.v2 import (
+    channels_pb2,
+    plugin_commands_pb2,
+    secrets_pb2,
+    service_plugin_pb2,
+)
+from boxteam.gateway.v2 import public_pb2 as gateway_public_pb2
+from boxteam.gateway.v2 import (
+    skill_sources_pb2 as gateway_skill_sources_pb2,
+)
+from boxteam.search.v1 import public_pb2 as search_public_pb2
+from boxteam.workspace.message.v1 import message_stream_pb2
+from boxteam.workspace.v2 import (
+    file_events_pb2,
+    public_pb2,
+    skill_sources_pb2,
+    trace_pb2,
+)
+from boxteam_plugin_sdk.commands import (
+    PluginCommandCancelDTO,
+    PluginCommandContribution,
+    PluginCommandDescriptor,
+    PluginCommandEventDTO,
+    PluginCommandRegistration,
+    PluginCommandRegistrationsDTO,
+    PluginInstanceStatus,
+    PluginRuntimeIdentity,
+    PluginServiceContribution,
+    PluginServiceDescriptor,
+    PluginShutdownDTO,
+)
 from google.protobuf.descriptor import Descriptor
 from google.protobuf.descriptor_pool import Default, DescriptorPool
 from pydantic.json_schema import JsonSchemaValue
 
-from app.protocol.generated.boxteam.gateway.v2 import (
-    plugin_commands_pb2,
-    service_plugin_pb2,
-)
-from app.protocol.generated.boxteam.gateway.v2 import public_pb2 as gateway_public_pb2
-from app.protocol.generated.boxteam.gateway.v2 import (
-    skill_sources_pb2 as gateway_skill_sources_pb2,
-)
-from app.protocol.generated.boxteam.search.v1 import public_pb2 as search_public_pb2
-from app.protocol.generated.boxteam.workspace.message.v1 import message_stream_pb2
-from app.protocol.generated.boxteam.workspace.v2 import (
-    file_events_pb2,
-    job_pb2,
-    public_pb2,
-    session_interaction_pb2,
-    session_stream_pb2,
-    skill_sources_pb2,
-    trace_pb2,
-)
 from app.protocol.schema import assert_public_schema
+from app.schemas.gateway import channels as channel_schemas
 from app.schemas.gateway.plugin_commands import (
     PluginCommandCallRequest,
-    PluginCommandCancelDTO,
     PluginCommandCancelRequest,
-    PluginCommandEventDTO,
     PluginCommandInstanceRequest,
     PluginCommandPublication,
-    PluginCommandRegistration,
-    PluginCommandRegistrationsDTO,
     PluginCommandSnapshotDTO,
     PluginContributionTarget,
 )
@@ -57,21 +66,18 @@ from app.schemas.gateway.plugin_private_inputs import (
 from app.schemas.gateway.service_plugin import (
     InstalledPluginPackageDTO,
     PluginBinding,
-    PluginCommandContribution,
+    PluginChannelContribution,
     PluginConfigurationSchemaDTO,
     PluginConfigurationSchemasDTO,
     PluginConfigurationSchemasRequest,
     PluginContributions,
     PluginDebuggerContribution,
     PluginExtensionRequirement,
-    PluginInstanceStatus,
     PluginInstanceView,
     PluginKeybindingContribution,
     PluginMenuContribution,
     PluginPackageManifest,
     PluginRuntimeStatusDTO,
-    PluginServiceContribution,
-    PluginShutdownDTO,
     PluginSkillContribution,
     PluginSlotStatusDTO,
     PluginTarget,
@@ -105,8 +111,10 @@ MESSAGE_STREAM_HTTP_JSON_DESCRIPTORS: dict[str, str] = {
 HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
-        "AgentDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultProviderUpdateRequest",
-        "ResourceNavigationRequest", "ResourceNavigationResultDTO",
+        "AgentDTO", "ModelPlansDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
+        "PendingRequestReorderRequest", "UserQuestionDTO", "UserQuestionSummaryDTO", "UserQuestionPageDTO",
+        "ResourceNavigationRequest", "ResourceNavigationResultDTO", "ComposerSkillDTO",
+        "ThreadItemInspectionRequest", "ThreadItemInspectionDTO",
         "WorkspaceDTO", "WorkspaceContextDTO", "WorkspaceIndexStatusDTO", "WorkspaceIndexRebuildDTO",
         "WorkspaceFileRootsDTO", "WorkspaceFileReferencesRequest", "WorkspaceFileReferencesDTO",
         "WorkspaceFileWatchRequest", "WorkspaceFileListDTO", "WorkspaceFileContentDTO",
@@ -122,20 +130,27 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "WorkspaceResourceDTO", "WorkspaceResourceListDTO", "TerminalResourceCreateRequest",
         "BrowserResourceCreateRequest", "BrowserResourceOperationRequest",
         "WorkspaceResourceCommandRequest", "ResourceTransportGrantDTO",
-        "SessionResourceListDTO", "SessionResourceControlRequest", "SessionResourceControlResultDTO",
+        "SessionResourceDTO", "SessionResourceListDTO", "SessionResourceControlRequest", "SessionResourceControlResultDTO",
         "JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO", "JobDispatchSnapshotDTO",
-        "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearResultDTO",
-        "SessionForkRequest", "SessionForkSourcePointDTO", "SessionForkResultDTO",
+        "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
+        "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
+        "MessageRunRequest", "ComposerInputAccepted", "MessageSubmissionResultDTO",
+        "ExecutionSteerRequest", "ExecutionSteerReceiptDTO",
+        "SessionForkRequest", "SessionForkSourcePointDTO", "SessionForkResultDTO", "SessionForkOriginDTO",
         "SessionForkTransferRequest", "SessionForkTransferResultDTO",
-        "SessionCreateRequest", "SessionUpdateRequest", "SessionDTO", "SessionInformationSnapshotDTO",
-        "SessionThreadSearchResultsDTO",
+        "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
+        "TeamCreateRequest", "TeamBoardDTO",
+        "ThreadSelectionDTO", "ThreadSelectionUpdateRequest", "ThreadArchiveRequest",
+        "ArchiveOperationDTO", "ThreadArchiveResultDTO",
+        "SessionThreadSearchResultsDTO", "SessionThreadDirectoryDTO",
         "SessionCatalogPageDTO", "SessionCatalogBreadcrumbDTO",
         "SessionCatalogSearchResultsDTO", "SessionCatalogExportDTO",
+        "SessionCatalogVersionDTO", "NavigationSnapshotDTO", "SessionCatalogSyncDTO",
         "WorkspaceSearchCapabilitiesDTO", "WorkspaceSearchRequest", "WorkspaceSearchResultDTO",
         "SessionTurnBootstrapDTO", "TurnHistoryLoadRequest", "TurnHistoryPageDTO", "ThreadAttachmentListDTO", "TurnToolResultDTO", "ThreadToolResultListDTO",
         "TurnMessageSearchRequest", "TurnMessageSearchResultsDTO",
         "WorkspaceMessageSearchResultsDTO",
-        "LLMRequestLogReferenceDTO", "LLMRequestLogLocationDTO", "WorkspaceLLMRequestLogSearchResultsDTO",
+        "LLMRequestLogSummaryDTO", "LLMRequestLogReferenceDTO", "LLMRequestLogLocationDTO", "WorkspaceLLMRequestLogSearchResultsDTO",
         "TraceReferenceDTO", "TraceLocationDTO", "WorkspaceTraceSearchResultsDTO",
         "SessionChangesetListDTO", "SessionChangesetDTO", "SessionFileReviewRequest", "SessionFileReviewResultDTO",
         "SessionContextReadRequest", "SessionContextReadResultDTO", "SessionContextSearchRequest", "SessionContextSearchResultDTO",
@@ -153,7 +168,13 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "SessionGenerationPreviewRequest", "SessionGenerationPreviewDTO",
         "SessionGenerationValidateRequest", "SessionGenerationValidationDTO",
         "RuntimeStatusDTO", "RuntimeDrainResultDTO", "UiSnapshotResultDTO",
+        "CompactionCatalogStateDTO", "CompactionCatalogStatusDTO",
+        "CompactionCatalogFetchRequest", "CompactionCatalogFetchDTO",
+        "CompactionCatalogPreviewRequest", "CompactionCatalogMatchDTO", "CompactionCatalogPreviewDTO",
+        "CompactionCatalogAdoptRequest", "CompactionCatalogMutationDTO",
         "ConfigSourceEditRequest", "ConfigSourceDocumentDTO", "ConfigSourcePreflightDTO", "ConfigEventDTO",
+        "LlmDiscoverRequest", "LlmDiscoverResultDTO", "LlmModelCatalogDTO", "LlmProvidersDTO",
+        "LlmTestRequest", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",
     )
 } | {
     name: f"{skill_sources_pb2.DESCRIPTOR.package}.{name}"
@@ -166,15 +187,17 @@ GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "GatewayManagementDirectoryDTO", "GatewayManagementTargetDTO",
         "GatewayDirectoryListDTO", "NativeDirectoryBindRequest",
         "NativeDirectoryBindingDTO", "NativeDirectoryResolveDTO",
-        "GatewayResourceAddressRequest", "GatewayResourceAddressDTO",
+        "GatewayResourceAddressRequest", "GatewayThreadAddressRequest", "GatewayChangeAddressRequest", "GatewayResourceAddressDTO",
         "GatewayManagedWorkspaceListDTO", "CreateGatewayManagedWorkspaceRequest",
         "CreateFederationManagedWorkspaceRequest",
-        "SshConnectionOptionListDTO", "AddRemoteGatewayRequest",
+        "SshConnectionOptionListDTO", "AddRemoteGatewayRequest", "UpdateRemoteGatewayRequest",
+        "RemoteGatewayTestRequest", "RemoteGatewayTestResultDTO",
         "PortForwardListDTO", "CreatePortForwardRequest",
-        "ChangePortForwardLocalPortRequest", "ChangePortForwardLabelRequest",
-        "GatewayHealthDTO", "GatewayDiagnosticsDTO", "DevelopmentRuntimeRestartDTO",
+        "PortForwardHostsDTO",
+        "GatewayHealthDTO", "GatewayDiagnosticsDTO", "DevelopmentRuntimeRestartDTO", "GatewayClientRecoveryDTO",
         "GatewayDiagnosticLogQueryRequest", "GatewayDiagnosticLogQueryResultDTO",
         "GatewayDiagnosticLogLocateRequest", "GatewayDiagnosticLogLocationDTO",
+        "GatewayDiagnosticLogHistoryRequest", "GatewayDiagnosticLogWindowDTO",
         "GatewayServiceStatusDTO", "GatewayRuntimeBlockerDTO",
         "GatewayConfigSourcesDTO", "GatewayConfigReloadStatusDTO", "GatewayConfigEventsDTO",
         "GatewayConfigPendingHealthProofRequest", "GatewayConfigPendingDiscardRequest",
@@ -191,6 +214,12 @@ GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     )
 } | {name: f"{search_public_pb2.DESCRIPTOR.package}.{name}" for name in ("FederatedSearchRequest", "FederatedSearchEventDTO", "GatewayContextSearchRequest", "GatewayContextSearchResultDTO")}
 
+
+GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
+    name: f"{secrets_pb2.DESCRIPTOR.package}.{name}" for name in (
+        "SecretMetadataDTO", "GatewaySecretsDTO", "GatewaySecretDTO", "CreateSecretRequest", "UpdateSecretRequest",
+    )
+}
 
 # 插件合同从独立 proto 文件生成；Pydantic 只保留业务校验，不重复维护跨语言字段结构。
 GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
@@ -218,34 +247,46 @@ GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
                  "GatewaySkillSourceMetadataDTO", "GatewaySkillSourcesMetadataDTO")
 }
 
+GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
+    name: f"{channels_pb2.DESCRIPTOR.package}.{name}"
+    for name in ("ChannelSnapshotRequest", "ChannelSnapshotDTO", "ChannelRegistrationFlowRequest",
+                 "ChannelAccountMutationRequest", "ChannelBindingMutationRequest")
+}
+
 HTTP_JSON_DESCRIPTORS = dict(HTTP_JSON_DESCRIPTORS) | {
     name: f"{gateway_skill_sources_pb2.DESCRIPTOR.package}.{name}"
     for name in ("GatewaySkillSourceMetadataDTO", "GatewaySkillSourcesMetadataDTO")
 }
 
 SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
+    "PluginInventoryResultDTO": service_plugin_pb2.DESCRIPTOR.message_types_by_name["PluginInventoryResultDTO"],
+    "ChannelSnapshotDTO": channels_pb2.DESCRIPTOR.message_types_by_name["ChannelSnapshotDTO"],
+    "UserQuestionSummaryDTO": public_pb2.DESCRIPTOR.message_types_by_name["UserQuestionSummaryDTO"],
+    "ThreadCompactionStatusDTO": public_pb2.DESCRIPTOR.message_types_by_name["ThreadCompactionStatusDTO"],
     "PluginCommandSnapshotDTO": plugin_commands_pb2.DESCRIPTOR.message_types_by_name["PluginCommandSnapshotDTO"],
     "PluginRuntimeStatusDTO": service_plugin_pb2.DESCRIPTOR.message_types_by_name["PluginRuntimeStatusDTO"],
     "ConfigEventDTO": public_pb2.DESCRIPTOR.message_types_by_name["ConfigEventDTO"],
     "FederatedSearchEventDTO": search_public_pb2.DESCRIPTOR.message_types_by_name["FederatedSearchEventDTO"],
+    "WorkspaceResourceChangesDTO": public_pb2.DESCRIPTOR.message_types_by_name["WorkspaceResourceChangesDTO"],
+    "NavigationSnapshotDTO": public_pb2.DESCRIPTOR.message_types_by_name["NavigationSnapshotDTO"],
     "TraceEventDTO": trace_pb2.DESCRIPTOR.message_types_by_name["TraceEvent"],
     "WorkspaceFileChangeBatchDTO": file_events_pb2.DESCRIPTOR.message_types_by_name["WorkspaceFileChangeBatch"],
     "SseErrorDTO": file_events_pb2.DESCRIPTOR.message_types_by_name["SseError"],
-    "WorkspaceObservationFrameDTO": public_pb2.DESCRIPTOR.message_types_by_name["WorkspaceObservationFrameDTO"],
     "PersistentTaskListDTO": public_pb2.DESCRIPTOR.message_types_by_name["PersistentTaskListDTO"],
-    # Session SSE 的信封经具名 adapter 转换，以下 payload 本身仍与 proto 同形。
-    "JobProgressDTO": job_pb2.DESCRIPTOR.message_types_by_name["JobProgress"],
-    "JobStepProgressDTO": session_interaction_pb2.DESCRIPTOR.message_types_by_name["JobStepProgress"],
-    "MessageObservationDTO": session_interaction_pb2.DESCRIPTOR.message_types_by_name["MessageObservation"],
-    "SessionErrorPayloadDTO": session_interaction_pb2.DESCRIPTOR.message_types_by_name["SessionError"],
-    "TraceObservedPayloadDTO": session_interaction_pb2.DESCRIPTOR.message_types_by_name["TraceObserved"],
+    "PersistentTaskChangedDTO": public_pb2.DESCRIPTOR.message_types_by_name["PersistentTaskChangedDTO"],
+    **{name: public_pb2.DESCRIPTOR.message_types_by_name[name] for name in (
+        "ThreadExecutionControlDTO", "PendingRequestListDTO",
+        "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
+        "NodeDebugStateDTO", "ToolTestRunDTO",
+    )},
+    "GatewayDiagnosticLogDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticLogDTO"],
+    "GatewayManagementDirectoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayManagementDirectoryDTO"],
+    "GatewayConfigEventDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayConfigEventDTO"],
 }
 
 _SSE_DESCRIPTORS: Mapping[str, Descriptor] = {
     **SSE_JSON_DESCRIPTORS,
     "PluginCommandEventDTO": plugin_commands_pb2.DESCRIPTOR.message_types_by_name["PluginCommandEventDTO"],
-    # 此 DTO 展平 header 并改变 payload 外形，由 SSE 导出入口的具名投影核对。
-    "SessionExecutionSseDTO": session_stream_pb2.DESCRIPTOR.message_types_by_name["SessionExecutionSse"],
 }
 
 
@@ -254,8 +295,22 @@ def protobuf_message_name_for_model(model_name: str) -> str | None:
     return descriptor.full_name if descriptor is not None else None
 
 
+def _runtime_service_projection(schema: JsonSchemaValue, message: Descriptor) -> JsonSchemaValue | None:
+    """运行描述省略 wire 中的可选展示字段，路由仍按原字段逐项核对。"""
+    if (message.full_name != "boxteam.gateway.v2.PluginServiceContribution"
+            or schema.get("title") != PluginServiceDescriptor.__name__):
+        return schema
+    ui = message.fields_by_name.get("ui")
+    if ui is None or not ui.has_presence:
+        raise ValueError("运行服务投影要求 wire 的 ui 为可选字段")
+    assert_public_schema(schema, message,
+        root_fields={name: field for name, field in message.fields_by_name.items() if name not in {"ui", "observations"}})
+    return None
+
+
 def _assert_http_schemas(
     document: JsonSchemaValue, descriptors: Mapping[str, str], pool: DescriptorPool | None,
+    *, message_adapter: Callable[[JsonSchemaValue, Descriptor], JsonSchemaValue | None] | None = None,
 ) -> None:
     """两类服务共用同一结构检查，嵌套字段仍由 descriptor 递归推导。"""
     components = document["components"]
@@ -267,17 +322,22 @@ def _assert_http_schemas(
     descriptor_pool = pool if pool is not None else Default()
     for name, message_name in descriptors.items():
         descriptor = descriptor_pool.FindMessageTypeByName(message_name)
-        assert_public_schema({**schemas[name], "components": components}, descriptor)
+        assert_public_schema({**schemas[name], "components": components}, descriptor, message_adapter=message_adapter)
 
 
 def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool | None = None) -> None:
     """核对 Gateway 控制面公开结构，保留原生目录输入及 URI 业务校验。"""
-    _assert_http_schemas(document, GATEWAY_HTTP_JSON_DESCRIPTORS, pool)
+    _assert_http_schemas(document, GATEWAY_HTTP_JSON_DESCRIPTORS, pool, message_adapter=_runtime_service_projection)
     descriptor_pool = pool if pool is not None else Default()
+    for name in channels_pb2.DESCRIPTOR.message_types_by_name:
+        model = getattr(channel_schemas, name)
+        message = descriptor_pool.FindMessageTypeByName(f"boxteam.gateway.v2.{name}")
+        assert_public_schema(model.model_json_schema(), message, message_adapter=_runtime_service_projection)
     for model in (
-        PluginExtensionRequirement, PluginServiceContribution, PluginToolBinding, PluginSkillContribution,
-        PluginCommandContribution, PluginMenuContribution, PluginKeybindingContribution,
-        PluginDebuggerContribution, PluginContributions,
+        PluginExtensionRequirement, PluginServiceContribution, PluginServiceDescriptor, PluginRuntimeIdentity,
+        PluginToolBinding, PluginSkillContribution,
+        PluginCommandContribution, PluginCommandDescriptor, PluginMenuContribution, PluginKeybindingContribution,
+        PluginDebuggerContribution, PluginChannelContribution, PluginContributions,
         ServicePluginManifest, PluginPackageManifest, PluginBinding, PluginInstanceStatus, PluginTarget,
         InstallPluginRequest, PluginVersionRequest, RestartPluginRequest,
         PluginPrivateInputReference, PluginPrivateInputWriteRequest,
@@ -293,7 +353,7 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
         PluginContributionTarget, PluginCommandPublication, PluginCommandSnapshotDTO,
     ):
         message = descriptor_pool.FindMessageTypeByName(f"boxteam.gateway.v2.{model.__name__}")
-        assert_public_schema(model.model_json_schema(), message)
+        assert_public_schema(model.model_json_schema(), message, message_adapter=_runtime_service_projection)
     name = "GatewayRuntimeGroupRequest"
     components = document["components"]
     schemas = components["schemas"]

@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import ts from "typescript";
+import { createZipArchive, extractZipArchive } from "../../archives/zip.mjs";
+import * as versions from "../versions.mjs";
+
+const outputRoot = path.resolve("out/tests/packaging/runtime/windows/distribution");
+
+test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async () => {
+  const workspace = path.join(outputRoot, "workspace", randomUUID());
+  mkdirSync(workspace, { recursive: true });
+  const runtimePackageRoot = path.join(workspace, "runtime-package");
+  const launcherPackageRoot = path.join(workspace, "launcher-package");
+  const nodeDirectory = path.join(runtimePackageRoot, "node");
+  mkdirSync(nodeDirectory, { recursive: true });
+  mkdirSync(path.join(runtimePackageRoot, "python"));
+  mkdirSync(launcherPackageRoot);
+  writeFileSync(path.join(nodeDirectory, "node.exe"), "fixture-node-bytes");
+  writeFileSync(path.join(nodeDirectory, "LICENSE"), "fixture-node-license");
+  writeFileSync(path.join(runtimePackageRoot, "python/vcruntime140.dll"), "fixture-vcruntime");
+  const originalManifest = { schema_version: 1, distribution: "npm", version: versions.BOXTEAM_VERSION,
+    chromium_executable: "chromium/chrome.exe", node: { source: "bundled", executable: "node/node.exe" },
+    bundled_plugins: [{ package_id: "boxteam.tools", archive: "application/resources/plugins/tools.zip" }] };
+  writeFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), JSON.stringify(originalManifest));
+  writeFileSync(path.join(runtimePackageRoot, "THIRD_PARTY_LICENSES.json"), '{"fixture":"license bytes"}\n');
+  writeFileSync(path.join(launcherPackageRoot, "package.json"), JSON.stringify({
+    name: "boxteam", dependencies: { open: "11.0.4" }, optionalDependencies: { "@boxteam/runtime-windows-x64": "fixture" },
+  }));
+  const executable = path.join(workspace, "BoxTeam.exe");
+  writeFileSync(executable, "fixture-native-launcher");
+  const parsed = ts.createSourceFile("distribution.mjs",
+    readFileSync(new URL("./distribution.mjs", import.meta.url), "utf8"),
+    ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const names = ["stageStandalonePackage", "writeStandaloneLauncherScripts"];
+  const declarations = parsed.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
+  expect(declarations).toHaveLength(names.length);
+  const commands = [];
+  const packageStageRoot = path.join(workspace, "short-stage");
+  const context = vm.createContext({
+    ...fs, ...versions, path, createZipArchive, extractZipArchive,
+    projectRoot: workspace,
+    runtimePackageRoot, launcherPackageRoot,
+    standaloneStageRoot: path.join(workspace, "stage"), standaloneRoot: path.join(workspace, "releases"),
+    buildWindowsLauncher: () => executable,
+    mkdtempSync() { mkdirSync(packageStageRoot); return packageStageRoot; },
+    run(command, args, { cwd }) {
+      commands.push([command, Array.from(args)]);
+      mkdirSync(path.join(cwd, "node_modules/@lickle/lock-win32-x64-msvc"), { recursive: true });
+    },
+  });
+  vm.runInContext(declarations.map(node => node.getText(parsed)).join("\n"), context);
+  const staged = await context.stageStandalonePackage({ projectRoot: workspace, runtimePackageRoot, launcherPackageRoot,
+    standaloneRoot: path.join(workspace, "releases"), stageRoot: path.join(workspace, "stage"), run: context.run });
+  const archive = staged.standaloneArchive;
+  expect(archive).toBe(path.join(workspace, `releases/boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}.zip`));
+  expect(staged.packageStageRoot).toBe(packageStageRoot);
+  expect(commands).toEqual([["bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"]]]);
+  const extracted = path.join(workspace, "extracted");
+  await extractZipArchive(archive, { dir: extracted });
+  const root = path.join(extracted, `boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}`);
+  expect(readFileSync(path.join(root, "runtime/node/node.exe"), "utf8")).toBe("fixture-node-bytes");
+  expect(readFileSync(path.join(root, "runtime/node/LICENSE"), "utf8")).toBe("fixture-node-license");
+  expect(readFileSync(path.join(root, "launcher/node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"), "utf8")).toBe("fixture-vcruntime");
+  expect(readFileSync(path.join(root, "BoxTeam.exe"), "utf8")).toBe("fixture-native-launcher");
+  expect(readFileSync(path.join(root, "BoxTeamDoctor.exe"), "utf8")).toBe("fixture-native-launcher");
+  const manifest = JSON.parse(readFileSync(path.join(root, "runtime/runtime-manifest.json"), "utf8"));
+  expect(manifest).toEqual({ ...originalManifest, distribution: "standalone" });
+  expect(readFileSync(path.join(root, "runtime/THIRD_PARTY_LICENSES.json"), "utf8")).toBe('{"fixture":"license bytes"}\n');
+  expect(manifest.node).toEqual({ source: "bundled", executable: "node/node.exe" });
+  const launcher = JSON.parse(readFileSync(path.join(root, "launcher/package.json"), "utf8"));
+  expect(launcher.dependencies).toEqual({ open: "11.0.4" });
+  expect(launcher.optionalDependencies).toBeUndefined();
+});

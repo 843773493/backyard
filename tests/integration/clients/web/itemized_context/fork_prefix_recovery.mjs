@@ -11,6 +11,7 @@ import { webSelectors } from "../../../../clients/selectors/web-selectors.mjs";
 import { beginForkOperationDeadline, closeForkDeadlineWatchdog, testControl,
   waitForForkOperation } from "../../../../support/e2e_control/browser_client.mjs";
 import { openWorkbench, selectThread } from "../persistent_tasks/workbench.mjs";
+import { openSessionThreads } from "../../../../support/workbench/session-navigation.mjs";
 
 function requiredEnvironment(name) {
   const value = process.env[name];
@@ -87,11 +88,9 @@ async function send(owner, thread, index, responses) {
 }
 
 async function openChild(owner) {
-  const main = await selectThread(page, facts.source, 0);
-  const toggle = main.getByRole("button", { name: "切换会话资源", exact: true });
-  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  await main.getByRole("tab", { name: "运行与连接", exact: true }).click();
-  await main.locator(`.child-thread-item[data-thread-id="${owner.threadId}"] .child-thread-main`).click();
+  await selectThread(page, facts.source, 0);
+  const threads = await openSessionThreads(page, facts.source);
+  await threads.locator(`.child-thread-item[data-thread-id="${owner.threadId}"] .child-thread-main`).click();
   const child = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(child.locator(webSelectors.composer)).toBeVisible();
   return child;
@@ -126,9 +125,8 @@ try {
   const workspace = await api("/api/v1/workspace", workspaceOwner);
   const created = await api("/api/v1/sessions", workspaceOwner, { title: "较早工具回答的前缀分支", agent_id: "default" });
   assert.equal(created.workspace_id, workspaceOwner.workspaceId);
-  const updated = await api(`/api/v1/sessions/${created.session_id}`, workspaceOwner, { provider_id: "primary" }, "PATCH");
-  assert.equal(updated.current_provider_id, "primary");
-  const main = await api(`/api/v1/sessions/${created.session_id}/main-thread`, workspaceOwner);
+  const main = created.initial_thread_selection;
+  assert.equal(main.model_plan_id, "default");
   const source = { ...workspaceOwner, sessionId: created.session_id, threadId: main.thread_id };
   assert.equal(workspace.workspace_id, source.workspaceId);
   facts.source = source;
@@ -141,7 +139,7 @@ try {
   const before = await history(source);
   assert.deepEqual(before.items.map(turn => turn.turn_id), facts.sourceTurnIds);
   const earlier = before.items[0];
-  const finalPart = earlier.response_parts.find(part => part.kind === "final_text" && part.final);
+  const finalPart = earlier.response_items.find(part => part.kind === "final_text" && part.final);
   assert(finalPart?.source.item_id, "较早回答必须有来自真实执行的稳定 canonical item");
   facts.sourceHistory = before;
   facts.phase = "earlier-prefix-fork";
@@ -169,7 +167,7 @@ try {
   facts.child = child;
   const imported = await history(child);
   assert.deepEqual(imported.items.map(turn => turn.turn_id), [earlier.turn_id]);
-  assert.deepEqual(imported.items[0].response_parts, earlier.response_parts);
+  assert.deepEqual(imported.items[0].response_items, earlier.response_items);
   facts.importedHistory = imported;
   await assertPrefixVisible(await openChild(child), earlier.turn_id);
   assert.deepEqual(await history(source), before, "分支发布与页面打开不能改写 source 历史");

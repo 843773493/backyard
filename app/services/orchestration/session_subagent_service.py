@@ -8,21 +8,29 @@ creation owner 冻结 parent/Job/tool call/seed/reference 与 collaboration
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
+from functools import partial
 
+from boxteam_plugin_sdk.request_context import get_current_request_id
+
+from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_subagent import (
     GENERAL_PURPOSE_SUBAGENT,
     OwnerThreadCreationFactoryProtocol,
-    SessionReaderProtocol,
     SessionSubagentAccepted,
     TaskContextForkProtocol,
 )
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
-    compute_capability_profile_hash,
 )
-from app.core.trace_middleware import get_current_gateway_id, get_current_request_id
+from app.core.job_context import get_current_model_plan
+from app.core.key_lock_pool import KeyLockPool
+from app.core.session_control_store.contracts import ThreadSelection
+from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
+from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.session import SessionTaskContext, SessionTaskEmptyContext
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBinder,
@@ -55,12 +63,6 @@ class SessionSubagentUnavailableError(RuntimeError):
         self.parent_session_id = parent_session_id
         self.subagent_type = subagent_type
 
-# child 与 main thread 共用产品 canonical profile；child 专属运行策略
-# 由 ThreadRuntimePolicy 决定，恢复时仍使用同一 GraphBinding 四元组。
-_CHILD_GRAPH_BINDING = DEEP_AGENT_GRAPH_BINDING
-_CHILD_CAPABILITY_PROFILE = dict(DEEP_AGENT_CAPABILITY_PROFILE)
-
-
 def _derive_delegation_id(
     *,
     parent_session_id: str,
@@ -89,20 +91,23 @@ class SessionSubagentService:
     def __init__(
         self,
         *,
-        parent_session_reader: SessionReaderProtocol,
         thread_creation_factory: OwnerThreadCreationFactoryProtocol,
+        jobs: JobServiceProtocol,
         initial_execution_binder: InitialExecutionBinder | None,
         bind_owner: Callable[[str], Awaitable[None]],
         context_forks: TaskContextForkProtocol,
+        resolve_default_model_plan: Callable[[str], str],
     ) -> None:
-        self._parent_session_reader = parent_session_reader
         self._thread_creation_factory = thread_creation_factory
+        self._jobs = jobs
         # 真实 thread binder 是生产必须显式声明的依赖（OpenSpec 主 spec
         # 第 244 行义务）。binder 缺省为 None 时本服务 fail closed，绝不向
         # 模型返回虚假 accepted+绑定承诺；intent 不会永久滞留。
         self._initial_execution_binder = initial_execution_binder
         self._bind_owner = bind_owner
         self._context_forks = context_forks
+        self._resolve_default_model_plan = resolve_default_model_plan
+        self._delegations = KeyLockPool()
 
     async def delegate(
         self,
@@ -119,6 +124,7 @@ class SessionSubagentService:
         untrusted_instructions: str | None = None,
         collaboration_member: dict[str, object] | None = None,
         context: SessionTaskContext | None = None,
+        agent_id: str | None = None,
     ) -> SessionSubagentAccepted:
         normalized_description = description.strip()
         context = context if context is not None else SessionTaskEmptyContext()
@@ -133,13 +139,6 @@ class SessionSubagentService:
             raise RuntimeError("创建委派 child thread 时缺少 parent_job_id")
         if not parent_tool_call_id:
             raise RuntimeError("创建委派 child thread 时缺少 parent_tool_call_id")
-
-        parent_session = await self._parent_session_reader.get(parent_session_id)
-        if parent_session.current_agent_id != parent_agent_id:
-            raise RuntimeError(
-                "委派调用的 Agent 与父会话当前 Agent 不一致: "
-                f"expected={parent_session.current_agent_id} actual={parent_agent_id}"
-            )
 
         delegation_id = _derive_delegation_id(
             parent_session_id=parent_session_id,
@@ -158,65 +157,74 @@ class SessionSubagentService:
             )
         self._thread_creation_factory.validate_owner_thread(parent_session_id, parent_thread_id)
         normalized_title = self._build_title(title or normalized_description)
-        task_seed: dict[str, object] = {
+        explicit_request: dict[str, object] = {
             "description": normalized_description,
-            "agent_id": parent_agent_id,
-            "gateway_id": get_current_gateway_id(),
-            "request_id": get_current_request_id(),
             "subagent_type": subagent_type,
             "title": normalized_title,
             "parent_job_id": parent_job_id,
             "parent_tool_call_id": parent_tool_call_id,
             "trusted_context": dict(trusted_context or {}),
             "context": context.model_dump(mode="json"),
+            "gateway_id": get_current_gateway_id(),
+            "request_id": get_current_request_id(),
         }
+        if agent_id is not None:
+            explicit_request["requested_agent_id"] = agent_id
         if untrusted_instructions is not None:
-            task_seed["untrusted_instructions"] = untrusted_instructions
+            explicit_request["untrusted_instructions"] = untrusted_instructions
         # preimage 闭集（session_metadata 四字段）：graph_binding /
         # capability_profile / task_seed（委派任务与来源）/ task_reference
         # （parent thread/parent session/delegation）。
         session_metadata: dict[str, object] = {
-            "graph_binding": {
-                "graph_id": _CHILD_GRAPH_BINDING.graph_id,
-                "graph_revision": _CHILD_GRAPH_BINDING.graph_revision,
-                "graph_schema_hash": _CHILD_GRAPH_BINDING.graph_schema_hash,
-                "capability_profile_hash": compute_capability_profile_hash(
-                    capability_profile=_CHILD_CAPABILITY_PROFILE
-                ),
-            },
-            "capability_profile": dict(_CHILD_CAPABILITY_PROFILE),
-            "task_seed": task_seed,
+            "graph_binding": asdict(DEEP_AGENT_GRAPH_BINDING),
+            "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
             "task_reference": {
                 "parent_session_id": parent_session_id,
                 "parent_thread_id": parent_thread_id,
                 "delegation_id": delegation_id,
             },
         }
-        with self._thread_creation_factory.for_owner_session(
-            parent_session_id
-        ) as thread_owner:
-            member = {
-                "role": "delegated_subagent",
-                "subagent_type": subagent_type,
-                "title": normalized_title,
-                **dict(collaboration_member or {}),
-            }
-            if context.mode == "empty":
-                result = await thread_owner.create(
-                    idempotency_key=delegation_id, session_id=parent_session_id,
-                    thread_id=None, delegation_id=delegation_id, initial_state="running",
-                    session_metadata=session_metadata, artifact_manifest={}, collaboration_member=member,
+        async with self._delegations.lock_for(delegation_id):
+            with self._thread_creation_factory.for_owner_session(parent_session_id) as thread_owner:
+                try:
+                    original = thread_owner.control_store.get_thread_creation_record(delegation_id)
+                except KeyError:
+                    original = None
+                if original is not None:
+                    session_metadata["graph_binding"] = json.loads(original.graph_binding)
+                    session_metadata["capability_profile"] = json.loads(original.capability_profile)
+                    task_seed = json.loads(original.task_seed)
+                    if {key: value for key, value in task_seed.items() if key not in {
+                        "agent_id", "model_plan_id",
+                    }} != explicit_request:
+                        raise RuntimeError("同一委派操作的请求意图冲突")
+                else:
+                    parent_plan = get_current_model_plan()
+                    if parent_plan is None:
+                        raise RuntimeError("委派需要父执行的冻结模型方案")
+                    task_seed = {
+                        **explicit_request,
+                        "agent_id": parent_agent_id if agent_id is None else agent_id,
+                        "model_plan_id": parent_plan["model_plan_id"] if agent_id is None
+                        else self._resolve_default_model_plan(agent_id),
+                    }
+                session_metadata["task_seed"] = task_seed
+                publish = partial(
+                    self._publish_child,
+                    thread_owner, delegation_id=delegation_id, parent_session_id=parent_session_id,
+                    parent_thread_id=parent_thread_id, context=context, session_metadata=session_metadata,
+                    subagent_type=subagent_type, title=normalized_title, collaboration_member=collaboration_member,
                 )
-            else:
-                result = await self._context_forks.create_task_child(
-                    service=thread_owner, session_id=parent_session_id, parent_thread_id=parent_thread_id,
-                    key=delegation_id, context=context, session_metadata=session_metadata,
-                    collaboration_member=member,
-                )
+                if original is None or original.state == "preparing":
+                    result = await self._jobs.run_session_preparation(
+                        parent_session_id, publish, thread_id=parent_thread_id, require_open_admission=False,
+                    )
+                else:
+                    result = await publish()
         await self._bind_owner(parent_session_id)
         with self._thread_creation_factory.for_owner_session(parent_session_id) as thread_owner:
             bound_intent = thread_owner.control_store.get_initial_execution_intent(delegation_id)
-        accepted = SessionSubagentAccepted(
+        return SessionSubagentAccepted(
             owner_session_id=parent_session_id,
             child_thread_id=result.child_thread_id,
             delegation_id=delegation_id,
@@ -225,7 +233,32 @@ class SessionSubagentService:
             execution_binding_id=result.execution_binding_id,
             frozen_job_id=result.frozen_job_id,
         )
-        return accepted
+
+    async def _publish_child(
+        self, thread_owner: ThreadCreationService, *, delegation_id: str,
+        parent_session_id: str, parent_thread_id: str, context: SessionTaskContext,
+        session_metadata: dict[str, object], subagent_type: str, title: str,
+        collaboration_member: dict[str, object] | None,
+    ) -> ThreadCreationResult:
+        member = {
+            "role": "delegated_subagent",
+            "subagent_type": subagent_type,
+            "title": title,
+            **dict(collaboration_member or {}),
+        }
+        if context.mode == "empty":
+            seed = session_metadata["task_seed"]
+            return await thread_owner.create(
+                idempotency_key=delegation_id, session_id=parent_session_id,
+                thread_id=None, delegation_id=delegation_id, initial_state="running",
+                session_metadata=session_metadata, artifact_manifest={}, collaboration_member=member,
+                selection=ThreadSelection(seed["agent_id"], seed["model_plan_id"]),
+            )
+        return await self._context_forks.create_task_child(
+            service=thread_owner, session_id=parent_session_id, parent_thread_id=parent_thread_id,
+            key=delegation_id, context=context, session_metadata=session_metadata,
+            collaboration_member=member,
+        )
 
     @staticmethod
     def _build_title(description: str) -> str:

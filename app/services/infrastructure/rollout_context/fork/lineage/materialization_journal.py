@@ -6,13 +6,13 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+import json
+import sqlite3
 
 from app.core.sqlite_state import utc_now_text as _now
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.services.infrastructure.rollout_context.fork.validation import (
-    non_negative_int,
     one_of_text,
-    optional_identity,
     optional_text,
     required_sha256,
     required_text,
@@ -22,94 +22,49 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
 )
 from app.services.infrastructure.rollout_context.storage.transaction import strict_text
 
+_JOURNAL_IDENTITY = (
+    "materialization_id,fork_id,target_session_id,source_session_id,source_checkpoint_id,"
+    "source_view_id,fork_mode,relationship,source_thread_id,target_thread_id,checkpoint_ns,source_snapshot_sha256"
+)
+
+
+def fork_installation_identity(capture: ForkSourceCaptureRecord, source_checkpoint_id: str | None) -> tuple:
+    request = json.loads(capture.request_json)
+    if (capture.source_session_id, capture.source_thread_id) == (capture.target_session_id, capture.target_thread_id):
+        raise ValueError("fork 不能覆盖来源 Thread")
+    return (
+        capture.materialization_id, capture.fork_id, capture.target_session_id, capture.source_session_id,
+        source_checkpoint_id, capture.captured_point.source_view_id, request["mode"], request["relationship"],
+        capture.source_thread_id, capture.target_thread_id, request["checkpoint_ns"],
+        required_sha256(capture.snapshot_sha256, field="source_snapshot_sha256"),
+    )
+
+
+def read_installation_journal(connection: sqlite3.Connection, identity: tuple) -> str | None:
+    row = connection.execute(
+        f"SELECT {_JOURNAL_IDENTITY},status FROM fork_materializations WHERE materialization_id=?",
+        (identity[0],),
+    ).fetchone()
+    if row is None:
+        return None
+    if tuple(row[:-1]) != identity or row[-1] not in {"prepared", "target_committed", "committed"}:
+        raise RuntimeError("fork journal 与冻结 operation 合同不一致")
+    return row[-1]
+
+
+def write_staged_fork_journal(
+    connection: sqlite3.Connection, identity: tuple, *, rollback_offset: int, created_at: str,
+) -> None:
+    """目标 journal 与视图一同提交到暂存库，不为写 journal 单独建空库。"""
+    connection.execute(
+        f"INSERT INTO fork_materializations ({_JOURNAL_IDENTITY},status,rollback_jsonl_offset,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'prepared',?,?)",
+        (*identity, rollback_offset, created_at),
+    )
+
 
 class ForkMaterializationJournalMixin:
     """fork journal 的 prepare、abort、completion 与 committed proof。"""
-
-    def begin_fork_materialization(
-        self, *, target_session_id: str, source_session_id: str,
-        source_checkpoint_id: str | None, source_view_id: str | None,
-        fork_mode: str, relationship: str, checkpoint_ns: str,
-        source_thread_id: str, target_thread_id: str, source_snapshot_sha256: str,
-        fork_id: str | None = None, materialization_id: str | None = None,
-    ) -> tuple[str, str]:
-        """目标 journal 只协调本次 intent，继承的历史 journal 不参与恢复。
-
-        ``created_at`` 是 prepared journal 写入时的记账时间，不表示目标内容提交或最终完成时间。
-        """
-        target_session_id = required_text(target_session_id, field="target_session_id")
-        source_session_id = required_text(source_session_id, field="source_session_id")
-        source_thread_id = required_text(source_thread_id, field="source_thread_id")
-        target_thread_id = required_text(target_thread_id, field="target_thread_id")
-        if (target_session_id, target_thread_id) == (source_session_id, source_thread_id):
-            raise ValueError("fork 不能覆盖来源 Thread")
-        source_checkpoint_id = optional_text(source_checkpoint_id, field="source_checkpoint_id")
-        source_view_id = optional_text(source_view_id, field="source_view_id")
-        fork_mode = one_of_text(
-            fork_mode, {"last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"},
-            field="fork_mode",
-        )
-        relationship = one_of_text(relationship, {"detached", "pinned"}, field="relationship")
-        checkpoint_ns = strict_text(checkpoint_ns, field="checkpoint_ns", allow_empty=True)
-        source_snapshot_sha256 = required_sha256(source_snapshot_sha256, field="source_snapshot_sha256")
-        materialization_id = optional_identity(materialization_id, field="materialization_id") or uuid4().hex
-        fork_id = optional_identity(fork_id, field="fork_id") or uuid4().hex
-        owner = (target_session_id, target_thread_id, checkpoint_ns)
-        expected = (
-            fork_id, target_session_id, source_session_id, source_checkpoint_id,
-            source_view_id, fork_mode, relationship, source_thread_id,
-            target_thread_id, checkpoint_ns, source_snapshot_sha256,
-        )
-        self._storage._active_fork_materializations.add(owner)
-        try:
-            self._storage.initialize(target_session_id, checkpoint_ns, thread_id=target_thread_id)
-            with (
-                self._storage._lock(target_thread_id, checkpoint_ns, session_id=target_session_id),
-                self._storage._connect(target_thread_id, checkpoint_ns, session_id=target_session_id) as connection,
-            ):
-                self._storage._require_v2_runtime(connection)
-                if current_scope(connection) != (target_session_id, target_thread_id):
-                    raise RuntimeError("fork journal 当前存储 owner 不一致")
-                existing = connection.execute(
-                    "SELECT fork_id,target_session_id,source_session_id,source_checkpoint_id,"
-                    "source_view_id,fork_mode,relationship,source_thread_id,target_thread_id,"
-                    "checkpoint_ns,source_snapshot_sha256,status FROM fork_materializations "
-                    "WHERE materialization_id = ?", (materialization_id,),
-                ).fetchone()
-                if existing is not None:
-                    if existing[:-1] != expected or existing[-1] not in {"prepared", "target_committed", "committed"}:
-                        raise RuntimeError("fork journal 与冻结 operation 合同不一致")
-                    return materialization_id, fork_id
-                active = connection.execute(
-                    "SELECT materialization_id FROM fork_materializations "
-                    "WHERE target_session_id=? AND target_thread_id=? AND checkpoint_ns=? "
-                    "AND status IN ('prepared','target_committed') LIMIT 1", owner,
-                ).fetchone()
-                if active is not None:
-                    raise RuntimeError(f"目标 Thread 已存在未完成的 fork 物化: {active[0]}")
-                if connection.execute("SELECT 1 FROM item_catalog LIMIT 1").fetchone() is not None or (
-                    connection.execute("SELECT 1 FROM checkpoints LIMIT 1").fetchone() is not None
-                ):
-                    raise ValueError("fork target Thread 必须是本次创建的空目标")
-                meta = connection.execute(
-                    "SELECT committed_jsonl_offset FROM database_meta WHERE singleton_id=1",
-                ).fetchone()
-                if meta is None:
-                    raise RuntimeError("database_meta singleton 缺失，不能建立 fork journal")
-                rollback_offset = non_negative_int(meta[0], field="database_meta.committed_jsonl_offset")
-                result = connection.execute(
-                    "INSERT INTO fork_materializations(materialization_id,fork_id,target_session_id,"
-                    "source_session_id,source_checkpoint_id,source_view_id,fork_mode,relationship,status,"
-                    "rollback_jsonl_offset,created_at,source_thread_id,target_thread_id,checkpoint_ns,"
-                    "source_snapshot_sha256) VALUES (?,?,?,?,?,?,?,?,'prepared',?,?,?,?,?,?)",
-                    (materialization_id, *expected[:7], rollback_offset, _now(), *expected[7:]),
-                )
-                if result.rowcount != 1:
-                    raise RuntimeError("fork materialization journal 未写入")
-            return materialization_id, fork_id
-        except BaseException:
-            self._storage._active_fork_materializations.discard(owner)
-            raise
 
     def abort_fork_materialization(
         self, materialization_id: str, *, target_session_id: str,

@@ -10,13 +10,10 @@ import httpx
 from httpx_sse import ServerSentEvent, connect_sse
 
 from app.gateway.federation.ports import principal_ref_for_gateway
-from tests.integration.gateway.test_target_gateway_routing import (
+from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
-    _observations,
-    target_gateway_network,
+    read_http_observations,
 )
-
-__all__ = ["target_gateway_network"]
 
 
 def test_gateway_source_relay_keeps_native_target_and_original_submission(
@@ -59,7 +56,7 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
         assert current.status_code == 200, current.text
         document = current.json()["data"]
         config = commentjson.loads(document["jsonc"])
-        config.setdefault("permissions", {})["federation"] = {
+        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
             "default_effect": "allow",
             "rules": [{"capability": capability, "effect": "allow",
                        "principal_ref": principal_ref_for_gateway(gateway_a)} for capability in capabilities],
@@ -119,7 +116,7 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
         assert listed_source["layer_digest"] == document["layer_digest"]
         assert listed_source["layer_revision"] == document["layer_revision"]
         config = commentjson.loads(document["jsonc"])
-        config["permissions"]["federation"]["default_effect"] = "deny"
+        config["settings"]["gateway"]["permissions"]["federation"]["default_effect"] = "deny"
         text = "// 通过 A 保存 B 的来源\n" + json.dumps(config, ensure_ascii=False, indent=2) + "\n"
         request = edit_request(document, text, "source-relay-concurrent-save")
         before = tuple(path.read_bytes() for path in network.gateway_config_paths)
@@ -217,7 +214,7 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
         document = before_pending.json()["data"]
         local_status = exchange(relay, "GET", "/api/gateway/config/reload-status", "source-relay-local-baseline")
         pending_config = commentjson.loads(document["jsonc"])
-        pending_config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("process", {}).setdefault("health", {})[
+        pending_config["settings"]["gateway"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("process", {}).setdefault("health", {})[
             "request_timeout_seconds"
         ] = 3
         pending_text = json.dumps(pending_config, ensure_ascii=False, indent=2) + "\n"
@@ -261,14 +258,14 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
         for request_id in ("source-relay-list", "source-relay-preview", "source-relay-save", "source-relay-stale",
                            "source-relay-status", "source-relay-events", "source-relay-stream",
                            "source-relay-premature-retry", "source-relay-unverified-proof", "source-relay-discard"):
-            local_observation, = _observations(network.observation_paths["gateway-a"], request_id)
-            remote_observation, = _observations(network.observation_paths["gateway-b"], request_id)
+            local_observation, = read_http_observations(network.observation_paths["gateway-a"], request_id)
+            remote_observation, = read_http_observations(network.observation_paths["gateway-b"], request_id)
             assert local_observation["sender_gateway_id"] is None
             assert local_observation["target_gateway_id"] == gateway_b
             assert remote_observation["sender_gateway_id"] == gateway_a
             assert remote_observation["target_gateway_id"] == gateway_b
-            assert _observations(network.observation_paths["backend-a"], request_id) == []
-            assert _observations(network.observation_paths["backend-b"], request_id) == []
+            assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
+            assert read_http_observations(network.observation_paths["backend-b"], request_id) == []
         assert network.gateway_config_paths[0].read_bytes() == originals[0]
     finally:
         (network.context.artifacts_dir / "gateway-config-source-relay-http.json").write_text(json.dumps({

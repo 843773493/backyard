@@ -33,10 +33,9 @@ function agent(agentId: string): Agent {
   return {
     agent_id: agentId,
     name: `Agent ${agentId}`,
-    model: "model-test",
+    default_model_plan_id: "default",
     tools: [],
     capabilities: [],
-    providers: [],
   };
 }
 

@@ -1,22 +1,32 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing, suppress
 from typing import Annotated
-from uuid import uuid4
 
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import (
     get_config_service,
-    get_request_id,
     get_workspace_container,
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
-from app.api.sse_heartbeat import SSE_NO_CACHE_HEADERS
 from app.container import AppContainer
 from app.core.trace_middleware import require_current_gateway_id
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.sse_heartbeat import (
+    SSE_HEARTBEAT_INTERVAL_SECONDS,
+    SSE_NO_CACHE_HEADERS,
+    stream_sse_with_heartbeat,
+)
 from app.schemas.gateway.plugin_private_inputs import (
     PluginPrivateInputReference,
     PluginPrivateInputWriteRequest,
@@ -24,6 +34,7 @@ from app.schemas.gateway.plugin_private_inputs import (
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.config import (
+    ConfigActiveOptionsInspectionDTO,
     ConfigDTO,
     ConfigEventDTO,
     ConfigEventsDTO,
@@ -39,12 +50,30 @@ from app.schemas.internal_v2.config import (
     ConfigStartupContractDTO,
     ConfigUpdateRequest,
 )
-from app.schemas.internal_v2.sse import SseErrorDTO, sse_responses
+from app.schemas.internal_v2.llm_probe import (
+    LlmDiscoverRequest,
+    LlmDiscoverResultDTO,
+    LlmModelCatalogDTO,
+    LlmProvidersDTO,
+    LlmTestDeltaDTO,
+    LlmTestRequest,
+    LlmTestResultDTO,
+    LlmTestStartDTO,
+)
+from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses, sse_responses
+from app.services.infrastructure.config.llm_catalog import (
+    list_catalog_models,
+    list_catalog_providers,
+)
 from app.services.infrastructure.config.plugin_private_inputs import (
     PluginPrivateInputStore,
     validate_private_input,
 )
 from app.services.infrastructure.config.policy import workspace_config_policy
+from app.services.infrastructure.config.source_document import (
+    source_validation_error_detail,
+)
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventCursorGoneError,
@@ -53,6 +82,134 @@ from app.services.infrastructure.config_service import ConfigService
 from configs.plugin_parameters import plugin_parameters
 
 router = APIRouter(prefix="/config", tags=["config"])
+
+
+@router.get("/llm/inspection", response_model=APIResponse[ConfigActiveOptionsInspectionDTO], summary="读取已发布模型选项及冻结来源")
+async def get_active_llm_options_inspection(
+    provider_id: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    response: Response,
+    model_id: Annotated[str | None, Query(min_length=1)] = None,
+) -> APIResponse[ConfigActiveOptionsInspectionDTO]:
+    try:
+        result = await asyncio.to_thread(config_service.get_active_options_inspection,
+            gateway_id=require_current_gateway_id("已发布模型选项检查"), provider_id=provider_id, model_id=model_id,
+        )
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/llm/providers", response_model=APIResponse[LlmProvidersDTO], summary="读取 LiteLLM 完整 Provider 目录及现有连接模板")
+async def get_llm_providers(
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+) -> APIResponse[LlmProvidersDTO]:
+    return APIResponse(data=await asyncio.to_thread(list_catalog_providers, owner_key=config_service.get_snapshot().graph.owner_id), request_id=request_id)
+
+
+@router.get("/llm/catalog", response_model=APIResponse[LlmModelCatalogDTO], summary="读取 LiteLLM 本地模型能力目录")
+async def get_llm_catalog(
+    provider: Annotated[str, Query(min_length=1, max_length=64)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+) -> APIResponse[LlmModelCatalogDTO]:
+    return APIResponse(data=await asyncio.to_thread(list_catalog_models, provider, owner_key=config_service.get_snapshot().graph.owner_id), request_id=request_id)
+
+
+@router.post("/llm/discover", response_model=APIResponse[LlmDiscoverResultDTO], summary="发现当前模型连接的上游目录")
+async def discover_llm_models(
+    payload: LlmDiscoverRequest,
+    request: Request,
+    response: Response,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[LlmDiscoverResultDTO]:
+    request_task = asyncio.current_task()
+    assert request_task is not None
+
+    async def cancel_disconnected() -> None:
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                request_task.cancel()
+                return
+
+    disconnected = asyncio.create_task(cancel_disconnected())
+    try:
+        result = await config_service.discover_llm_models(
+            payload, gateway_id=require_current_gateway_id("模型目录发现"),
+        )
+    except ConfigConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(422, str(error)) from error
+    except TimeoutError as error:
+        raise HTTPException(504, "模型目录发现达到 15 秒绝对期限") from error
+    finally:
+        disconnected.cancel()
+        with suppress(asyncio.CancelledError):
+            await disconnected
+    response.headers["Cache-Control"] = "no-store"
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/llm/test", response_class=StreamingResponse, summary="单次模型文本试运行",
+    responses=sse_responses("模型试运行的开始、内容和唯一终态", {
+        "start": LlmTestStartDTO, "delta": LlmTestDeltaDTO, "result": LlmTestResultDTO,
+    }))
+async def test_llm_model(
+    payload: LlmTestRequest,
+    request: Request,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> StreamingResponse:
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+    deadline = started_at + payload.timeout_seconds
+    request_task = asyncio.current_task()
+    assert request_task is not None
+
+    async def cancel_disconnected() -> None:
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                request_task.cancel()
+                return
+
+    disconnected = asyncio.create_task(cancel_disconnected())
+    try:
+        invocation = await config_service.prepare_llm_test(payload,
+            gateway_id=require_current_gateway_id("模型试运行"), deadline=deadline)
+    except ConfigConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(422, str(error)) from error
+    except TimeoutError as error:
+        raise HTTPException(504, "模型试运行准备阶段已达到绝对期限") from error
+    finally:
+        disconnected.cancel()
+        with suppress(asyncio.CancelledError):
+            await disconnected
+
+    async def events():
+        source = config_service.stream_llm_test(invocation, request_id=request_id, started_at=started_at, deadline=deadline)
+        async for item in stream_sse_with_heartbeat(source,
+            heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True):
+            if isinstance(item, str):
+                yield item
+            else:
+                name = {LlmTestStartDTO: "start", LlmTestDeltaDTO: "delta", LlmTestResultDTO: "result"}[type(item)]
+                yield f"event: {name}\ndata: {item.model_dump_json()}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
 
 
 @router.post("/plugin-private-inputs", response_model=APIResponse[PluginPrivateInputReference])
@@ -145,7 +302,7 @@ async def get_config_sources(
                     layer=source.layer,
                     precedence=source.precedence,
                     loaded=source.loaded,
-                    source_key=config_service.get_source_document_key(layer=source.layer, precedence=source.precedence),
+                    source_key=source.source_key,
                     presence=source.presence,
                     layer_revision=source.layer_revision,
                     layer_digest=source.layer_digest,
@@ -183,16 +340,22 @@ async def preflight_config_source(
     source_key: str,
     payload: ConfigSourceEditRequest,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
+    provider_id: str | None = Query(default=None),
+    model_id: str | None = Query(default=None),
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
 ):
     try:
+        if model_id is not None and provider_id is None:
+            raise ValueError("模型选项预检须提供所属 provider_id")
+        model_ref = ModelReferenceDTO(provider_id=provider_id, model_id=model_id) if model_id is not None else None
         result = await config_service.preflight_source_edit(source_key=source_key,
-            gateway_id=require_current_gateway_id("配置来源预检"), request=payload)
+            gateway_id=require_current_gateway_id("配置来源预检"), request=payload, model_ref=model_ref,
+            provider_id=provider_id)
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (ValueError, TypeError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -214,7 +377,7 @@ async def save_config_source(
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
     except (ValueError, TypeError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -421,7 +584,7 @@ async def get_config_events(
     "/events/stream",
     response_class=StreamingResponse,
     summary="订阅配置变化事件",
-    responses=sse_responses("工作区配置事件与明确读取拒绝", {"config": ConfigEventDTO, "error": SseErrorDTO}),
+    responses=event_responses("工作区配置事件与明确读取拒绝", {"config": ConfigEventDTO, "error": SseErrorDTO}),
 )
 async def stream_config_events(
     request: Request,
@@ -454,61 +617,38 @@ async def stream_config_events(
         ) from error
 
     async def event_generator():
-        cursor = after
-        consumer_id = f"workspace-config-sse:{uuid4().hex}"
-        while not await request.is_disconnected():
-            # 空闲时不进 claim 写事务：先用只读探测确认确有待消费事件，再 claim。
-            # 否则无事的连接也会每秒 BEGIN IMMEDIATE + sweep，白白占用写事务。
-            # 若游标已被裁剪，探测会抛 CursorGone，此时按原有续读语义交给 claim 处理。
-            try:
-                has_pending = bool(
-                    config_service.list_config_events(after=cursor, limit=1)
+        async with aclosing(stream_events_with_heartbeat(
+            config_service.stream_config_events(after=after),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as events:
+            async for event in events:
+                if isinstance(event, str):
+                    yield event
+                    continue
+                dto = ConfigEventDTO(
+                    event_seq=event.event_seq,
+                    event_id=event.event_id,
+                    config_domain=event.config_domain,
+                    candidate_id=event.candidate_id,
+                    attempt_id=event.attempt_id,
+                    apply_id=event.apply_id,
+                    idempotency_key=event.idempotency_key,
+                    commit_revision=event.commit_revision,
+                    active_revision=event.active_revision,
+                    pending_revision=event.pending_revision,
+                    source=event.source,
+                    result=event.result,
+                    activation_scope=event.activation_scope,
+                    changed_paths=list(event.changed_paths),
+                    applied_paths=list(event.applied_paths),
+                    deferred_paths=list(event.deferred_paths),
+                    error=event.error,
+                    occurred_at=event.occurred_at.isoformat(),
                 )
-            except ConfigEventCursorGoneError:
-                has_pending = True
-            events = (
-                config_service.claim_config_events_for_consumer(
-                    after=cursor,
-                    consumer_id=consumer_id,
-                    limit=2000,
-                )
-                if has_pending
-                else ()
-            )
-            if events:
-                for event in events:
-                    cursor = event.event_seq
-                    dto = ConfigEventDTO(
-                        event_seq=event.event_seq,
-                        event_id=event.event_id,
-                        config_domain=event.config_domain,
-                        candidate_id=event.candidate_id,
-                        attempt_id=event.attempt_id,
-                        apply_id=event.apply_id,
-                        idempotency_key=event.idempotency_key,
-                        commit_revision=event.commit_revision,
-                        active_revision=event.active_revision,
-                        pending_revision=event.pending_revision,
-                        source=event.source,
-                        result=event.result,
-                        activation_scope=event.activation_scope,
-                        changed_paths=list(event.changed_paths),
-                        applied_paths=list(event.applied_paths),
-                        deferred_paths=list(event.deferred_paths),
-                        error=event.error,
-                        occurred_at=event.occurred_at.isoformat(),
-                    )
-                    yield f"id: {cursor}\nevent: config\ndata: {dto.model_dump_json()}\n\n"
-                    config_service.mark_config_event_delivered_for_consumer(
-                        event_id=event.event_id,
-                        consumer_id=consumer_id,
-                    )
-            else:
-                yield ": config-heartbeat\n\n"
-                await asyncio.sleep(1)
+                yield encode_event("config", dto, id=event.event_seq)
 
     return StreamingResponse(
         event_generator(),
-        media_type="text/event-stream",
-        headers=SSE_NO_CACHE_HEADERS,
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
     )

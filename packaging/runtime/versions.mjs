@@ -68,10 +68,28 @@ export const NODE_RUNTIME_WINDOWS_X64 = Object.freeze({
   license: "Node.js 使用 MIT License",
 });
 
+export const POSIX_RUNTIMES = Object.freeze({
+  "linux-x64": { python: PYTHON_RUNTIME, node: NODE_RUNTIME_LINUX_X64, nodePlatform: "linux-x64" },
+  ...Object.fromEntries([
+    ["x64", "x86_64", "6bab7fa97d4f2ddba86da0e05acff66c53b5edaca1df8edcf00ddca785a9c59b", "c39c8ec3cdadedfcc75de0cb3305df95ae2aecebc5db8d68a9b67bd74616d2ad"],
+    ["arm64", "aarch64", "55bc1a5edbc8ac4da0081f4f5731ed2d1ed10c57cb37a820b2a0dbc7cad742e9", "615dda58b5fb41fad2be43940b6398ca56554cbe05800953afadc724729cb09e"],
+  ].map(([arch, pythonArch, pythonSha, nodeSha]) => {
+    const pythonArchive = `cpython-${PYTHON_RUNTIME.version}+${PYTHON_RUNTIME.release}-${pythonArch}-apple-darwin-install_only_stripped.tar.gz`;
+    const nodePlatform = `darwin-${arch}`;
+    const nodeArchive = `node-v${NODE_RUNTIME_LINUX_X64.version}-${nodePlatform}.tar.gz`;
+    return [`macos-${arch}`, {
+      python: { ...PYTHON_RUNTIME, archive: pythonArchive, sha256: pythonSha,
+        url: `https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_RUNTIME.release}/${encodeURIComponent(pythonArchive)}` },
+      node: { ...NODE_RUNTIME_LINUX_X64, archive: nodeArchive, sha256: nodeSha,
+        url: `https://nodejs.org/dist/v${NODE_RUNTIME_LINUX_X64.version}/${nodeArchive}` },
+      nodePlatform,
+    }];
+  })),
+});
+
 export const NODE_RUNTIME_DEPENDENCIES = Object.freeze({
   "@bufbuild/protobuf": "2.14.0",
   ajv: "8.20.0",
-  "node-pty": "1.1.0",
   playwright: "1.61.1",
   ws: "8.18.0",
 });

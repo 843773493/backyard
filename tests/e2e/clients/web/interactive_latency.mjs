@@ -7,10 +7,13 @@ import { observePage } from '../../../harness/js/browser-performance.mjs';
 
 const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
 const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
+const locale = process.env.BOXTEAM_TEST_DISPLAY_LOCALE ?? 'zh-cn';
+if (!['zh-cn', 'en'].includes(locale)) throw new Error(`未知显示语言：${locale}`);
 if (!baseUrl || !resultPath) throw new Error('延迟验收缺少隔离 Gateway 或产物目录');
 const run = TestRunContext.fromTestFile('tests/e2e/clients/web/test_interactive_latency.py');
 const perf = new Perf(run);
 const result = { classification: 'E2E', phase: 'startup', pageErrors: [], forbiddenExecutions: [],
+  locale, externalTranslationRequests: [],
   samples: [], navigationMs: [], sessionOpenMs: [], fileOpenMs: [],
   boundary: '真实 Workbench/Gateway/Backend；无模型请求、HTTP 替身、浏览器缓存预写；目录32会话/128文件，非深历史验收' };
 let page, failure, token, route;
@@ -32,16 +35,16 @@ async function api(path, data) {
         ...(route ? { 'X-BoxTeam-Target-Gateway-Id': route.gateway_id, 'X-BoxTeam-Workspace-Id': route.workspace_id } : {}) },
       body: data === undefined ? undefined : JSON.stringify(data) });
     const text = await response.text(), body = JSON.parse(text);
-    if (!response.ok || !body.request_id || body.request_id !== response.headers.get('x-request-id')) {
-      throw new Error(JSON.stringify({ path, status: response.status, body }));
-    }
-    return { body: body.data, elapsedMs: performance.now() - started,
-      bytes: new TextEncoder().encode(text).length, requestId: body.request_id, path };
+    return { body, status: response.status, ok: response.ok, requestHeader: response.headers.get('x-request-id'),
+      elapsedMs: performance.now() - started, bytes: new TextEncoder().encode(text).length, path };
   }, { path, data, token, route });
-  result.samples.push({ ...receipt, body: undefined, phase: result.phase });
+  const { body, ok, requestHeader, ...sample } = receipt;
+  const passed = ok && body.request_id && body.request_id === requestHeader;
+  result.samples.push({ ...sample, requestId: body.request_id, phase: result.phase });
   perf.record('end', 'http.browser_api', { stage_id: crypto.randomUUID(), elapsed_ns: Math.round(receipt.elapsedMs * 1e6),
-    status: 'passed', request_id: receipt.requestId, response_bytes: receipt.bytes, inclusive: true }, { phase: result.phase });
-  return receipt;
+    status: passed ? 'passed' : 'failed', request_id: body.request_id, response_bytes: receipt.bytes, inclusive: true }, { phase: result.phase });
+  if (!passed) throw new Error(JSON.stringify({ path, status: receipt.status, body }));
+  return { ...sample, body: body.data, requestId: body.request_id };
 }
 
 const command = (id, ...args) => page.evaluate(
@@ -51,7 +54,7 @@ try {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   run.addCleanup('Chromium', () => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 1000 } });
   run.addCleanup('BrowserContext', () => context.close());
   page = await context.newPage();
   const observer = await observePage(page, perf, context);
@@ -80,7 +83,10 @@ try {
     observations.push({ kind: 'request-failed', url: request.url(), error: request.failure() });
   });
   page.on('request', request => {
-    if (new URL(request.url()).pathname.startsWith('/api/')) pending.set(request, performance.now());
+    const url = new URL(request.url());
+    if (/^https?:$/.test(url.protocol) && url.origin !== new URL(baseUrl).origin
+      && /locale|nls|l10n|i18n|gallery|marketplace|vsix/i.test(url.href)) result.externalTranslationRequests.push(url.href);
+    if (url.pathname.startsWith('/api/')) pending.set(request, performance.now());
     if (request.method() !== 'GET' && /\/(messages|jobs)(\/|$)/.test(new URL(request.url()).pathname)) {
       result.forbiddenExecutions.push(request.url());
     }
@@ -88,8 +94,24 @@ try {
   // 进程/静态资源启动独立于已就绪后的交互预算，原始启动耗时仍要报告。
   const startup = performance.now();
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   result.startupMs = performance.now() - startup;
+  const pickerStart = performance.now();
+  await command('workbench.action.configureLocale');
+  const languagePicker = page.locator('.quick-input-widget');
+  await expect(languagePicker).toBeVisible();
+  await expect(languagePicker).toContainText('English');
+  result.languagePickerMs = performance.now() - pickerStart;
+  if (locale === 'en') {
+    await languagePicker.locator('.monaco-list-row').filter({ hasText: 'English' }).click();
+    const dialog = page.locator('.monaco-dialog-box[role="dialog"]');
+    await expect(dialog).toBeVisible();
+    const reloadStarted = performance.now();
+    await Promise.all([page.waitForEvent('domcontentloaded'), dialog.getByRole('button', { name: /重新加载|重载|Reload/ }).click()]);
+    await expect(page.getByRole('button', { name: 'Refresh resource tree', exact: true })).toBeVisible({ timeout: 30_000 });
+    result.languageReloadMs = performance.now() - reloadStarted;
+  } else await page.keyboard.press('Escape');
+  await expect(page.locator('html')).toHaveAttribute('lang', locale === 'en' ? 'en' : 'zh-Hans');
   token = await page.evaluate(async () => (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token);
   const health = (await api('/api/gateway/health')).body;
   route = (await api('/api/gateway/workspaces')).body.active_workspace;
@@ -138,6 +160,28 @@ try {
   }
   expect(result.navigation.p95).toBeLessThanOrEqual(1000);
   expect(result.navigation.max).toBeLessThanOrEqual(2000);
+
+  const observedPaths = [
+    '/api/v1/workspace/files?path=' + encodeURIComponent(roots.workspace_uri) + '&limit=50',
+    '/api/v1/workspace/files/transfers',
+  ];
+  result.fileObservationApi = {};
+  for (const path of observedPaths) {
+    result.phase = 'first-file-observation-read';
+    const first = await api(path);
+    result.phase = 'warm-file-observation-read';
+    const warm = [];
+    for (let index = 0; index < 20; index++) {
+      const sample = await api(path);
+      expect(sample.body.items).toEqual(first.body.items);
+      warm.push(sample.elapsedMs);
+    }
+    const measured = result.fileObservationApi[path] = { items: first.body.items.length,
+      first: first.elapsedMs, warm: summary(warm) };
+    expect(measured.warm.p95).toBeLessThanOrEqual(500);
+    expect(measured.warm.max).toBeLessThanOrEqual(1500);
+  }
+  expect(result.fileObservationApi[observedPaths[0]].items).toBe(50);
 
   // 记录既定样本后按最慢一次判定，首开慢样本也保留，不重跑挑最好结果。
   result.phase = 'file-editor-open';
@@ -218,6 +262,7 @@ try {
   expect(result.domNodes).toBeLessThan(20_000);
   expect(result.pageErrors).toEqual([]);
   expect(result.forbiddenExecutions).toEqual([]);
+  expect(result.externalTranslationRequests).toEqual([]);
   result.phase = 'passed';
 } catch (error) {
   failure = error;

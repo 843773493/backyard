@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+from boxteam_plugin_sdk.logging import runtime_logging_router
 from fastapi import FastAPI
 
-from app.api.runtime_logging import runtime_logging_router
 from app.gateway.auth import verify_gateway_token
 from app.gateway.auxiliary_proxy import router as auxiliary_proxy_router
 from app.gateway.control.router import router as gateway_control_router
 from app.gateway.device_connections import router as device_connections_router
 from app.gateway.federation.router import router as federation_router
 from app.gateway.routes import (
+    channels,
     diagnostic_logs,
     federation,
     health_config,
     native_directories,
+    remote_connections,
     resource_addresses,
     search,
+    secrets,
     skill_sources,
     ui_assets,
+    workspace_migration,
     workspaces,
     workspaces_lifecycle,
     workspaces_managed,
@@ -26,31 +30,42 @@ from app.gateway.routes import (
 from app.gateway.server.mcp_upstream_proxy import router as mcp_upstream_proxy_router
 from app.gateway.server.plugin_commands import router as plugin_commands_router
 from app.gateway.server.port_forwarding import router as port_forwards_router
+from app.gateway.server.realtime import router as realtime_router
 from app.gateway.server.resource_navigation import router as resource_navigation_router
 from app.gateway.server.service_plugin_proxy import (
     router as service_plugin_proxy_router,
 )
 from app.gateway.server.service_plugins import router as service_plugins_router
 from app.gateway.server.text_mutation import router as text_mutation_router
-from app.gateway.server.workspace_proxy import router as workspace_proxy_router
+from app.gateway.server.workspace_proxy import (
+    native_download_bindings,
+)
+from app.gateway.server.workspace_proxy import (
+    router as workspace_proxy_router,
+)
 
 # Gateway 自有路由组保持拆分前的定义顺序，避免 openapi 路径与路由匹配顺序漂移。
 ROUTE_MODULES = (
     health_config,
     workspaces,
+    workspace_migration,
     federation,
     workspaces_managed,
     ui_assets,
     workspaces_lifecycle,
+    remote_connections,
     skill_sources,
     native_directories,
     resource_addresses,
     search,
     diagnostic_logs,
+    secrets,
+    channels,
 )
 
 
 def register_gateway_routes(app: FastAPI) -> None:
+    app.state.native_download_bindings = native_download_bindings()
     app.include_router(runtime_logging_router(
         prefix="/api/gateway/internal/runtime-logging", verify_token=verify_gateway_token,
     ))
@@ -67,6 +82,7 @@ def register_gateway_routes(app: FastAPI) -> None:
     app.include_router(service_plugin_proxy_router)
     app.include_router(federation_router)
     app.include_router(resource_navigation_router)
+    app.include_router(realtime_router)
     app.include_router(text_mutation_router)
     app.include_router(auxiliary_proxy_router)
     app.include_router(workspace_proxy_router)

@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from textwrap import dedent
 
-import psutil
 import pytest
 
 from app.abstractions.terminal.resources import TerminalRequestError
@@ -27,33 +26,27 @@ from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
-from configs.runtime import read_jsonc_object
+from tests.harness.python.developer_tools_gateway import (
+    developer_tools_gateway_for_workspace,
+)
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import terminal_plugin_gateway_for_workspace
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.test_terminal_owner_tool_invocation import (
+from tests.support.attachment_uploads import upload
+from tests.support.ports import integration_ports_for_file
+from tests.support.resource_owners.lease_storage import observe_lease_commits
+from tests.support.terminal_runtime.attachment_shell import process_running
+from tests.support.terminal_runtime.attachment_shell import (
+    shell_model_configuration as shell_model_configuration,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.terminal_runtime.gateway_owner import (
     terminal_runtime as terminal_runtime,  # noqa: PLC0414
 )
-from tests.integration.test_terminal_owner_tool_invocation import (
+from tests.support.terminal_runtime.gateway_owner import (
     terminal_workspace_root_path as terminal_workspace_root_path,  # noqa: PLC0414
 )
-from tests.support.ports import integration_port_block_for_file
 from tests.support.workspace_tool_runtime import (
     WorkspaceToolRuntime,
     workspace_tool_runtime,
 )
-
-
-@pytest.fixture(autouse=True)
-def shell_model_configuration(terminal_workspace_root_path: str) -> None:
-    """Shell 验收不调用模型，配置不得依赖个人凭据或外部 Provider。"""
-    config_path = Path(terminal_workspace_root_path) / ".boxteam/workspace.jsonc"
-    config = read_jsonc_object(config_path)
-    for provider in config["llm"]["providers"]:
-        provider["api_key"] = "shell-contract-unused-key"
-        provider["endpoint"] = "http://127.0.0.1:1/v1"
-        provider.pop("auth", None)
-    config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 @pytest.fixture(params=[None, "gateway_6c8b2f9317a5a2c6c4569958b1e23d84"], ids=["local", "gateway"])
@@ -63,13 +56,6 @@ def shell_gateway(request: pytest.FixtureRequest) -> Iterator[str | None]:
         yield request.param
     finally:
         reset_current_gateway_id(token)
-
-
-def process_running(pid: int) -> bool:
-    try:
-        return psutil.Process(pid).status() not in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
-    except psutil.NoSuchProcess:
-        return False
 
 
 @pytest.mark.parametrize("terminal_runtime", ["missing"], indirect=True)
@@ -101,21 +87,18 @@ async def test_verified_startup_failure_releases_the_real_attachment_workdir(
     assert leases.leases_for_resource(terminal_id) == []
     assert (directory / "original/content").read_bytes() == b"original-for-startup-failure"
     # 暂停独立轮询，让账本故障只由本次显式处理入口触发。
-    await container.terminal_steering_service.shutdown()
+    await container.terminal_completion_notification_service.shutdown()
     store.release_thread_references(session_id, message.thread_id)
     if ledger_failure:
         ledger_path = leases._state_path
         assert ledger_path is not None
-        temporary = ledger_path.with_suffix(".tmp")
-        temporary.mkdir()
         original = store._catalog.require_available_directory(attachment_id)
-        try:
-            failure_type = PermissionError if os.name == "nt" else IsADirectoryError
-            with pytest.raises(failure_type, match="artifact=external_resource_leases: stage=write") as failure:
+        with closing(sqlite3.connect(ledger_path)) as locked:
+            locked.execute("BEGIN IMMEDIATE")
+            with pytest.raises(sqlite3.OperationalError, match="artifact=external_resource_leases: stage=write") as failure:
                 await store.process_pending_directories()
-            assert failure.value.errno == (errno.EACCES if os.name == "nt" else errno.EISDIR)
-            cause = failure.value.__cause__
-            assert isinstance(cause, OSError) and cause.filename == str(temporary)
+            assert failure.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            assert isinstance(failure.value.__cause__, sqlite3.OperationalError)
             pending = store._catalog.get_directory(attachment_id)
             assert pending is not None and pending.availability == "releasing"
             assert pending.relative_locator == original.relative_locator
@@ -124,8 +107,6 @@ async def test_verified_startup_failure_releases_the_real_attachment_workdir(
             registered = cold.get(attachment_id)
             assert registered is not None and registered.status == "running"
             assert cold.leases_for_resource(attachment_id) == []
-        finally:
-            temporary.rmdir()
     assert await store.process_pending_directories() == (attachment_id,)
     assert not directory.exists()
     registered = leases.get(attachment_id)
@@ -373,9 +354,9 @@ async def test_failed_directory_lease_settlement_blocks_release_until_original_s
         assert process_running(pid)
         original, = leases.leases_for_resource(attachment_id)
         store.release_thread_references(session_id, message.thread_id)
-        path = container.workspace_root / ".boxteam/resources.json"
+        path = container.workspace_root / ".boxteam/resources.sqlite"
         failure = OSError(5, "目录占用结清写盘失败")
-        replace, stop = Path.replace, owner._transport.stop_resource
+        stop = owner._transport.stop_resource
         calls: list[str] = []
 
         async def record_stop(resource_id: str, *, reason: str | None = None):
@@ -384,15 +365,14 @@ async def test_failed_directory_lease_settlement_blocks_release_until_original_s
 
         monkeypatch.setattr(owner._transport, "stop_resource", record_stop)
 
-        def fail_settlement(source: Path, target: Path) -> Path:
+        def fail_settlement(target: Path, changes) -> None:
             if target == path and any(lease["lease_id"] == original.lease_id and lease["status"] == "settled"
-                                      for lease in json.loads(source.read_text())["leases"]):
+                                      for lease in changes["leases"]):
                 raise failure
-            return replace(source, target)
 
         snapshot = await owner.get_resource(terminal_id)
         with monkeypatch.context() as io_fault:
-            io_fault.setattr(Path, "replace", fail_settlement)
+            observe_lease_commits(io_fault, fail_settlement)
             with pytest.raises(OSError) as rejected:
                 await owner.command(terminal_id, action="stop", expected_revision=snapshot["owner_revision"],
                                     holder_id="request:durable-stop", operation_id="durable-stop")
@@ -430,7 +410,7 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
     prepared_developer_tools_package: Path,
 ) -> None:
     root = Path(terminal_workspace_root_path)
-    port = integration_port_block_for_file(Path(request.node.path)).port(40)
+    port = integration_ports_for_file(Path(request.node.path)).port(40)
     run = TestRunContext.from_test_file(Path(request.node.path))
     home = run.boxteam_home_for_node(request.node.nodeid)
     monkeypatch.setenv("BOXTEAM_HOME", str(home))
@@ -438,8 +418,9 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
     directories: list[Path] = []
     attachments: list[str] = []
     pids: list[int] = []
-    async with terminal_plugin_gateway_for_workspace(
+    async with developer_tools_gateway_for_workspace(
         workspace_root=root, artifacts_dir=run.artifacts_dir, gateway_port=port, boxteam_home=home,
+        plugin_id="terminal",
         prepared_package_root=prepared_developer_tools_package,
     ) as plugin:
         monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin.gateway_url)
@@ -478,12 +459,12 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
         original = TerminalManagerClient.sync_owner_revision
         calls: list[tuple[str, int]] = []
 
-        async def pending_revision(transport: TerminalManagerClient, resource_id: str, revision: int, *, for_stop: bool) -> None:
+        async def pending_revision(transport: TerminalManagerClient, resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
             calls.append((resource_id, revision))
             if resource_id == terminals[0]:
                 entered.set()
                 await release.wait()
-            await original(transport, resource_id, revision, for_stop=for_stop)
+            await original(transport, resource_id, revision, for_stop=for_stop, **revision_options)
 
         monkeypatch.setattr(TerminalManagerClient, "sync_owner_revision", pending_revision)
         # 服务图重新从原catalog/owner/lease文件恢复，不复制内存状态。

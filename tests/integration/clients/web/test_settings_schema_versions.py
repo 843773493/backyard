@@ -15,9 +15,6 @@ import pytest
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_service_plugin_workspaces import (
-    workspace_plugin_case as workspace_plugin_case,  # noqa: PLC0414
-)
 from tests.support.paths import chromium_temporary_environment
 
 
@@ -136,5 +133,6 @@ async def test_saved_bindings_refresh_only_their_settings_schema(
     assert (
         result["unbind_released_only_owner"]
         and result["residue_preserved"]
+        and result["unbound_residue_edit_delete"]
         and result["zero_runtime"]
     )

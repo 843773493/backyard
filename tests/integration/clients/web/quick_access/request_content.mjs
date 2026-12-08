@@ -5,6 +5,7 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
 import { confirmContentCategories } from './default_interactions.mjs';
+import { newOperationId } from '../../../../support/operation_ids.mjs';
 
 const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
 const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
@@ -35,7 +36,7 @@ try {
     return payload.data;
   }, { path, body });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   await api('/api/gateway/health'); await api('/api/gateway/workspaces'); await api('/api/v1/workspace');
   const session = await api('/api/v1/sessions', { title: '请求原文定位验收' });
   const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`)).thread_id;
@@ -43,14 +44,14 @@ try {
     interactions: [JSON.parse(process.env.BOXTEAM_REQUEST_SEARCH_INTERACTION)] });
   const query = '请求定位😀词';
   const accepted = await api(`/api/v1/sessions/${session.session_id}/threads/${main}/messages`,
-    { message: { content: `开头😀\n${query}，再次${query}\n结束` }, run: {} });
+    { operation_id: newOperationId(), message: { content: `开头😀\n${query}，再次${query}\n结束` }, run: {} });
   await expect.poll(async () => {
     const job = await api(`/api/v1/jobs/${accepted.job_id}`);
     if (['failed', 'cancelled', 'timed_out', 'execution_lost'].includes(job.status)) throw new Error(JSON.stringify(job));
     return job.status;
   }, { timeout: 30_000 }).toBe('completed');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('treeitem', { name: /^请求原文定位验收/ })).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => { await globalThis.workbench.commands.executeCommand(id, ...args); }, { id, args });
   const quick = page.locator('.quick-input-widget');
   await command('workbench.action.quickOpen', 'content ' + query);

@@ -12,7 +12,6 @@ import {
 import { turnTimelineConversations } from "./conversations/turnProjection";
 
 export { sortConversationViews } from "./conversations/conversationMerge";
-export { messageStreamTurnIdForSession } from "./conversations/messageStreamProjection";
 export { writePendingList } from "./conversations/pendingMap";
 export {
   completePendingForJob,

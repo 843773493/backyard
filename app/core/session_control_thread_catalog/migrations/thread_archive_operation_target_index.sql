@@ -1,0 +1,2 @@
+CREATE INDEX idx_thread_archive_operation_target
+ON thread_archive_operations(thread_id, sequence DESC)

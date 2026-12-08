@@ -1,5 +1,17 @@
 # 目录用途
 
+`integration-test-artifacts` 用真实 pytest 子进程验证参数证据、SQLite WAL 失败现场、module/session 装具边界、成功 runtime 回收及异常退出保护；固定90秒／4GiB，沿集成闸门。不启动产品服务，不代表 Windows/macOS 原生验收。
+
+`integration-context-history-markers` 经真实消息执行、原 Fork 服务和 SQLite／冻结正文验证来源元数据、续页及三个 Fork 模式的独立冷读，固定180秒／4GiB，沿原 Fork watchdog。`integration-web-context-history-markers` 经正式 Workbench 和真实 Gateway／Backend 验证新建、打断续发、查看／复制、刷新重开及20个暖正文样本，固定300秒／4GiB。两者复用集成独占闸门与 model_stream，不替代真实 Provider、Windows 或128 Turn浏览器锚点预算。
+
+`unit-named-secrets` 核对目标侧密文存储、命名引用及受信批量解析，固定60秒／4GiB；`integration-web-configuration-entities` 经真实 Gateway 和完整 Workbench 验证原设置表单、密钥复用、轮换与 Gateway 重启恢复，固定300秒／4GiB。后者不调用真实模型，不替代远端服务或原生客户端验收。
+
+Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `unit-search-providers` 分别核公开结构、联邦调度及领域 owner；定向上限90秒／4GiB。`integration-search-headless-tools`、`integration-search-provider-lifecycle` 和 `integration-search-federation` 保留真实 Gateway／Backend、模型入口及原集成独占闸门，分别限600／240／480秒，不代替页面或真实 Provider 验收。
+
+`integration-workbench-quick-access-contracts` 限300秒／4GiB，核原上游调用语义、文件覆盖及动作目标；`integration-web-quick-access-actions` 限900秒／4GiB，经正式 Workbench 与真实 Gateway 验资源、任务、Session、工作区及 Composer。各测试沿自身隔离目录和原集成闸门，默认共用一次构建；复用已准备的不可变包不复用 Home 或运行实例。
+
+`integration-electron-quick-access` 和 `integration-electron-quick-access-recovery` 均限900秒／4GiB，运行真实 Linux ASAR 的快捷键／明确范围，以及历史／文件恢复；原生产物由既有 fixture 准备或显式复用，不依赖开发服务器。各记录只证明其 ASAR 指纹对应的行为，不代替当前全部源码、正式发行或 Windows／macOS 验收。
+
 `integration-workbench-edit-lifecycle` 验证原 Tabs、BulkEdit 与预览服务的版本、取消及迟到结果释放；`integration-workbench-workspace-symbols` 验证完整窗口范围才查询原 Registry，并保留成功结果与 Provider 错误。均固定90秒／4GiB，不代替真实 Gateway／Workbench 或原生客户端验收。
 
 `integration-web-extension-scanner` 用正式转换后的内置 scanner 与真实 Chromium 核 system／custom 派生缓存，固定90秒／4GiB；用户 VSIX 安装与 profile 库存已退役，不恢复旧安装测试。
@@ -14,7 +26,7 @@
 
 `integration-search-scope-changes` 通过真实 Gateway／双后端与正式搜索 SDK，验 origin／A+B／all、控制面发现、独有正文、空／未知范围、移除 owner 和旧 route 被新离线 owner 复用后的冻结续查；核后端逐 request_id 的实际分发。固定180秒／4GiB及原集成闸门，不代替离线目标管理 UI、Web／Electron 或 Windows canonical 验收。
 
-`integration-web-search-coverage` 共用一次正式 Workbench 构建，先验出站故障装具的查询生命周期，再运行无替身文件覆盖 E2E；按较低证据层登记组合套件，原场景分别保留 Integration／E2E 分类与镜像产物。固定600秒／4GiB，沿集成独占闸门；不代表 Windows canonical 或完整 Quick Access 验收。
+`integration-web-search-coverage` 共用一次正式 Workbench 构建，先验出站故障装具的查询生命周期，再运行文件覆盖 E2E；组合套件保留原 Integration 注册，各场景保留自身验证目标分类与镜像产物，不以目录或模型模式推断证据强弱。固定600秒／4GiB，沿集成独占闸门；不代表 Windows canonical 或完整 Quick Access 验收。
 
 `unit-resource-activation-bodies` 定向验证资源正文批量冻结、manifest 原子登记、提交结果未知时正文保留、冷读取／保留依赖及 MCP member 的 fork／恢复；沿正式 fork watchdog，固定90秒／4GiB。它不代表真实 Agent／Gateway／Web 或完整生命周期验收。
 
@@ -96,15 +108,15 @@
 
 `integration-chatgpt-auth-errors` 经真实认证、模型工厂、Agent服务及ASGI路由验证凭据读取、结构拒绝及迁移/刷新发布失败的错误归属、文件不变与同入口恢复，固定60秒/4GiB；仅替换原生故障和路由依赖装配，不代表真实OAuth网络、Gateway、独立Backend或Web验收。
 
-`integration-compaction-history-errors` 经工具选择、消息 API、真实 Agent 和 model_stream 验证归档缺失与真实日志 ENOTDIR 次错、canonical 工具结果和模型协议配对、后续执行及封存请求 hash。固定120秒/4GiB及集成独占闸门；ASGI 装具不代真实 HTTP、Gateway、进程重启或全部压缩验收。
+`integration-compaction-history-errors` 经工具选择、消息 API、真实 Agent 和 model_stream 建立已采用候选，再验证 canonical 原文页读取与日志 ENOTDIR 次错、工具失败配对、冷事件／原件读取、同 Thread 恢复及封存请求 hash。固定120秒/4GiB及集成独占闸门；ASGI 装具不代 Gateway、独立 Backend、进程重启或全部压缩验收。
 
-`integration-compaction-activity-errors` 经消息入口生成六轮历史、调用正式压缩工具，再用真实归档目录冲突及日志 ENOTDIR 验证原错误、专属活动失败事件、冷事件读取与原会话恢复压缩。固定180秒/4GiB及原集成闸门，复用 model_stream；不代 Gateway、真实 HTTP、进程重启或全部压缩验收。两个归档 suite 各选自身用例，避免重复执行或合并后超出原预算。
+`integration-compaction-activity-errors` 经真实消息及手动候选，在后台冻结 canonical 来源读取处注入原生缺失和日志 ENOTDIR；验证只失败原任务、正常 Turn 不受污染、冷任务／事件读取及同会话显式重评后采用。固定180秒/4GiB及原集成闸门，复用 model_stream；不代 Gateway、独立 Backend、进程重启或全部压缩验收。两个 suite 各选自身用例，保留原注册与资源限制。
 
 存放测试套件注册、能力矩阵和统一命令入口，不包含具体测试实现。
 
 `integration-web-chat-tool-loop` 在完整 Workbench 静态产物、真实 Gateway/Backend 及 Terminal/Browser 辅助服务上验证工具循环和同 Session main/child 的双 Grid 草稿、并行调用与消息隔离；模型使用显式回放，固定360秒/4GiB，不代表全部旧页面场景已迁移。`e2e-web-session-information` 通过新 Workbench 的真实导航菜单与剪贴板验证有界会话诊断协议，固定300秒/4GiB。
 
-`integration-web-resource-recovery` 验证真实 Gateway 认证恢复、资源可见性轮询、窄布局及 Thread 内浏览器连接，固定480秒/4GiB；显式的网络传输拦截保留原 Gateway 响应。`integration-web-progressive-history` 保留128轮装具、投影及分页性能预算，固定600秒/4GiB；`integration-web-context-inspection` 验证真实封存上下文的检查和刷新，固定300秒/4GiB。三者加载正式 Workbench，不代表完整聊天 E2E、旧外壳删除或 Electron 宿主已经通过。
+`integration-web-resource-recovery` 验证真实 Gateway 认证恢复、资源可见性轮询、窄布局及 Thread 内浏览器连接，固定480秒/4GiB；显式的网络传输拦截保留原 Gateway 响应。`integration-web-progressive-history` 保留128轮装具、投影及分页性能预算，另从实际滚动、重开、大纲和原生编辑器导航验收阅读锚点；历史请求按初始化／暖定位／冷定位／空闲分别记录，完成以目标进入视口为准，固定600秒/4GiB；`integration-web-context-inspection` 验证真实封存上下文的检查和刷新，固定300秒/4GiB。三者加载正式 Workbench，不代表完整聊天 E2E、旧外壳删除或 Electron 宿主已经通过。
 
 `integration-web-child-thread` 使用固定模型回放及真实 Agent/task 委派，验证工作台首次与复用 child 标签的调试导航、SSE 和父子请求日志；固定420秒/4GiB，保留集成独占闸门，不标为真实 Provider E2E。
 
@@ -117,7 +129,7 @@
 ## 不可修改内容
 
 - 不要隐藏失败、吞掉退出码或把未满足前置条件记为通过。
-- 不要让 E2E 套件回退执行 Integration stub 套件。
+- 套件 layer 表达验证目标，不表达模型真假；E2E 允许显式真实模型、上游重放或手工 SSE。不得因前置条件不足静默更换模式或执行另一套件；共用 harness/support，不为模型参数复制场景。产物注明实际模式、资产来源和被替换边界，不把回放通过当成真实 Provider 可用。
 
 ## 规范
 
@@ -157,7 +169,7 @@
 - `integration-fork-item-lookup` 通过真实消息、回放、前缀和完整 fork 入口生成非活跃、非祖先分支，核对 item-only/显式 view、inclusive/before 的真实有序前缀及观察 revision 推进，固定180秒/4GiB。业务 HTTP 使用 ASGI transport，Gateway 管理来源与 Terminal/Browser 为真实服务；不替代真实 Gateway 代理、task 前缀创建、一致捕获或恢复验收。
 - `integration-fork-scope-contract` 覆盖最近完成normal/internal范围、真实空来源、原admission/hash和工具配对，以及公开idle fork的零member/initial intent；固定180秒/4GiB与单次60秒fork预算。来源由持久owner装具准备，定位为存储/服务合同回归，不代替消息/Agent/Gateway/Web完整验收。
 - `integration-task-item-lookup` 复用消息／回放与完整 fork 生成独立根，通过真实模型 task 验证非祖先候选、显式旧 view、相同历史 ID 的精确 caller、先提交调用再捕获及 child 首次请求；另核无候选和来源覆盖拒绝。固定360秒/4GiB及单次60秒fork期限。业务HTTP使用ASGI transport，复用真实Gateway管理来源、Terminal/Browser与model_stream，不替代Gateway业务代理、进程重启或Web验收。
-- `integration-fork-prefix-consistency` 通过真实消息及回放，在创建 intent 后与私有快照复制后设置屏障，核对来源追加／分支切换、真实独占 writer 等待、冻结成员顺序、同键重试和 child 首次 Provider 请求；固定240秒/4GiB与原60秒fork期限。业务 HTTP 使用 ASGI transport，复用真实 Gateway 管理来源、Terminal/Browser及model_stream；不替代跨端、OS重启或Web验收。
+- `integration-fork-prefix-consistency` 用真实消息、回放和公开 API 测量无关历史及共享依赖增长下的来源 I/O，并核对冻结期间追加／分支切换、writer 等待、原回执重试和子 Thread 首次 Provider 请求。固定360秒/4GiB，每次 Fork 仍为60秒。业务 HTTP 使用 ASGI transport，复用真实 Gateway 管理来源、Terminal/Browser及model_stream；跨端、进程重启和 Web 分别由对应套件验证。
 - `integration-fork-prefix-restart` 经真实 Backend HTTP 和 OS 硬重启，在 marker 已落盘／captured CAS 前及 Session main 已发布／回执前核对来源推进后不重选、原创建及 capture、两次冷启动、有序前缀和目标首次 Provider 请求。复用原进程、Terminal/Browser与model_stream装具，固定300秒/4GiB和单次60秒fork预算；不代表 Gateway 业务代理、跨端或Web验收。
 - `integration-task-prefix-restart` 经真实模型task与Backend HTTP，在快照落盘、child发布及初始执行准入后绑定前硬杀，核排队输入推进后复用原capture/child/Job、有序前缀、首请求和二次启动幂等。复用原进程、Terminal/Browser与model_stream，固定480秒/4GiB及单次60秒fork预算；不代表Gateway业务代理、跨端或Web验收。
 - `integration-fork-compacted-prefix` 经消息、HTTP压缩调度及后继模型执行生成真实摘要，再核对item-only／显式view、inclusive／before、有效上下文与展示顺序以及child首次请求，固定240秒/4GiB及原60秒fork预算。
@@ -167,7 +179,7 @@
 
 - `integration-mcp-tool-approval`沿真实Gateway、Session消息、原图interrupt及HTTP MCP验证逐调用审批、直接工具编辑、同schema替换、期限、撤权与取消；完整9场景实测582秒，保护期限720秒/4GiB。`integration-web-tool-approval`经真实Chromium验证刷新后读取原检查点、编辑与拒绝，固定240秒/4GiB。均复用model_stream，不代表真实外部Provider或旧socket可恢复。
 
-- `integration-mcp-wait-admission`通过真实Gateway、Agent、OAuth/MCP及model_stream验证用户输入与after_turn唤醒串行、活动等待阻挡删除/取消后删除不复活、终态先完成后登记不丢通知，以及原300秒期限不因成功授权续期。固定600秒/4GiB，与原等待崩溃/child恢复套件使用不同测试文件工作区；不代替完整HITL、跨Gateway或真实Provider验收。
+- `integration-mcp-wait-admission`通过真实Gateway、Agent、OAuth/MCP及model_stream验证用户输入与after_execution唤醒串行、活动等待阻挡删除/取消后删除不复活、终态先完成后登记不丢通知，以及原300秒期限不因成功授权续期。固定600秒/4GiB，与原等待崩溃/child恢复套件使用不同测试文件工作区；不代替完整HITL、跨Gateway或真实Provider验收。
 
 - `integration-web-persistent-tasks`经完整Workbench、真实Chromium、Gateway和工作区后端，由页面创建/编辑任务并核对试运行、仅保存动作、真实409回读、管理控制、刷新、后台恢复/失败、生成会话自动打开及跨工作区任务/Goal隔离。四个模块分别构建隔离Workbench产物后，整组保护期限600秒/4GiB；保留各场景原期限，复用既有model_stream产品装具，不代替生成器迁移回退或完整模型判断验收。
 
@@ -195,7 +207,7 @@
 - `integration-resource-lease-errors` 在同一正式测试文件内选择授权账本失败场景，核原工具 active lease、零授权派发、冷账本与显式重试，固定90秒/4GiB；与记录场景串行运行，复用同一隔离配置和辅助服务，不创建第二套装具。
 - 矩阵显式声明层级、客户端、运行面、命令和真实前置条件。
 - `integration-shutdown-message-preparation`以真实双挂载、Session/消息HTTP与上传/canonical提交核对准备窗口和关闭竞争，固定120秒/4GiB；复用model_stream，不替代Gateway/Web、Windows或独立进程重启验收。
-- `unit-workspace-services` 递归发现 Browser、Terminal 的服务端、attach 页面纯逻辑及协议 JS 单测；它不启动实际辅助服务，不能代替真实进程 Integration 验收。
+- `unit-workspace-services` 递归发现 `plugins/developer-tools/tests`、客户端 attach 和 SDK 公开协议 JS 单测；它不启动实际辅助服务，不能代替真实进程 Integration 验收。
 - `integration-terminal-startup-cleanup`经真实HTTP创建、PTY父子进程及显式就绪交付故障验证停止证明与原管理入口重试，正常／失败日志均核原进程树、worker及持久记录；另核cwd拒绝的原intent、零PTY及同入口恢复。固定60秒/4GiB，不代表Windows、Gateway/Web或未交付PID的原生阻塞。
 - `run-workspace-services.mjs` 按静态导入的测试框架分组：`node:test` 交给Node原生测试器，`bun:test` 交给Bun。两组都执行并汇总失败，未知或混用框架在启动前拒绝；各进程沿用矩阵的超时与内存保护。测试器的编码等运行时语义须与被测行为匹配，不能用Bun的Node兼容行为代替Node服务端证据。
 - `integration-browser-element-references` 使用真实Chromium验证辅助Browser服务的DOM引用与动作，固定60秒/4GiB；不代表Gateway或主Web产品链路验收。
@@ -212,8 +224,9 @@
 - `integration-persistent-tasks-manual`通过任务 API、原 source owner 与 model_stream 核对手动触发、试运行、忙时排队、revision 以及接受后硬重启对账，固定300秒/4GiB；不代表定时、脚本/模型条件、Goal/生成器迁移或主Web验收。
 - `integration-persistent-task-goal-storage`通过Goal、消息与fork公开入口、真实Backend重启及Terminal/Browser核对唯一任务owner、准备可见性、发布重试和取消清理；覆盖续跑接受前、执行完成后标记保存前/后、在途模型的原目标/暂停/新目标、受支持工具checkpoint续接、独立fork Goal发布窗口和无专用Goal准入根的用户创建目标。核对原归属、工具配对、精确用量及二次重启无重复；新增四项后总保护期限900秒/4GiB，原场景期限不变，不代替生成器完整门或主Web验收。
 - `integration-persistent-task-goal-fork-restart`定向核对独立fork Goal安装后发布前、发布后回执前硬退出及原安装/发布/撤销回归，固定300秒/4GiB，复用原60秒fork watchdog。
-- `integration-persistent-task-goal-user-restart`经真实消息、create_goal工具及Backend硬退出验证用户首轮在途/已完成且无Goal准入根的恢复；沿既有45秒Job终态入口核对原Goal、唯一内部续跑、用量及二次重启，固定240秒/4GiB。首次冷prepare性能单独留TODO，不代表恢复耗时SLO达标。
+- `integration-persistent-task-goal-user-restart`经真实消息、manage_task 工具及Backend硬退出验证用户首轮在途/已完成且无Goal准入根的恢复；沿既有45秒Job终态入口核对原Goal、唯一内部续跑、用量及二次重启，固定240秒/4GiB。首次冷prepare性能单独留TODO，不代表恢复耗时SLO达标。
 - 每个已启用 suite 都带数据段内存上限与硬超时；被上限或超时中止的套件必须以 TIMEOUT 或非零退出码报出，不得记成通过。
+- `integration-gateway-plugin-installation` 使用隔离源码测试 Home，验证插件离线依赖、待重启配置阻止卸载、取消、版本重绑定、开发目录更新以及外接 Backend 的卸载归属。外部期限 780 秒，含集成闸门最多 600 秒的等待。发行 Launcher 冷启动使用现有的发行测试。
 - `integration-resource-operation-admission`经正式创建及原工具operation验证真实PTY/Chromium资源锁等待到期和显式重试，固定90秒/4GiB；不代表整个工具执行、Gateway/Web或Backend重启验收。
 - `integration-resource-thread-admission`经正式资源入口和导航worker验证短Session准入、同Session独立资源并行及原holder退出后的删除排空，固定90秒/4GiB；不代表整个工具operation的截止或终止核实。
 - `integration-resource-cold-management`经正式Session/ASGI创建与执行、冷owner和真实Node/Chromium核对恢复取消后的stop/delete，固定60秒/4GiB；原脚本由context关闭后真实结束，不代表Backend硬重启、Gateway/Web或任意脚本强制终止。
@@ -229,7 +242,7 @@
 
 - `integration-mcp-tool-approval-recovery` 经真实 Gateway／消息／审批入口生成多工具等待，再硬退出并重启 Backend；验证旧决定失效、原资格释放、未知结果与原执行同事务归属、新执行唯一 MCP 收据及请求 hash，固定240秒／4GiB；不替代跨 execution 持续资源持有、跨 Gateway 授权或真实 Provider 验收。
 
-`integration-web-conversation-lifecycle` 是 Section 8 完整场景唯一入口，保留原 12600000ms／4GiB 与 focus collection preflight；`e2e-web` 不包含模型回放场景。
+`integration-web-conversation-lifecycle` 是 Section 8 完整场景唯一入口，保留原 12600000ms／4GiB 与 focus collection preflight；保留原路径和注册，不因模型回放重新分类或复制入口。`e2e-web` 继续选择既有 E2E 目录，不自动纳入 Section 8。
 
 `integration-process-port-lease` 在 Linux 上以真实 TCP 验证进程租约阻止自动客户端抢占端口、真实服务仍可复用监听、服务退出后保留至租约释放，以及既有监听者不受影响；固定60秒／4GiB。不修改宿主端口范围，内核不支持每 socket 的 IP_LOCAL_PORT_RANGE 时明确跳过竞争检查，不代替完整会话验收或其它平台证据。
 
@@ -243,3 +256,11 @@
 `integration-extension-language-features` 独立进程运行原 MainThread 的33类文档 Provider 注册、原 registry／wordHighlighter 与 typed RPC，核目标 scheme／glob／RelativePattern、exclusive／缓存、次要文档及取消／关闭，固定90秒／4GiB；目标平台与 Windows renderer 仅为评分模拟，不代替真实 Gateway／Node／文档同步或 Windows 实机。与原宿主状态 suite 分开，保留组合运行时 HTTP 监听句柄失效的 TODO 与原始证据，不放宽行为断言。
 
 `integration-extension-workspace-symbols` 沿相同90秒／4GiB保护运行原符号注册表、MainThread、CommandService／DI与RPC，核完整view准入、发起host、解析、取消及cache释放；认证binding与字节输送为具名装具，不代替真实Gateway／Node或页面操作。
+
+- `integration-maintenance-pagination` 在真实 Gateway／Backend 上固定运行三批清理与60次分页采集；外层780秒包含集成名额等待，采集子进程仍硬限60秒。保留内容、大小、request_id及全部延迟／重叠样本；不自动调参、补批或用屏障制造性能竞争。源码指纹包含 SDK、proto、packaging 和只读资源。
+- `integration-sdk-protocol-bootstrap` 用独立旧 SDK 环境验证纯生成、正常构建安装及原应用合同门，外层1100秒包含名额最多600秒等待及原500秒执行预算，内存4GiB。`integration-python-sdk-offline` 验完整包内 MCP、独立 SDK 插件的维护／日志热应用，以及正式 application 清单与锁定依赖组成的 Backend 初始化和会话 API；固定780秒／4GiB并沿集成闸门，不代替固定运行时的正式 release 或 Windows 验收。
+
+SDK 定向入口按层级和引擎运行：`unit-sdk-python`／`contract-sdk-python` 使用 pytest；`unit-sdk-node-bun`／`unit-sdk-node-native` 分别使用 Bun／原生 Node；`contract-sdk-node` 核 exports 与日志样本。`integration-sdk-node-native` 保留真实 Node HTTP／Worker，`integration-sdk-node-bun` 驱动真实 Node 子进程；上述新增入口均固定60秒／4GiB。`integration-sdk-python-runtime` 验 SDK 路由与产品 Trace／同步 worker 协作，外层690秒包含名额最多600秒等待及90秒执行预算，内存4GiB并沿原集成闸门；完整离线制品及自举继续沿原长入口，不加入快速单测。
+
+- 仓库矩阵在实际执行 suite 前构建一次 SDK；列表、参数错误、禁用及前置条件不满足的 suite 不构建。准备沿既有平台内存保护并另限60秒，失败不启动测试。辅助服务 runner 独立运行也准备 SDK，经矩阵运行时只复用本次同源码根的准备，不维护持久缓存标记。
+- `integration-node-sdk-preparation` 用真实 SDK 编译器、矩阵与 Bun／Node 测试器验证 TS 改动生效、语法失败不启动测试、运行错误不能复用旧成功，以及辅助服务两种引擎只编译一次。固定690秒／4GiB，含原集成闸门最多600秒等待，不代表产品服务或 Windows 原生验收。

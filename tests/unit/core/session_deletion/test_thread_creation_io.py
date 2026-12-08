@@ -24,12 +24,12 @@ from app.core.session_subtree_delete import (
     SubtreeDeleteWaitTimeout,
 )
 from app.core.thread_creation import ThreadCreationService
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import (
@@ -212,10 +212,10 @@ async def test_delete_settles_original_child_creation_io_before_releasing_owner(
             loop.set_default_executor(executor)
         deleting = asyncio.create_task(service.delete(idempotency_key=delete_key, root_node_id=node.node_id))
         if wait_kind == "native":
-            await _entered(probe.step)
+            await wait_for_native_step(probe.step)
         else:
             await asyncio.wait_for(pool_queued.wait(), 2)
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
             assert executor is not None
             # 原记录读取先交付，再核实清理已排队；取消不能落在前一阶段。
             async with asyncio.timeout(2):
@@ -233,7 +233,7 @@ async def test_delete_settles_original_child_creation_io_before_releasing_owner(
             advance_delete_clock(31)
         if stage != "pending":
             holder_waiter = asyncio.create_task(same_holder())
-        await _turns()
+        await yield_event_loop_turns()
         assert not deleting.done() and service._key_lock(delete_key).locked()
         assert not holder_entered.is_set()
         async with service._session_gate.exclusive(peer.node_id):
@@ -241,7 +241,7 @@ async def test_delete_settles_original_child_creation_io_before_releasing_owner(
         assert store.get_subtree_delete_record(delete_key) == journal
         if wait_kind == "pool":
             pool_step.release.set()
-            await _entered(probe.step)
+            await wait_for_native_step(probe.step)
         probe.release()
         if completion == "cancel":
             with pytest.raises(asyncio.CancelledError, match="取消原child清理等待"):

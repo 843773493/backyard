@@ -2,6 +2,7 @@
 CREATE TABLE IF NOT EXISTS fork_source_captures (
     copy_operation_id TEXT PRIMARY KEY,
     creation_key TEXT UNIQUE,
+    workspace_copy_creation_key TEXT REFERENCES session_creation_records (session_creation_idempotency_key),
     source_session_id TEXT NOT NULL,
     source_thread_id TEXT NOT NULL,
     target_session_id TEXT NOT NULL,

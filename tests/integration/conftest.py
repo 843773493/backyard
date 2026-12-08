@@ -6,29 +6,60 @@ import shutil
 import subprocess
 from collections.abc import AsyncIterator, Generator
 from pathlib import Path
+from zipfile import ZipFile
 
 import httpx
 import pytest
 
 from app.core import identifier
 from app.core.mounted_workspaces import MountedWorkspace
-from app.runtime.litellm_runtime import load_litellm
 from app.runtime.model_stream import (
     ModelStreamTransportController,
     configure_model_stream_from_environment,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.browser_plugin_runtime import (
+    browser_plugin as browser_plugin,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.channel_gateway import (
+    channel_gateway_case as channel_gateway_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.channel_gateway import prepare_channel_provider_package
 from tests.support.e2e_control.runtime_ports import ControlledIdentifiers
+from tests.support.federated_search import (
+    federated_search_network as federated_search_network,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.plugin_lifecycle import (
+    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.plugin_lifecycle import (
+    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import output_root_for_test
 from tests.support.plugin_package import native_plugin_target
-from tests.support.ports import integration_port_block_for_file
-from tests.support.processes.gateway import reset_gateway_persistent_state
+from tests.support.ports import TestFilePorts, integration_ports_for_file
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    reset_gateway_persistent_state,
+)
 from tests.support.processes.workspace import (
     close_backend_process,
     resolve_workspace_python_executable,
     start_backend_process,
     workspace_backend_id_for_root,
+)
+from tests.support.service_plugin_probe import (
+    plugin_gateway as plugin_gateway,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.service_plugin_probe import (
+    plugin_source as plugin_source,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.target_gateway_network import (
+    target_gateway_network as target_gateway_network,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.workspace_plugin_probe import (
+    workspace_plugin_case as workspace_plugin_case,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -52,9 +83,6 @@ async def inprocess_model_replay(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[ModelStreamReplay, ModelStreamTransportController]]:
     """普通进程内业务共用精确身份回放；HTTP/SDK专项仍由其网络装具负责。"""
-    litellm = load_litellm()
-    from litellm.caching.llm_caching_handler import LLMClientCache
-
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with model_stream_replay(
         context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),
@@ -62,9 +90,6 @@ async def inprocess_model_replay(
     ) as replay, monkeypatch.context() as replay_patch:
         for key, value in replay.environment.items():
             replay_patch.setenv(key, value)
-        # SDK 缓存按 loop ID 分区，pytest 会复用该 ID；每个回放 owner 独占缓存，
-        # 防止下一场景重用包装了已关闭 HTTP client 的 SDK。退出后恢复原缓存。
-        replay_patch.setattr(litellm, "in_memory_llm_clients_cache", LLMClientCache())
         replay_patch.setattr(identifier, "_identifier_factory", identifier._identifier_factory)
         identifier.bind_identifier_factory(ControlledIdentifiers(
             json.loads(replay.environment["BOXTEAM_E2E_TEST_CONTROL"]),
@@ -110,7 +135,7 @@ def integration_is_debug() -> bool:
 def prepared_mcp_stdio_package() -> Path:
     """普通 MCP 集成用例共享一次完整的、不可变的本机目标包。"""
     project_root = Path.cwd().resolve()
-    context = TestRunContext.from_test_file(Path("tests/integration/conftest.py"))
+    context = TestRunContext.from_test_file(Path("tests/integration/conftest.py")).prepare()
     output = context.run_root / "runtime" / "mcp-stdio.zip"
     output.parent.mkdir(parents=True, exist_ok=True)
     python = str(resolve_workspace_python_executable(project_root))
@@ -132,6 +157,18 @@ def prepared_mcp_stdio_package() -> Path:
         timeout=600,
     )
     return output
+
+
+@pytest.fixture(scope="session")
+def prepared_channel_provider_package() -> Path:
+    context = TestRunContext.from_test_file(Path(__file__)).prepare()
+    return prepare_channel_provider_package(context)
+
+
+@pytest.fixture(scope="session")
+def prepared_mcp_stdio_version(prepared_mcp_stdio_package: Path) -> str:
+    with ZipFile(prepared_mcp_stdio_package) as package:
+        return json.loads(package.read("plugin.jsonc"))["version"]
 
 
 @pytest.fixture(scope="module")
@@ -185,8 +222,13 @@ def integration_workspace_config_path(
 
 
 @pytest.fixture(scope="module")
-def integration_backend_port(request: pytest.FixtureRequest) -> int:
-    return integration_port_block_for_file(Path(request.node.fspath)).backend_port
+def integration_service_ports(request: pytest.FixtureRequest) -> TestFilePorts:
+    return integration_ports_for_file(Path(request.node.fspath))
+
+
+@pytest.fixture(scope="module")
+def integration_backend_port(integration_service_ports: TestFilePorts) -> int:
+    return integration_service_ports.port(0)
 
 
 @pytest.fixture(scope="module")
@@ -239,9 +281,6 @@ async def integration_client(
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{integration_backend_port}",
         timeout=None if integration_is_debug else 60,
-        headers={
-            "X-Local-Token": "local-dev-token",
-            "X-BoxTeam-Workspace-Id": backend_workspace_id,
-        },
+        headers=LOCAL_TOKEN_HEADERS | {"X-BoxTeam-Workspace-Id": backend_workspace_id},
     ) as client:
         yield client

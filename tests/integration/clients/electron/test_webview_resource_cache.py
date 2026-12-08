@@ -15,25 +15,25 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.clients.electron.test_packaged_workbench import _run_process
-from tests.integration.clients.electron.test_packaged_workbench import (
+from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.paths import chromium_temporary_environment
+from tests.support.workbench.electron_package import (
     electron_service_ports as electron_service_ports,  # noqa: PLC0414
 )
-from tests.integration.clients.electron.test_packaged_workbench import (
+from tests.support.workbench.electron_package import (
     packaged_electron as packaged_electron,  # noqa: PLC0414
 )
-from tests.integration.clients.web.quick_access.test_webview_resource_cache import (
+from tests.support.workbench.electron_package import run_electron_process
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
+)
+from tests.support.workbench.webview_cache import (
     assert_webview_result,
     prepare_webview_files,
 )
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
+from tests.support.workbench.webview_cache import (
+    metadata_web_assets as metadata_web_assets,  # noqa: PLC0414
 )
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_port_reservations as metadata_port_reservations,  # noqa: PLC0414
-)
-from tests.support.model_stream.config import ModelStreamReplay
-from tests.support.paths import chromium_temporary_environment
 
 
 @pytest.mark.asyncio
@@ -44,6 +44,7 @@ async def test_packaged_electron_image_and_webview_restart_cache(
 ) -> None:
     client, context, workspace, provider = metadata_case
     fixture = await prepare_webview_files(client, context, workspace)
+    workspace = Path(fixture["directory"]).parent
     image = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
     )
@@ -57,7 +58,7 @@ async def test_packaged_electron_image_and_webview_restart_cache(
         "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/webview_resource_cache.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:
-        exit_code = await asyncio.to_thread(_run_process, command, cwd=context.project_root,
+        exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
             log=artifacts / "driver.log", timeout=255, environment={**os.environ, **temporary,
                 "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
                 "BOXTEAM_ELECTRON_GATEWAY": str(client.base_url).rstrip("/"),
@@ -83,7 +84,7 @@ async def test_packaged_electron_image_and_webview_restart_cache(
                and entry["wireRequest"]["if-none-match"] == cold["response"]["etag"]
                and entry["response"]["etag"] == cold["response"]["etag"] for entry in reads[1:])
     assert len({entry["response"]["x-request-id"] for entry in reads}) == len(reads)
-    assert (workspace / "native-cache.png").read_bytes() == image
+    assert (Path(result["routing"]["relocated"]["root"]) / "native-cache.png").read_bytes() == image
     with provider.control._condition:
         calls = {key: count for key, count in provider.control._counters.items() if key.startswith("model_call/")}
     assert calls == {}, "原文件预览不应触发模型请求"

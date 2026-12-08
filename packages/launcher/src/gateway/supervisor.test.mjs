@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "../../../../src/shared/serverRuntimeLogging.mjs";
+import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -210,20 +210,20 @@ describe("gateway supervisor", () => {
 
   test("实际 child owner 正常关闭只发一次请求，不强杀", async () => {
     const c = childLifetime(true);
-    const result = stopGatewayChild(c.state, "SIGTERM", {timeoutMs:10,forceTimeoutMs:10});
+    const result = stopGatewayChild(c.state, {timeoutMs:10,forceTimeoutMs:10});
     expect(stopGatewayChild(c.state)).toBe(result);
     await result;
-    expect(c.child.killedWith).toEqual(process.platform === "win32" ? [] : ["SIGTERM"]);
-    expect(c.ends()).toBe(process.platform === "win32" ? 1 : 0);
+    expect(c.child.killedWith).toEqual([]);
+    expect(c.ends()).toBe(1);
     expect(c.removed()).toBe(1);
   });
 
   test("实际 child owner 耗尽期限后才强杀并核实close", async () => {
     const c = childLifetime(false);
-    const result = stopGatewayChild(c.state, "SIGTERM", {timeoutMs:10,forceTimeoutMs:10});
+    const result = stopGatewayChild(c.state, {timeoutMs:10,forceTimeoutMs:10});
     expect(c.child.killedWith).not.toContain("SIGKILL");
     await result;
-    expect(c.child.killedWith).toEqual(process.platform === "win32" ? ["SIGKILL"] : ["SIGTERM", "SIGKILL"]);
+    expect(c.child.killedWith).toEqual(["SIGKILL"]);
     expect(c.warnings.join("")).toContain("Gateway 未在 10ms 内退出");
     expect(c.removed()).toBe(1);
   });
@@ -231,7 +231,7 @@ describe("gateway supervisor", () => {
   test("强杀后无close证据明确失败，不结清输出归属", async () => {
     const c = childLifetime(false);
     c.child.kill = signal => c.child.killedWith.push(signal);
-    await expect(stopGatewayChild(c.state, "SIGTERM", {timeoutMs:5,forceTimeoutMs:5})).rejects.toThrow("强制终止后仍未核实退出");
+    await expect(stopGatewayChild(c.state, {timeoutMs:5,forceTimeoutMs:5})).rejects.toThrow("强制终止后仍未核实退出");
     expect(c.removed()).toBe(0);
   });
 
@@ -386,3 +386,54 @@ describe("gateway supervisor", () => {
   });
 
 });
+
+for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
+  test(`完整桌面生命周期：${scenario}`, async () => {
+    const gateway = fakeChild();
+    gateway.stdout = new EventEmitter();
+    gateway.stderr = new EventEmitter();
+    const desktop = fakeChild();
+    let ready = false;
+    const finish = (child, code = 0) => {
+      child.exitCode = code;
+      child.emit("exit", code, null);
+      child.emit("close", code, null);
+    };
+    gateway.kill = signal => { gateway.killedWith.push(signal); finish(gateway); };
+    gateway.stdin = { writableEnded: false, end() { this.writableEnded = true; finish(gateway); } };
+    desktop.kill = signal => { desktop.killedWith.push(signal); finish(desktop); };
+    desktop.unref = () => {};
+    const calls = [];
+    const result = superviseGateway({
+      runtime: { ...runtime, distribution: "standalone", desktopExecutable: "/installed/runtime/desktop/boxteam.exe" },
+      environment: {}, processObject: new EventEmitter(),
+      logger: createRuntimeLogger("launcher", "test", { write() { return true; } }),
+      fetchImpl: async () => { ready = true; return { ok: true, status: 200 }; },
+      spawnImpl(command, args, options) {
+        calls.push({ command, args, options });
+        if (calls.length === 1) return gateway;
+        expect(ready).toBe(true);
+        expect(command).toBe("/installed/runtime/desktop/boxteam.exe");
+        expect(args).toEqual(["--gateway=http://127.0.0.1:8014",
+          ...(process.platform === "win32" ? ["--installed-tray"] : [])]);
+        expect(options.detached).toBe(true);
+        queueMicrotask(() => {
+          if (scenario === "desktop-error") desktop.emit("error", new Error("desktop spawn failed"));
+          else desktop.emit("spawn");
+        });
+        setImmediate(() => {
+          if (scenario === "desktop-close") finish(desktop);
+          expect(gateway.exitCode).toBeNull();
+          expect(gateway.killedWith).toEqual([]);
+          // 客户端关闭及启动失败均不终止后台；后台自己的退出才结束监督。
+          finish(gateway);
+        });
+        return desktop;
+      },
+    });
+    expect(await result).toBe(0);
+    expect(calls).toHaveLength(2);
+    expect(gateway.exitCode).toBe(0);
+    expect(desktop.killedWith).toEqual([]);
+  });
+}

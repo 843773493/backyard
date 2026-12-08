@@ -14,21 +14,21 @@ from pathlib import Path
 import pytest
 
 from app.core.resource_uri import file_uri_child, file_uri_root, parse_resource_uri
-from app.core.workspace_identity import workspace_identity_path
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 显式导入模块级正式产物装具
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     _completed,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 - fixture 以当前测试路径隔离
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 独立 Gateway 与真实 SSH 路由
 )
-from tests.support.api_helpers import create_session
 from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
@@ -40,10 +40,11 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture(autouse=True)
-def local_model_metadata(request, monkeypatch, web_workbench_assets):
+def local_model_metadata(request, monkeypatch):
     # 本场景不使用外部模型；避免 LiteLLM 首次导入联网更新价格表阻塞页面初始化。
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
     context = TestRunContext.from_test_file(Path(request.node.path))
     monkeypatch.setenv("BOXTEAM_BROWSER_RUNTIME_PATH", str(context.runtime_root_for_node(request.node.nodeid) / "browser"))
 
@@ -90,7 +91,8 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     case = communication_case
     external = case.workspace.parent / "未注册 目录%"
     external.mkdir(exist_ok=True)
-    original, edited = "原生目录正文 Ω\n", "浏览器实际编辑 Ω\n"
+    original, edited = "原生目录正文 Ω\n", "原生编辑器修改 Ω\n"
+    quick_edit = "0123456789" * 24 + "END"
     file = external / "原生 文件%.txt"
     file.write_text(original, encoding="utf-8")
     title = "未注册目录浏览与编辑"
@@ -99,7 +101,8 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     initial_state = _workspace_state(before)
     initial_registry = _registry(case.workspace)
     fixture = {"session_id": session_id, "session_title": title, "directory": str(external),
-               "file_name": file.name, "original": original, "edited": edited, "persist_files": True}
+               "file_name": file.name, "original": original, "quick_edit": quick_edit, "edited": edited,
+               "persist_files": True}
     artifacts = case.artifacts / f"run-{os.getpid()}"
     result = await _browse(case, fixture, artifacts / "edit-and-reload")
     uri = result["shortcut_uri"]
@@ -151,7 +154,8 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
 @pytest.mark.asyncio
 async def test_chat_file_references_preserve_native_and_uri_targets(communication_case):
     case = communication_case
-    local = case.workspace / "reference-target.ts"
+    local = case.workspace / "debug" / "参考 %2F" / "reference-target.ts"
+    local.parent.mkdir(parents=True, exist_ok=True)
     local.write_text("本地原件\n定位第二行\n", encoding="utf-8")
     external = case.workspace.parent / "引用 外部%2F"
     external.mkdir(exist_ok=True)
@@ -165,6 +169,11 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     assert local_response.status_code == 200, local_response.text
     assert native_response.status_code == 200, native_response.text
     local_uri, native_uri = local_response.json()["data"]["path"], native_response.json()["data"]["path"]
+    listing = await case.client.get("/api/gateway/workspaces")
+    assert listing.status_code == 200, listing.text
+    workspace = next(item for item in listing.json()["data"]["items"]
+                     if item["workspace_id"] == parse_resource_uri(local_uri).scope_id)
+    workspace_name = workspace["name"]
     private = case.workspace / ".boxteam/cache/private-boundary.txt"
     private.parent.mkdir(parents=True, exist_ok=True)
     private.write_text("private boundary original", encoding="utf-8")
@@ -179,7 +188,8 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     assert public_tree.status_code == 200, public_tree.text
     assert ".boxteam" not in {item["name"] for item in public_tree.json()["data"]["items"]}
     references = [
-        {"label": "相对文件", "target": local.name, "uri": local_uri, "content": local.read_text()},
+        {"label": "相对文件", "target": local.relative_to(case.workspace).as_posix(), "uri": local_uri,
+         "content": local.read_text(), "breadcrumbs": [workspace_name, "debug", local.parent.name, local.name]},
         {"label": "原生绝对", "target": str(local), "uri": local_uri, "content": local.read_text()},
         {"label": "资源地址", "target": local_uri, "uri": local_uri, "content": local.read_text()},
         {"label": "外部原生", "target": str(native), "uri": native_uri, "content": native.read_text()},
@@ -193,13 +203,13 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     session_id = await create_session(case.client, title)
     # 受控 Provider 回显用户给定目标以验证 Markdown 文件入口；不代表系统引用生成策略。
     await case.plan(session_id, [{"content": markdown}])
-    response = await case.client.post(f"/api/v1/sessions/{session_id}/messages", json={
+    response = await case.client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
         "message": {"content": markdown}, "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
     result = await _browse(case, {"session_id": session_id, "session_title": title,
-        "references": references, "missing": missing, "directory": str(external)},
+        "references": references, "missing": missing, "directory": str(external), "gateway_id": workspace["gateway_id"]},
         case.artifacts / f"run-{os.getpid()}/references")
     assert result["references"] == [item["uri"] for item in references]
     assert result["page_errors"] == []
@@ -212,13 +222,17 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
 @pytest.mark.asyncio
 async def test_gateway_directory_selector_registers_uri_after_native_input_and_reload(communication_case):
     case = communication_case
-    directory = case.workspace.parent / "选择 目录% Ω"
+    # 跟随通信装具每轮重建的工作区，避免上轮新建的目录跳过本轮创建流程。
+    directory = case.workspace / "选择 目录% Ω"
     target = prepare_default_test_workspace(
         workspace_root=directory / "alpha 工程%",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
+        fresh_identity=True,
     )
-    # 新工作区不能沿用模板固定 UUID；由实际注册 owner 创建独立身份。
-    workspace_identity_path(target).unlink()
+    (directory / ".隐藏目录").mkdir(exist_ok=True)
+    (directory / "普通文件.txt").write_text("目录选择中不能提交普通文件", encoding="utf-8")
+    missing = directory / "新建项目" / "子 工程%"
+    assert not missing.parent.exists()
     install_test_workspace_config(
         workspace_root=target, config_path=case.workspace / ".boxteam/workspace.jsonc",
         schema_path=case.workspace / ".boxteam/workspace_schema.jsonc",
@@ -232,17 +246,20 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         "directory_name": directory.name, "target_name": target.name},
         case.artifacts / f"run-{os.getpid()}/directory-selection")
     assert result["request"]["root_path"] == result["target_uri"]
+    assert result["creation_request"]["create_directory"] is True
+    assert result["workspace_write_count"] == 2
+    assert missing.is_dir()
     after = await case.client.get("/api/gateway/workspaces")
     assert after.status_code == 200, after.text
     previous = {item["workspace_id"] for item in before.json()["data"]["items"]}
     created = [item for item in after.json()["data"]["items"] if item["workspace_id"] not in previous]
-    assert len(created) == 1 and created[0]["name"] == target.name
-    assert created[0]["managed"] is True and created[0]["status"] == "ready"
+    assert {item["name"] for item in created} == {target.name, missing.name} and len(created) == 2
+    assert all(item["managed"] is True and item["status"] == "ready" for item in created)
     assert str(directory) not in after.text
     # 真实控制面根绑定必须精确指向所选目录；不允许按 URI 文本拼出另一个目录。
     rows = _registry(case.workspace)
-    payload = json.loads(next(row[3] for row in rows if row[0] == created[0]["workspace_id"]))
-    assert payload["root_path"] == str(target)
+    paths = {json.loads(row[3])["root_path"] for row in rows if row[0] in {item["workspace_id"] for item in created}}
+    assert paths == {str(target), str(missing)}
     assert result["page_errors"] == []
 
 

@@ -6,17 +6,20 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 
 from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
-from app.core.session_catalog_store.contracts import (
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.sqlite_state import load_sql, sqlite_file_uri
+from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.session_catalog import (
     ForkCapturedPoint,
     ForkSourceCaptureRecord,
     fork_source_capture_relative_locator,
 )
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.internal_v2.session_fork_transfer import ForkSourceCaptureDTO
 from app.services.infrastructure.attachment_blob_catalog.blob_identity import (
     digest_for_blob_id,
@@ -33,13 +36,16 @@ from app.services.infrastructure.node_debug.session.fork import (
     NodeDebugSourceCopySnapshot,
 )
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
+    PREFIX_CONTROL_NAME,
     ForkRolloutSourceSnapshot,
     ForkSnapshotFile,
     ForkSourceSnapshot,
+    _file_sha256,
     _tree_manifest,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import _storage_io
 
+TRANSFER_INDEX_NAME = "transfer-index.sqlite"
 
 class IncompleteForkSourceCaptureError(RuntimeError):
     """冻结 capture 仍 preparing，普通私有目录尚未发布 captured marker。"""
@@ -94,25 +100,51 @@ def publish_captured_snapshot(record: ForkSourceCaptureRecord, snapshot: ForkSou
         "node_debug": snapshot.node_debug.to_payload() if snapshot.node_debug is not None else None,
         "claim_ids": sorted(item.claim_id for item in snapshot.attachments if item.claim_id is not None),
     }
+    if snapshot.rollout.selected_prefix:
+        payload["rollout"]["prefix_selection"] = {"seed_checkpoint_id": snapshot.rollout.seed_checkpoint_id}
     payload["claim_manifest_sha256"] = hashlib.sha256(canonical_json_bytes(payload["claim_ids"])).hexdigest()
-    encoded = canonical_json_bytes(payload)
     root = snapshot.captured_root.parent
 
     def fail_walk(error: OSError) -> None:
         raise error
 
     with _storage_io(root, "fork capture 发布失败", "publication", artifact="fork_capture"):
+        index = native_io_path(root / TRANSFER_INDEX_NAME)
+        with index.open("xb"):
+            pass
         # 此处只遍历当前 operation 已登记的私有快照，不定位或吸收 source 业务目录。
-        for directory, directories, names in os.walk(native_io_path(root), onerror=fail_walk):
-            for name in directories:
-                if (Path(directory) / name).is_symlink():
-                    raise RuntimeError("fork captured snapshot 含符号链接目录")
-            for name in names:
-                path = Path(directory) / name
-                if path.is_symlink() or not path.is_file():
-                    raise RuntimeError("fork captured snapshot 含非普通文件")
-                fsync_file(path)
-            fsync_directory(Path(directory))
+        with closing(sqlite3.connect(sqlite_file_uri(index), uri=True)) as connection:
+            connection.execute(load_sql(__package__, "migrations/transfer_file_index.sql"))
+            ordinal = 0
+            for directory, directories, names in os.walk(native_io_path(root), onerror=fail_walk):
+                directories.sort()
+                for name in directories:
+                    if (Path(directory) / name).is_symlink():
+                        raise RuntimeError("fork captured snapshot 含符号链接目录")
+                for name in sorted(names):
+                    path = Path(directory) / name
+                    if path.parent == index.parent:
+                        # 根目录仅存发布证明。其它正文都位于被冻结的 Session 下。
+                        if name not in {TRANSFER_INDEX_NAME, TRANSFER_INDEX_NAME + "-journal"}:
+                            raise RuntimeError("fork captured snapshot 根目录含未登记文件")
+                        continue
+                    if path.is_symlink() or not path.is_file():
+                        raise RuntimeError("fork captured snapshot 含非普通文件")
+                    fsync_file(path)
+                    connection.execute(
+                        "INSERT INTO transfer_files VALUES (?,?,?)",
+                        (ordinal, path.relative_to(index.parent).as_posix(), path.stat().st_size),
+                    )
+                    ordinal += 1
+                fsync_directory(Path(directory))
+            connection.executemany(
+                "INSERT INTO transfer_files VALUES (?,?,NULL)",
+                ((ordinal, TRANSFER_INDEX_NAME), (ordinal + 1, "captured.json")),
+            )
+            connection.commit()
+        fsync_file(index)
+        payload["transfer_index_sha256"] = _file_sha256(index)
+        encoded = canonical_json_bytes(payload)
         temporary = root / "captured.preparing"
         with native_io_path(temporary).open("xb") as stream:
             stream.write(encoded)
@@ -148,6 +180,11 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
         raise RuntimeError("fork captured marker identity/preimage 冲突")
     if record.marker_sha256 is not None and record.marker_sha256 != marker_hash:
         raise RuntimeError("fork captured marker hash 与 journal 不一致")
+    if index_hash := raw.get("transfer_index_sha256"):
+        index = native_io_path(root / TRANSFER_INDEX_NAME)
+        with _storage_io(index, "fork capture 文件索引读取失败", "manifest_read", artifact="fork_capture"):
+            if index.is_symlink() or not index.is_file() or _file_sha256(index) != index_hash:
+                raise RuntimeError("fork captured 文件索引 hash 不一致")
     rollout = raw["rollout"]
     captured_root = root / record.source_session_id
     with _storage_io(captured_root, "fork capture manifest 读取失败", "manifest_read", artifact="fork_capture"):
@@ -164,17 +201,32 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
         changed = {name: {"frozen": frozen.get(name), "current": current.get(name)}
                    for name in sorted(frozen.keys() | current.keys()) if frozen.get(name) != current.get(name)}
         raise RuntimeError(f"fork captured rollout files hash/length 不一致: {changed}")
+    prefix = rollout.get("prefix_selection")
+    if prefix is not None and json.loads(manifest_bytes)["prefix_selection"] != prefix:
+        raise RuntimeError("fork captured prefix selection 与冻结 manifest 不一致")
     digest = hashlib.sha256()
     with _storage_io(captured_root, "fork capture control 读取失败", "control_read", artifact="fork_capture"):
-        for name in (CONTROL_DATABASE_NAME, CONTROL_DATABASE_NAME + "-wal", CONTROL_DATABASE_NAME + "-journal"):
-            path = native_io_path(captured_root / name)
-            if path.exists():
-                if path.is_symlink() or not path.is_file():
-                    raise RuntimeError("fork captured session-control 含非普通文件")
-                digest.update(name.encode())
-                with path.open("rb") as stream:
-                    while chunk := stream.read(1024 * 1024):
-                        digest.update(chunk)
+        if prefix is not None:
+            path = native_io_path(captured_root / PREFIX_CONTROL_NAME)
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError("fork captured prefix 缺少精确 control 事实")
+            encoded_control = path.read_bytes()
+            owner = json.loads(encoded_control)
+            if (owner["session_id"], owner["thread_id"], owner["state"], owner["generation"]) != (
+                record.source_session_id, record.source_thread_id, "active", rollout["source_lifecycle_generation"],
+            ) or owner["kind"] not in {"main", "child"} or (owner["kind"] == "child" and owner["publication"] != "published"):
+                raise RuntimeError("fork captured prefix control 事实与冻结 owner 不一致")
+            digest.update(encoded_control)
+        else:
+            for name in (CONTROL_DATABASE_NAME, CONTROL_DATABASE_NAME + "-wal", CONTROL_DATABASE_NAME + "-journal"):
+                path = native_io_path(captured_root / name)
+                if path.exists():
+                    if path.is_symlink() or not path.is_file():
+                        raise RuntimeError("fork captured session-control 含非普通文件")
+                    digest.update(name.encode())
+                    with path.open("rb") as stream:
+                        while chunk := stream.read(1024 * 1024):
+                            digest.update(chunk)
     if digest.hexdigest() != rollout["control_sha256"]:
         raise RuntimeError("fork captured session-control hash 不一致")
     snapshot = ForkSourceSnapshot(
@@ -183,6 +235,8 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
             captured_root=captured_root, files=files, manifest_bytes=manifest_bytes,
             manifest_sha256=rollout["manifest_sha256"], control_sha256=rollout["control_sha256"],
             source_lifecycle_generation=rollout["source_lifecycle_generation"],
+            selected_prefix=prefix is not None,
+            seed_checkpoint_id=prefix["seed_checkpoint_id"] if prefix is not None else None,
         ),
         attachments=tuple(attachment_snapshot_from_payload(item) for item in raw["attachments"]),
         node_debug=NodeDebugSourceCopySnapshot.from_payload(raw["node_debug"]) if raw["node_debug"] is not None else None,

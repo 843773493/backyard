@@ -2,6 +2,9 @@ syntax = "proto3";
 
 package boxteam.workspace.v2;
 
+import "boxteam/common/v1/config.proto";
+import "boxteam/common/v1/error.proto";
+import "boxteam/common/v1/tool_ui.proto";
 import "boxteam/gateway/v2/service_plugin.proto";
 import "boxteam/workspace/v2/message.proto";
 import "google/protobuf/struct.proto";
@@ -21,20 +24,41 @@ message AgentDTO {
   string agent_id = 1;
   string name = 2;
   optional string description = 3;
-  string model = 4;
+  reserved 4, 7, 9;
+  reserved "model", "models";
   repeated string tools = 5;
   repeated string capabilities = 6;
-  repeated AgentProviderDTO providers = 7;
   optional bool workspace_default = 8;
+  string default_model_plan_id = 10;
+  optional string workspace_default_model_plan_id = 11;
+  optional bool workspace_default_override = 12;
 }
 
-message AgentProviderDTO {
+message ModelReferenceDTO {
   string provider_id = 1;
+  string model_id = 2;
+}
+
+message ConfiguredModelDTO {
+  ModelReferenceDTO model_ref = 1;
   string model = 2;
-  string custom_llm_provider = 3;
-  optional bool workspace_default = 4;
-  bool available = 5;
-  optional string configuration_error = 6;
+  optional string name = 3;
+  optional string provider_name = 4;
+}
+
+message ModelPlanDTO {
+  string model_plan_id = 1;
+  string name = 2;
+  ConfiguredModelDTO primary = 3;
+  repeated ConfiguredModelDTO fallbacks = 4;
+}
+
+message ModelPlansDTO {
+  string workspace_id = 1;
+  int64 active_revision = 2;
+  string active_digest = 3;
+  repeated ModelPlanDTO plans = 4;
+  repeated ConfiguredModelDTO configured_models = 5;
 }
 
 message AgentStateMessagesDTO {
@@ -60,6 +84,75 @@ message ConfigDTO {
   repeated string ignored_paths = 5;
   optional bool auto_summarize = 6;
   optional google.protobuf.Struct metadata = 7;
+}
+
+message CompactionCatalogStateDTO {
+  int64 generation = 1;
+  string source = 2;
+  string source_id = 3;
+  string revision = 4;
+  string content_hash = 5;
+  optional string match_hash = 6;
+  optional google.protobuf.Timestamp adopted_at = 7;
+}
+
+message CompactionCatalogStatusDTO {
+  CompactionCatalogStateDTO state = 1;
+  repeated string trusted_source_ids = 2;
+  bool remote_available = 3;
+  optional double explicit_apply_fraction = 4;
+  int64 verifiable_endpoint_count = 5;
+}
+
+message CompactionCatalogFetchRequest {
+  string source_id = 1;
+}
+
+message CompactionCatalogFetchDTO {
+  string preview_id = 1;
+  string source_id = 2;
+  string revision = 3;
+  string content_hash = 4;
+  google.protobuf.Timestamp fetched_at = 5;
+}
+
+message CompactionCatalogPreviewRequest {
+  string preview_id = 1;
+}
+
+message CompactionCatalogMatchDTO {
+  string provider_id = 1;
+  string model_id = 2;
+  string protocol = 3;
+  optional string deployment_id = 4;
+  string entry_id = 5;
+  double prepare_fraction = 6;
+  double catalog_apply_fraction = 7;
+  double effective_apply_fraction = 8;
+  int64 output_reservation_tokens = 9;
+}
+
+message CompactionCatalogPreviewDTO {
+  string preview_id = 1;
+  string source_id = 2;
+  string revision = 3;
+  string content_hash = 4;
+  string match_hash = 5;
+  optional double explicit_apply_fraction = 6;
+  repeated CompactionCatalogMatchDTO matches = 7;
+  google.protobuf.Timestamp fetched_at = 8;
+}
+
+message CompactionCatalogAdoptRequest {
+  string preview_id = 1;
+  string expected_revision = 2;
+  string expected_content_hash = 3;
+  string expected_match_hash = 4;
+}
+
+message CompactionCatalogMutationDTO {
+  CompactionCatalogStatusDTO status = 1;
+  bool changed = 2;
 }
 
 message ConfigReloadStatusDTO {
@@ -106,6 +199,17 @@ message ConfigSourceLayerViewDTO {
   google.protobuf.Struct payload = 5;
 }
 
+// 文件事实也参与临时探测准入，不能仅依赖尚未追赶磁盘变化的物化层。
+message ConfigSourceBaselineDTO {
+  google.protobuf.Value uri = 1;
+  string presence = 2;
+  google.protobuf.Value layer_revision = 3;
+  google.protobuf.Value layer_digest = 4;
+  google.protobuf.Value source_generation = 5;
+  google.protobuf.Value file_presence = 6;
+  google.protobuf.Value file_digest = 7;
+}
+
 message ConfigSourceOriginDTO {
   string path = 1;
   string source_key = 2;
@@ -119,6 +223,23 @@ message ConfigSourceEditDTO {
   string file_digest = 4;
   bool source_saved = 5;
   bool layer_imported = 6;
+}
+
+message ConfigSourceFanoutWorkspaceDTO {
+  string workspace_id = 1;
+  string status = 2;
+  google.protobuf.Value layer_revision = 3;
+  google.protobuf.Value layer_digest = 4;
+  google.protobuf.Value result = 5;
+  google.protobuf.Value error = 6;
+}
+
+message ConfigSourceFanoutDTO {
+  int64 source_generation = 1;
+  string fanout_id = 2;
+  string result = 3;
+  repeated ConfigSourceFanoutWorkspaceDTO workspaces = 4;
+  string coverage = 5;
 }
 
 message ConfigSourceDocumentDTO {
@@ -142,6 +263,157 @@ message ConfigSourceDocumentDTO {
   repeated ConfigSourceOriginDTO origins = 18;
   ConfigReloadStatusDTO status = 19;
   optional ConfigSourceEditDTO edit = 20;
+  optional ConfigSourceFanoutDTO fanout = 21;
+  map<string, ConfigSourceBaselineDTO> source_baseline = 22;
+  repeated ConfigSourceOriginDTO active_origins = 23;
+  google.protobuf.Struct source_inherited = 24;
+  repeated boxteam.common.v1.ConfigNodeInspectionDTO nodes = 25;
+  // 选定来源实际父节点中的实体定义归属；不根据文件层级重算。
+  repeated ConfigSourceOriginDTO source_inherited_origins = 26;
+}
+
+message LlmCredentialInput {
+  string scope = 1;
+  string provider_id = 2;
+  optional string model_id = 3;
+  string value = 4;
+}
+
+// active 与 draft 是互斥输入，业务校验拒绝混用。
+message LlmDiscoverRequest {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string mode = 3;
+  string provider_id = 4;
+  int64 edit_version = 5;
+  optional string source_key = 6;
+  optional string jsonc = 7;
+  map<string, ConfigSourceBaselineDTO> expected_source_baseline = 8;
+  optional int64 expected_active_revision = 9;
+  optional string expected_active_digest = 10;
+  optional LlmCredentialInput credential_input = 11;
+}
+
+message LlmCredentialObservationDTO {
+  string source = 1;
+  optional string secret_id = 2;
+  optional int64 revision = 3;
+  optional string scope = 4;
+}
+
+message LlmProbeObservationDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string mode = 3;
+  string provider_id = 4;
+  int64 edit_version = 5;
+  optional string source_key = 6;
+  map<string, ConfigSourceBaselineDTO> source_baseline = 7;
+  optional int64 active_revision = 8;
+  optional string active_digest = 9;
+  LlmCredentialObservationDTO credential = 10;
+  string protocol = 11;
+  string endpoint = 12;
+  string observed_at = 13;
+  // 显式模型测试按 SDK 规则解析的请求地址；目录发现不提供。
+  optional string request_url = 14;
+}
+
+message LlmModelMetadataDTO {
+  optional int64 max_input_tokens = 1;
+  optional bool supports_vision = 2;
+  optional bool supports_video_input = 3;
+  optional bool supports_audio_input = 4;
+  optional bool supports_audio_output = 5;
+  optional bool supports_function_calling = 6;
+  optional bool supports_reasoning = 7;
+  // 逐字段标记 provider／upstream／litellm；目录声明均不代表实测通过。
+  map<string, string> sources = 8;
+  optional string catalog_provider = 9;
+  // 输入与输出合计的总上下文窗口；不代表请求输出上限。
+  optional int64 context_window = 10;
+}
+
+message LlmModelCatalogDTO {
+  string provider = 1;
+  repeated LlmDiscoveredModelDTO models = 2;
+}
+
+message LlmProviderDTO {
+  string provider = 1;
+  int64 model_count = 2;
+  int64 chat_model_count = 3;
+  optional string default_endpoint = 4;
+  optional string protocol = 5;
+  bool upstream_discovery = 6;
+}
+
+message LlmProvidersDTO {
+  repeated LlmProviderDTO providers = 1;
+}
+
+message LlmDiscoveredModelDTO {
+  string model = 1;
+  optional string name = 2;
+  optional LlmModelMetadataDTO metadata = 3;
+}
+
+message LlmProbeErrorDTO {
+  string category = 1;
+  string message = 2;
+  optional int64 status_code = 3;
+  optional string field = 4;
+}
+
+message LlmDiscoverResultDTO {
+  LlmProbeObservationDTO observation = 1;
+  string source = 2;
+  repeated LlmDiscoveredModelDTO models = 3;
+  bool complete = 4;
+  optional LlmProbeErrorDTO error = 5;
+}
+
+message LlmTestRequest {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string mode = 3;
+  string provider_id = 4;
+  int64 edit_version = 5;
+  optional string source_key = 6;
+  optional string jsonc = 7;
+  map<string, ConfigSourceBaselineDTO> expected_source_baseline = 8;
+  optional int64 expected_active_revision = 9;
+  optional string expected_active_digest = 10;
+  optional LlmCredentialInput credential_input = 11;
+  string model_id = 12;
+  optional bool streaming = 13;
+  double timeout_seconds = 14;
+}
+
+message LlmTestStartDTO {
+  string request_id = 1;
+  LlmProbeObservationDTO observation = 2;
+  ModelReferenceDTO model_ref = 3;
+  bool streaming = 4;
+}
+
+message LlmTestDeltaDTO {
+  string request_id = 1;
+  string text = 2;
+}
+
+message LlmTestResultDTO {
+  string request_id = 1;
+  LlmProbeObservationDTO observation = 2;
+  ModelReferenceDTO model_ref = 3;
+  bool streaming = 4;
+  string status = 5;
+  optional double first_content_ms = 6;
+  double elapsed_ms = 7;
+  string preview = 8;
+  bool preview_truncated = 9;
+  optional google.protobuf.Struct usage = 10;
+  optional LlmProbeErrorDTO error = 11;
 }
 
 message ConfigSourcePreflightDTO {
@@ -149,6 +421,60 @@ message ConfigSourcePreflightDTO {
   google.protobuf.Struct candidate = 2;
   string candidate_digest = 3;
   repeated string changed_paths = 4;
+  optional ConfigModelInspectionDTO model_options = 5;
+  optional ConfigModelInspectionDTO active_model_options = 6;
+  optional ConfigProviderInspectionDTO provider_options = 7;
+  optional ConfigProviderInspectionDTO active_provider_options = 8;
+}
+
+message ConfigActiveOptionsInspectionDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  int64 active_revision = 3;
+  string active_digest = 4;
+  map<string, ConfigSourceBaselineDTO> source_baseline = 5;
+  optional ConfigProviderInspectionDTO provider_options = 6;
+  optional ConfigModelInspectionDTO model_options = 7;
+}
+
+message ConfigModelOptionOriginDTO {
+  string path = 1;
+  string source_key = 2;
+  string definition = 3;
+  string definition_path = 4;
+  optional string node_id = 5;
+}
+
+message ConfigModelInspectionDTO {
+  reserved 5;
+  reserved "request_url";
+
+  ModelReferenceDTO model_ref = 1;
+  string model = 2;
+  google.protobuf.Struct options = 3;
+  repeated ConfigModelOptionOriginDTO origins = 4;
+  optional string catalog_url = 6;
+  string config_ref = 7;
+  string node_id = 8;
+  repeated boxteam.common.v1.ConfigNodeInspectionDTO chain = 9;
+  google.protobuf.Struct local_settings = 10;
+  google.protobuf.Struct inherited_settings = 11;
+  google.protobuf.Struct network = 12;
+  bool shared = 13;
+}
+
+message ConfigProviderInspectionDTO {
+  string provider_id = 1;
+  google.protobuf.Struct options = 2;
+  repeated ConfigModelOptionOriginDTO origins = 3;
+  optional string catalog_url = 5;
+  string config_ref = 6;
+  string node_id = 7;
+  repeated boxteam.common.v1.ConfigNodeInspectionDTO chain = 8;
+  google.protobuf.Struct local_settings = 9;
+  google.protobuf.Struct inherited_settings = 10;
+  google.protobuf.Struct network = 11;
+  bool shared = 12;
 }
 
 message ConfigEventDTO {
@@ -222,7 +548,42 @@ message ChildThreadListDTO {
   string parent_session_id = 1;
   repeated ChildThreadSummaryDTO items = 2;
   int64 total = 3;
-  repeated TeamBoardDTO teams = 4;
+  reserved 4;
+  repeated TeamBoardSummaryDTO teams = 5;
+}
+
+message TeamMemberSummaryDTO {
+  string thread_id = 1;
+  string role = 2;
+  string work_mode = 3;
+}
+
+message TeamTaskSummaryDTO {
+  string task_id = 1;
+  string title = 2;
+  string status = 3;
+  string assignee_thread_id = 4;
+  string phase = 5;
+  int64 cycle = 6;
+  optional string summary = 7;
+  optional string error = 8;
+  optional string plan_reference = 9;
+  optional string assigned_turn_id = 10;
+  optional string execution_id = 11;
+  optional string execution_state = 12;
+}
+
+message TeamBoardSummaryDTO {
+  string team_id = 1;
+  string name = 2;
+  string session_id = 3;
+  string coordinator_thread_id = 4;
+  int64 version = 5;
+  repeated TeamMemberSummaryDTO members = 6;
+  repeated TeamTaskSummaryDTO tasks = 7;
+  int64 running_count = 8;
+  int64 queued_count = 9;
+  int64 paused_count = 10;
 }
 
 // 有界名称查询；不加载执行运行态，cursor 显式续查尚未覆盖的目录。
@@ -239,6 +600,8 @@ message SessionCatalogNodeDTO {
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
   SessionDTO session = 12;
+  google.protobuf.Timestamp archived_at = 13;
+  optional string archive_parent_path = 14;
 }
 
 message SessionCatalogPageDTO {
@@ -249,12 +612,15 @@ message SessionCatalogPageDTO {
   optional string cursor = 5;
   int64 total = 6;
   optional string consistency_warning = 7;
+  SessionCatalogSyncDTO sync = 8;
 }
 
 message SessionCatalogBreadcrumbDTO {
   string revision = 1;
   int64 catalog_revision = 2;
   repeated SessionCatalogNodeDTO items = 3;
+  string node_id = 4;
+  SessionCatalogSyncDTO sync = 5;
 }
 
 message SessionCatalogSearchResultDTO {
@@ -275,6 +641,32 @@ message SessionCatalogExportDTO {
   string revision = 1;
   int64 catalog_revision = 2;
   repeated SessionCatalogNodeDTO items = 3;
+  repeated string node_ids = 4;
+  bool complete = 5;
+  SessionCatalogSyncDTO sync = 6;
+}
+
+message SessionCatalogSyncDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string source = 3;
+  bool stale = 4;
+  optional google.protobuf.Timestamp authoritative_confirmed_at = 5;
+  optional string error = 6;
+}
+
+message SessionCatalogVersionDTO {
+  string workspace_id = 1;
+  int64 catalog_revision = 2;
+  string projection_revision = 3;
+}
+
+message NavigationSnapshotDTO {
+  string workspace_id = 1;
+  int64 catalog_revision = 2;
+  int64 event_seq_watermark = 3;
+  int64 generation = 4;
+  optional string projection_revision = 5;
 }
 
 // 工作区搜索的能力与生命周期；领域分页仍由原 owner 解释。
@@ -324,6 +716,14 @@ message WorkspaceSearchRequest {
   optional WorkspaceContextSearchOptionsDTO context = 11;
 }
 
+// 普通信息和警告不改变查询完成状态；文本不授予链接或命令执行权限。
+message SearchDiagnosticDTO {
+  string severity = 1;
+  string code = 2;
+  string owner = 3;
+  string message = 4;
+}
+
 message WorkspaceSearchResultDTO {
   string provider_id = 1;
   string workspace_id = 2;
@@ -339,6 +739,7 @@ message WorkspaceSearchResultDTO {
   ResourceNavigationResultDTO files = 12;
   optional SessionContextSearchResultDTO context = 13;
   WorkspaceTraceSearchResultsDTO traces = 14;
+  repeated SearchDiagnosticDTO diagnostics = 15;
 }
 
 message SessionThreadSearchResultDTO {
@@ -350,6 +751,16 @@ message SessionThreadSearchResultDTO {
   string title = 6;
   string session_title = 7;
   google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp archived_at = 9;
+}
+
+message SessionThreadDirectoryDTO {
+  int64 session_node_revision = 1;
+  int64 thread_catalog_revision = 2;
+  google.protobuf.Timestamp session_archived_at = 3;
+  repeated SessionThreadSearchResultDTO items = 4;
+  repeated SessionThreadSearchResultDTO recent = 5;
+  optional string cursor = 6;
 }
 
 message SessionThreadSearchResultsDTO {
@@ -376,6 +787,8 @@ message ChildThreadSummaryDTO {
   optional ChildThreadRuntimeDTO runtime = 10;
   optional string report_execution_id = 11;
   optional string report_status = 12;
+  optional string report_turn_id = 13;
+  ArchiveOperationDTO archive_operation = 14;
 }
 
 message ChildThreadBlockerDTO {
@@ -442,6 +855,26 @@ message JobControlResponseDTO {
   string thread_id = 5;
 }
 
+message ThreadExecutionControlRequest {
+  string action = 1;
+  optional string expected_execution_id = 2;
+}
+
+message ThreadExecutionControlDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  optional string job_id = 3;
+  optional string execution_id = 4;
+  string state = 5;
+  bool advancement_paused = 6;
+  bool can_resume = 7;
+  optional bool can_steer = 8;
+  optional string steer_unavailable_reason = 9;
+  optional int64 steer_revision = 10;
+  repeated ExecutionSteerReceiptDTO pending_steers = 11;
+  optional string turn_id = 12;
+}
+
 message JobDTO {
   google.protobuf.Timestamp created_at = 1;
   google.protobuf.Timestamp updated_at = 2;
@@ -468,51 +901,10 @@ message JobDispatchSnapshotDTO {
   int64 queued_jobs_ahead = 6;
   int64 queued_job_count = 7;
   int64 pending_job_count = 8;
-  optional string delivery_policy = 9;
+  optional string queue_dispatch_policy = 9;
   optional int64 enqueue_sequence = 10;
   optional int64 queue_snapshot_version = 11;
   string thread_id = 12;
-}
-
-message JobProgressDTO {
-  string job_id = 1;
-  string status = 2;
-  optional string current_step_id = 3;
-  optional int64 progress = 4;
-  optional string message = 5;
-}
-
-message JobStatusChangedExecutionEventDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
-  string type = 5;
-  JobProgressDTO payload = 6;
-}
-
-message JobStepProgressDTO {
-  optional string agent_id = 1;
-  optional string message = 2;
-  optional string phase = 3;
-}
-
-message JobStepUpdatedExecutionEventDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
-  string type = 5;
-  JobStepProgressDTO payload = 6;
-}
-
-message JobUpdatedExecutionEventDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
-  string type = 5;
-  JobProgressDTO payload = 6;
 }
 
 message LLMRequestLogRecordDTO {
@@ -655,6 +1047,7 @@ message McpConnectionOperationDTO {
   double deadline = 8;
   double updated_at = 9;
   optional string error_code = 10;
+  optional string error_message = 11;
 }
 
 message McpConnectionRequestDTO {
@@ -748,11 +1141,22 @@ message McpAuthorizationResponseDTO {
   uint32 protocol_version = 6;
 }
 
+message MessageSkillSelection {
+  repeated string skill_refs = 1;
+}
+
+message ComposerSkillDTO {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+}
+
 message MessageCreateRequest {
   optional string role = 1;
   string content = 2;
   repeated AttachmentRef attachments = 3;
   optional google.protobuf.Struct metadata = 4;
+  MessageSkillSelection skill_selection = 5;
 }
 
 message MessageDTO {
@@ -776,17 +1180,27 @@ message MessageReplayAccepted {
   string session_id = 5;
   string action = 6;
   string replaced_message_id = 7;
-  int64 removed_message_count = 8;
+  reserved 8;
+  reserved "removed_message_count";
   optional bool workspace_changes_reverted = 9;
   string notice = 10;
   string thread_id = 11;
   optional string turn_id = 12;
 }
 
+message MessageReplayAttachmentSelection {
+  repeated AttachmentRef attachments = 1;
+}
+
 message MessageReplayRequest {
   string action = 1;
   optional string content = 2;
   optional bool acknowledge_context_only = 3;
+  optional int64 selection_revision = 4;
+  // 省略时沿用原附件；显式空对象表示移除全部附件。
+  MessageReplayAttachmentSelection attachment_selection = 5;
+  // 省略时沿用已冻结的技能；显式空对象表示移除全部。
+  MessageSkillSelection skill_selection = 6;
 }
 
 message MessageRunAccepted {
@@ -796,11 +1210,63 @@ message MessageRunAccepted {
   JobDispatchSnapshotDTO dispatch = 4;
   string thread_id = 5;
   optional string turn_id = 6;
+  optional string operation_id = 7;
 }
 
 message MessageRunRequest {
   MessageCreateRequest message = 1;
   RunOptions run = 2;
+  string operation_id = 3;
+  optional int64 selection_revision = 4;
+}
+
+// 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。
+message ComposerInputAccepted {
+  string operation_id = 1;
+  string session_id = 2;
+  string thread_id = 3;
+  string message_id = 4;
+  string delivery = 5;
+  string disposition = 6;
+  int64 received_commit_id = 7;
+  int64 revision = 8;
+  optional string job_id = 9;
+  optional string execution_id = 10;
+  optional string turn_id = 11;
+  optional string assembly_id = 12;
+}
+
+message MessageSubmissionResultDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string operation_id = 3;
+  string status = 4;
+  optional ComposerInputAccepted accepted = 5;
+}
+
+message ExecutionSteerRequest {
+  string operation_id = 1;
+  MessageCreateRequest message = 2;
+}
+
+// applied 表示首次成功封存，不表示 Provider 已经接收或回答。
+message ExecutionSteerReceiptDTO {
+  string operation_id = 1;
+  string session_id = 2;
+  string thread_id = 3;
+  string execution_id = 4;
+  string job_id = 5;
+  string turn_id = 6;
+  string message_id = 7;
+  string item_id = 8;
+  string status = 9;
+  int64 revision = 10;
+  string created_at = 11;
+  optional string reason = 12;
+  optional string assembly_id = 13;
+  optional string model_call_id = 14;
+  // 接收时已经登记的最后一次调用，区别于首次采用该补充输入的调用。
+  optional string after_model_call_id = 15;
 }
 
 message ExtensionCatalogBindingAuditDTO {
@@ -836,6 +1302,7 @@ message NodeDebugSetBreakpointParams {
   optional string condition = 4;
   optional int64 hit_condition = 5;
   optional string log_message = 6;
+  optional bool enabled = 7;
 }
 
 message NodeDebugUpdateBreakpointParams {
@@ -846,6 +1313,15 @@ message NodeDebugUpdateBreakpointParams {
   optional string condition = 5;
   optional int64 hit_condition = 6;
   optional string log_message = 7;
+  optional bool enabled = 8;
+}
+
+message NodeDebugBreakpointPatchRequest {
+  int64 expected_revision = 1;
+  optional string source_digest = 2;
+  repeated NodeDebugSetBreakpointParams add = 3;
+  repeated NodeDebugUpdateBreakpointParams update = 4;
+  repeated string remove = 5;
 }
 
 message NodeDebugClearBreakpointParams {
@@ -895,6 +1371,7 @@ message NodeDebugBreakpointDTO {
   optional string relocation_status = 16;
   optional string relocation_message = 17;
   google.protobuf.Timestamp created_at = 18;
+  optional bool enabled = 19;
 }
 
 message NodeDebugBreakpointRequest {
@@ -904,6 +1381,7 @@ message NodeDebugBreakpointRequest {
   optional string condition = 4;
   optional int64 hit_condition = 5;
   optional string log_message = 6;
+  optional bool enabled = 7;
 }
 
 message NodeDebugCapabilitiesDTO {
@@ -975,6 +1453,7 @@ message NodeDebugConfigurationBreakpointDTO {
   optional string relocation_status = 13;
   optional string relocation_message = 14;
   google.protobuf.Timestamp created_at = 15;
+  optional bool enabled = 16;
 }
 
 message NodeDebugConfigurationCopyRequest {
@@ -1010,6 +1489,15 @@ message NodeDebugConfigurationDTO {
   repeated NodeDebugConfigurationBreakpointDTO breakpoints = 9;
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
+}
+
+message NodeDebugConfigurationDraftRequest {
+  string name = 1;
+  optional string script_path = 2;
+  optional string working_directory = 3;
+  optional string launch_profile_name = 4;
+  repeated string args = 5;
+  repeated NodeDebugBreakpointRequest breakpoints = 6;
 }
 
 message NodeDebugConfigurationImportRequest {
@@ -1090,7 +1578,32 @@ message NodeDebugStartRequest {
   repeated NodeDebugBreakpointRequest breakpoints = 7;
   string thread_id = 8;
   optional string debugger_registration_id = 9;
-  bool defer_configuration_done = 10;
+  reserved 10;
+  reserved "defer_configuration_done";
+}
+
+message NodeDebugThreadSummaryDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string status = 3;
+  optional string configuration_name = 4;
+  optional string script_path = 5;
+  optional string paused_path = 6;
+  optional int64 paused_line = 7;
+  optional string run_id = 8;
+  optional string error_message = 9;
+}
+
+message NodeDebugRunReferenceDTO {
+  string run_id = 1;
+  string configuration_id = 2;
+  optional string session_id = 3;
+  optional string thread_id = 4;
+  NodeDebugBindingSnapshotDTO debugger_binding = 5;
+  string script_path = 6;
+  string status = 7;
+  optional int64 pause_generation = 8;
+  optional string error_message = 9;
 }
 
 message NodeDebugStateDTO {
@@ -1130,17 +1643,17 @@ message NodeDebugVariableDTO {
 }
 
 message PendingRequestDTO {
-  string job_id = 1;
+  optional string job_id = 1;
   string message_id = 2;
   string session_id = 3;
   string content = 4;
   repeated AttachmentRef attachments = 5;
-  string delivery_policy = 6;
+  string queue_dispatch_policy = 6;
   int64 enqueue_sequence = 7;
   int64 position = 8;
   optional string status = 9;
   optional string waiting_reason = 10;
-  optional string last_boundary = 11;
+  optional string last_dispatch_boundary = 11;
   string agent_id = 12;
   string message_created_at = 13;
   optional google.protobuf.Struct message_metadata = 14;
@@ -1150,7 +1663,12 @@ message PendingRequestDTO {
   optional string gateway_id = 18;
   string thread_id = 19;
   optional string turn_id = 20;
-  google.protobuf.Struct execution_binding = 21;
+  optional google.protobuf.Struct execution_binding = 21;
+  bool reorderable = 22;
+  optional string request_id = 23;
+  optional string execution_id = 24;
+  optional string task_trigger = 25;
+  optional string operation_id = 26;
 }
 
 message PendingRequestListDTO {
@@ -1160,18 +1678,51 @@ message PendingRequestListDTO {
   optional int64 snapshot_version = 4;
   // 精确 thread 读取的范围；Session 聚合快照不设置。
   optional string thread_id = 5;
+  optional int64 thread_revision = 6;
+}
+
+message PendingRequestReorderRequest {
+  repeated string message_ids = 1;
+  int64 expected_thread_revision = 2;
+}
+
+message UserQuestionDTO {
+  string question_id = 1;
+  int64 sequence = 2;
+  string markdown = 3;
+  optional string turn_id = 4;
+  string created_at = 5;
+}
+
+message UserQuestionSummaryDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  int64 count = 3;
+  int64 revision = 4;
+}
+
+message UserQuestionPageDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  int64 count = 3;
+  int64 revision = 4;
+  repeated UserQuestionDTO items = 5;
+  optional int64 next_before = 6;
 }
 
 message PendingRequestPolicyUpdateRequest {
-  string delivery_policy = 1;
-  optional int64 expected_snapshot_version = 2;
+  reserved 2;
+  reserved "expected_snapshot_version";
+  string queue_dispatch_policy = 1;
+  string thread_id = 3;
+  int64 expected_thread_revision = 4;
 }
 
 message PendingRequestSummaryDTO {
-  string job_id = 1;
+  optional string job_id = 1;
   string message_id = 2;
   int64 enqueue_sequence = 3;
-  string delivery_policy = 4;
+  string queue_dispatch_policy = 4;
   string status = 5;
   google.protobuf.Timestamp updated_at = 6;
   string thread_id = 7;
@@ -1231,7 +1782,7 @@ message RunOptions {
   optional int64 max_steps = 5;
   optional int64 timeout_seconds = 6;
   optional google.protobuf.Struct context = 7;
-  optional string delivery_policy = 8;
+  optional string queue_dispatch_policy = 8;
 }
 
 message RuntimeDrainBlockerDTO {
@@ -1333,15 +1884,16 @@ message SessionCompactResultDTO {
   reserved "history_file_path";
   optional string strategy = 11;
   optional google.protobuf.Timestamp compacted_at = 12;
+  string thread_id = 13;
+  optional string task_id = 14;
 }
 
-message SessionCompletedExecutionEventDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
-  string type = 5;
-  JobProgressDTO payload = 6;
+message ThreadCompactionStatusDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string status = 3;
+  optional string task_id = 4;
+  optional string error = 5;
 }
 
 // 仅标识封存来源，不是当前资源定位器或访问凭据。
@@ -1493,6 +2045,7 @@ message SessionCreateRequest {
   optional string title = 1;
   optional string agent_id = 2;
   optional string folder_id = 4;
+  optional string operation_id = 5;
 }
 
 message SessionDTO {
@@ -1500,14 +2053,16 @@ message SessionDTO {
   reserved "delegation";
   // Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。
   google.protobuf.Timestamp created_at = 1;
-  // catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。
+  // catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。
   google.protobuf.Timestamp updated_at = 2;
   string session_id = 3;
   string workspace_id = 4;
   string title = 5;
   optional string title_source = 6;
-  string current_agent_id = 7;
-  optional string current_provider_id = 8;
+  reserved 7;
+  reserved "current_agent_id";
+  reserved 8;
+  reserved "current_provider_id";
   // catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。
   optional string parent_session_id = 9;
   // 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。
@@ -1518,26 +2073,46 @@ message SessionDTO {
   string uri = 15;
   string scope = 16;
   optional string thread_id = 17;
+  reserved 18;
+  reserved "current_model";
+  reserved 19;
+  reserved "current_model_plan_id";
+  optional int64 node_revision = 20;
+  google.protobuf.Timestamp archived_at = 21;
 }
 
-message SessionErrorExecutionEventDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
-  string type = 5;
-  SessionErrorPayloadDTO payload = 6;
-}
-
-message SessionErrorPayloadDTO {
-  string error = 1;
-}
-
-message SessionExecutionEventBaseDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
+message SessionCreatedDTO {
+  reserved 12;
+  reserved "delegation";
+  // Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。
+  google.protobuf.Timestamp created_at = 1;
+  // catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。
+  google.protobuf.Timestamp updated_at = 2;
+  string session_id = 3;
+  string workspace_id = 4;
+  string title = 5;
+  optional string title_source = 6;
+  reserved 7;
+  reserved "current_agent_id";
+  reserved 8;
+  reserved "current_provider_id";
+  // catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。
+  optional string parent_session_id = 9;
+  // 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。
+  optional string context_source_session_id = 10;
+  optional string kind = 11;
+  optional SessionGenerationOriginDTO generation_origin = 13;
+  string resource_identity = 14;
+  string uri = 15;
+  string scope = 16;
+  optional string thread_id = 17;
+  reserved 18;
+  reserved "current_model";
+  reserved 19;
+  reserved "current_model_plan_id";
+  ThreadSelectionDTO initial_thread_selection = 20;
+  optional int64 node_revision = 21;
+  google.protobuf.Timestamp archived_at = 22;
 }
 
 message SessionExecutionSnapshotDTO {
@@ -1550,12 +2125,6 @@ message SessionExecutionSnapshotDTO {
   optional string status = 7;
   optional string active_step_status = 8;
   optional string last_event_id = 9;
-}
-
-message SessionExecutionSseDTO {
-  google.protobuf.Struct event = 1;
-  string raw_type = 2;
-  optional google.protobuf.Struct raw_payload = 3;
 }
 
 message SessionFileChangeDTO {
@@ -1616,6 +2185,15 @@ message SessionForkRequest {
   optional string relationship = 14;
   repeated SessionForkResourceChoice resources = 15;
   optional SessionForkGoalSelection goal = 16;
+  optional string target_agent_id = 17;
+  repeated string persistent_task_ids = 18;
+  // 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。
+  optional SessionForkBranchContext branch_context = 19;
+  optional bool reset_fork_number = 20;
+}
+
+message SessionForkBranchContext {
+  optional string instructions = 1;
 }
 
 message SessionForkGoalSelection {
@@ -1672,6 +2250,8 @@ message SessionForkResultDTO {
   optional SessionForkExportReleaseDTO export_release = 12;
   // 由实际发布 owner 冻结的 Gateway 身份，客户端不拆解 URI 推导路由。
   string target_gateway_id = 13;
+  map<string, string> pending_persistent_tasks = 14;
+  string title = 15;
 }
 
 message SessionForkResourceSourceDTO {
@@ -1691,13 +2271,26 @@ message SessionForkSourcePointDTO {
   optional string anchor_item_id = 4;
   string child_container_uri = 5;
   string main_container_uri = 6;
-  string title = 7; // 新目标名称的可编辑预填值。
+  string title = 7; // 下一分支名称的预览，提交时才分配编号。
   bool goal_available = 8; // 来源是否有可选 Goal，不表示目标已继承。
   repeated SessionForkResourceSourceDTO resources = 9;
   string resource_mode = 10;
   string resource_anchor_mode = 11;
   // 当前工作区领域 owner 的实时投影，不属于冻结历史快照。
   repeated WorkspaceResourceDTO live_resources = 12;
+  string source_agent_id = 13;
+  optional string anchor_kind = 14;
+  optional string anchor_preview = 15;
+  string source_title = 16;
+}
+
+message SessionForkOriginDTO {
+  string source_uri = 1;
+  optional string source_title = 2;
+  optional string anchor_preview = 3;
+  string mode = 4;
+  string anchor_mode = 5;
+  repeated string pending_persistent_tasks = 6;
 }
 
 message SessionGenerationOriginDTO {
@@ -1708,10 +2301,27 @@ message SessionGenerationOriginDTO {
   string generator_type_version = 5;
 }
 
-message SessionGoalClearResultDTO {
+message SessionGoalClearRequest {
+  string operation_id = 1;
+  int64 expected_control_revision = 2;
+}
+
+message SessionGoalSnapshotDTO {
   string session_id = 1;
-  bool cleared = 2;
-  string thread_id = 3;
+  string thread_id = 2;
+  optional SessionGoalDTO goal = 3;
+  int64 control_revision = 4;
+  int64 sync_version = 5;
+}
+
+message SessionGoalOperationResultDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string operation_id = 3;
+  string status = 4;
+  int64 control_revision = 5;
+  int64 sync_version = 6;
+  optional SessionGoalDTO goal = 7;
 }
 
 message SessionSkillUntrackRequest {
@@ -1755,11 +2365,10 @@ message SessionGoalDTO {
   // 当前 Goal 记录最近一次写入时刻，含设置、用量记账和续跑标记写入或失败回滚；fork 初值取目标 Session 冻结创建时刻。
   // 与 revision 不同：revision 仅随普通设置更新递增。
   google.protobuf.Timestamp updated_at = 10;
-  optional string last_accounted_job_id = 11;
-  optional string last_continued_job_id = 12;
-  optional google.protobuf.Struct accounted_jobs = 13;
   // 由权威 catalog 解析的 main Thread；不作为 goal.json 中的第二指针。
   string thread_id = 14;
+  int64 control_revision = 15;
+  int64 sync_version = 16;
 }
 
 message SessionGoalSetRequest {
@@ -1767,6 +2376,8 @@ message SessionGoalSetRequest {
   optional string status = 2;
   optional int64 token_budget = 3;
   optional bool replace = 4;
+  string operation_id = 5;
+  int64 expected_control_revision = 6;
 }
 
 message SessionInformationErrorDTO {
@@ -1801,8 +2412,10 @@ message SessionInformationSessionDTO {
   string session_id = 1;
   string workspace_id = 2;
   string title = 3;
-  string current_agent_id = 4;
-  optional string current_provider_id = 5;
+  reserved 4;
+  reserved "current_agent_id";
+  reserved 5;
+  reserved "current_provider_id";
   // catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。
   optional string parent_session_id = 6;
   // 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。
@@ -1810,9 +2423,13 @@ message SessionInformationSessionDTO {
   string kind = 8;
   // Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。
   google.protobuf.Timestamp created_at = 9;
-  // catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。
+  // catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。
   google.protobuf.Timestamp updated_at = 10;
   optional bool title_truncated = 11;
+  reserved 12;
+  reserved "current_model";
+  reserved 13;
+  reserved "current_model_plan_id";
 }
 
 message SessionInformationResourceSummaryDTO {
@@ -1874,6 +2491,7 @@ message SessionInterruptResultDTO {
   optional google.protobuf.Timestamp interrupted_at = 6;
   string interrupt_request_id = 7;
   string thread_id = 8;
+  string execution_id = 9;
 }
 
 message SessionListResultDTO {
@@ -1894,7 +2512,7 @@ message CommunicationPayload {
   string content = 1;
   string kind = 2;
   optional string reply_to_communication_id = 3;
-  string delivery_policy = 4;
+  string queue_dispatch_policy = 4;
 }
 
 message CommunicationDiscoveryRequest {
@@ -2053,13 +2671,6 @@ message SessionNetworkWaitDTO {
   optional google.protobuf.Timestamp restored_at = 6;
 }
 
-message SessionObservationStateDTO {
-  string session_id = 1;
-  optional string active_job_id = 2;
-  optional bool is_streaming = 3;
-  optional bool is_idle = 4;
-}
-
 message SessionResourceControlRequest {
   string action = 1;
   optional google.protobuf.Struct params = 2;
@@ -2121,6 +2732,15 @@ message ResourceNavigationRequest {
   optional string file_glob = 14;
   uint32 max_snippet_bytes = 15;
   optional ResourceNavigationSearchOptions search_options = 16;
+  repeated ResourceNavigationReadRule read_rules = 17;
+  uint32 response_envelope_bytes = 18;
+  uint32 response_uri_prefix_bytes = 19;
+  // 来源端读取规则的 URI 基准；只保留匹配身份，不改变目标或授予能力。
+}
+
+message ResourceNavigationReadRule {
+  repeated string paths = 1;
+  string mode = 2;
 }
 
 message ResourceNavigationSearchOptions {
@@ -2144,6 +2764,7 @@ message ResourceNavigationSearchOptions {
   optional bool files_only = 12;
   // 交由独立目录分支查询的严格子树；遍历前剪枝，不读取其正文或 ignore 规则。
   repeated string excluded_subtree_uris = 13;
+  string content_output = 14;
 }
 
 message ResourceNavigationNodeDTO {
@@ -2177,10 +2798,20 @@ message ResourceNavigationResultDTO {
   optional string mime_type = 10;
   optional uint32 line_offset = 11;
   repeated ResourceNavigationMatchDTO matches = 12;
-  // 完整原始文件字节的 sha256；字节窗口未读全时缺省，不是展示片段的版本。
-  optional string content_hash = 13;
+  reserved 13;
+  reserved "content_hash";
   // 与命中来自同一次读取；每页按资源及行号去重，不计入匹配条数。
   repeated ResourceNavigationContextDTO contexts = 14;
+  string coverage = 15;
+  repeated ResourceNavigationCountDTO counts = 16;
+  map<string, uint32> skip_counts = 17;
+  repeated string skip_examples = 18;
+  optional uint32 effective_depth = 19;
+}
+
+message ResourceNavigationCountDTO {
+  string uri = 1;
+  uint64 matching_lines = 2;
 }
 
 message ResourceNavigationContextDTO {
@@ -2273,15 +2904,6 @@ message BrowserResourceOperationRequest {
   google.protobuf.Struct payload = 4;
 }
 
-message SessionStatusChangedExecutionEventDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
-  string type = 5;
-  google.protobuf.Struct payload = 6;
-}
-
 message SessionStatusDTO {
   string session_id = 1;
   string status = 2;
@@ -2302,16 +2924,48 @@ message SessionTurnBootstrapDTO {
   optional string event_cursor = 9;
   int64 projection_epoch = 10;
   string thread_id = 11;
+  ThreadSelectionDTO thread_selection = 12;
 }
 
-message SessionUpdateRequest {
-  reserved 1;
-  reserved 4;
-  reserved "title";
-  reserved "title_source";
+message ArchiveOperationDTO {
+  string operation_id = 1;
+  int64 sequence = 2;
+  string state = 3;
+  int64 receipt_revision = 4;
+  optional string error_detail = 5;
+}
 
+message ThreadSelectionDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string agent_id = 3;
+  string model_plan_id = 4;
+  int64 revision = 5;
+  optional int64 session_node_revision = 6;
+  optional int64 thread_catalog_revision = 7;
+  google.protobuf.Timestamp session_archived_at = 8;
+  google.protobuf.Timestamp archived_at = 9;
+  ArchiveOperationDTO session_archive_operation = 10;
+  ArchiveOperationDTO thread_archive_operation = 11;
+}
+
+message ThreadArchiveRequest {
+  bool archived = 1;
+  int64 expected_session_node_revision = 2;
+  int64 expected_thread_catalog_revision = 3;
+  string operation_id = 4;
+}
+
+message ThreadArchiveResultDTO {
+  ThreadSelectionDTO selection = 1;
+  ArchiveOperationDTO operation = 2;
+}
+
+message ThreadSelectionUpdateRequest {
+  int64 expected_revision = 1;
   optional string agent_id = 2;
-  optional string provider_id = 3;
+  optional string model_plan_id = 3;
+  optional bool use_agent_default = 4;
 }
 
 message StaleTurnCursorErrorDTO {
@@ -2413,6 +3067,8 @@ message TeamTaskDTO {
   optional string summary = 12;
   optional string error = 13;
   string updated_by_thread_id = 14;
+  optional string assigned_turn_id = 15;
+  optional string plan_reference = 16;
 }
 
 message TeamTaskOperationDTO {
@@ -2439,6 +3095,11 @@ message ToolDTO {
   bool execution_enabled = 10;
   bool model_visible = 11;
   optional bool test_supported = 12;
+  optional bool execution_locked = 13;
+  optional bool model_visibility_locked = 14;
+  optional string availability = 15;
+  optional string availability_detail = 16;
+  optional boxteam.common.v1.ToolUi ui = 17;
 }
 
 message ToolSelectionChange {
@@ -2455,7 +3116,8 @@ message ToolSelectionPatchRequest {
 message ToolTestAttemptDTO {
   string attempt_id = 1;
   string case_id = 2;
-  string provider_id = 3;
+  reserved 3;
+  ModelReferenceDTO model_ref = 15;
   string model = 4;
   string status = 5;
   bool passed = 6;
@@ -2469,8 +3131,9 @@ message ToolTestAttemptDTO {
   optional string error = 14;
 }
 
-message ToolTestProviderResultDTO {
-  string provider_id = 1;
+message ToolTestModelResultDTO {
+  reserved 1;
+  ModelReferenceDTO model_ref = 12;
   string model = 2;
   string status = 3;
   optional int64 completed = 4;
@@ -2491,7 +3154,8 @@ message ToolTestRunDTO {
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp updated_at = 6;
   int64 repetitions = 7;
-  repeated ToolTestProviderResultDTO providers = 8;
+  reserved 8;
+  repeated ToolTestModelResultDTO models = 11;
   repeated ToolTestAttemptDTO attempts = 9;
   optional string error = 10;
 }
@@ -2502,8 +3166,10 @@ message ToolTestRunListDTO {
 
 message ToolTestStartRequest {
   optional string agent_id = 1;
-  repeated string provider_ids = 2;
+  reserved 2;
+  reserved "provider_ids";
   optional int64 repetitions = 3;
+  repeated ModelReferenceDTO model_refs = 4;
 }
 
 message TraceEventDTO {
@@ -2527,21 +3193,8 @@ message TraceEventDTO {
   string thread_id = 15;
 }
 
-message TraceObservedExecutionEventDTO {
-  string event_id = 1;
-  string session_id = 2;
-  optional string job_id = 3;
-  google.protobuf.Timestamp time = 4;
-  string type = 5;
-  TraceObservedPayloadDTO payload = 6;
-}
-
-message TraceObservedPayloadDTO {
-  string raw_type = 1;
-}
-
 message TurnActivityStatsDTO {
-  // 历史值取 Turn projection.created_at 到 updated_at 的整数毫秒差；已有投影的起止时刻必须合法、带时区且不倒退；无统计投影时为空。
+  // 由历史 owner 按 Turn acceptance 到 terminal 计算整数毫秒；进行中或无统计投影时为空。不使用消息投影时间或累计工具耗时，生命周期时刻必须合法、带时区且不倒退。
   optional int64 duration_ms = 1;
   optional int64 item_count = 2;
   // 所属 rollout 中已选 activity 成员的物理 item_sequence 最小值；空 activity 为空，不表示连续成员区间或跨副本稳定身份。
@@ -2640,17 +3293,27 @@ message TurnDetailDTO {
   repeated string assistant_text = 16;
   repeated TurnThinkingBlockDTO thinking_blocks = 17;
   repeated TurnToolSummaryDTO tool_summary = 18;
-  repeated TurnResponsePartDTO response_parts = 19;
+  reserved 19;
+  reserved "response_parts";
+  repeated TurnResponseItemDTO response_items = 30;
   optional string final_response = 20;
   repeated TraceEventDTO items = 21;
   optional bool detail_truncated = 22;
   optional string detail_next_cursor = 23;
   optional TurnActivityStatsDTO activity_stats = 24;
-  int64 root_logical_item_ordinal = 25;
+  optional int64 root_logical_item_ordinal = 25;
   string source_view_id = 26;
   int64 source_view_revision = 27;
   // 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。
   optional bool tool_summary_truncated = 28;
+  optional boxteam.common.v1.Error failure = 29;
+  optional string execution_id = 31;
+  optional string root_input_item_id = 32;
+  optional google.protobuf.Timestamp started_at = 33;
+  optional string task_trigger = 34;
+  reserved 35;
+  reserved "task_notice";
+  TurnModelRequestDTO last_model_request = 36;
 }
 
 // 原历史视图的工具结果元数据；发现不读 canonical 正文。
@@ -2740,6 +3403,11 @@ message WorkspaceMessageSearchResultsDTO {
   int64 scanned_bytes = 9;
 }
 
+message ContextNoticeAnchorDTO {
+  string model_call_id = 1;
+  string anchor = 2;
+}
+
 message TurnHistoryLoadRequest {
   optional string direction = 1;
   optional string cursor = 2;
@@ -2753,6 +3421,22 @@ message TurnHistoryLoadRequest {
   repeated string tool_call_ids = 10;
   optional TurnMessageReferenceDTO anchor_message = 11;
   optional string anchor_tool_result = 12;
+  optional string context_cursor = 13;
+  // 同一 Turn 或 execution 内最多四个 canonical Item 的正文回补；不推进历史游标。
+  repeated string item_ids = 14;
+  optional string anchor_item_id = 15;
+  optional string source_view_id = 16;
+  optional int64 source_view_revision = 17;
+  // 在原过程窗口内定点读取上下文标记元数据，不扫描 context_cursor。
+  optional ContextNoticeAnchorDTO anchor_context = 18;
+}
+
+message ContextNoticeBatchDTO {
+  string owner_id = 1;
+  string owner_kind = 2;
+  reserved 3;
+  reserved "parts";
+  repeated TurnResponseItemDTO items = 4;
 }
 
 message TurnHistoryPageDTO {
@@ -2771,6 +3455,8 @@ message TurnHistoryPageDTO {
   optional int64 source_view_revision = 13;
   optional TurnMessageLocationDTO located_message = 14;
   optional TurnToolResultDTO located_tool_result = 15;
+  repeated ContextNoticeBatchDTO context_notices = 16;
+  optional ThreadItemLocationDTO located_item = 17;
 }
 
 message InternalExecutionHistoryDTO {
@@ -2780,8 +3466,10 @@ message InternalExecutionHistoryDTO {
   string status = 3;
   // 对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。
   google.protobuf.Timestamp created_at = 4;
-  repeated InternalExecutionDisplayPartDTO display_parts = 5;
-  repeated TurnResponsePartDTO response_parts = 6;
+  reserved 5, 6;
+  reserved "display_parts", "response_parts";
+  repeated InternalExecutionDisplayItemDTO display_items = 13;
+  repeated TurnResponseItemDTO response_items = 14;
   // 持久 execution/admission 的历史 Session scope；fork 保留原值，可不同于请求目标，仅由目标本地冻结 namespace binding 校验，不用于重新寻址来源。
   string session_id = 7;
   // 持久 execution/admission 的历史 thread scope；fork 保留原值，可不同于本页请求 thread，仅由目标本地冻结 namespace binding 校验，不用于重新寻址来源。
@@ -2790,9 +3478,12 @@ message InternalExecutionHistoryDTO {
   google.protobuf.Timestamp updated_at = 9;
   reserved 10;
   reserved "logical_item_ordinal";
+  optional boxteam.common.v1.Error failure = 11;
+  // 原 terminal convergence 的提交；未提交时不根据 Job 或 outcome 推断终态。
+  optional int64 terminal_commit_id = 12;
 }
 
-message InternalExecutionDisplayPartDTO {
+message InternalExecutionDisplayItemDTO {
   string kind = 1;
   string text = 2;
   string item_id = 3;
@@ -2808,6 +3499,7 @@ message InternalDisplayProvenanceDTO {
   optional string delegation_id = 3;
   optional string source_execution_id = 4;
   optional string source_item_id = 5;
+  optional string source_turn_id = 6;
 }
 
 message TurnJobSummaryDTO {
@@ -2830,9 +3522,26 @@ message TurnProjectionCorruptedErrorDTO {
   string message = 3;
 }
 
-message TurnResponsePartDTO {
-  // 历史部件由 canonical item_id 与 part_ordinal 生成唯一引用；streaming 为临时部件 ID，不代表 canonical item 身份。
-  string part_id = 1;
+// 单个真实 attempt 的安全摘要，不包含工具参数、结果或原始事件。
+message ToolExecutionSummaryDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string turn_stream_id = 3;
+  string tool_invocation_id = 4;
+  string tool_attempt_id = 5;
+  string tool_execution_id = 6;
+  int64 started_seq = 7;
+  optional google.protobuf.Timestamp started_at = 8;
+  google.protobuf.Timestamp execution_completed_at = 9;
+  string status = 10;
+  optional string outcome = 11;
+}
+
+message TurnResponseItemDTO {
+  reserved 1;
+  reserved "part_id";
+  // 已提交内容等于 source.item_id；未提交和上下文标记沿原来源使用临时／标记 ID。
+  string id = 31;
   string kind = 2;
   string projection = 3;
   // 响应部件的归一化状态；历史值由 canonical/消息投影映射，streaming 值随部件更新。completed 仅表示该部件完成，可与工具拒绝、Job 或 Execution 失败并存，不证明工具执行成功。
@@ -2840,7 +3549,7 @@ message TurnResponsePartDTO {
   TurnResponseSourceDTO source = 5;
   optional string text = 6;
   optional string carrier_type = 7;
-  // 保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 part_id。
+  // 保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 Item ID。
   optional string tool_call_id = 8;
   optional string tool_name = 9;
   optional string arguments = 10;
@@ -2851,6 +3560,33 @@ message TurnResponsePartDTO {
   optional bool outcome_unknown = 14;
   optional string completion_reason = 15;
   optional bool partial = 16;
+  // 内部上下文标记只携带来源；正文沿 Item inspect 按需读取。
+  optional string context_kind = 17;
+  optional string context_source_id = 18;
+  optional string context_model_call_id = 19;
+  optional string context_before_item_id = 20;
+  optional ContextContentReferenceDTO context_content_ref = 21;
+  optional string context_source_revision = 22;
+  optional int64 context_content_length = 23;
+  optional string context_availability = 24;
+  optional string context_anchor = 25;
+  optional int64 context_anchor_ordinal = 26;
+  optional int64 context_plan_ordinal = 27;
+  optional string context_cursor = 28;
+  ToolExecutionSummaryDTO tool_execution = 29;
+  // 原回执的结果 marker；与声明完成和执行起止分开，缺失不表示成功。
+  optional string tool_outcome = 30;
+  // 单个非文本输出块的按需正文；摘要只交付 carrier_type，不携带媒体数据。
+  optional google.protobuf.Struct content = 32;
+  optional boxteam.common.v1.ToolUi ui = 33;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 34;
+  optional google.protobuf.Timestamp started_at = 35;
+}
+
+message TurnMessageGroupSourceDTO {
+  string message_group_id = 1;
+  int32 ordinal = 2;
+  int32 size = 3;
 }
 
 message TurnResponseSourceDTO {
@@ -2862,12 +3598,20 @@ message TurnResponseSourceDTO {
   optional int64 result_message_sequence = 6;
   optional string item_id = 7;
   optional int64 item_sequence = 8;
-  optional int64 part_ordinal = 9;
+  reserved 9, 15;
+  reserved "part_ordinal", "activity_group_part_ordinal";
   // 历史 activity 沿 canonical item 创建时刻；final 沿 final_item_created_at；standalone internal 沿原 item 创建时刻。streaming 可缺省。
   optional google.protobuf.Timestamp created_at = 10;
   // 历史 activity 首项从 Turn projection.created_at 起算，后续按逻辑 activity 顺序计算相邻 item 的整数毫秒差；final 固定为零；standalone internal 首项从 execution.created_at 起算，后续沿同 view、同 execution 的前一 visible/display_only 逻辑成员计算，runtime notice 自身固定为零。历史时间缺少时区或倒退时明确拒绝；streaming 可缺省。
   optional int64 elapsed_ms = 11;
   optional int64 logical_item_ordinal = 12;
+  optional string model_call_id = 13;
+  optional string activity_group_item_id = 14;
+  optional string turn_id = 16;
+  optional string execution_id = 17;
+  optional string process_segment_item_id = 18;
+  // 原消息的全部语义成员位置；size不是工具总数，也不是活动组大小。
+  optional TurnMessageGroupSourceDTO message_group = 19;
 }
 
 message TurnSummaryDTO {
@@ -2898,13 +3642,38 @@ message TurnSummaryDTO {
   optional int64 item_count = 21;
   repeated TurnThinkingBlockDTO thinking_blocks = 22;
   repeated TurnToolSummaryDTO tool_summary = 23;
-  repeated TurnResponsePartDTO response_parts = 24;
+  reserved 24;
+  reserved "response_parts";
+  repeated TurnResponseItemDTO response_items = 31;
   optional TurnActivityStatsDTO activity_stats = 25;
-  int64 root_logical_item_ordinal = 26;
+  optional int64 root_logical_item_ordinal = 26;
   string source_view_id = 27;
   int64 source_view_revision = 28;
   // 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。
   optional bool tool_summary_truncated = 29;
+  optional boxteam.common.v1.Error failure = 30;
+  optional string execution_id = 32;
+  optional string root_input_item_id = 33;
+  optional google.protobuf.Timestamp started_at = 34;
+  optional string task_trigger = 35;
+  reserved 36;
+  reserved "task_notice";
+  TurnModelRequestDTO last_model_request = 37;
+}
+
+// 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。
+message TurnModelRequestDTO {
+  optional string model = 1;
+  TurnModelTokenUsageDTO usage = 2;
+}
+
+message TurnModelTokenUsageDTO {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 total_tokens = 3;
+  optional int64 cache_read_input_tokens = 4;
+  int64 model_calls = 5;
+  int64 reported_model_calls = 6;
 }
 
 message TurnThinkingBlockDTO {
@@ -2927,6 +3696,11 @@ message TurnUserMessageDTO {
   optional google.protobuf.Struct metadata = 5;
   // canonical 用户消息的不可变创建时刻，接口为带时区 ISO8601；沿消息 response_metadata.created_at，保留显式时区偏移，无时区时按 UTC 解释，缺失时报错。复制保留源消息时间事实。
   google.protobuf.Timestamp created_at = 6;
+  // 精确协作控制的回执；Composer 补充不是该控制操作。
+  optional ExecutionSteerReceiptDTO steer = 7;
+  optional int64 logical_item_ordinal = 8;
+  // 非根用户输入的 canonical Item 坐标；根输入不填。
+  optional string supplement_item_id = 9;
 }
 
 message TurnUserMessageSummaryDTO {
@@ -2936,6 +3710,9 @@ message TurnUserMessageSummaryDTO {
   optional int64 attachment_count = 4;
   // 对应用户消息详情的 created_at，接口为带时区 ISO8601；摘要直接复用详情时间，保留显式时区偏移，详情对无时区值按 UTC 解释，复制保留源消息时间事实。
   google.protobuf.Timestamp created_at = 5;
+  optional ExecutionSteerReceiptDTO steer = 6;
+  optional int64 logical_item_ordinal = 7;
+  optional string supplement_item_id = 8;
 }
 
 message UiSnapshotResultDTO {
@@ -2967,23 +3744,26 @@ message WorkspaceDTO {
   optional string project_type = 4;
   optional google.protobuf.Struct git = 5;
   optional google.protobuf.Struct runtime = 6;
+  // 由工作区 owner 提供的目标机器展示位置，不承担资源寻址职责。
+  optional string data_directory = 7;
 }
 
 message WorkspaceDefaultAgentUpdateRequest {
   string agent_id = 1;
 }
 
-message WorkspaceDefaultProviderUpdateRequest {
-  string provider_id = 1;
+message WorkspaceDefaultModelPlanUpdateRequest {
+  string model_plan_id = 1;
 }
 
 message WorkspaceFileChangeBatchDTO {
+  reserved 4, 6;
+  reserved "event_id", "snapshots";
   repeated WorkspaceFileChangeDTO changes = 1;
   bool overflow = 2;
   repeated WorkspaceDirectoryRevisionDTO directories = 3;
-  int64 event_id = 4;
   repeated string invalidated_roots = 5;
-  repeated WorkspaceFileListDTO snapshots = 6;
+  repeated string operation_ids = 7;
 }
 
 message WorkspaceFileChangeDTO {
@@ -3117,37 +3897,11 @@ message WorkspaceFileUpdateRequest {
 }
 
 message WorkspaceFileWatchRequest {
+  reserved 2;
+  reserved "after_event_id";
   repeated string paths = 1;
-  optional int64 after_event_id = 2;
-}
-
-// 每个逻辑观察者保留独立的 source、恢复游标和生命周期。
-message WorkspaceObservationSubscription {
-  string subscription_id = 1;
-  string kind = 2;
-  optional string session_id = 3;
-  optional int64 activity_after = 4;
-  optional string trace_after = 5;
-  repeated string paths = 6;
-  optional int64 files_after = 7;
-  // 仅 Trace 观察者使用；省略时保留 Session 聚合视图。
-  optional string thread_id = 8;
-}
-
-message WorkspaceObservationRequest {
-  repeated WorkspaceObservationSubscription subscriptions = 1;
-}
-
-// frame 携带领域 owner 的完整原 SSE 帧；物理聚合不重编码领域事件。
-message WorkspaceObservationFrameDTO {
-  string subscription_id = 1;
-  string state = 2;
-  optional string frame = 3;
-  optional int32 status = 4;
-  optional string detail_json = 5;
-  // connected 时逻辑 reader 的续读水位；files 是事件序号的十进制字符串，
-  // Trace/activity 当前不设置。它不是历史分页 cursor 或路由 revision。
-  optional string cursor = 6;
+  repeated string operation_ids = 3;
+  string expected_workspace_id = 4;
 }
 
 message WorkspaceIndexRebuildDTO {
@@ -3171,21 +3925,24 @@ message TextMutationGrantTarget {
 message CreateText {
   string target = 1;
   string content = 2;
-  string expected_version = 3;
+  reserved 3;
+  reserved "expected_version";
 }
 
 message EditText {
   string target = 1;
   string old_string = 2;
   string new_string = 3;
-  string expected_version = 4;
+  reserved 4;
+  reserved "expected_version";
   bool replace_all = 5;
 }
 
 message PatchText {
   string target = 1;
   string input = 2;
-  map<string, string> expected_versions = 3;
+  reserved 3;
+  reserved "expected_versions";
   string explanation = 4;
 }
 
@@ -3210,7 +3967,8 @@ message TextMutationFileDTO {
   string path = 1;
   optional string operation = 2;
   string state = 3;
-  string expected_version = 4;
+  reserved 4;
+  reserved "expected_version";
   optional string intended_version = 5;
   optional bool exists = 6;
   optional string content_hash = 7;
@@ -3296,7 +4054,7 @@ message TaskActionDTO {
   string type_id = 2;
   optional string target_uri = 3;
   optional string delivery_mode = 4;
-  optional string delivery_policy = 5;
+  optional string queue_dispatch_policy = 5;
   optional SessionGenerationActionConfigDTO generation = 6;
 }
 
@@ -3313,6 +4071,8 @@ message PersistentTaskConfigurationDTO {
   TaskContextDTO context = 4;
   TaskActionDTO action = 5;
   TaskPoliciesDTO policies = 6;
+  // 累计执行预算，缺省不限制；不覆盖模型单次输出参数。
+  optional int64 token_budget = 7;
 }
 
 message PersistentTaskDTO {
@@ -3332,6 +4092,9 @@ message PersistentTaskDTO {
   string application_type = 13;
   string application_version = 14;
   optional SessionGoalDTO goal = 15;
+  int64 tokens_used = 16;
+  int64 time_used_seconds = 17;
+  int64 sync_version = 18;
 }
 
 message TaskDecisionDTO {
@@ -3351,9 +4114,10 @@ message TaskDeliveryDTO {
 
 message TaskEvaluationDTO {
   string thread_uri = 1;
-  string source_item_id = 2;
-  string job_id = 3;
-  string execution_id = 4;
+  optional string source_item_id = 2;
+  optional string job_id = 3;
+  optional string execution_id = 4;
+  optional string derived_task_id = 5;
 }
 
 message PersistentTaskRunDTO {
@@ -3437,10 +4201,46 @@ message TaskRuntimeStatusDTO {
 message PersistentTaskListDTO {
   repeated PersistentTaskDTO items = 1;
   TaskRuntimeStatusDTO runtime = 2;
+  repeated PersistentTaskRunSummaryDTO active_runs = 3;
+  // 会话范围包含空槽位版本；清空后也不能让迟到响应复活旧 Goal。
+  optional SessionGoalSnapshotDTO session_goal = 4;
+  // 首次连接和事件缺口需补读历史；单纯 Goal 状态通知不使运行历史失效。
+  optional bool history_invalidated = 5;
 }
 
 message PersistentTaskRunListDTO {
-  repeated PersistentTaskRunDTO items = 1;
+  reserved 1;
+  repeated PersistentTaskRunSummaryDTO items = 2;
+  optional string next_before = 3;
+}
+
+message TaskDecisionSummaryDTO {
+  string decision = 1;
+  string reason = 2;
+}
+
+message PersistentTaskRunSummaryDTO {
+  string run_id = 1;
+  string task_id = 2;
+  int64 run_sequence = 3;
+  int64 definition_revision = 4;
+  bool check_only = 5;
+  string phase = 6;
+  string trigger_type = 7;
+  optional google.protobuf.Timestamp scheduled_for = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+  optional TaskDecisionSummaryDTO decision = 11;
+  optional TaskDeliveryDTO delivery = 12;
+  optional TaskEvaluationDTO evaluation = 13;
+  optional SessionGenerationExecuteResultDTO generation = 14;
+  optional string error = 15;
+}
+
+message PersistentTaskChangedDTO {
+  string task_id = 1;
+  optional PersistentTaskDTO task = 2;
+  optional PersistentTaskRunSummaryDTO run = 3;
 }
 
 // 生成器预览由目标工作区计算，只返回 catalog 导航与分配状态。
@@ -3584,4 +4384,74 @@ message SessionGeneratorImportRequest {
   optional google.protobuf.Timestamp next_run_at = 9;
   map<string, string> workspace_ids = 10;
   repeated LegacyGenerationRun runs = 11;
+}
+
+// 仅描述文件目录项；不读取或校验尚未展开的正文。
+message LLMRequestLogSummaryDTO {
+  string session_id = 1;
+  string file_name = 2;
+  // 文件名记录的 epoch 纳秒换算为毫秒，与正文的 handler timestamp 分开。
+  int64 recorded_at = 3;
+  int64 size_bytes = 4;
+}
+
+// 卡片操作只在用户接受后读取；execution_output 精确绑定完整执行的最终结果。
+message ContextContentReferenceDTO {
+  // item、sealed_contribution 或 execution_output；引用分支由运行时业务模型校验。
+  string kind = 1;
+  optional string item_id = 2;
+  // 历史 owner 保留原身份，物理存储使用 inspection 路由的目标 Thread。
+  optional string session_id = 3;
+  optional string thread_id = 4;
+  optional string assembly_id = 5;
+  optional string contribution_id = 6;
+  optional string execution_id = 7;
+  optional string content_hash = 8;
+}
+
+message ThreadItemInspectionRequest {
+  optional string item_id = 1;
+  optional string message_id = 2;
+  // content_metadata 返回格式／资源引用；content 供编辑器打开；raw_content 保留 canonical Item 文本原文。
+  string operation = 3;
+  optional ContextContentReferenceDTO content_ref = 4;
+}
+
+message ThreadItemLocationDTO {
+  string item_id = 1;
+  optional string turn_id = 2;
+  optional string execution_id = 3;
+  optional string job_id = 4;
+  optional string model_call_id = 5;
+  optional string message_id = 6;
+  string semantic_kind = 7;
+  string content_hash = 8;
+  int64 byte_length = 9;
+  optional string turn_scope = 10;
+}
+
+message ThreadItemContentDTO {
+  string name = 1;
+  string language = 2;
+  optional string content = 3;
+  optional string uri = 4;
+  optional string mime_type = 5;
+  optional string encoding = 6;
+}
+
+message ThreadItemInspectionDTO {
+  ThreadItemLocationDTO location = 1;
+  repeated ThreadItemContentDTO contents = 2;
+  optional LLMRequestLogMatchDTO request_log = 3;
+  optional TraceMatchDTO trace = 4;
+  optional ContextContentReferenceDTO content_ref = 5;
+}
+
+// 工作区终端资源失效通知；null 表示重新取得完整列表。
+message WorkspaceResourceChangesDTO {
+  google.protobuf.ListValue resource_ids = 1;
+}
+
+message TeamCreateRequest {
+  string name = 1;
 }

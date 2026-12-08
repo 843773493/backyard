@@ -1,7 +1,7 @@
 import { cp, mkdir, readdir, readFile, writeFile, symlink, rm, lstat } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
-import { extensionDependencies } from './dependencies.mjs';
+import { extensionDependencies, isBuiltinExtensionFolder } from './dependencies.mjs';
 import { transformedSourcePaths } from './sourceTransform.mjs';
 
 // 在构建目录运行官方扩展脚本，绝不向固定上游子模块写入生成文件。
@@ -11,8 +11,10 @@ export async function buildExtensions(root, dist, transformSource) {
   const sourceExtensions = join(source, 'extensions');
   await cp(sourceExtensions, join(stage, 'extensions'), {
     recursive: true,
-    filter: path => !relative(sourceExtensions, path).split(sep)
-      .some(part => ['node_modules', 'test', 'tests'].includes(part)),
+    filter: path => {
+      const [name, ...subpath] = relative(sourceExtensions, path).split(sep);
+      return isBuiltinExtensionFolder(name) && !subpath.some(part => ['node_modules', 'test', 'tests'].includes(part));
+    },
   });
   const commonPath = join(stage, 'extensions/esbuild-extension-common.mts');
   const commonSource = await readFile(commonPath, 'utf8');
@@ -28,7 +30,7 @@ export async function buildExtensions(root, dist, transformSource) {
   const dependencies = await extensionDependencies(root);
   const webDependencies = Object.keys(JSON.parse(await readFile(join(root, 'upstream/remote/web/package.json'), 'utf8')).dependencies);
   for (const name of await readdir(join(stage, 'extensions'))) {
-    if (name.includes('test') || name === 'node_modules') continue;
+    if (name === 'node_modules') continue; // Stage 内用于构建的依赖链接。
     const folder = join(stage, 'extensions', name);
     const items = await readdir(folder, { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOTDIR') return [];

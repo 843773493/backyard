@@ -8,9 +8,11 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from app.core.atomic_fs import atomic_write_bytes, fsync_directory, fsync_file
 from app.core.sqlite_state import sqlite_file_uri, validate_sqlite_path_budget
+from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.attachment_blob_catalog.directory_schema import (
     DIRECTORY_SCHEMA_SHA256,
     DIRECTORY_SCHEMA_VERSION,
@@ -26,7 +28,11 @@ from app.services.infrastructure.attachment_blob_catalog.locator import (
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
 )
-from app.services.infrastructure.attachment_blob_catalog.migration.backup import _json
+from app.services.infrastructure.attachment_blob_catalog.migration.backup import (
+    _copy,
+    _json,
+    offline_attachment_workspace,
+)
 from app.services.infrastructure.attachment_blob_catalog.migration.directories import (
     DirectoryPlan,
     _plan,
@@ -34,9 +40,15 @@ from app.services.infrastructure.attachment_blob_catalog.migration.directories i
     _verify,
 )
 from app.services.infrastructure.attachment_blob_catalog.migration.preflight import (
+    _source,
     checked_path,
+    database_content,
     file_digest,
     read_database,
+)
+from app.services.infrastructure.attachment_blob_catalog.migrations.v4_sqlite_to_v5_sqlite import (
+    upgrade_directory_schema_4,
+    validate_directory_schema_4,
 )
 from app.services.infrastructure.attachment_blob_catalog.records import (
     AttachmentBlobRecord,
@@ -54,6 +66,68 @@ _COLUMNS = {
     "attachment_legacy_bindings": ("attachment_id", "owner_ref_id", "source_session_id", "source_thread_id", "source_blob_id", "source_owner_json", "source_blob_json"),
     "attachment_legacy_fork_payloads": ("record_kind", "record_key", "copy_operation_id", "metadata_json", "snapshot_json"),
 }
+
+
+# boxteam.migrations:attachments.directory.sqlite:4:5
+# boxteam.plan:attachment-catalog
+def migrate_schema4_catalog(
+    workspace: Path, *, backup: Path | None = None, restore: bool = False,
+) -> dict[str, object]:
+    workspace = workspace.expanduser().resolve(strict=True)
+    root = workspace / ".boxteam"
+    path = checked_path(root, "attachments/catalog.sqlite")
+    workspace_id = read_workspace_id(workspace)
+    if backup is None:
+        if restore:
+            raise ValueError("恢复附件目录 schema 4 必须指定原备份")
+        with read_database(path) as connection:
+            validate_directory_schema_4(connection, workspace_id=workspace_id)
+        return {"state": "migration_required", "workspace_id": workspace_id}
+    backup = backup.expanduser().resolve()
+    if backup.is_relative_to(root):
+        raise ValueError("附件目录迁移备份须保存在工作区 .boxteam 外")
+    result = {"state": "restored" if restore else "completed", "workspace_id": workspace_id, "backup": str(backup)}
+    with offline_attachment_workspace(workspace):
+        with read_database(path) as connection:
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version == DIRECTORY_SCHEMA_VERSION:
+                require_directory_schema(connection)
+            else:
+                validate_directory_schema_4(connection, workspace_id=workspace_id)
+            observed = database_content(connection) if restore or backup.exists() else None
+        if restore or backup.exists():
+            with read_database(backup, frozen=True) as original:
+                validate_directory_schema_4(original, workspace_id=workspace_id)
+                if version == DIRECTORY_SCHEMA_VERSION:
+                    with closing(sqlite3.connect(":memory:")) as candidate:
+                        candidate.row_factory = sqlite3.Row
+                        original.backup(candidate)
+                        upgrade_directory_schema_4(candidate, workspace_id=workspace_id)
+                        expected = database_content(candidate)
+                else:
+                    expected = database_content(original)
+                if expected != observed:
+                    raise RuntimeError("附件目录已有新写入或备份不匹配，拒绝覆盖")
+                if restore and version == DIRECTORY_SCHEMA_VERSION:
+                    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=rw", uri=True, timeout=0)) as target:
+                        target.execute("PRAGMA synchronous=FULL")
+                        original.backup(target)
+            if restore or version == DIRECTORY_SCHEMA_VERSION:
+                return result
+        else:
+            if version == DIRECTORY_SCHEMA_VERSION:
+                raise ValueError("附件目录已是当前版本，须指定原迁移备份以核验或恢复")
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix=".attachment-backup-", dir=backup.parent) as temporary:
+                candidate_path = Path(temporary) / "catalog.sqlite"
+                _copy(_source(root, "attachments/catalog.sqlite", database=True), candidate_path)
+                # 只发布已核验的副本，也不覆盖另一维护操作先发布的备份。
+                os.link(candidate_path, backup)
+        fsync_directory(backup.parent)
+        with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=rw", uri=True, isolation_level=None)) as connection:
+            connection.row_factory = sqlite3.Row
+            upgrade_directory_schema_4(connection, workspace_id=workspace_id)
+    return result
 
 
 def _source_rows(directory: Path, plan: DirectoryPlan) -> dict[str, list[tuple[object, ...]]]:
@@ -167,6 +241,9 @@ def verify_converted_catalog(directory: Path) -> dict[str, object]:
         return _result(plan, rows)
 
 
+# boxteam.migrations:attachments.directory.sqlite:3:5
+# boxteam.plan:attachment-catalog
+# boxteam.artifact:directory-import
 def prepare_converted_catalog(directory: Path) -> dict[str, object]:
     """原件目录核验后准备新 catalog，失败只重建本 journal 名下的未发布临时库。"""
     directory = directory.expanduser().resolve(strict=True)

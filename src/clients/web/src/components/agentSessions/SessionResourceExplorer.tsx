@@ -1,6 +1,9 @@
+import { failureSummary } from "../../../../shared/core/failurePresentation";
+import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { resolveCatalogSearchTarget } from "../../api/gateway/catalogSearch";
-import { useState, type ReactNode } from "react";
+import { getSessionCatalogBreadcrumb } from "../../api/session/sessionCatalog";
+import { useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { useSessionResourceExplorer } from "../../hooks/session/useSessionResourceExplorer";
 import type {
   GatewayWorkspace,
@@ -14,9 +17,10 @@ import type {
 import type { CatalogProjectedNode } from "../../state/session/sessionCatalogProjection";
 import SessionActivityIndicator from "./SessionActivityIndicator";
 import {
+  remoteGatewayName,
   workspaceFailurePresentation,
   workspaceHoverTitle,
-  sessionCatalogTimePresentation,
+  sessionCatalogHoverTitle,
   workspaceStatusPresentation,
 } from "./agentSessionsUtils";
 import { sessionScopeKey } from "../../state/session/sessionScope";
@@ -32,20 +36,27 @@ import SessionResourceOverlays, {
 } from "./SessionResourceOverlays";
 import { buildWorkspaceNavigationSyncKey } from "../../hooks/sessionResourceExplorer/resourceTreeSync";
 import { useSessionResourceTreeNavigation } from "./useSessionResourceTreeNavigation";
-import { errorMessage } from "../../utils/errorMessage";
+import { errorDiagnostic } from "../../utils/errorMessage";
 import { useCatalogReveal, type CatalogRevealRequest } from "../../hooks/sessionResourceExplorer/useCatalogReveal";
+import TooltipButton from "../overlays/TooltipButton";
+
+export interface SessionResourceExplorerActions {
+  refresh: () => void;
+  collapseAll: () => void;
+}
 
 interface SessionResourceExplorerProps {
+  onActionsChange?: (actions?: SessionResourceExplorerActions) => void;
   catalogReveal?: CatalogRevealRequest;
   apiPort: number;
   workspaces: GatewayWorkspace[];
   activeWorkspaceId: string | null;
   currentSessionId: string;
   currentSessionWorkspaceId: string | null;
+  selectedSessionKey: string | null;
   searchOpen: boolean;
   searchQuery: string;
   workspaceSwitching: boolean;
-  startingWorkspaceIds: ReadonlySet<string>;
   removingWorkspaceIds: ReadonlySet<string>;
   onActivateWorkspace: (workspaceId: string) => Promise<void>;
   onSetWorkspaceParent: (
@@ -53,20 +64,17 @@ interface SessionResourceExplorerProps {
     parentWorkspaceId: string | null,
   ) => Promise<void>;
   onRefreshWorkspaceSessions: (workspaceId: string) => Promise<void>;
-  onCreateSessionInFolder: (
-    workspaceId: string,
-    folderId: string,
-  ) => Promise<void>;
+  onCreateCatalogSession: (workspaceId: string, locationName: string, parentNodeId?: string) => void;
   onSessionFolderDeleted: (
     workspaceId: string,
     deletedCurrentSession: boolean,
   ) => Promise<void>;
-  catalogSyncKeys: ReadonlyMap<string, string>;
   catalogRefreshVersions: ReadonlyMap<string, number>;
   sessionCatalogOutboxRuntime?: SessionCatalogOutboxRuntime | null;
   sessionCatalogOutboxSnapshot?: SessionCatalogOutboxSnapshot;
 
   onSelectSession: (workspaceId: string, sessionId: string) => void | Promise<void>;
+  onCloseSearch: () => void;
   onPinSession?: (workspaceId: string, sessionId: string) => void;
   onStatusChange: (message: string) => void;
   onOpenDiagnostic: (title: string, detail: string) => void;
@@ -77,41 +85,33 @@ interface SessionResourceExplorerProps {
   onRequestAddWorkspace: () => void;
   onOpenConnectionManager: () => void;
   onReconnectWorkspace: (workspaceId: string) => Promise<void>;
-  onStartWorkspace: (workspaceId: string) => Promise<void>;
-}
-
-function Chevron({ expanded }: { expanded: boolean }) {
-  return (
-    <span
-      className={`codicon ${expanded ? "codicon-chevron-down" : "codicon-chevron-right"}`}
-      aria-hidden="true"
-    />
-  );
+  onManageBackend: (workspaceId: string) => Promise<void>;
 }
 
 export default function SessionResourceExplorer({
+  onActionsChange,
   catalogReveal,
   apiPort,
   workspaces,
   activeWorkspaceId,
   currentSessionId,
   currentSessionWorkspaceId,
+  selectedSessionKey,
   searchOpen,
   searchQuery,
   workspaceSwitching,
-  startingWorkspaceIds,
   removingWorkspaceIds,
   onActivateWorkspace,
   onSetWorkspaceParent,
   onRefreshWorkspaceSessions,
-  onCreateSessionInFolder,
+  onCreateCatalogSession,
   onSessionFolderDeleted,
-  catalogSyncKeys,
   catalogRefreshVersions,
   sessionCatalogOutboxRuntime,
   sessionCatalogOutboxSnapshot,
 
   onSelectSession,
+  onCloseSearch,
   onPinSession,
   onStatusChange,
   onOpenDiagnostic,
@@ -122,19 +122,20 @@ export default function SessionResourceExplorer({
   onRequestAddWorkspace,
   onOpenConnectionManager,
   onReconnectWorkspace,
-  onStartWorkspace,
+  onManageBackend,
 }: SessionResourceExplorerProps): ReactNode {
   const [actionError, setActionError] = useState<{
     title: string;
-    detail: string;
+    error: unknown;
     workspaceId?: string;
-    retryActivation?: boolean;
   } | null>(null);
   const [folderMenu, setFolderMenu] = useState<SessionFolderContextMenu | null>(null);
   const [workspaceFolderMenu, setWorkspaceFolderMenu] =
     useState<WorkspaceFolderContextMenu | null>(null);
   const [workspaceFolderEditor, setWorkspaceFolderEditor] =
     useState<WorkspaceFolderEditor | null>(null);
+  const [workspaceFolderPicker, setWorkspaceFolderPicker] = useState<string | null>(null);
+  const workspaceFolderPickerAnchor = useRef<HTMLButtonElement | null>(null);
   const [resourceDialog, setResourceDialog] = useState<SessionResourceDialog | null>(null);
   const [recoveringWorkspaceIds, setRecoveringWorkspaceIds] =
     useState<Set<string>>(new Set());
@@ -147,7 +148,6 @@ export default function SessionResourceExplorer({
     currentSessionId,
     currentSessionWorkspaceId,
     workspaceNavigationSyncKey: buildWorkspaceNavigationSyncKey(workspaces),
-    catalogSyncKeys,
     catalogRefreshVersions,
     sessionCatalogOutboxRuntime,
     sessionCatalogOutboxSnapshot,
@@ -157,6 +157,8 @@ export default function SessionResourceExplorer({
   );
   const catalogTarget = useCatalogReveal(apiPort, catalogReveal, explorer);
   const navigationNodes = explorer.navigation?.nodes ?? [];
+  const catalogLoading = (!explorer.navigation && !explorer.navigationError)
+    || [...explorer.branches.values()].some(branch => branch.loading);
   // 导航已加载但没有任何节点（也没有内联编辑器在创建）时，空树会看起来像坏掉了。
   // 存在 navigationError 时优先展示错误卡：此时旧快照可能恰好是空的，
   // 不能再并列宣称「还没有工作区」，否则用户分不清是空目录还是加载失败。
@@ -169,23 +171,14 @@ export default function SessionResourceExplorer({
   const handleError = (
     title: string,
     error: unknown,
-    scope: { workspaceId?: string; retryActivation?: boolean } = {},
+    workspaceId?: string,
   ) => {
-    setActionError({ title, detail: errorMessage(error), ...scope });
-    onStatusChange(`${title}，可通过“查看日志”打开诊断详情`);
+    setActionError({ title, error, workspaceId });
+    onStatusChange(t('navigation.diagnostic.openHint', title));
   };
   const openDiagnostic = (title: string, detail: string, workspaceId?: string) => {
     const workspace = workspaceId ? workspacesById.get(workspaceId) : null;
     onOpenDiagnostic(workspaceId ? `${workspace?.name ?? workspaceId} · ${title}` : title, detail);
-  };
-
-  const activateWorkspace = async (workspaceId: string) => {
-    setActionError(null);
-    try {
-      await onActivateWorkspace(workspaceId);
-    } catch (error) {
-      handleError("切换工作区失败", error, { workspaceId, retryActivation: true });
-    }
   };
 
   const {
@@ -226,20 +219,31 @@ export default function SessionResourceExplorer({
   const refreshResourceTreeInBackground = () => {
     void explorer.refreshResourceTree().catch(() => {
       // 导航与目录请求各自保存失败状态，由对应节点提供重试与诊断入口。
-      onStatusChange("目录刷新失败，请查看对应节点的提示");
+      onStatusChange(t('navigation.catalog.refreshNodesFailed'));
     });
   };
+  useEffect(() => {
+    onActionsChange?.({
+      refresh: refreshResourceTreeInBackground,
+      collapseAll: explorer.collapseAll,
+    });
+    return () => onActionsChange?.();
+  }, [onActionsChange, explorer.refreshResourceTree, explorer.collapseAll, onStatusChange]);
 
   const workspaceRefsByWorkspaceId = new Map(
     navigationNodes
       .filter((node) => node.kind === "workspace_ref" && node.workspace)
       .map((node) => [gatewayWorkspaceKey(node.workspace!), node]),
   );
+  const workspaceNavigationParent = (workspace: GatewayWorkspace | undefined) => {
+    const parent = nullableGatewayWorkspaceKey(workspace?.parent_workspace);
+    return parent && workspaceRefsByWorkspaceId.has(parent) ? parent : null;
+  };
   const workspaceChildren = new Map<string, WorkspaceNavigationNode[]>();
   for (const workspace of workspaces) {
-    const parentWorkspaceId = nullableGatewayWorkspaceKey(workspace.parent_workspace);
+    const parentWorkspaceId = workspaceNavigationParent(workspace);
     const reference = workspaceRefsByWorkspaceId.get(gatewayWorkspaceKey(workspace));
-    if (!parentWorkspaceId || !reference || !workspaceRefsByWorkspaceId.has(parentWorkspaceId)) {
+    if (!parentWorkspaceId || !reference) {
       continue;
     }
     workspaceChildren.set(parentWorkspaceId, [
@@ -251,10 +255,49 @@ export default function SessionResourceExplorer({
     children.sort((left, right) => left.position - right.position || left.name.localeCompare(right.name));
   }
 
+  const sessionCreationReady = (workspaceId: string) =>
+    !removingWorkspaceIds.has(workspaceId) && workspacesById.get(workspaceId)?.status === "ready";
+  const readyWorkspacesInFolder = (nodeId: string) => {
+    const targets: GatewayWorkspace[] = [];
+    const visit = (nodes: WorkspaceNavigationNode[], nestedUnderWorkspace = false) => {
+      for (const node of nodes) {
+        if (node.kind !== "workspace_ref") {
+          visit(navigationChildren.get(node.node_id) ?? []);
+          continue;
+        }
+        const workspaceId = nullableGatewayWorkspaceKey(node.workspace);
+        const workspace = workspaceId ? workspacesById.get(workspaceId) : undefined;
+        if (!workspaceId || !workspace || (!nestedUnderWorkspace && workspaceNavigationParent(workspace))) continue;
+        if (sessionCreationReady(workspaceId)) targets.push(workspace);
+        visit(workspaceChildren.get(workspaceId) ?? [], true);
+      }
+    };
+    visit(navigationChildren.get(nodeId) ?? []);
+    return targets;
+  };
+  const renderNewSessionButton = (
+    onClick: MouseEventHandler<HTMLButtonElement>,
+    menuOpen?: boolean,
+    disabledReason?: string,
+  ) => (
+    <button
+      type="button"
+      className="session-resource-row-action session-resource-create row-end-action"
+      aria-label={t('navigation.sessions.new')}
+      title={disabledReason ?? t('navigation.sessions.new')}
+      aria-expanded={menuOpen}
+      aria-haspopup={menuOpen === undefined ? undefined : "menu"}
+      disabled={workspaceSwitching || !!disabledReason}
+      onClick={onClick}
+    >
+      <span className="codicon codicon-new-session" aria-hidden="true" />
+    </button>
+  );
+
   const submitWorkspaceFolderEditor = (editor: WorkspaceFolderEditor) => {
     const name = editor.value.trim();
     if (!name) {
-      handleError("保存工作区文件夹失败", new Error("名称不能为空"));
+      handleError(t('navigation.workspace.saveFolderFailed'), new Error(t('navigation.name.required')));
       return;
     }
     setWorkspaceFolderEditor(null);
@@ -262,10 +305,10 @@ export default function SessionResourceExplorer({
       ? explorer.createWorkspaceFolder(name, editor.parentNodeId)
       : explorer.renameWorkspaceFolder(editor.nodeId as string, name);
     void operation
-      .then(() => onStatusChange(editor.mode === "create" ? `已创建工作区文件夹 ${name}` : `已重命名工作区文件夹为 ${name}`))
+      .then(() => onStatusChange(editor.mode === "create" ? t('navigation.workspace.folderCreated', name) : t('navigation.workspace.folderRenamed', name)))
       .catch((error) => {
         setWorkspaceFolderEditor(editor);
-        handleError("保存工作区文件夹失败", error);
+        handleError(t('navigation.workspace.saveFolderFailed'), error);
       });
   };
 
@@ -274,13 +317,12 @@ export default function SessionResourceExplorer({
     depth: number,
   ): ReactNode => (
     <li className="session-resource-inline-editor-row">
-      <div className="session-resource-row workspace-folder" style={{ paddingLeft: `${depth * 14 + 8}px` }}>
-        <span className="session-resource-chevron-spacer" />
-        <span className="codicon codicon-folder" aria-hidden="true" />
+      <div className="session-resource-row workspace-folder" style={{ paddingLeft: `${depth * 12 + 4}px` }}>
+        <span className="session-resource-node-icon codicon codicon-folder" aria-hidden="true" />
         <input
           autoFocus
           className="session-resource-inline-editor"
-          aria-label={editor.mode === "create" ? "新工作区文件夹名称" : "工作区文件夹新名称"}
+          aria-label={editor.mode === "create" ? t('navigation.workspace.newFolderName') : t('navigation.workspace.renameFolderName')}
           value={workspaceFolderEditor?.value ?? editor.value}
           onChange={(event) => setWorkspaceFolderEditor({ ...editor, value: event.target.value })}
           onKeyDown={(event) => {
@@ -298,6 +340,40 @@ export default function SessionResourceExplorer({
     </li>
   );
 
+  const catalogBranch = (workspaceId: string, parentNodeId: string | null) =>
+    explorer.branches.get(`${workspaceId}:${parentNodeId ?? "root"}`);
+
+  const isCatalogBranchLoading = (workspaceId: string, parentNodeId: string | null) => {
+    const branch = catalogBranch(workspaceId, parentNodeId);
+    return !branch || (branch.loading && branch.catalog_revision === undefined && !branch.local_pending);
+  };
+
+  const renderCatalogIcon = (icon: string, loading: boolean) => (
+    <span className="session-resource-node-icon" aria-hidden="true">
+      <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : icon}`} />
+    </span>
+  );
+
+  const renderCatalogFreshness = (workspaceId: string, parentNodeId: string | null) => {
+    const branch = catalogBranch(workspaceId, parentNodeId);
+    if (!branch || branch.error || branch.sync?.source !== "gateway_mirror" || !branch.sync.stale) return null;
+    const status = t('navigation.catalog.possiblyOutdated');
+    const reload = t('navigation.catalog.reload');
+    return (
+      <TooltipButton
+        type="button"
+        className="row-end-action session-resource-freshness"
+        aria-label={reload}
+        aria-description={status}
+        aria-busy={branch.loading || undefined}
+        tooltip={`${status}\n${reload}`}
+        onClick={() => refreshSessionCatalogBranchInBackground(workspaceId, parentNodeId)}
+      >
+        <span className={`codicon ${branch.loading ? "codicon-loading codicon-modifier-spin" : "codicon-history"}`} aria-hidden="true" />
+      </TooltipButton>
+    );
+  };
+
   const renderCatalogBranch = (
     workspaceId: string,
     parentNode: CatalogProjectedNode | null,
@@ -305,34 +381,41 @@ export default function SessionResourceExplorer({
     showContents = true,
   ): ReactNode => {
     const parentNodeId = parentNode?.node_id ?? null;
-    const key = `${workspaceId}:${parentNodeId ?? "root"}`;
-    const branch = explorer.branches.get(key);
-    const hasSnapshot = branch?.catalog_revision !== undefined || branch?.local_pending === true;
+    const branch = catalogBranch(workspaceId, parentNodeId);
     const workspaceActionError = parentNodeId === null && actionError?.workspaceId === workspaceId
       ? actionError : null;
     if (!branch && !workspaceActionError) {
-      return <div className="session-resource-state">等待加载…</div>;
+      return null;
     }
     const workspace = workspacesById.get(workspaceId);
+    const disconnected = workspace?.status === "offline" && workspace.runtime_action === "reconnect_remote_gateway";
+    const backendOffline = workspace?.status === "offline" && workspace.managed && !disconnected;
+    const reconnect = disconnected && workspace.remote_gateways.length === 1;
+    const recoveryLabel = backendOffline ? 'navigation.workspace.manageBackend'
+      : disconnected ? reconnect ? 'navigation.workspace.reconnectGateway' : 'navigation.workspace.connections'
+      : 'navigation.catalog.reload';
     const recoverWorkspace = async () => {
+      if (disconnected && !reconnect) {
+        onOpenConnectionManager();
+        return;
+      }
       setRecoveringWorkspaceIds((previous) => new Set(previous).add(workspaceId));
-      let title = workspaceActionError?.retryActivation ? "切换工作区失败" : "恢复工作区失败";
+      let recoveryTitle: string | undefined = t('navigation.workspace.recoverFailed');
       try {
-        if (workspaceActionError?.retryActivation) {
-          await onActivateWorkspace(workspaceId);
-        } else if (workspace?.connection_kind === "remote_gateway") {
-          await onReconnectWorkspace(workspaceId);
-        } else if (workspace?.status === "offline" && workspace.managed) {
-          await onStartWorkspace(workspaceId);
+        if (backendOffline) {
+          recoveryTitle = t('navigation.workspace.manageBackend');
+          await onManageBackend(workspaceId);
+          return;
         }
-        title = "刷新会话目录失败";
+        if (reconnect) {
+          await onReconnectWorkspace(workspaceId);
+        }
+        recoveryTitle = undefined;
         await explorer.loadBranch(workspaceId, parentNodeId);
         setActionError((previous) => previous === workspaceActionError ? null : previous);
       } catch (recoveryError) {
-        handleError(title, recoveryError, {
-          workspaceId,
-          retryActivation: title === "切换工作区失败",
-        });
+        // 目录读取失败已经由分支记录，额外的操作提示只处理连接或后端管理失败。
+        if (recoveryTitle) handleError(recoveryTitle, recoveryError, workspaceId);
       } finally {
         setRecoveringWorkspaceIds((previous) => {
           const next = new Set(previous);
@@ -348,63 +431,42 @@ export default function SessionResourceExplorer({
       ? workspace.connection_error
       : branch?.error;
     const branchFailure = branchError
-      ? workspaceFailurePresentation(workspace, branchError)
+      ? workspaceFailurePresentation(workspace)
       : null;
-    const failure = workspaceActionError
-      ? {
-          title: workspaceActionError.title,
-          message: branchFailure?.message ?? "请检查连接后重试。",
-          technicalDetail: [
-            `${workspaceActionError.title}: ${workspaceActionError.detail}`,
-            ...(branchFailure ? [`${branchFailure.title}: ${branchFailure.technicalDetail}`] : []),
-          ].join("\n\n"),
-        }
-      : branchFailure;
+    const failureTitle = workspaceActionError?.title ?? branchFailure?.title;
     return (
       <ul className="session-resource-list" role="group" aria-busy={branch?.loading || undefined}>
         {showContents && branch?.items.map((node) => renderCatalogNode(workspaceId, node, depth))}
-        {showContents && branch?.loading && !hasSnapshot ? <li className="session-resource-state">正在加载…</li> : null}
         {showContents && branch?.consistency_warning ? (
-          <li className="session-resource-error-card" role="status">
-            <strong>会话目录存在物理树异常</strong>
-            <span>当前仍按权威索引显示，未登记的物理目录未被自动吸收或删除。</span>
-            <button type="button" onClick={refreshResourceTreeInBackground}>
-              重新校验目录
-            </button>
+          <li className="session-resource-error-card bt-error-notice" role="status">
+            <strong>{t('navigation.catalog.physicalTreeInvalid')}</strong>
+            <span>{t('navigation.catalog.physicalTreeExplanation')}</span>
             <div className="session-resource-error-actions">
-              <button type="button" onClick={() => openDiagnostic("会话目录存在物理树异常", branch.consistency_warning!, workspaceId)}>查看日志</button>
-            </div>
-          </li>
-        ) : null}
-        {failure ? (
-          <li className="session-resource-error-card" role="alert">
-            <strong>{failure.title}</strong>
-            <span>{failure.message}</span>
-            <div className="session-resource-error-actions">
-              <button type="button" disabled={recovering} onClick={() => void recoverWorkspace()}>
-                {recovering
-                  ? "正在恢复…"
-                  : workspaceActionError?.retryActivation
-                    ? "重试切换"
-                  : workspace?.connection_kind === "remote_gateway"
-                    ? "重新连接 Gateway"
-                    : workspace?.status === "offline" && workspace.managed
-                      ? "启动工作区"
-                      : "重新加载目录"}
+              <button type="button" className="button-with-icon bt-error-action" onClick={refreshResourceTreeInBackground}>
+                {t('navigation.catalog.revalidate')}
               </button>
-              {workspace?.connection_kind === "remote_gateway" ? (
-                <button type="button" onClick={onOpenConnectionManager}>连接管理</button>
-              ) : null}
-              <button type="button" onClick={() => openDiagnostic(failure.title, failure.technicalDetail, workspaceId)}>查看日志</button>
-              {workspaceActionError ? <button type="button" onClick={() => setActionError(null)}>关闭</button> : null}
+              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.catalog.physicalTreeInvalid'), branch.consistency_warning!, workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
             </div>
           </li>
         ) : null}
-        {/* 会话子分支不插入空态行；本地移出子项也不能证明后端分支已经为空。 */}
-        {showContents && hasSnapshot && !failure && parentNode?.kind !== "session"
-          && branch?.total === 0 && branch.cursor === null && branch.items.length === 0
-          && branch.locally_removed_node_ids.length === 0 ? (
-          <li className="session-resource-state">暂无会话或会话文件夹</li>
+        {failureTitle ? (
+          <li className="session-resource-error-card bt-error-notice" role="alert">
+            <strong className="failure-summary">{failureSummary(failureTitle)}</strong>
+            <span className="failure-summary">{failureSummary(branchFailure?.message ?? t('navigation.workspace.checkConnection'))}</span>
+            <div className="session-resource-error-actions">
+              <button type="button" className="button-with-icon bt-error-action" disabled={recovering} onClick={() => void recoverWorkspace()}>
+                {t(recovering ? 'navigation.workspace.recovering' : recoveryLabel)}
+              </button>
+              {reconnect ? (
+                <button type="button" className="button-with-icon bt-error-action" onClick={onOpenConnectionManager}>{t('navigation.workspace.connections')}</button>
+              ) : null}
+              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(failureTitle, [
+                ...(workspaceActionError ? [`${workspaceActionError.title}: ${errorDiagnostic(workspaceActionError.error)}`] : []),
+                ...(branchFailure ? [errorDiagnostic(branchError)] : []),
+              ].join("\n\n"), workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
+              {workspaceActionError ? <button type="button" className="button-with-icon bt-error-action" onClick={() => setActionError(null)}>{t('navigation.close')}</button> : null}
+            </div>
+          </li>
         ) : null}
         {showContents && branch?.cursor ? (
           <li>
@@ -415,7 +477,7 @@ export default function SessionResourceExplorer({
                 // 追加页加载失败同样由当前分支展示。
               })}
             >
-              加载更多（{branch.items.length}/{branch.total}）
+              {t('navigation.catalog.loadMore', formatNumber(branch.items.length), branch.total === null ? '' : formatNumber(branch.total))}
             </button>
           </li>
         ) : null}
@@ -432,26 +494,29 @@ export default function SessionResourceExplorer({
     const expansionId = `catalog:${workspaceId}:${node.node_id}`;
     const expanded = explorer.expandedIds.has(expansionId);
     const isFolder = node.kind === "folder";
-    const canExpand = node.state !== "deleting" && (isFolder || node.has_children);
+    const canExpand = node.state !== "deleting";
+    const loading = canExpand && expanded && isCatalogBranchLoading(workspaceId, node.node_id);
+    const icon = isFolder
+      ? expanded ? "codicon-folder-opened" : "codicon-folder"
+      : !canExpand ? "codicon-comment-discussion"
+      : expanded ? "codicon-chevron-down" : "codicon-chevron-right";
+    const expandLabel = t(isFolder
+      ? expanded ? 'navigation.catalog.collapseFolder' : 'navigation.catalog.expandFolder'
+      : expanded ? 'navigation.catalog.collapseSession' : 'navigation.catalog.expandSession', node.name);
     const isCurrent = node.session_id === currentSessionId && workspaceId === currentSessionWorkspaceId;
     const sessionCacheKey = node.session_id
       ? sessionScopeKey(workspaceId, node.session_id)
       : null;
+    const isSelected = sessionCacheKey !== null && sessionCacheKey === selectedSessionKey;
     const opening = sessionCacheKey !== null
       && sessionCacheKey === openingSession?.sessionKey;
-    const timePresentation = isFolder
-      ? null
-      : sessionCatalogTimePresentation(node);
-  const openNode = () => {
-    if (isFolder) {
-      explorer.toggleExpanded(expansionId, workspaceId, node.node_id);
-      return;
-    }
-    if (!node.session_id || !sessionCacheKey) {
-      throw new Error(`会话目录节点缺少会话 ID: ${node.node_id}`);
-    }
-    openSessionNode(workspaceId, node.session_id, sessionCacheKey);
-  };
+    const unread = sessionCacheKey !== null && unreadSessionKeys.has(sessionCacheKey);
+    const openNode = () => {
+      if (!node.session_id || !sessionCacheKey) {
+        throw new Error(t('navigation.catalog.sessionIdMissing', node.node_id));
+      }
+      openSessionNode(workspaceId, node.session_id, sessionCacheKey);
+    };
     const target: SessionResourceDropTarget = isFolder
       ? { kind: "session_folder", nodeId: node.node_id, workspaceId }
       : {
@@ -462,13 +527,13 @@ export default function SessionResourceExplorer({
         };
     const targetKey = sessionResourceDropTargetKey(target);
     return (
-      <li key={node.node_id} role="treeitem" aria-expanded={canExpand ? expanded : undefined}>
+      <li key={node.node_id} role="treeitem" aria-selected={isSelected} aria-expanded={canExpand ? expanded : undefined}>
         <div
-          className={`session-resource-row${isCurrent ? " current-session" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
+          className={`session-resource-row row-with-actions${isSelected ? " current-session" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-current={isCurrent ? "true" : undefined}
           aria-grabbed={dragItem?.nodeId === node.node_id}
           draggable={node.state !== "deleting" && (isFolder ? node.folder_id !== null : true)}
-          style={{ paddingLeft: `${depth * 14 + 8}px` }}
+          style={{ paddingLeft: `${depth * 12 + 4}px` }}
           data-testid={`catalog-node-${workspaceId}-${node.node_id}`}
           onDragStart={(event) => startDrag(
             event,
@@ -519,15 +584,15 @@ export default function SessionResourceExplorer({
               // 文件夹节点缺 folder_id 属于权威索引契约被破坏。旧实现直接
               // return，右键完全无反应，用户无法判断是节点损坏还是点空了。
               handleError(
-                "打开会话菜单失败",
-                new Error(`会话目录文件夹节点缺少 folder_id: ${node.node_id}`),
+                t('navigation.sessions.openMenuFailed'),
+                new Error(t('navigation.catalog.folderIdMissing', node.node_id)),
               );
               return;
             }
             if (!node.session_id) {
               handleError(
-                "打开会话菜单失败",
-                new Error(`会话目录节点缺少会话 ID: ${node.node_id}`),
+                t('navigation.sessions.openMenuFailed'),
+                new Error(t('navigation.catalog.sessionIdMissing', node.node_id)),
               );
               return;
             }
@@ -535,16 +600,16 @@ export default function SessionResourceExplorer({
             const session = node.session;
             if (!session) {
               handleError(
-                "打开会话菜单失败",
-                new Error(`会话目录节点缺少会话元数据: ${node.node_id}`),
+                t('navigation.sessions.openMenuFailed'),
+                new Error(t('navigation.catalog.sessionMetadataMissing', node.node_id)),
               );
               return;
             }
             if (session.session_id !== node.session_id) {
               handleError(
-                "打开会话菜单失败",
+                t('navigation.sessions.openMenuFailed'),
                 new Error(
-                  `会话目录节点与会话元数据 ID 不一致: node_id=${node.node_id}, session_id=${session.session_id}`,
+                  t('navigation.catalog.sessionMetadataMismatch', node.node_id, session.session_id),
                 ),
               );
               return;
@@ -552,29 +617,18 @@ export default function SessionResourceExplorer({
             onOpenSessionMenu(session, workspaceId, event.clientX, event.clientY);
           }}
         >
-          {canExpand ? (
-            <button
-              type="button"
-              className="session-resource-chevron"
-              aria-label={`${expanded ? "折叠" : "展开"}${isFolder ? "文件夹" : "会话"} ${node.name}`}
-              onClick={() => explorer.toggleExpanded(expansionId, workspaceId, node.node_id)}
-            >
-              <Chevron expanded={expanded} />
-            </button>
-          ) : <span className="session-resource-chevron-spacer" />}
           <button
             type="button"
-            className="session-resource-main-action"
+            className={`session-resource-main-action${canExpand ? " session-resource-expand-toggle" : ""}`}
             ref={workspaceId === catalogTarget.workspaceId && node.node_id === catalogTarget.nodeId ? catalogTarget.reveal : undefined}
-            data-session-id={!isFolder ? node.session_id : undefined}
-            title={node.name}
-            aria-busy={opening || undefined}
-            disabled={node.state === "deleting"}
-            onClick={openNode}
-            onDoubleClick={!isFolder && node.session_id && onPinSession
-              ? () => onPinSession(workspaceId, node.session_id!) : undefined}
+            aria-expanded={canExpand ? expanded : undefined}
+            aria-busy={loading || undefined}
+            aria-label={canExpand ? expandLabel : node.name}
+            title={isFolder ? node.name : sessionCatalogHoverTitle(node)}
+            disabled={!canExpand}
+            onClick={() => explorer.toggleExpanded(expansionId, workspaceId, node.node_id)}
           >
-            <span className={`codicon ${isFolder ? "codicon-folder" : "codicon-comment-discussion"}`} aria-hidden="true" />
+            {renderCatalogIcon(icon, loading)}
             <span className="session-resource-label">{node.name}</span>
             {node.pending_state !== null || node.state === "deleting" ? (
               <span
@@ -582,34 +636,45 @@ export default function SessionResourceExplorer({
                 data-pending-state={node.pending_state}
                 data-catalog-state={node.state ?? undefined}
                 data-deletion-settlement={node.settlement ?? undefined}
-                title={node.settlement_error ?? `目录变更状态：${node.settlement === "pending" ? "删除已提交，正在排空" : node.pending_state === "accepted" ? "已持久受理，等待提交" : node.pending_state ?? node.state}`}
+                title={node.settlement_error ? failureSummary(node.settlement_error) : t('navigation.catalog.changeStatus', node.settlement === "pending" ? t('navigation.catalog.deleteDraining') : node.pending_state === "accepted" ? t('navigation.catalog.acceptedPending') : node.pending_state ?? node.state)}
               >
-                {node.settlement_error ? "删除已提交，需修复" : node.settlement === "pending" ? "删除已提交，正在排空" : node.settlement === "settled" ? "删除已完成，正在刷新目录" : node.state === "deleting" ? "删除中" : node.pending_state === "committed" ? "已提交" : node.pending_state === "accepted" ? "等待提交" : "同步中"}
+                {node.settlement_error ? t('navigation.catalog.deleteRepair') : node.settlement === "pending" ? t('navigation.catalog.deleteDraining') : node.settlement === "settled" ? t('navigation.catalog.deleteRefreshing') : node.state === "deleting" ? t('navigation.catalog.deleting') : node.pending_state === "committed" ? t('navigation.catalog.committed') : node.pending_state === "accepted" ? t('navigation.catalog.waitingToCommit') : t('navigation.catalog.syncing')}
               </span>
-            ) : null}
-            {timePresentation ? (
-              <time
-                className="session-resource-time"
-                dateTime={node.updated_at ?? node.created_at ?? undefined}
-                title={`更新时间：${timePresentation.title}`}
-              >
-                {timePresentation.label}
-              </time>
-            ) : null}
-            {opening ? (
-              <span
-                className="codicon codicon-loading codicon-modifier-spin session-resource-opening-icon"
-                role="img"
-                aria-label="正在打开会话"
-              />
             ) : null}
             {!isFolder && sessionCacheKey && !opening ? (
               <SessionActivityIndicator
                 running={activeJobIdsBySession.has(sessionCacheKey)}
-                unread={unreadSessionKeys.has(sessionCacheKey)}
+                unread={false}
               />
             ) : null}
           </button>
+          {canExpand && expanded ? renderCatalogFreshness(workspaceId, node.node_id) : null}
+          {isFolder && canExpand && node.folder_id && sessionCreationReady(workspaceId)
+            ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name, node.node_id)) : null}
+          {!isFolder && canExpand ? (
+            <button
+              type="button"
+              className="session-resource-row-action row-end-action"
+              data-session-id={node.session_id ?? undefined}
+              aria-label={t('navigation.sessions.view', node.name)}
+              aria-description={unread ? t('thread.attention.newReply') : undefined}
+              data-bt-tooltip-text={unread ? `${t('navigation.sessions.view', node.name)} · ${t('thread.attention.newReply')}` : t('navigation.sessions.view', node.name)}
+              data-unread={unread || undefined}
+              aria-busy={opening || undefined}
+              onClick={openNode}
+              onDoubleClick={node.session_id && onPinSession
+                ? () => onPinSession(workspaceId, node.session_id!) : undefined}
+            >
+              {opening ? (
+                <span
+                  className="codicon codicon-loading codicon-modifier-spin session-resource-opening-icon"
+                  role="img"
+                  aria-label={t('navigation.sessions.opening')}
+                />
+              ) : <span className="codicon codicon-eye" aria-hidden="true" />}
+              {unread && <span className="session-resource-unread-dot" aria-hidden="true" />}
+            </button>
+          ) : null}
         </div>
         {canExpand && expanded ? renderCatalogBranch(workspaceId, node, depth + 1) : null}
       </li>
@@ -622,16 +687,19 @@ export default function SessionResourceExplorer({
       return null;
     }
     const workspace = workspacesById.get(workspaceId);
-    const hoverTitle = workspace ? workspaceHoverTitle(workspace) : node.name;
     const expanded = explorer.expandedIds.has(`workspace:${workspaceId}`);
     const active = workspaceId === activeWorkspaceId;
-    const starting = startingWorkspaceIds.has(workspaceId);
     // 删除中的工作区仍在 Gateway 列表里（删除请求在途），但这一行必须立刻失去交互能力：
-    // 否则用户可以继续激活、拖拽、右键一个正在消失的工作区。
+    // 否则用户可以继续展开、拖拽、右键一个正在消失的工作区。
     const removing = removingWorkspaceIds.has(workspaceId);
-    // 工作区已不在 Gateway 列表时 statusPresentation 会给出「已不可用」，
-    // 同时必须禁用激活按钮，避免点到一个已不存在的 workspace_id。
-    const statusPresentation = workspaceStatusPresentation(workspace);
+    const loading = !removing && expanded && isCatalogBranchLoading(workspaceId, null);
+    const ready = sessionCreationReady(workspaceId);
+    const status = removing ? { label: t('navigation.workspace.deletingLabel'), title: t('navigation.workspace.deleting') }
+      : workspaceStatusPresentation(workspace);
+    const host = workspace?.connection_kind === "remote_gateway" ? remoteGatewayName(workspace) : undefined;
+    const metaLabel = removing || !workspace ? status?.label : host;
+    const hoverTitle = [workspace ? workspaceHoverTitle(workspace) : node.name, host, status?.title]
+      .filter(Boolean).join('\n');
     const unavailable = !workspace;
     const target: SessionResourceDropTarget = {
       kind: "workspace",
@@ -645,12 +713,12 @@ export default function SessionResourceExplorer({
     return (
       <li key={node.node_id} role="treeitem" aria-expanded={expanded}>
         <div
-          className={`session-resource-row workspace${active ? " active-workspace" : ""}${removing ? " removing" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
+          className={`session-resource-row row-with-actions workspace${ready ? " ready" : ""}${active ? " active-workspace" : ""}${removing ? " removing" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-current={active ? "location" : undefined}
           title={hoverTitle}
           aria-grabbed={dragItem?.nodeId === node.node_id}
-          draggable={!workspaceSwitching && !starting && !unavailable && !removing}
-          style={{ paddingLeft: `${depth * 14 + 8}px` }}
+          draggable={!workspaceSwitching && !unavailable && !removing}
+          style={{ paddingLeft: `${depth * 12 + 4}px` }}
           data-testid={`workspace-node-${workspaceId}`}
           onDragStart={(event) => startDrag(event, {
             kind: "workspace",
@@ -679,58 +747,29 @@ export default function SessionResourceExplorer({
         >
           <button
             type="button"
-            className="session-resource-chevron"
-            aria-label={`${expanded ? "折叠" : "展开"}工作区 ${node.name}`}
-            disabled={starting || removing}
+            className="session-resource-main-action session-resource-expand-toggle"
+            aria-expanded={expanded}
+            aria-busy={loading || undefined}
+            aria-label={t(expanded ? 'navigation.workspace.collapse' : 'navigation.workspace.expand', node.name)}
+            aria-description={status ? t('navigation.workspace.status', status.label) : host}
+            disabled={removing}
             onClick={() => explorer.toggleExpanded(`workspace:${workspaceId}`, workspaceId, null)}
           >
-            <Chevron expanded={expanded} />
+            {renderCatalogIcon(expanded ? "codicon-root-folder-opened" : "codicon-root-folder", loading)}
+            <span className="session-resource-label workspace-label">{node.name}</span>
+            {metaLabel ? (
+              <span className="session-resource-workspace-meta" aria-hidden="true">{metaLabel}</span>
+            ) : null}
           </button>
-          <span className="codicon codicon-root-folder" aria-hidden="true" />
-          <button
-            type="button"
-            className="session-resource-label workspace-label"
-            title={hoverTitle}
-            disabled={workspaceSwitching || starting || removing || unavailable || workspace?.status === "offline"}
-            onClick={() => void activateWorkspace(workspaceId)}
-          >
-            {node.name}
-          </button>
-          {removing ? (
-            <span
-              className="session-resource-workspace-status removing"
-              role="status"
-              aria-label="工作区正在删除"
-              title="工作区正在删除"
-            >
-              <i aria-hidden="true" />
-              正在删除
-            </span>
-          ) : starting ? (
-            <span
-              className="codicon codicon-loading codicon-modifier-spin session-resource-starting-icon"
-              role="img"
-              aria-label="工作区正在启动"
-              title="正在启动工作区"
-            />
-          ) : statusPresentation ? (
-            <span
-              className="session-resource-workspace-status offline"
-              role="status"
-              aria-label={`工作区状态：${statusPresentation.label}`}
-              title={statusPresentation.title}
-            >
-              <i aria-hidden="true" />
-              {statusPresentation.label}
-            </span>
-          ) : null}
+          {!removing && expanded ? renderCatalogFreshness(workspaceId, null) : null}
+          {ready ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name)) : null}
         </div>
         {expanded && childWorkspaces.length > 0 ? (
           <ul className="session-resource-list" role="group">
             {childWorkspaces.map((child) => renderWorkspace(child, depth + 1))}
           </ul>
         ) : null}
-        {(expanded || actionError?.workspaceId === workspaceId) && !starting
+        {expanded || actionError?.workspaceId === workspaceId
           ? renderCatalogBranch(workspaceId, null, depth + 1, expanded) : null}
       </li>
     );
@@ -741,10 +780,7 @@ export default function SessionResourceExplorer({
       const workspace = node.workspace
         ? workspacesById.get(gatewayWorkspaceKey(node.workspace))
         : undefined;
-      if (
-        workspace?.parent_workspace &&
-        workspaceRefsByWorkspaceId.has(gatewayWorkspaceKey(workspace.parent_workspace))
-      ) {
+      if (workspaceNavigationParent(workspace)) {
         return null;
       }
       return renderWorkspace(node, depth);
@@ -762,14 +798,15 @@ export default function SessionResourceExplorer({
       workspaceFolderEditor?.mode === "rename" && workspaceFolderEditor.nodeId === node.node_id
         ? workspaceFolderEditor
         : null;
+    const targets = activeEditor ? [] : readyWorkspacesInFolder(node.node_id);
     return (
       <li key={node.node_id} role="treeitem" aria-expanded={expanded}>
         <div
-          className={`session-resource-row workspace-folder${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
+          className={`session-resource-row row-with-actions workspace-folder${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-grabbed={dragItem?.nodeId === node.node_id}
           draggable={!activeEditor}
           data-testid={`workspace-folder-node-${node.node_id}`}
-          style={{ paddingLeft: `${depth * 14 + 8}px` }}
+          style={{ paddingLeft: `${depth * 12 + 4}px` }}
           onDragStart={(event) => startDrag(event, {
             kind: "workspace_folder",
             nodeId: node.node_id,
@@ -793,15 +830,14 @@ export default function SessionResourceExplorer({
             refreshWorkspaceNavigationInBackground();
           }}
         >
-          <button type="button" className="session-resource-chevron" aria-label={`${expanded ? "折叠" : "展开"}工作区文件夹 ${node.name}`} onClick={() => explorer.toggleExpanded(expansionId)}>
-            <Chevron expanded={expanded} />
+          <button type="button" className="session-resource-expand-toggle" aria-expanded={expanded} aria-label={t(expanded ? 'navigation.workspace.collapseFolder' : 'navigation.workspace.expandFolder', node.name)} onClick={() => explorer.toggleExpanded(expansionId)}>
+            <span className={`codicon ${expanded ? "codicon-folder-opened" : "codicon-folder"}`} aria-hidden="true" />
           </button>
-          <span className="codicon codicon-folder" aria-hidden="true" />
           {activeEditor ? (
             <input
               autoFocus
               className="session-resource-inline-editor"
-              aria-label="工作区文件夹新名称"
+              aria-label={t('navigation.workspace.renameFolderName')}
               value={activeEditor.value}
               onChange={(event) => setWorkspaceFolderEditor({ ...activeEditor, value: event.target.value })}
               onKeyDown={(event) => {
@@ -818,6 +854,15 @@ export default function SessionResourceExplorer({
           ) : (
             <button type="button" className="session-resource-label" onClick={() => explorer.toggleExpanded(expansionId)}>{node.name}</button>
           )}
+          {!activeEditor ? renderNewSessionButton(event => {
+            if (targets.length === 1) {
+              onCreateCatalogSession(gatewayWorkspaceKey(targets[0]), targets[0].name);
+              return;
+            }
+            workspaceFolderPickerAnchor.current = event.currentTarget;
+            setWorkspaceFolderPicker(workspaceFolderPicker === node.node_id ? null : node.node_id);
+          }, targets.length > 1 ? workspaceFolderPicker === node.node_id : undefined,
+          targets.length === 0 ? t('navigation.workspace.noReadyWorkspaceInFolder') : undefined) : null}
         </div>
         {expanded ? (
           <ul className="session-resource-list" role="group">
@@ -832,29 +877,32 @@ export default function SessionResourceExplorer({
   };
 
   const actionErrorCard = actionError && !actionError.workspaceId ? (
-    <div className="session-resource-error-card global session-resource-error" role="alert">
-      <strong>{actionError.title}</strong>
+    <div className="session-resource-error-card global session-resource-error bt-error-notice" role="alert">
+      <strong className="failure-summary">{failureSummary(actionError.title)}</strong>
       <div className="session-resource-error-actions">
-        <button type="button" onClick={() => openDiagnostic(actionError.title, actionError.detail)}>查看日志</button>
-        <button type="button" onClick={() => setActionError(null)}>关闭</button>
+        <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(actionError.title, errorDiagnostic(actionError.error))}>{t('navigation.diagnostic.viewLogs')}</button>
+        <button type="button" className="button-with-icon bt-error-action" onClick={() => setActionError(null)}>{t('navigation.close')}</button>
       </div>
     </div>
   ) : null;
 
   if (searchOpen && searchQuery.trim()) {
     return (
-      <section className="session-resource-search-results" aria-label="跨工作区搜索结果" aria-busy={explorer.searching}>
-        {explorer.searching ? <div className="session-resource-state">正在搜索所有工作区…</div> : null}
+      <section className="session-resource-search-results panel-feedback-host" aria-label={t('navigation.search.results')} aria-busy={explorer.searching}>
+        <div className="panel-feedback">
         {actionErrorCard}
         {explorer.searchError ? (
-          <div className="session-resource-error-card global" role="alert">
-            <strong>搜索工作区失败</strong>
+          <div className="session-resource-error-card global bt-error-notice" role="alert">
+            <strong>{t('navigation.search.failed')}</strong>
             <div className="session-resource-error-actions">
-              <button type="button" onClick={() => openDiagnostic("搜索工作区失败", explorer.searchError!)}>查看日志</button>
+              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.search.failed'), explorer.searchError!)}>{t('navigation.diagnostic.viewLogs')}</button>
             </div>
           </div>
         ) : null}
-        {!explorer.searching && !explorer.searchError && explorer.searchResults.items.length === 0 ? <div className="session-resource-state">没有匹配结果</div> : null}
+        </div>
+        {!explorer.searching && !explorer.searchError && explorer.searchResults.items.length === 0
+          && !explorer.searchResults.workspaces.some((workspace) => workspace.status === "unavailable" || workspace.limited)
+          ? <div className="session-resource-state">{t('navigation.search.empty')}</div> : null}
         {explorer.searchResults.items.map((item) => (
           <button
             type="button"
@@ -863,19 +911,25 @@ export default function SessionResourceExplorer({
             onClick={() => {
               if (item.node_kind === "workspace_folder") {
                 explorer.revealWorkspaceFolder(item.breadcrumb_node_ids);
-                onStatusChange(`已定位工作区文件夹 ${item.relative_path}`);
+                onStatusChange(t('navigation.search.workspaceFolderRevealed', item.relative_path));
                 return;
               }
-              if (!item.owner) throw new Error("目录结果缺少稳定 owner");
+              if (!item.owner) throw new Error(t('navigation.search.ownerMissing'));
               const nodeKind = item.node_kind;
               void resolveCatalogSearchTarget(apiPort, item.owner).then(async (route) => {
                 if (nodeKind === "workspace") {
                   await onActivateWorkspace(route);
                 } else {
-                  await explorer.revealSearchResult(route, item.breadcrumb_node_ids, nodeKind);
+                  const breadcrumb = nodeKind === "session" && item.session_id && item.owner
+                    ? await getSessionCatalogBreadcrumb(apiPort,
+                      { gateway_id: item.owner.gateway_id, workspace_id: item.owner.workspace_id }, item.session_id)
+                    : undefined;
+                  await explorer.revealSearchResult(route,
+                    breadcrumb?.items.map((node) => node.node_id) ?? item.breadcrumb_node_ids, nodeKind);
+                  if (nodeKind === "session") onCloseSearch();
                   if (item.session_id) await onSelectSession(route, item.session_id);
                 }
-              }).catch((error) => handleError("定位搜索结果失败", error));
+              }).catch((error) => handleError(t('navigation.search.revealFailed'), error));
             }}
           >
             <strong>{item.name}</strong>
@@ -892,106 +946,91 @@ export default function SessionResourceExplorer({
             ) : null}
           </button>
         ))}
-        {explorer.searchResults.limited ? <div className="session-resource-state">搜索达到结果上限，请缩小查询范围。</div> : null}
-        {explorer.searchResults.workspaces.some((workspace) => workspace.status === "stale" || workspace.status === "unavailable") ? (
+        {explorer.searchResults.limited ? <div className="session-resource-state">{t('navigation.search.limitReached')}</div> : null}
+        {explorer.searchResults.workspaces.some((workspace) => workspace.status === "stale" || workspace.status === "unavailable"
+          || workspace.limited || (workspace.branch?.diagnostics?.length ?? 0) > 0) ? (
           <details className="session-resource-offline-summary">
-            <summary>部分工作区结果来自缓存或不可用</summary>
-            {explorer.searchResults.workspaces.filter((workspace) => workspace.status === "stale" || workspace.status === "unavailable").map((workspace) => <div key={workspace.workspace_id}>{workspace.workspace_name}（{workspace.status === "stale" ? "缓存结果" : "不可搜索"}）: {workspace.error}{workspace.source?.updated_at ? `；目录镜像更新于 ${workspace.source.updated_at}` : ""}</div>)}
+            <summary>{t('navigation.search.diagnosticSummary')}</summary>
+            {explorer.searchResults.workspaces.filter((workspace) => workspace.status === "stale" || workspace.status === "unavailable"
+              || workspace.limited || (workspace.branch?.diagnostics?.length ?? 0) > 0)
+              .map((workspace) => <div key={workspace.workspace_id}>
+                {t('navigation.search.workspaceStatus', workspace.workspace_name, t(workspace.status === "stale" ? 'navigation.search.cached'
+                  : workspace.status === "unavailable" ? 'navigation.search.unsearchable' : 'navigation.search.available'), workspace.error ?? "")}
+                {workspace.limited ? ` · ${t('navigation.search.limitReached')}` : ""}
+                {workspace.source?.updated_at ? t('navigation.search.catalogUpdated', workspace.source.updated_at) : ""}
+                {workspace.branch ? <div className="session-resource-search-diagnostic">
+                  <div>{[`state: ${workspace.branch.state}`, workspace.branch.code && `code: ${workspace.branch.code}`,
+                    workspace.branch.message && `message: ${workspace.branch.message}`,
+                    workspace.branch.provider_id && `provider_id: ${workspace.branch.provider_id}`,
+                    workspace.branch.error_owner && `error_owner: ${workspace.branch.error_owner}`,
+                    workspace.branch.reason && `reason: ${workspace.branch.reason}`,
+                    typeof workspace.branch.http_status === 'number' && `http_status: ${workspace.branch.http_status}`,
+                    `retryable: ${workspace.branch.retryable}`,
+                    workspace.branch.cursor && `cursor: ${workspace.branch.cursor}`,
+                    `allocated_results: ${workspace.branch.allocated_results}`,
+                    `returned_results: ${workspace.branch.returned_results}`,
+                    workspace.request_id && `request_id: ${workspace.request_id}`]
+                    .filter(Boolean).join(' · ')}</div>
+                  {(workspace.branch.diagnostics ?? []).map((notice, index) => <div key={`${notice.owner}:${notice.code}:${index}`}>
+                    {`${notice.severity}: ${notice.message} · code: ${notice.code} · owner: ${notice.owner}`}
+                  </div>)}
+                </div> : null}
+              </div>)}
           </details>
         ) : null}
       </section>
     );
   }
 
+  const workspaceFolderTargets = workspaceFolderPicker ? readyWorkspacesInFolder(workspaceFolderPicker) : [];
   return (
     <>
-    <section className="session-resource-explorer" aria-label="工作区和会话资源管理器">
-      <div className="session-resource-toolbar">
-        <div
-          className={`session-resource-root-drop-target${dropTargetClass("navigation_root")}`}
-          role="heading"
-          aria-level={2}
-          tabIndex={0}
-          title="右击管理工作区文件夹；也可将工作区或工作区文件夹拖到此处移回根级"
-          data-testid="workspace-navigation-root-drop-target"
-          onContextMenu={(event) => {
-            event.preventDefault();
-            setFolderMenu(null);
-            setWorkspaceFolderMenu({
-              nodeId: null,
-              parentNodeId: null,
-              name: "工作区文件夹",
-              x: event.clientX,
-              y: event.clientY,
-            });
-            refreshWorkspaceNavigationInBackground();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
-              return;
-            }
-            event.preventDefault();
-            const rect = event.currentTarget.getBoundingClientRect();
-            setWorkspaceFolderMenu({
-              nodeId: null,
-              parentNodeId: null,
-              name: "工作区文件夹",
-              x: rect.left,
-              y: rect.bottom,
-            });
-            refreshWorkspaceNavigationInBackground();
-          }}
-          onDragOver={(event) => handleDragOver(event, { kind: "navigation_root" })}
-          onDragEnter={(event) => handleDragOver(event, { kind: "navigation_root" })}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              clearDropTarget();
-            }
-          }}
-          onDrop={(event) => handleDrop(event, { kind: "navigation_root" })}
-        >
-          <span className="codicon codicon-folder" aria-hidden="true" /> 工作区文件夹
-        </div>
-        <button type="button" title="重新加载并校验会话目录索引" aria-label="刷新资源树" onClick={refreshResourceTreeInBackground}>
-          <span className="codicon codicon-refresh" aria-hidden="true" />
-        </button>
-        <button type="button" title="添加工作区" aria-label="添加工作区" onClick={onRequestAddWorkspace}>
-          <span className="codicon codicon-add" aria-hidden="true" />
-        </button>
-      </div>
+    <section className="session-resource-explorer panel-feedback-host" aria-label={t('navigation.explorer.title')} aria-busy={catalogLoading}>
+      <div className="panel-feedback">
       {actionErrorCard}
       {explorer.navigationError ? (
-        <div className="session-resource-error-card global" role="alert">
-          <strong>无法加载工作区列表</strong>
-          <span>工作区导航暂时不可用。</span>
+        <div className="session-resource-error-card global bt-error-notice" role="alert">
+          <strong>{t('navigation.workspace.listFailed')}</strong>
+          <span>{t('navigation.workspace.navigationUnavailable')}</span>
           <div className="session-resource-error-actions">
-            <button type="button" onClick={() => void explorer.refreshNavigation().catch(() => undefined)}>
-              重新加载工作区列表
+            <button type="button" className="button-with-icon bt-error-action" onClick={() => void explorer.refreshNavigation().catch(() => undefined)}>
+              {t('navigation.workspace.reloadList')}
             </button>
-            <button type="button" onClick={() => openDiagnostic("无法加载工作区列表", explorer.navigationError!)}>查看日志</button>
+            <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.workspace.listFailed'), errorDiagnostic(explorer.navigationError))}>{t('navigation.diagnostic.viewLogs')}</button>
           </div>
         </div>
       ) : null}
       {explorer.revealError ? (
-        <div className="session-resource-error-card" role="alert">
-          <strong>无法定位当前会话</strong>
-          <span>当前会话未能在资源树中自动展开，工作区列表仍可使用。</span>
+        <div className="session-resource-error-card bt-error-notice" role="alert">
+          <strong>{t('navigation.sessions.revealCurrentFailed')}</strong>
+          <span>{t('navigation.sessions.revealCurrentExplanation')}</span>
           <div className="session-resource-error-actions">
-            <button type="button" onClick={() => openDiagnostic("无法定位当前会话", explorer.revealError!, activeWorkspaceId ?? undefined)}>查看日志</button>
+            <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.sessions.revealCurrentFailed'), explorer.revealError!, activeWorkspaceId ?? undefined)}>{t('navigation.diagnostic.viewLogs')}</button>
           </div>
         </div>
       ) : null}
-      {!explorer.navigation && !explorer.navigationError ? <div className="session-resource-state">正在加载工作区目录…</div> : null}
+      </div>
       {navigationEmpty ? (
         <div className="session-resource-state">
-          还没有工作区。可通过工具栏的「添加工作区」接入一个工作区，或先在连接管理中恢复已有连接。
+          {t('navigation.workspace.empty')}
         </div>
       ) : null}
       <ul
         className={`session-resource-list navigation-root${dropTargetClass("navigation_root")}`}
         role="tree"
+        tabIndex={0}
+        aria-label={t('navigation.workspace.root')}
+        data-testid="workspace-navigation-root-drop-target"
+        onKeyDown={event => {
+          if (event.target !== event.currentTarget || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          setFolderMenu(null);
+          setWorkspaceFolderMenu({ nodeId: null, parentNodeId: null, name: t('navigation.workspace.root'), x: rect.left, y: rect.top });
+        }}
         onDragOver={(event) => handleDragOver(event, { kind: "navigation_root" })}
         onDragEnter={(event) => handleDragOver(event, { kind: "navigation_root" })}
+        onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearDropTarget(); }}
         onDrop={(event) => handleDrop(event, { kind: "navigation_root" })}
         onContextMenu={(event) => {
           if (event.target !== event.currentTarget) {
@@ -1002,11 +1041,10 @@ export default function SessionResourceExplorer({
           setWorkspaceFolderMenu({
             nodeId: null,
             parentNodeId: null,
-            name: "工作区根",
+            name: t('navigation.workspace.root'),
             x: event.clientX,
             y: event.clientY,
           });
-          refreshWorkspaceNavigationInBackground();
         }}
       >
         {workspaceFolderEditor?.mode === "create" && workspaceFolderEditor.parentNodeId === null
@@ -1024,7 +1062,14 @@ export default function SessionResourceExplorer({
       resourceDialog={resourceDialog}
       setResourceDialog={setResourceDialog}
       explorer={explorer}
-      onCreateSessionInFolder={onCreateSessionInFolder}
+      workspaceFolderPicker={workspaceFolderPicker && workspaceFolderTargets.length > 0 ? {
+        anchor: workspaceFolderPickerAnchor,
+        targets: workspaceFolderTargets,
+        onClose: () => setWorkspaceFolderPicker(null),
+      } : undefined}
+      canCreateInSessionFolder={!!folderMenu && !workspaceSwitching && sessionCreationReady(folderMenu.workspaceId)}
+      onRequestAddWorkspace={onRequestAddWorkspace}
+      onCreateCatalogSession={onCreateCatalogSession}
       onSessionFolderDeleted={onSessionFolderDeleted}
       onStatusChange={onStatusChange}
       onClearError={() => setActionError(null)}

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from app.domain.itemized.epoch.prefix_epoch import (
     EpochReason,
     PendingPrefixEpochTransition,
@@ -15,6 +17,11 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_context.storage.transaction import strict_text
 
+if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.assembly.plans.registry import (
+        _ValidatedPredecessors,
+    )
+
 
 class ContextEpochTransitionOwnerMixin:
     """没有独立 applied writer；pending 与 applied assembly 都来自 thread rollout。"""
@@ -24,15 +31,17 @@ class ContextEpochTransitionOwnerMixin:
         owner: ContextSourceOwnerKey,
         *,
         checkpoint_ns: str = "",
+        validated_predecessors: _ValidatedPredecessors | None = None,
     ) -> ContextSourceRebuildState | None:
         if not isinstance(owner, ContextSourceOwnerKey):
             raise TypeError("load_context_source_rebuild_state 需要精确 ContextSourceOwnerKey")
         rows = self._storage.checkpoints.read_context_source_rebuild_rows(
             owner.session_id, owner.thread_id, checkpoint_ns=checkpoint_ns,
+            validated_predecessors=validated_predecessors,
         )
         if rows is None:
             return None
-        pending, states, source_assembly, retained_refs = rows
+        pending, states, source_assembly, retained_refs, rewind_refs = rows
         return ContextSourceRebuildState(
             transition=PendingPrefixEpochTransition(
                 transition_id=strict_text(pending[0], field="transition_id"),
@@ -41,6 +50,7 @@ class ContextEpochTransitionOwnerMixin:
             states=tuple(_state_from_row(row) for row in states),
             source_assembly=source_assembly,
             retained_source_refs=retained_refs,
+            rewind_source_refs=rewind_refs,
         )
 
 

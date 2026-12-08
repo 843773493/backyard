@@ -11,5 +11,5 @@
     "types": ["node"],
     "typeRoots": ["../workbench/node_modules/@types"]
   },
-  "include": ["main/*.mjs"]
+  "include": ["main/*.mjs", "preload/*.mjs"]
 }

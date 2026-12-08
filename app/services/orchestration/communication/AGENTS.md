@@ -1,12 +1,12 @@
 # 目录用途
 
-存放跨 Session 通信的编排接线：唯一 InboxAdmissionWorker 按持久状态索引恢复 target_accepted 未绑定 inbox，经现有 source+wakeup/admission owner 幂等建立 execution binding。
+存放跨 Session 与同 Session 团队通信的目标侧编排：唯一 InboxAdmissionWorker 按持久状态索引恢复 target_accepted 未绑定 inbox，经现有 source+wakeup/admission owner 幂等建立 execution binding。跨 Session 仍经 Gateway；团队内直接进入所属 Backend。
 
 ## 按职责查找
 
 ```text
 communication/
-├── service.py                 Session 间 send saga、接收装配与生命周期入口
+├── service.py                 send saga、精确 Thread 活动、定向发送／撤回与生命周期入口
 ├── inbox_admission_worker.py  target_accepted Inbox 的 claim 恢复与 execution binding
 ├── observation_service.py      冷读分页、wait deadline、目标观察与清理恢复编排
 ├── observation_cursor.py       冷观察游标的认证编码、结构校验与期限检查

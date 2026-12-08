@@ -85,7 +85,7 @@ Thread runtime unload（包括连续30分钟闲置获准的idle unload）或 Thr
 #### Scenario: 闲置卸载按保留范围处理真实外部实例
 
 - **WHEN** 同一Thread通过产品入口创建`thread`和`workspace`两种范围的Terminal与Browser，随后连续30分钟闲置并获准卸载
-- **THEN** owner核实两项`thread`临时资源已删除；两项`workspace`资源保留原PTY进程和浏览器页面实例、移除该Thread关联并推进owner revision，用户仍可输入终端命令及读取浏览器原页面内存；冷历史读取不得重建Thread graph，后续真实消息才按原GraphBinding恢复
+- **THEN** owner核实两项`thread`临时资源已删除；两项`workspace`资源保留原PTY进程和浏览器页面实例、移除该Thread关联并推进owner revision，用户仍可输入终端命令及读取浏览器原页面内存；冷历史读取不得重建Thread Graph，后续真实消息才按当前受注册的 Graph 装配新执行
 
 #### Scenario: 临时资源清理失败时 unload 不伪报完成
 

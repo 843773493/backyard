@@ -58,7 +58,7 @@ try {
   const configuration = uri => ({
     name: 'Needle 自动化', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
     condition: { type_id: 'builtin.always', version: '1' }, context: { type_id: 'builtin.literal', version: '1', mode: 'event', content: '仅用于入口验收' },
-    action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri, delivery_mode: 'context_only', delivery_policy: 'after_turn' },
+    action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri, delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
     policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
   });
   const tasks = [];
@@ -70,7 +70,7 @@ try {
   }
   await api(`/api/gateway/workspaces/${a.workspace_id}/activate`, a, {});
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const writes = value => result.writes.filter(item => item.phase === value);
   const current = async (owner, id) => (await api('/api/v1/persistent-tasks', owner)).items.find(item => item.task_id === id);
@@ -82,7 +82,7 @@ try {
       await expect(quick).toContainText('选择快速访问搜索范围');
       await quick.locator('.monaco-list-row').filter({ hasText: a.workspace_id }).getByRole('checkbox').uncheck();
       await quick.locator('.monaco-list-row').filter({ hasText: owner.workspace_id }).getByRole('checkbox').check();
-      await quick.getByRole('button', { name: 'OK', exact: true }).click();
+      await quick.getByRole('button', { name: '确定', exact: true }).click();
       await expect(input).toHaveValue('automation Needle');
     }
     await expect(quick.locator('.monaco-list-row').filter({ hasText: owner?.workspace_id ?? a.workspace_id }).filter({ hasText: 'Needle 自动化' })).toBeVisible();
@@ -98,7 +98,9 @@ try {
   expect(writes(result.phase)).toEqual([]); expect(await current(a, tasks[0].task_id)).toMatchObject({ lifecycle: 'active', revision: tasks[0].revision });
   result.browseOnly = true;
   await phase('cancel'); await show(); await page.keyboard.press('Enter');
-  await expect(quick).toContainText('任务动作 · Needle 自动化'); await page.keyboard.press('Escape');
+  await expect(input).toHaveAccessibleName(/任务动作 · Needle 自动化/);
+  await expect(input).toBeFocused();
+  await input.press('Escape');
   await expect(input).toHaveValue('automation Needle'); await page.keyboard.press('Escape');
   expect(writes(result.phase)).toEqual([]); result.cancelOnly = true;
 

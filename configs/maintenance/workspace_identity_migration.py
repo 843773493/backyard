@@ -30,6 +30,9 @@ from app.gateway.federation import (
 from app.gateway.runtime.workspace_process import resolve_backend_workspace_ids
 from app.schemas.gateway_control import WorkspaceNavigationNodeDTO
 from configs.diagnostics import diagnostic_error
+from configs.maintenance.workspace_identity_receipt import (
+    read_identity_migration_object,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,17 +116,6 @@ def _text(payload: dict[str, object], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value:
         raise ValueError(f"Gateway 身份预检缺少有效 {key}")
-    return value
-
-
-def _registry_file(path: Path) -> dict[str, object] | None:
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    value = json.loads(raw)
-    if not isinstance(value, dict):
-        raise TypeError(f"Gateway registry 必须是 JSON 对象: {path}")
     return value
 
 
@@ -236,7 +228,7 @@ def _navigation_references(
     source = root / "navigation/workspace-tree.json"
     by_alias = {item.legacy_workspace_id: item for item in mappings}
     try:
-        payload = _registry_file(source)
+        payload = read_identity_migration_object(source)
         if payload is None:
             return (), ()
         if type(payload.get("schema_version")) is not int or payload["schema_version"] != 1:
@@ -319,7 +311,7 @@ def preview_workspace_identity_migration(
 ) -> WorkspaceIdentityPreview:
     """只读当前 Gateway 的明确注册根；不扫描工作区，不创建身份或启动目标。"""
     root = gateway_root.expanduser().resolve()
-    file_payload = _registry_file(root / "workspaces.json")
+    file_payload = read_identity_migration_object(root / "workspaces.json")
     database_payload, blockers, view_keys = _database_registry(root / "gateway.sqlite")
     generator_imports, generator_blockers = _generator_import_preflight(root)
     blockers.extend(generator_blockers)

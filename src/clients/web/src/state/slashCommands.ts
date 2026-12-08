@@ -1,8 +1,10 @@
+import { t } from "../../../shared/core/i18n/index.js";
 export interface SlashCommandOption {
   id: string;
   command: string;
   title: string;
   description: string;
+  acceptsArgs?: boolean;
   disabled?: boolean;
 }
 
@@ -10,133 +12,140 @@ export const COMPOSER_SLASH_COMMANDS: SlashCommandOption[] = [
   {
     id: "quit",
     command: "/quit",
-    title: "退出提示",
-    description: "Show how to exit the web UI.",
+    title: t("slash.quit.title"),
+    description: t("slash.quit.description"),
   },
   {
     id: "new",
     command: "/new",
-    title: "新建会话",
-    description: "Start a new chat. 可输入名称。",
+    acceptsArgs: true,
+    title: t("slash.new.title"),
+    description: t("slash.new.description"),
   },
   {
     id: "rename",
     command: "/rename",
-    title: "命名会话",
-    description: "Rename the current chat.",
+    acceptsArgs: true,
+    title: t("slash.rename.title"),
+    description: t("slash.rename.description"),
   },
   {
     id: "init",
     command: "/init",
-    title: "初始化 AGENTS.md",
-    description: "暂未接入 Web 前端。",
+    title: t("slash.init.title"),
+    description: t("slash.init.description"),
     disabled: true,
   },
   {
     id: "clear",
     command: "/clear",
-    title: "清空输入",
-    description: "Clear the composer.",
+    title: t("slash.clear.title"),
+    description: t("slash.clear.description"),
   },
   {
     id: "copy",
     command: "/copy",
-    title: "复制回复",
-    description: "Copy the last assistant response.",
+    title: t("slash.copy.title"),
+    description: t("slash.copy.description"),
   },
   {
     id: "raw",
     command: "/raw",
-    title: "事件视图",
-    description: "Toggle raw trace event view.",
+    title: t("slash.raw.title"),
+    description: t("slash.raw.description"),
   },
   {
     id: "model",
     command: "/model",
-    title: "打开 Agent 配置",
-    description: "当前没有独立模型选择，模型由 Agent 配置决定。",
+    title: t("slash.model.title"),
+    description: t("slash.model.description"),
   },
   {
     id: "theme",
     command: "/theme",
-    title: "切换主题",
-    description: "暂未接入 Web 前端。",
+    title: t("slash.theme.title"),
+    description: t("slash.theme.description"),
     disabled: true,
   },
   {
     id: "default",
     command: "/default",
-    title: "默认视图",
-    description: "Show conversation timeline.",
+    title: t("slash.default.title"),
+    description: t("slash.default.description"),
   },
   {
     id: "events",
     command: "/events",
-    title: "事件视图",
-    description: "Show trace events.",
+    title: t("slash.events.title"),
+    description: t("slash.events.description"),
   },
   {
     id: "requests",
     command: "/requests",
-    title: "请求视图",
-    description: "查看当前会话历史 LLM 请求记录。",
+    title: t("slash.requests.title"),
+    description: t("slash.requests.description"),
   },
   {
     id: "resources",
     command: "/resources",
-    title: "后台连接",
-    description: "查看可保留、可重新打开或可连接的终端、浏览器和持续后台任务。",
+    title: t("slash.resources.title"),
+    description: t("slash.resources.description"),
   },
   {
     id: "changes",
     command: "/changes",
-    title: "变更",
-    description: "查看本会话文件工具产生的可审查变更。",
+    title: t("slash.changes.title"),
+    description: t("slash.changes.description"),
   },
   {
     id: "state",
     command: "/state",
-    title: "上下文状态",
-    description: "按卡片查看 Agent 当前内部上下文状态。",
+    title: t("slash.state.title"),
+    description: t("slash.state.description"),
   },
   {
     id: "view",
     command: "/view",
-    title: "选择视图",
-    description: "Open the view picker.",
+    title: t("slash.view.title"),
+    description: t("slash.view.description"),
   },
   {
     id: "compact",
     command: "/compact",
-    title: "压缩上下文",
-    description: "Compact the current session.",
+    title: t("slash.compact.title"),
+    description: t("slash.compact.description"),
   },
   {
     id: "goal",
     command: "/goal",
-    title: "持久目标",
-    description: "查看或设置目标；支持 edit、pause、resume、clear。",
+    acceptsArgs: true,
+    title: t("slash.goal.title"),
+    description: t("slash.goal.description"),
   },
   {
     id: "skill-untrack",
     command: "/skill-untrack",
-    title: "停止跟踪 Skill",
-    description: "输入 Skill 名称，可选线程 ID；名称含空格时用双引号。默认主线程，保留已有上下文。",
+    acceptsArgs: true,
+    title: t("slash.skill-untrack.title"),
+    description: t("slash.skill-untrack.description"),
   },
   {
     id: "agent",
     command: "/agent",
-    title: "选择 Agent",
-    description: "Open the agent picker.",
+    title: t("slash.agent.title"),
+    description: t("slash.agent.description"),
   },
 ];
 
 export function slashQueryFromInput(inputValue: string): string | null {
-  if (!inputValue.startsWith("/")) {
-    return null;
-  }
-  const commandToken = inputValue.slice(1).match(/^\S*/)?.[0] ?? "";
-  return commandToken.toLowerCase();
+  return inputValue.match(/^\/(\S*)$/)?.[1]?.toLowerCase() ?? null;
+}
+
+export function resolveSlashInput(input: string, commands: readonly SlashCommandOption[]) {
+  if (!input.startsWith("/")) return null;
+  const [token] = input.split(/\s/, 1);
+  const command = commands.find(option => option.command === token.toLowerCase());
+  return { token, command, args: input.slice(token.length).trim() };
 }
 
 export function matchingSlashCommands(
@@ -170,18 +179,4 @@ export function nextEnabledSlashCommandIndex(
 export function firstEnabledSlashCommandIndex(commands: SlashCommandOption[]): number {
   const index = commands.findIndex((command) => !command.disabled);
   return index === -1 ? 0 : index;
-}
-
-export function getSlashCommandArgs(inputValue: string, command: string): string {
-  const trimmedInput = inputValue.trim();
-  if (!trimmedInput.startsWith(command)) {
-    return "";
-  }
-
-  const nextChar = trimmedInput.charAt(command.length);
-  if (nextChar && !/\s/.test(nextChar)) {
-    return "";
-  }
-
-  return trimmedInput.slice(command.length).trim();
 }

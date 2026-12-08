@@ -12,20 +12,31 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
 import psutil
+from boxteam_plugin_sdk.commands import (
+    PluginCommandRegistration,
+    PluginCommandRegistrationsDTO,
+    PluginRuntimeIdentity,
+    PluginServiceDescriptor,
+    PluginShutdownDTO,
+)
+from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.observation import RuntimeObservationStatus
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.core.config_sources import config_revision
 from app.core.env import get_project_root
+from app.core.failures import report_failure
 from app.core.file_permissions import restrict_private_path_access
-from app.core.shielded_cleanup import run_cleanup_shielded, run_sync_shielded
-from app.gateway.plugins.dependencies import validate_runtime_target
+from app.core.shielded_cleanup import run_sync_shielded
+from app.gateway.plugins.dependencies import validate_gateway_runtime_target
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.plugins.sources import plugin_sources
 from app.gateway.runtime.process_lifecycle import (
@@ -45,18 +56,15 @@ from app.runtime.windows_fs import native_process_path
 from app.schemas.gateway.diagnostics import PluginRuntimeObservationDTO
 from app.schemas.gateway.plugin_commands import (
     PluginCommandPublication,
-    PluginCommandRegistration,
-    PluginCommandRegistrationsDTO,
     PluginCommandSnapshotDTO,
 )
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginInstanceStatus,
     PluginInstanceView,
-    PluginShutdownDTO,
     ServicePluginManifest,
 )
-from app.schemas.runtime_observation import RuntimeObservationStatus
+from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 from app.services.infrastructure.config.plugin_private_inputs import (
     PluginPrivateInputStore,
     requires_private_delivery,
@@ -66,9 +74,22 @@ from configs.plugin_parameters import (
     PluginParameters,
     plugin_parameters,
 )
+from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
 logger = logging.getLogger(__name__)
 Slot = tuple[str, str, str | None]
+
+
+class ChannelRuntimeHooks(Protocol):
+    """通道领域 owner 注入的最小生命周期接口。"""
+
+    async def activate(self, slot: PluginSlot, parameters: dict[str, JsonValue] | None) -> None: ...
+
+    async def reconcile(
+        self, slot: PluginSlot, parameters: dict[str, JsonValue], configuration_revision: str,
+    ) -> None: ...
+
+    async def deactivate(self, slot: PluginSlot) -> None: ...
 
 
 class _ProcessRecord(BaseModel):
@@ -85,14 +106,14 @@ class _ProcessRecord(BaseModel):
     token: str
 
 
-def gateway_plugin_bindings(payload: dict[str, object]) -> list[PluginBinding]:
+def gateway_plugin_bindings(payload: dict[str, object], *, section: str = "runtime") -> list[PluginBinding]:
     plugins = payload.get("plugins", {})
     if not isinstance(plugins, dict):
         raise TypeError("plugins 必须是对象")
-    runtime = plugins.get("runtime", {})
+    runtime = plugins.get(section, {})
     if not isinstance(runtime, dict):
-        raise TypeError("plugins.runtime 必须是对象")
-    bindings = [PluginBinding.model_validate(entry) for entry in runtime.get("entries", [])]
+        raise TypeError(f"plugins.{section} 必须是对象")
+    bindings = [PluginBinding.model_validate(resolve_plugin_version(entry)) for entry in runtime.get("entries", [])]
     keys = [(binding.package_id, binding.plugin_id) for binding in bindings]
     if len(keys) != len(set(keys)) or any(binding.workspace_id is not None for binding in bindings):
         raise ValueError("Gateway 插件绑定必须唯一且不能包含 workspace_id")
@@ -101,13 +122,51 @@ def gateway_plugin_bindings(payload: dict[str, object]) -> list[PluginBinding]:
 
 def workspace_default_bindings(payload: dict[str, object]) -> list[PluginBinding]:
     """模板沿原配置数组替换，不充当当前工作区绑定。"""
-    plugins = payload.get("plugins", {})
-    if not isinstance(plugins, dict):
-        raise TypeError("plugins 必须是对象")
-    defaults = plugins.get("workspace_defaults", {})
-    if not isinstance(defaults, dict):
-        raise TypeError("plugins.workspace_defaults 必须是对象")
-    return gateway_plugin_bindings({"plugins": {"runtime": defaults}})
+    return gateway_plugin_bindings(payload, section="workspace_defaults")
+
+
+def freeze_workspace_plugin_defaults(
+    payload: dict[str, object], *, revision: str, intent_id: str,
+) -> WorkspacePluginCreation | None:
+    bindings = workspace_default_bindings(payload)
+    if not bindings:
+        return None
+    entries = payload["plugins"]["workspace_defaults"]["entries"]
+    return WorkspacePluginCreation(intent_id=intent_id, revision=revision, bindings=bindings,
+        follow_bundled=[f"{entry['package_id']}/{entry['plugin_id']}" for entry in entries
+                        if entry["package_version"] == BUNDLED_PLUGIN_VERSION])
+
+
+def _without_channel_account_entries(values: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """只移除账号事实叶；其余插件参数变化仍沿原实例替换。"""
+
+    projected = dict(values)
+    channels = values.get("channels")
+    if not isinstance(channels, dict):
+        return projected
+    projected_channels = dict(channels)
+    accounts = channels.get("accounts")
+    if isinstance(accounts, dict):
+        projected_accounts = {
+            key: value for key, value in accounts.items() if key != "entries"
+        }
+        if projected_accounts:
+            projected_channels["accounts"] = projected_accounts
+        else:
+            projected_channels.pop("accounts", None)
+    if projected_channels:
+        projected["channels"] = projected_channels
+    else:
+        projected.pop("channels", None)
+    return projected
+
+
+def _only_channel_accounts_changed(
+    previous: dict[str, JsonValue], candidate: dict[str, JsonValue],
+) -> bool:
+    return previous != candidate and (
+        _without_channel_account_entries(previous) == _without_channel_account_entries(candidate)
+    )
 
 
 @dataclass(slots=True)
@@ -129,6 +188,8 @@ class PluginSlot:
     state: str = "stopped"
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     commands: dict[str, PluginCommandRegistration] = field(default_factory=dict)
+    channel_registrations: dict[str, object] = field(default_factory=dict)
+    channel_configuration_revision: str | None = None
     observation_error: str | None = None
     exit_waiter: asyncio.Task[None] | None = None
     command_validators: dict[str, tuple[Draft202012Validator, Draft202012Validator]] = field(init=False)
@@ -140,8 +201,6 @@ class PluginSlot:
                                    for command in self.declaration.contributes.commands} if self.declaration else {}
 
     def describe(self) -> dict[str, object]:
-        if self.process is not None and self.state == "ready" and not self.process.is_alive():
-            self.state, self.error = "failed", "插件进程已退出；需显式重启，不自动重放在途操作"
         return {"gateway_id": self.gateway_id, "instance_scope": "workspace" if self.binding.workspace_id is not None else "gateway",
                 "binding": self.binding.model_dump(mode="json"), "revision": self.revision,
                 "state": self.state, "error": self.error,
@@ -167,6 +226,7 @@ class GatewayPluginRuntime:
         self.private_inputs = PluginPrivateInputStore(directory=home / "credentials/plugins",
             gateway_id=gateway_id, workspace_id=None)
         self.workspace_parameters: Callable[[PluginBinding, str], Awaitable[dict[str, JsonValue]]] | None = None
+        self.channel_hooks: ChannelRuntimeHooks | None = None
         self.changed = asyncio.Event()
 
     def _publish(self) -> None:
@@ -200,14 +260,16 @@ class GatewayPluginRuntime:
                 await wait_process_exit(process_id)
             except asyncio.CancelledError:
                 raise
-            except Exception as error:
-                slot.error = f"插件退出通知失败: {error}"
-                logger.exception("插件退出等待失败: binding=%s", slot.binding)
+            except Exception as error:  # noqa: BLE001 — 原 owner 边界结算任意失败，并报告安全诊断。
+                slot.error = bounded_failure_text(f"插件退出通知失败: {failure_message(error)}")
+                report_failure(error, detail=f"插件退出等待失败: binding={slot.binding}", diagnostic_logger=logger)
             else:
                 if isinstance(slot.process, ManagedProcess):
                     # 系统退出通知不收割 Popen 子进程；在发布 failed 前回收已退出的根。
-                    slot.process.process.poll()
-                slot.error = "插件进程已退出；需显式重启，不自动重放在途操作"
+                    exit_code = slot.process.process.poll()
+                    slot.error = f"插件进程已退出: exit_code={exit_code}；需显式重启，不自动重放在途操作"
+                else:
+                    slot.error = "插件进程已退出；需显式重启，不自动重放在途操作"
             slot.state = "failed"
             slot.stopped.set()
             self._publish()
@@ -239,17 +301,10 @@ class GatewayPluginRuntime:
         # 安装校验整包；运行准入只核当前插件，不能让兄弟插件的环境要求串扰。
         runtimes = {entry.runtime for entry in package.manifest.plugins
                     if entry.id == binding.plugin_id and entry.runtime is not None}
-        if not runtimes:
-            return
-        node_executable = os.environ.get("BOXTEAM_NODE_BIN")
-        if "node" in runtimes and (not node_executable or not Path(node_executable).is_absolute()):
-            raise ValueError("Node 插件需要已配置的绝对 BOXTEAM_NODE_BIN，不临时发现或下载")
-        if package.manifest.target is None:
-            raise RuntimeError("代码插件包缺少目标运行环境")
-        validate_runtime_target(package.manifest.target, runtimes=runtimes,
-            node_executable=node_executable, python_executable=resolve_python_executable())
-        self.packages.validate_runtime_dependencies(binding.package_id, binding.package_version,
-            plugin_id=binding.plugin_id)
+        if runtimes:
+            validate_gateway_runtime_target(package.manifest.target, runtimes=runtimes)
+            self.packages.validate_runtime_dependencies(binding.package_id, binding.package_version,
+                plugin_id=binding.plugin_id)
 
     def validate(self, payload: dict[str, object]) -> None:
         plugin_sources(payload)
@@ -318,8 +373,8 @@ class GatewayPluginRuntime:
                 try:
                     await self._observation(slot, apply=True)
                 except (httpx.HTTPError, ValueError, RuntimeError) as error:
-                    slot.observation_error = f"诊断应用失败: {error}"
-                    logger.exception("插件诊断配置应用失败: slot=%s", key)
+                    slot.observation_error = bounded_failure_text(f"诊断应用失败: {failure_message(error)}")
+                    report_failure(error, detail=f"插件诊断配置应用失败: slot={key}", diagnostic_logger=logger)
                 else:
                     slot.observation_error = None
 
@@ -338,7 +393,7 @@ class GatewayPluginRuntime:
                         raise RuntimeError(f"插件诊断尚不可用: state={slot.state}")
                     actual = await self._observation(slot)
                 except (httpx.HTTPError, ValueError, RuntimeError) as read_error:
-                    error = f"诊断状态读取失败: {read_error}"
+                    error = bounded_failure_text(f"诊断状态读取失败: {failure_message(read_error)}")
                 result.append(PluginRuntimeObservationDTO(
                     instance=PluginInstanceView.model_validate(slot.receipt.model_dump(exclude={"log_sink"})),
                     observation=actual, error=error,
@@ -357,9 +412,9 @@ class GatewayPluginRuntime:
                     self.skill_sources.remove_plugin(key)
                     try:
                         await self._stop(key, slot)
-                    except Exception as error:
-                        slot.state, slot.error = "failed", str(error)
-                        logger.exception("配置已删除，插件原实例尚未完成停止: slot=%s", key)
+                    except Exception as error:  # noqa: BLE001 — 原 owner 边界结算任意失败，并报告安全诊断。
+                        slot.state, slot.error = "failed", failure_message(error)
+                        report_failure(error, detail=f"配置已删除，插件原实例尚未完成停止: slot={key}", diagnostic_logger=logger)
                     else:
                         del self.slots[key]
                     finally:
@@ -376,10 +431,10 @@ class GatewayPluginRuntime:
                 slot = (replace(previous, binding=binding, revision=revision, declaration=None,
                     parameters=values, package_digest=None, commands={}) if previous is not None else
                     PluginSlot(binding, revision, None, self.gateway_id, parameters=values, package_digest=None))
-                slot.state, slot.error = "failed", f"绑定不可用: {error}"
+                slot.state, slot.error = "failed", bounded_failure_text(f"绑定不可用: {failure_message(error)}")
                 slot.stopped.set()
                 self.slots[key] = slot
-                logger.exception("已提交插件绑定无法恢复: slot=%s", key)
+                report_failure(error, detail=f"已提交插件绑定无法恢复: slot={key}", diagnostic_logger=logger)
                 self._publish()
 
     async def apply_binding(self, binding: PluginBinding, *, revision: str, restart: bool = False,
@@ -390,21 +445,62 @@ class GatewayPluginRuntime:
             previous = self.slots.get(key)
             values = parameters
             parameters_revision = config_revision({"parameters": values})
+            same_parameters = (
+                previous is not None
+                and previous.binding.same_execution(binding)
+                and previous.parameters_revision == parameters_revision
+                and not restart
+            )
+            needs_adopted_channel_reconcile = (
+                same_parameters
+                and previous.state == "ready"
+                and previous.declaration is not None
+                and bool(previous.declaration.contributes.channels)
+                and bool(previous.channel_registrations)
+                and previous.channel_configuration_revision is None
+                and previous.error is None
+            )
             # revision 已由原配置 owner 核验；无关配置提交不要求给插件重复交接。
-            if restart and (previous is None or previous.binding != binding):
+            if restart and (previous is None or not previous.binding.same_execution(binding)):
                 raise ValueError("重启基线已失效，请读取原绑定")
-            if (previous is not None and previous.binding == binding
-                    and previous.parameters_revision == parameters_revision and not restart):
+            if same_parameters:
+                assert previous is not None
                 # 接管的 ready 实例在此恢复贡献；失败绑定不能借无关配置提交补发。
                 if previous.state == "ready":
                     self.skill_sources.publish_plugin(binding, self.packages)
-                previous.parameters = values
-                previous.revision = revision
-                self._publish()
-                return previous.describe()
+                if not needs_adopted_channel_reconcile:
+                    previous.binding = binding
+                    previous.parameters = values
+                    previous.revision = revision
+                    self._publish()
+                    return previous.describe()
             declaration = self.declaration(binding)
             if restart and (not binding.enabled or declaration.runtime is None):
                 raise ValueError("只有已开启的代码插件可以重启")
+            if (previous is not None and previous.binding.same_execution(binding) and previous.state == "ready"
+                    and not restart and declaration.contributes.channels
+                    and (needs_adopted_channel_reconcile
+                         or _only_channel_accounts_changed(previous.parameters, values))):
+                if self.channel_hooks is None:
+                    raise RuntimeError("通道账号协调 owner 尚未装配")
+                candidate = PluginSlot(binding, revision, declaration, self.gateway_id, parameters=values,
+                    package_digest=previous.package_digest)
+                runtime_parameters = await self._start_parameters(candidate, delivered_parameters)
+                try:
+                    await self.channel_hooks.reconcile(previous, runtime_parameters, revision)
+                except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                    previous.error = bounded_failure_text(f"通道账号协调失败: {failure_message(error)}")
+                    report_failure(error, detail=f"插件通道账号协调失败: slot={key}", diagnostic_logger=logger)
+                else:
+                    previous.error = None
+                    previous.channel_configuration_revision = revision
+                previous.binding = binding
+                previous.parameters = values
+                previous.parameters_revision = parameters_revision
+                previous.revision = revision
+                self._persist_record(key, previous)
+                self._publish()
+                return previous.describe()
             slot = PluginSlot(binding, revision, declaration, self.gateway_id, parameters=values,
                 package_digest=self.packages.get(binding.package_id, binding.package_version).digest,
                 log_id=previous.log_id if previous is not None and not binding.enabled else None)
@@ -413,26 +509,28 @@ class GatewayPluginRuntime:
             if previous is not None and binding.enabled and declaration.runtime is not None:
                 runtime_parameters = await self._start_parameters(slot, delivered_parameters)
             if previous is not None:
-                if previous.binding != binding:
+                if not previous.binding.same_execution(binding):
                     self.skill_sources.remove_plugin(key)
                 previous_version = previous.process_version or previous.binding.package_version
                 try:
                     await self._stop(key, previous)
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 — 原 owner 边界结算任意失败，并报告安全诊断。
                     # 期望已提交，实际句柄／回执仍属于旧实例；同一输入不得再次尝试替换。
                     slot = replace(previous, binding=binding, revision=revision, declaration=declaration,
-                        parameters=values, state="failed", error=f"停止原实例失败（原运行版本 {previous_version}；未启动新实例）: {error}", commands={})
+                        parameters=values, state="failed", error=bounded_failure_text(f"停止原实例失败（原运行版本 {previous_version}；未启动新实例）: {failure_message(error)}"), commands={})
                     self.slots[key] = slot
-                    logger.exception("插件旧实例停止失败，拒绝并行启动: slot=%s", key)
+                    report_failure(error, detail=f"插件旧实例停止失败，拒绝并行启动: slot={key}", diagnostic_logger=logger)
                     self._publish()
                     return slot.describe()
             self.slots[key] = slot
+            private_values: tuple[str, ...] = ()
             stage = "启动实例" if binding.enabled and declaration.runtime is not None else "发布贡献"
             try:
                 if binding.enabled and declaration.runtime is not None:
                     # 冷恢复的失败属于这个绑定，不阻断 Gateway 或其它插件。
                     if previous is None:
                         runtime_parameters = await self._start_parameters(slot, delivered_parameters)
+                    private_values = tuple(value for value in runtime_parameters.values() if isinstance(value, str))
                     await self._start(key, slot, parameters=runtime_parameters)
                 stage = "发布贡献"
                 self.skill_sources.publish_plugin(binding, self.packages)
@@ -440,12 +538,14 @@ class GatewayPluginRuntime:
                 slot.state, slot.error = "failed", f"{stage}被取消；需显式重启"
                 raise
             except BaseExceptionGroup as error:
-                slot.state, slot.error = "failed", f"{stage}失败: {error}"
-                logger.exception("插件启动及清理失败: slot=%s", key)
+                private_values += (slot.token,) if slot.token else ()
+                slot.state, slot.error = "failed", bounded_failure_text(f"{stage}失败: {failure_message(error, secrets=private_values)}")
+                report_failure(error, detail=f"插件启动及清理失败: slot={key}", diagnostic_logger=logger, secrets=private_values)
                 raise
-            except Exception as error:
-                slot.state, slot.error = "failed", f"{stage}失败: {error}"
-                logger.exception("插件启动或贡献发布失败: slot=%s", key)
+            except Exception as error:  # noqa: BLE001 — 原 owner 边界结算任意失败，并报告安全诊断。
+                private_values += (slot.token,) if slot.token else ()
+                slot.state, slot.error = "failed", bounded_failure_text(f"{stage}失败: {failure_message(error, secrets=private_values)}")
+                report_failure(error, detail=f"插件启动或贡献发布失败: slot={key}", diagnostic_logger=logger, secrets=private_values)
             finally:
                 self._publish()
             return slot.describe()
@@ -457,6 +557,26 @@ class GatewayPluginRuntime:
         identity = sha256(json.dumps([self.gateway_id, *key]).encode()).hexdigest()
         return self.directory / f"{identity}.json"
 
+    def _persist_record(self, key: Slot, slot: PluginSlot) -> None:
+        if slot.receipt is None or slot.base_url is None or slot.token is None:
+            raise RuntimeError("插件实例缺少持久接管身份")
+        record_path = self._record(key)
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = record_path.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream:
+            restrict_private_path_access(temporary, descriptor=stream.fileno())
+            stream.write(_ProcessRecord(
+                binding=slot.binding,
+                revision=slot.revision,
+                parameters_revision=slot.parameters_revision,
+                process_id=slot.receipt.process_id,
+                created_at=psutil.Process(slot.receipt.process_id).create_time(),
+                instance_id=slot.receipt.instance_id,
+                base_url=slot.base_url,
+                token=slot.token,
+            ).model_dump_json())
+        temporary.replace(record_path)
+
     def _check_receipt(self, slot: PluginSlot, receipt: PluginInstanceStatus, instance_id: str) -> None:
         assert slot.declaration is not None
         binding, plugin = slot.binding, slot.declaration
@@ -465,9 +585,12 @@ class GatewayPluginRuntime:
         actual = (receipt.gateway_id, receipt.package_id, receipt.package_version, receipt.plugin_id, receipt.instance_scope,
                   receipt.workspace_id, receipt.instance_id, receipt.management_protocol_version,
                   receipt.extension_contract_version, receipt.status)
-        if actual != expected or [service.model_dump() for service in receipt.services] != [
-            service.model_dump() for service in plugin.contributes.services
-        ]:
+        expected_services = {
+            service.service_id: PluginServiceDescriptor.model_validate(service.model_dump()).model_dump()
+            for service in plugin.contributes.services
+        }
+        actual_services = {service.service_id: service.model_dump() for service in receipt.services}
+        if actual != expected or actual_services != expected_services:
             raise ValueError("插件 ready 身份、合同或服务清单与精确绑定不符")
         missing = {"status", "shutdown", "observation"} - set(receipt.capabilities)
         if missing:
@@ -509,14 +632,18 @@ class GatewayPluginRuntime:
         if slot.binding.workspace_id is not None:
             environment["WORKSPACE_ROOT"] = str(self.workspace_root(slot.binding.workspace_id))
             environment["BOXTEAM_WORKSPACE_ID"] = slot.binding.workspace_id
-        environment["BOXTEAM_PLUGIN_INSTANCE"] = json.dumps({
-            **slot.binding.model_dump(exclude={"enabled"}), "gateway_id": self.gateway_id,
+        environment["BOXTEAM_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
+            **slot.binding.model_dump(exclude={"enabled", "pinned"}), "gateway_id": self.gateway_id,
             "instance_scope": slot.declaration.instance_scope,
             "instance_id": instance_id, "management_protocol_version": 1, "extension_contract_version": 1,
-            "services": [service.model_dump() for service in slot.declaration.contributes.services]})
+            "services": [service.model_dump() for service in slot.declaration.contributes.services]}).model_dump_json()
+        # v1 保留既有必需字段；SDK 只提取执行描述，展示与权限仍由宿主负责。
         environment["BOXTEAM_PLUGIN_COMMANDS"] = json.dumps([
             command.model_dump(mode="json") for command in slot.declaration.contributes.commands
         ])
+        environment["BOXTEAM_PLUGIN_CHANNELS"] = json.dumps([
+            channel.model_dump(mode="json") for channel in slot.declaration.contributes.channels
+        ], ensure_ascii=False)
         environment["BOXTEAM_PLUGIN_PARAMETERS"] = json.dumps(parameters, ensure_ascii=False)
         environment["BOXTEAM_RUNTIME_LOGGING"] = json.dumps(self.settings()["logging"])
         environment["BOXTEAM_RUNTIME_OBSERVATION"] = json.dumps({"instance_id": instance_id,
@@ -575,14 +702,10 @@ class GatewayPluginRuntime:
                 slot.commands = await self._command_registrations(slot, instance_id, slot.base_url, token)
                 slot.process.confirm_service_identity(receipt.process_id)
                 slot.receipt, slot.state = receipt, "ready"
-                record_path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = record_path.with_suffix(".tmp")
-                with temporary.open("w", encoding="utf-8") as stream:
-                    restrict_private_path_access(temporary, descriptor=stream.fileno())
-                    stream.write(_ProcessRecord(binding=slot.binding, revision=slot.revision, parameters_revision=slot.parameters_revision,
-                        process_id=receipt.process_id, created_at=psutil.Process(receipt.process_id).create_time(),
-                        instance_id=instance_id, base_url=slot.base_url, token=token).model_dump_json())
-                temporary.replace(record_path)
+                if self.channel_hooks is not None and slot.declaration.contributes.channels:
+                    await self.channel_hooks.activate(slot, parameters)
+                    slot.channel_configuration_revision = slot.revision
+                self._persist_record(key, slot)
                 self._watch_exit(slot)
                 return
         except BaseException as error:
@@ -622,6 +745,8 @@ class GatewayPluginRuntime:
         slot.process = AdoptedManagedProcess(receipt.process_id, ownership)
         slot.process_version = record.binding.package_version
         slot.receipt, slot.base_url, slot.token, slot.state = receipt, record.base_url, record.token, "ready"
+        if self.channel_hooks is not None and slot.declaration.contributes.channels:
+            await self.channel_hooks.activate(slot, None)
         self._watch_exit(slot)
         return slot
 
@@ -682,6 +807,12 @@ class GatewayPluginRuntime:
         slot.stopped.set()
         if slot.process is not None:
             slot.state = "stopping"
+        channel_error: Exception | None = None
+        if self.channel_hooks is not None and slot.channel_registrations:
+            try:
+                await self.channel_hooks.deactivate(slot)
+            except Exception as error:  # noqa: BLE001 — 仍须继续结清原进程，结尾报告通道释放失败。
+                channel_error = error
         await self._release_exit_waiter(slot)
         self._publish()
         if slot.process is not None:
@@ -712,11 +843,13 @@ class GatewayPluginRuntime:
             self._record(key).unlink(missing_ok=True)
         slot.state = "stopped"
         self._publish()
+        if channel_error is not None:
+            raise RuntimeError("插件通道观察与发送准入未完整撤销") from channel_error
 
     def service(self, binding: PluginBinding, *, service_id: str, instance_id: str,
                 websocket: bool = False) -> tuple[str, str, asyncio.Event, str]:
         slot = self.slots.get(self.key(binding))
-        if slot is None or slot.binding != binding:
+        if slot is None or not slot.binding.same_execution(binding):
             raise LookupError("插件绑定不可用或版本已切换")
         if not binding.enabled or slot.state != "ready" or slot.receipt is None:
             raise LookupError(f"插件尚未就绪: state={slot.state}, error={slot.error}")

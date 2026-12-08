@@ -35,17 +35,17 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_catalog_startup_identity import (
     startup_container as startup_container,  # noqa: PLC0414
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     assert_closed,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
+    maintenance_case as maintenance_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
-from tests.support.workspaces import (
-    prepare_test_workspace,
-    render_test_workspace_config,
-)
+from tests.support.workspaces import prepare_test_workspace
 
 
 @pytest.fixture
@@ -166,20 +166,6 @@ async def test_real_double_mount_holds_access_through_writer_shutdown(
     for root in case.roots.values():
         with AttachmentMaintenanceLock(root / ".boxteam/attachments", exclusive=True):
             pass
-
-
-@pytest.fixture
-def maintenance_case(mounted_case: MountedCase) -> MountedCase:
-    # 关闭验收只创建Session，不调用模型或读取个人Provider凭据。
-    config = json.loads(render_test_workspace_config(
-        (Path.cwd() / "configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
-    ))
-    for provider in config["llm"]["providers"]:
-        provider["api_key"] = "maintenance-contract-unused-key"
-        provider.pop("auth", None)
-    for root in mounted_case.roots.values():
-        (root / ".boxteam/workspace.jsonc").write_text(json.dumps(config, ensure_ascii=False) + "\n")
-    return mounted_case
 
 
 @pytest.mark.parametrize("interruption", ["deadline", "cancel"])

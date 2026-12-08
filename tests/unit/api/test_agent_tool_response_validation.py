@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+from boxteam_plugin_sdk.failures import failure_message
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
@@ -17,15 +18,15 @@ from pydantic import ValidationError
 from app.api import agents, tools
 from app.api.deps import (
     get_agent_service,
-    get_tool_service,
+    get_agent_tool_settings_service,
     get_tool_test_service,
     verify_local_token,
 )
 from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.agent import AgentDTO
 from app.services.business.agent_service import AgentService
+from app.services.business.agent_tool_settings.service import ToolNotFoundError
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.tool_service import ToolNotFoundError
 
 REQUEST_ID = "req-agent-tool-validation"
 CASES = [
@@ -40,11 +41,11 @@ CASES = [
     ),
     pytest.param(
         "PUT",
-        "/agents/default/workspace-default-provider",
-        {"provider_id": "primary"},
-        "set_provider",
+        "/agents/default/workspace-default-model-plan",
+        {"model_plan_id": "default"},
+        "set_model",
         404,
-        id="provider-default",
+        id="model-default",
     ),
     pytest.param("GET", "/tools", None, "list", 400, id="tool-list"),
     pytest.param("GET", "/tools/read_file", None, "get", 400, id="tool-get"),
@@ -74,10 +75,10 @@ class BoundaryService:
     async def set_workspace_default_agent(self, agent_id: str) -> NoReturn:
         self._fail("set_agent")
 
-    async def set_workspace_default_provider(
-        self, agent_id: str, provider_id: str
+    async def set_workspace_default_model_plan(
+        self, agent_id: str, model: object
     ) -> NoReturn:
-        self._fail("set_provider")
+        self._fail("set_model")
 
     async def start(self, *, tool_name: str, request: object) -> NoReturn:
         self._fail("start")
@@ -97,7 +98,7 @@ def boundary_client() -> Iterator[tuple[TestClient, BoundaryService]]:
             error_type, workspace_app.exception_handlers[error_type]
         )
     application.dependency_overrides[verify_local_token] = lambda: "local"
-    for dependency in (get_agent_service, get_tool_service, get_tool_test_service):
+    for dependency in (get_agent_service, get_agent_tool_settings_service, get_tool_test_service):
         application.dependency_overrides[dependency] = lambda: service
     with TestClient(
         application, raise_server_exceptions=False, headers={"X-Request-ID": REQUEST_ID}
@@ -135,7 +136,7 @@ def test_internal_validation_is_server_failure_without_echo(
                 "model": "model",
                 "tools": [],
                 "capabilities": [],
-                "providers": [],
+                "models": [],
             }
         )
     service.error = captured.value
@@ -143,7 +144,7 @@ def test_internal_validation_is_server_failure_without_echo(
     assert response.status_code == 500, response.text
     assert response.json() == {
         "code": 500,
-        "message": "请求处理失败: stage=http_request, error=ValidationError",
+        "message": "请求处理失败: stage=http_request, error=ValidationError, reason=" + failure_message(service.error),
         "data": None,
         "request_id": REQUEST_ID,
     }
@@ -156,9 +157,9 @@ def test_internal_validation_is_server_failure_without_echo(
     diagnostics = [
         record
         for record in caplog.records
-        if record.exc_info and record.exc_info[1] is service.error
+        if "ValidationError:" in record.getMessage() and record.exc_info is None
     ]
-    assert len(diagnostics) == 1 and "agent-tool-sentinel" in caplog.text
+    assert len(diagnostics) == 1 and "ValidationError" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -186,8 +187,8 @@ def test_business_rejection_keeps_status_and_request_identity(
     [
         (
             "PUT",
-            "/agents/default/workspace-default-provider",
-            {"provider_id": "primary"},
+            "/agents/default/workspace-default-model-plan",
+            {"model_plan_id": "default"},
             TypeError("默认配置结构损坏"),
             409,
         ),
@@ -215,7 +216,7 @@ def test_specific_business_error_keeps_existing_classification(
     ("path", "payload"),
     [
         ("/agents/workspace-default", {}),
-        ("/agents/default/workspace-default-provider", {}),
+        ("/agents/default/workspace-default-model-plan", {}),
         ("/tools/read_file/tests", {"repetitions": 0}),
     ],
 )
@@ -270,15 +271,14 @@ def test_real_agent_catalog_validation_can_be_retried_after_repair(
     response = client.get("/api/v1/agents/default")
     assert response.status_code == 500, response.text
     assert (
-        response.json()["message"]
-        == "请求处理失败: stage=http_request, error=ValidationError"
+        response.json()["message"].startswith("请求处理失败: stage=http_request, error=ValidationError, reason=")
     )
     assert (
         response.json()["request_id"] == response.headers["X-Request-ID"] == REQUEST_ID
     )
     assert (
         "agent-catalog-sentinel" not in response.text
-        and "agent-catalog-sentinel" in caplog.text
+        and "ValidationError" in caplog.text
     )
     catalog["default"]["name"] = original_name
     repaired = client.get("/api/v1/agents/default")

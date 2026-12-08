@@ -1,4 +1,4 @@
-"""普通 HTTP 入口拒绝旧 pending 输入，保留原件并要求显式迁移。"""
+"""普通 HTTP 入口拒绝未登记转换的旧 pending 输入并保留原件。"""
 
 from __future__ import annotations
 
@@ -76,11 +76,14 @@ async def test_pending_request_failure_does_not_publish_native_storage(
         assert str(root) not in response.text
         assert "private-input.txt" not in response.text
         message = response.json()["message"]
-        assert message == "请求处理失败: stage=http_request, error=RuntimeError"
+        assert message == (
+            "请求处理失败: stage=http_request, error=RuntimeError, "
+            f"reason=pending-migration-required: session_id={session_id}; 当前版本未登记旧 pending 输入转换，原件保持不变"
+        )
         with log_path.open("rb") as log:
             log.seek(log_offset)
             diagnostics = log.read().decode()
-        assert session_id in diagnostics and "migrate_schema" in diagnostics
+        assert session_id in diagnostics and "pending-migration-required" in diagnostics
         assert f"request_id={request_id} response_started=false" in diagnostics
         receipts.append(response.json())
     path.chmod(0o644)

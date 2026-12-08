@@ -12,8 +12,9 @@ import httpx
 import pytest
 
 from app import backend_lifecycle, main
-from app.core.path_utils import build_session_catalog_components, workspace_context
+from app.core.path_utils import workspace_context
 from app.core.resource_uri import parse_attachment_uri
+from app.core.session_catalog_components import build_session_catalog_components
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.service import JobService
 from app.services.infrastructure.attachment_blob_catalog.catalog import (
@@ -26,15 +27,16 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.attachment_uploads import upload
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
     _plan_model_call,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 工作区沿本测试文件隔离。
 )
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 @pytest.mark.parametrize("wait_kind", ["connection", "queue"])
@@ -88,10 +90,10 @@ async def test_attachment_close_retains_original_owner_until_sync_work_finishes(
             assert thread.status_code == 200, thread.text
             thread_id = thread.json()["data"]["thread_id"]
             _plan_model_call(replay, selected, session_id, thread_id)
-            sent = await client.post(base + f"/sessions/{session_id}/messages", json={
+            sent = await client.post(base + f"/sessions/{session_id}/messages", json=with_message_run_operation_id({
                 "message": {"content": "保存附件", "attachments": [upload(body).model_dump(mode="json")]},
                 "run": {},
-            })
+            }))
             assert sent.status_code == 200, sent.text
             job = jobs._jobs[sent.json()["data"]["job_id"]]
             assert job.task is not None

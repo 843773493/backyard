@@ -15,33 +15,29 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 构建装具
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
-    _prepare_workspace,
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    browser_runner as browser_runner,  # noqa: PLC0414 - 同一浏览器交互及秘密边界
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    discovery_plan as discovery_plan,  # noqa: PLC0414 - 同一 model_stream 响应资产
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 原 OAuth/PKCE 服务
-)
-from tests.integration.clients.web.test_mcp_connection_authorization import (
-    test_web_authorization_reaches_original_owner_then_discovers_and_executes as _verify_web_authorization,
-)
 from tests.support.communication.federation import open_communication_triad
+from tests.support.communication.workspace import prepare_communication_workspace
+from tests.support.mcp.authorization import (
+    discovery_plan as discovery_plan,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 原 MCP handler
 )
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.web_authorization import (
+    mcp_browser_runner as mcp_browser_runner,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.web_authorization import verify_web_authorization
 from tests.support.model_stream.config import model_stream_replay
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 
 
 @pytest.fixture
 def product_case(request: pytest.FixtureRequest):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    ports = integration_port_block_for_file(context.test_file)
+    ports = integration_ports_for_file(context.test_file)
     boundary = request.param
 
     @asynccontextmanager
@@ -49,30 +45,36 @@ def product_case(request: pytest.FixtureRequest):
         assert web is True
 
         def prepare(node_context, model_port, gateway_port):
-            workspace = _prepare_workspace(node_context, model_port, gateway_port)
+            workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
             path = workspace / ".boxteam/workspace.jsonc"
             payload = read_jsonc_object(path)
-            payload["llm"] = {"providers": [{
-                "id": "control-replay", "endpoint": "https://opencode.ai/zen/v1", "model": "control-replay-model",
-                "api_key": "control-replay-key", "custom_llm_provider": "openai",
-                "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True},
-                             "supports_reasoning": {"reasoning_content": False}},
-            }]}
-            agents = payload["agents"]
+            workspace_settings = payload["settings"]["workspace"]
+            workspace_settings["llm"] = {"providers": {"control-replay": {
+                "config_ref": "#/profiles/provider.control-replay",
+                "models": {"default": {"model": "control-replay-model", "config_ref": "context:provider/control-replay"}},
+            }}}
+            payload["profiles"]["provider.control-replay"] = {
+                "extends": "context:workspace",
+                "settings": {"model_options": {"endpoint": "https://opencode.ai/zen/v1", "api_key": "",
+                    "custom_llm_provider": "openai",
+                    "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True},
+                                 "supports_reasoning": {"reasoning_content": False}}}},
+            }
+            agents = workspace_settings["agents"]
             assert isinstance(agents, dict)
-            for agent in agents.values():
-                assert isinstance(agent, dict)
-                agent["model"] = {"primary_provider": "control-replay", "fallback_providers": []}
+            workspace_settings["llm"]["model_plans"] = {"default": {
+                "name": "默认方案", "primary": {"provider_id": "control-replay", "model_id": "default"}, "fallbacks": [],
+            }}
             tools = agents["default"].setdefault("tools", {})
             tools["custom"] = [{"tool_id": "connections.manage"}]
-            payload["mcp"] = {"servers": {"schema": {
+            workspace_settings["mcp"] = {"servers": {"schema": {
                 "enabled": True, "transport": "streamable_http", "url": sibling.url,
             }}}
             if node_context.workspace_root.parent.name == "b":
-                payload["mcp"]["servers"]["secure"] = secure.configuration(
+                workspace_settings["mcp"]["servers"]["secure"] = secure.configuration(
                     redirect_uri=f"http://127.0.0.1:{ports.port(1)}/mcp-oauth-callback.html",
                 )
-            payload["context"] = {"resource_activation": {
+            workspace_settings["context"] = {"resource_activation": {
                 "default_boundary": boundary, "overrides": {"mcp_tool_catalog": boundary},
             }}
             path.write_text(json.dumps(payload), encoding="utf-8")
@@ -135,8 +137,8 @@ def product_case(request: pytest.FixtureRequest):
 
 @pytest.mark.parametrize("product_case", ["turn", "model_call"], indirect=True)
 async def test_remote_gateway_callback_reaches_original_workspace(
-    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, browser_runner, web_workbench_assets,
+    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, mcp_browser_runner, web_workbench_assets,
 ):
-    await _verify_web_authorization(
-        product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, browser_runner, web_workbench_assets,
+    await verify_web_authorization(
+        product_case, oauth_endpoint_factory, http_schema_endpoint_factory, discovery_plan, mcp_browser_runner, web_workbench_assets,
     )

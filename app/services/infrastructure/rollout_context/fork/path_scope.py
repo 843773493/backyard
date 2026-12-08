@@ -77,7 +77,7 @@ class ForkPathScope:
     def main_thread_id(self, session_id: str) -> str:
         record = self.prepared_target(session_id)
         if record is not None:
-            return record.thread_id
+            return record.creation_record.main_thread_id if record.creation_record is not None else record.thread_id
         snapshot = self.source_snapshot(session_id)
         if snapshot is not None:
             return snapshot.thread_id
@@ -110,13 +110,16 @@ class ForkPathScope:
     def prepared_fork_target_scope(
         self,
         record: SessionCreationRecord,
+        *,
+        thread_id: str | None = None,
     ) -> Iterator[Path]:
         """把创建记录 capability 限定为本次 fork 的 target 路径解析权限。"""
         if not isinstance(record, SessionCreationRecord):
             raise TypeError("prepared fork target 必须是 SessionCreationRecord")
         target_path = self._path_resolver.resolve_prepared_session_node(record)
-        thread_path = self._path_resolver.resolve_prepared_thread_node(record, record.main_thread_id)
-        target = PreparedForkTarget(record.session_id, record.main_thread_id, target_path, thread_path, record)
+        thread_id = thread_id or record.main_thread_id
+        thread_path = self._path_resolver.resolve_prepared_thread_node(record, thread_id)
+        target = PreparedForkTarget(record.session_id, thread_id, target_path, thread_path, record)
         token = self._prepared_target.set(target)
         try:
             yield target_path

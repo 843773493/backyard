@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import { expect } from "playwright/test";
 import { planChatCalls } from "../../../support/e2e_control/browser_client.mjs";
 
 const phase = process.argv[2];
-assert.ok(["before-unload", "after-unload", "workspace-browser"].includes(phase));
+assert.ok(["before-unload", "after-unload", "workspace-browser", "management-open"].includes(phase));
 const required = (name) => {
   const value = process.env[name];
   assert.ok(value, `缺少环境变量 ${name}`);
@@ -33,8 +34,12 @@ context.on("page", (opened) => {
 });
 const page = await context.newPage();
 page.setDefaultTimeout(30000);
+const panelToolbar = page.locator(".part.panel > .title");
+const toolbarAction = name => panelToolbar.getByRole("button", { name, exact: true })
+  .and(panelToolbar.locator(":not([aria-haspopup])"));
 let activeOwner;
 let activeThread;
+let pendingDeletion;
 
 function recordHttpError(response) {
   if (response.status() < 400) return;
@@ -50,6 +55,8 @@ function recordHttpError(response) {
     && record.path === `/api/v1/sessions/${item.session_id}`);
   // 只冻结响应发生时已经取得的删除回执，禁止以之后的删除追认较早的404。
   record.deletion_proof = deletion ? { ...deletion } : null;
+  record.deletion_intent = pendingDeletion && record.method === "GET"
+    && record.path === `/api/v1/sessions/${pendingDeletion.session_id}` ? { ...pendingDeletion } : null;
   result.http_errors.push(record);
   // 异步响应采集必须排空；正文读取失败也保留，不能仅凭状态码放行。
   const capture = (async () => {
@@ -90,11 +97,29 @@ async function waitUntil(label, predicate, timeout = 30000) {
   }
   throw new Error(`等待超时：${label}`);
 }
+async function ownedResourceReply(reply) {
+  assert.equal(reply.status(), 200, await reply.text());
+  const headers = await reply.request().allHeaders();
+  assert.equal(headers["x-boxteam-workspace-id"], workspaceId);
+  assert.equal(headers["x-boxteam-target-gateway-id"], gatewayId);
+  const body = await reply.json();
+  assert.ok(body.request_id);
+  assert.equal(body.request_id, reply.headers()["x-request-id"]);
+  assert.equal(body.data.workspace_id, workspaceId);
+  result.checks.push({ method: reply.request().method(), path: new URL(reply.url()).pathname,
+    query: new URL(reply.url()).search, gateway_id: gatewayId, workspace_id: workspaceId,
+    request_id: body.request_id, resource_ids: body.data.items?.map(item => item.resource_id) });
+  return body.data;
+}
 async function selectSession(sessionId) {
+  // 等原生初始编辑器恢复。欢迎标签迟到打开会取消更早发出的目录选择。
+  await page.locator(".tabs-container .tab.active").first().waitFor({ state: "visible" });
   const main = await api(`/api/v1/sessions/${sessionId}/main-thread`);
   activeOwner = { session_id: sessionId, thread_id: main.thread_id };
-  await page.getByRole("button", { name: "刷新资源树", exact: true }).click();
-  await page.locator(`button[data-session-id="${sessionId}"]`).dblclick();
+  const workspace = page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`);
+  const toggle = workspace.locator("button.session-resource-expand-toggle");
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await page.locator(`button[data-session-id="${sessionId}"]`).click();
   activeThread = page.locator(`section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"][data-thread-id="${main.thread_id}"]`);
   await activeThread.locator("#input").waitFor({ state: "visible" });
 }
@@ -109,16 +134,30 @@ async function terminalPanel() {
   await panel.waitFor({ state: "visible" });
   return panel;
 }
+async function chooseNativeMenuItem(page, label) {
+  const item = page.getByRole("menuitem", { name: label, exact: true });
+  // ActionBar 通过菜单实际导航记录当前动作，直接给 DOM 节点派发按键不会更新该索引。
+  await item.hover();
+  await expect(item).toBeFocused();
+  await page.keyboard.press("Enter");
+}
 async function command(surface, label, action, resourceId, {
-  expectedStatus = 200, expectedOwner, beforeConfirm, expectedRevision,
+  expectedStatus = 200, expectedOwner, beforeConfirm, expectedRevision, menuTrigger, menuChoice,
 } = {}) {
+  const page = surface.page();
+  if (menuTrigger) await menuTrigger.click();
   const [response, operation] = await Promise.allSettled([
-    surface.page().waitForResponse((reply) => reply.request().method() === "POST"
+    page.waitForResponse((reply) => reply.request().method() === "POST"
       && new URL(reply.url()).pathname === `/api/v1/resources/${resourceId}/${action}`),
     (async () => {
-      await surface.getByRole("button", { name: label, exact: true }).click();
+      if (menuTrigger) {
+        await chooseNativeMenuItem(page, label);
+      } else {
+        await surface.getByRole("button", { name: label, exact: true }).click();
+      }
+      if (menuChoice) await menuChoice.click();
       if (action === "delete") {
-        const dialog = surface.page().getByRole("dialog", { name: "删除浏览器", exact: true });
+        const dialog = page.getByRole("dialog", { name: "删除浏览器", exact: true });
         await dialog.waitFor({ state: "visible" });
         if (beforeConfirm) await beforeConfirm();
         await dialog.getByRole("button", { name: "删除", exact: true }).click();
@@ -140,6 +179,12 @@ async function command(surface, label, action, resourceId, {
     request_revision: requestOwner.expected_revision,
     ...(expectedOwner ? { request_owner: requestOwner.thread } : {}) });
   return payload.data;
+}
+function terminalRow(panel, resourceId) {
+  return panel.locator(`.terminal-panel-list-row[data-resource-id="${resourceId}"]`);
+}
+function terminalMenu(panel, resourceId) {
+  return terminalRow(panel, resourceId).getByRole("button", { name: /^终端操作 · / });
 }
 async function browserRow(popup, resourceId) {
   const rows = popup.locator('.resource-tree-item[data-resource-kind="browser"]');
@@ -171,8 +216,8 @@ async function terminalInput(marker) {
     request.path.startsWith("/api/gateway/attach/terminal/")
     && request.error === "net::ERR_NETWORK_CHANGED");
   await waitUntil("终端连接或模块网络失败", async () =>
-    await frame.locator("#attach-toggle.is-attached").isVisible() || moduleFailures().length > 0);
-  if (!(await frame.locator("#attach-toggle.is-attached").isVisible())) {
+    await frame.locator("#attach-toggle.is-attached").count() > 0 || moduleFailures().length > 0);
+  if (!(await frame.locator("#attach-toggle.is-attached").count())) {
     assert.equal(result.terminal_initialization_recovery, undefined, "一次页面重新加载后终端仍未连接");
     const sessionId = activeOwner.session_id;
     assert.ok(sessionId);
@@ -183,7 +228,7 @@ async function terminalInput(marker) {
     await selectSession(sessionId);
     await terminalPanel();
   }
-  await frame.locator("#attach-toggle.is-attached").waitFor({ state: "visible" });
+  await frame.locator("#attach-toggle.is-attached").waitFor({ state: "attached" });
   const input = frame.locator(".xterm-helper-textarea");
   await input.focus();
   // 参数分开拼接，断言目标不会只因命令回显而命中。
@@ -193,21 +238,96 @@ async function terminalInput(marker) {
 }
 async function attachedBrowser(popup) {
   const frame = popup.frameLocator("iframe.workspace-runtime-preview-frame.browser");
-  await frame.locator("#attach-toggle.is-attached, #attach-state-badge.failed").waitFor({ state: "attached" });
-  if (await frame.locator("#attach-state-badge.failed").count()) {
+  const overlay = frame.locator("#screen-overlay");
+  const initializationFailed = overlay.filter({ hasText: "初始化失败" });
+  await frame.locator("#attach-toggle[data-mode=attached]").or(initializationFailed).first().waitFor({ state: "attached" });
+  if (await initializationFailed.isVisible()) {
     const failures = result.failed_requests.filter((request) => request.path.startsWith("/api/gateway/attach/")
       && request.error === "net::ERR_NETWORK_CHANGED");
     assert.ok(failures.length > 0, "Browser 初始化失败，未发现模块请求的网络变更证据");
     // 只执行一次产品已有的用户重新加载，保留首次失败和恢复操作证据。
     result.browser_initialization_recovery = { action: "user_reload", failed_requests: failures };
-    await frame.locator("#screen-overlay").click();
+    await initializationFailed.click();
   }
-  await frame.locator("#attach-toggle.is-attached").waitFor({ state: "visible" });
+  await expect(frame.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+  await expect(overlay).toBeHidden();
   return frame;
+}
+
+async function chooseColorTheme(name) {
+  const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+  const picker = page.locator(".quick-input-widget");
+  await picker.locator("input").fill(name);
+  await picker.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
+  await selection;
+}
+
+async function checkAttachAppearance(frame, attachUrl, control, assertStandaloneReady) {
+  const root = frame.locator("html");
+  const appearance = () => root.evaluate(node => ({
+    scheme: node.style.colorScheme,
+    background: node.style.getPropertyValue("--bt-reading-background").trim(),
+    foreground: node.style.getPropertyValue("--bt-reading-foreground").trim(),
+  }));
+  const samples = [];
+  for (const [theme, scheme] of [["Light Modern", "light"], ["Dark Modern", "dark"]]) {
+    await chooseColorTheme(theme);
+    await expect.poll(async () => (await appearance()).scheme).toBe(scheme);
+    samples.push(await appearance());
+    await expect(frame.locator(control)).toBeAttached();
+  }
+  assert.ok(samples.every(sample => sample.background && sample.foreground));
+  assert.notEqual(samples[0].background, samples[1].background);
+  const previousDocument = await root.evaluate(() => performance.timeOrigin);
+  const attached = frame.locator(control);
+  const reloadUrl = url => url.href === attachUrl.href;
+  let releaseReload;
+  const pendingReload = new Promise(resolve => { releaseReload = resolve; });
+  const delayReload = async route => { await pendingReload; await route.continue(); };
+  await page.route(reloadUrl, delayReload);
+  try {
+    const navigation = page.waitForRequest(request => request.isNavigationRequest() && reloadUrl(new URL(request.url())));
+    await frame.locator(control).evaluate(node => {
+      const view = node.ownerDocument.defaultView;
+      view.setTimeout(() => view.location.reload(), 0);
+    });
+    await navigation;
+    await chooseColorTheme("Light Modern");
+    const reloadStarted = performance.now();
+    releaseReload();
+    await expect.poll(() => root.evaluate(() => performance.timeOrigin)).not.toBe(previousDocument);
+    // 等到新文档完成模块加载和重新附着，再核对该代收到的主题。
+    await attached.waitFor({ state: "attached" });
+    result.attachReloadMs ??= {};
+    result.attachReloadMs[new URL(attachUrl).pathname] = performance.now() - reloadStarted;
+  } finally {
+    releaseReload();
+    await page.unroute(reloadUrl, delayReload);
+  }
+  await expect.poll(appearance).toEqual(samples[0]);
+  const standalone = await context.newPage({ colorScheme: "light" });
+  const standaloneUrl = new URL(attachUrl);
+  standaloneUrl.searchParams.delete("embedded");
+  try {
+    await standalone.emulateMedia({ colorScheme: "light" });
+    await standalone.goto(standaloneUrl.href);
+    await expect(standalone.locator(control)).toBeAttached();
+    if (assertStandaloneReady) await assertStandaloneReady(standalone);
+    else await expect(standalone.locator(control)).toBeVisible();
+    assert.equal(await standalone.locator("html").evaluate(node => node.style.getPropertyValue("--bt-reading-background")), "");
+    const colors = async scheme => {
+      await standalone.emulateMedia({ colorScheme: scheme });
+      return standalone.locator("body").evaluate(node => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color]);
+    };
+    const light = await colors("light"), dark = await colors("dark");
+    assert.notDeepEqual(light, dark);
+    return { samples, reloadedProjection: await appearance(), standalone: { light, dark } };
+  } finally { await standalone.close(); }
 }
 async function deleteSession(sessionId) {
   const snapshot = await api("/api/v1/session-catalog/snapshot");
   const operationId = `op_${Bun.randomUUIDv7().replaceAll("-", "")}`;
+  pendingDeletion = { session_id: sessionId, operation_id: operationId };
   const accepted = await api("/api/v1/session-catalog/operations:enqueue", "POST", {
     intents: [{ client_operation_id: operationId, client_sequence: 1, kind: "delete_session",
       base_catalog_revision: snapshot.catalog_revision, target_node_id: sessionId }],
@@ -224,6 +344,7 @@ async function deleteSession(sessionId) {
       state: receipt.state, settlement: receipt.settlement });
     return settled;
   });
+  pendingDeletion = undefined;
 }
 async function auditHttpErrors() {
   context.off("response", recordHttpError);
@@ -255,7 +376,12 @@ async function auditHttpErrors() {
       && error.deletion_proof?.state === "committed" && error.deletion_proof.settlement === "settled"
       && typeof error.deletion_proof.operation_id === "string" && error.deletion_proof.operation_id.length > 0
       && error.path === `/api/v1/sessions/${error.deletion_proof.session_id}`;
-    error.audit = conflict ? "explicit_browser_revision_conflict" : deleted ? "committed_session_deleted" : "unclassified";
+    const deleting = error.status === 409 && body.detail?.code === "session_deletion_pending"
+      && error.request_workspace_id === workspaceId && error.request_gateway_id === gatewayId
+      && result.deleted_sessions.some(receipt => receipt.operation_id === error.deletion_intent?.operation_id
+        && receipt.session_id === error.deletion_intent.session_id);
+    error.audit = conflict ? "explicit_browser_revision_conflict" : deleted ? "committed_session_deleted"
+      : deleting ? "session_deletion_admission_closed" : "unclassified";
   }
   assert.deepEqual(result.http_errors.filter((error) => error.audit === "unclassified"), [],
     "存在未归因的HTTP错误，保留正文与精确请求身份，不按时序豁免");
@@ -286,18 +412,19 @@ try {
     result.source = source;
     result.job_id = jobId;
     const panel = await terminalPanel();
-    const createTerminal = page.waitForResponse((reply) => reply.request().method() === "POST"
-      && new URL(reply.url()).pathname === "/api/v1/resources/terminals");
-    await panel.getByLabel("终端保留范围").selectOption("thread");
-    await panel.getByRole("button", { name: "新建终端", exact: true }).click();
-    const terminalReply = await createTerminal;
-    assert.equal(terminalReply.status(), 200, await terminalReply.text());
-    const terminal = (await terminalReply.json()).data;
+    const [terminalReply] = await Promise.all([
+      page.waitForResponse((reply) => reply.request().method() === "POST"
+        && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
+      toolbarAction("新建终端").click(),
+    ]);
+    const terminal = await ownedResourceReply(terminalReply);
     assert.deepEqual(terminal.source_thread, source);
     assert.equal(terminal.retention_scope, "thread");
     result.terminal_id = terminal.resource_id;
     await terminalInput("BEFORE");
-    assert.equal((await command(panel, "保留到工作区", "promote", terminal.resource_id)).retention_scope, "workspace");
+    assert.equal((await command(panel, "保留到工作区", "promote", terminal.resource_id, {
+      menuTrigger: terminalMenu(panel, terminal.resource_id),
+    })).retention_scope, "workspace");
     const toggle = activeThread.getByRole("button", { name: "切换会话资源", exact: true });
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     await activeThread.getByRole("tab", { name: "运行与连接", exact: true }).click();
@@ -321,6 +448,8 @@ try {
       return revision !== null && revision !== browserOperationRevision;
     });
     await waitUntil("真实 Browser 导航", async () => (await api(`/api/v1/resources/${resource.resource_id}`)).metadata.url === targetUrl);
+    await frame.getByLabel("切换会话资源", { exact: true }).click();
+    await frame.getByRole("button", { name: "运行与连接", exact: true }).click();
     const promoted = await command(await browserRow(activeThread, resource.resource_id), "保留到工作区", "promote", resource.resource_id);
     assert.equal(promoted.resource_id, resource.resource_id);
     assert.equal(promoted.retention_scope, "workspace");
@@ -344,12 +473,17 @@ try {
     const other = await createSession("持久资源另一 Thread");
     await selectSession(other.session_id);
     const panel = await terminalPanel();
-    const terminal = await api(`/api/v1/resources/${result.terminal_id}`);
-    await panel.getByRole("button", { name: String(terminal.metadata.title).replace(/^终端\s*[:：]?\s*/, "") }).click();
-    const attached = await command(panel, "关联当前会话", "attach", result.terminal_id, { expectedOwner: other });
+    await terminalRow(panel, result.terminal_id).locator(".terminal-panel-list-item").click();
+    const attached = await command(panel, "关联 Thread", "attach", result.terminal_id, {
+      expectedOwner: other, menuTrigger: terminalMenu(panel, result.terminal_id),
+    });
     assert.deepEqual(attached.thread_associations, [other]);
     await terminalInput("AFTER");
-    assert.deepEqual((await command(panel, "解除关联", "detach", result.terminal_id)).thread_associations, []);
+    assert.deepEqual((await command(panel, "解除关联", "detach", result.terminal_id, {
+      menuTrigger: terminalMenu(panel, result.terminal_id),
+      menuChoice: page.locator(".quick-input-widget").getByRole("option", { name: new RegExp(other.thread_id) }),
+      expectedOwner: other,
+    })).thread_associations, []);
     const popup = await openBrowser(result.browser_id, other.session_id);
     let row = await browserRow(popup, result.browser_id);
     assert.deepEqual((await command(row, "关联当前会话", "attach", result.browser_id, { expectedOwner: other })).thread_associations, [other]);
@@ -372,7 +506,7 @@ try {
       },
     });
     await refreshPromise;
-    await popup.locator(".resource-notice.is-error").waitFor({ state: "visible" });
+    await expect(page.locator(".notifications-toasts").getByText(/外部资源 版本冲突/)).toBeVisible();
     assert.deepEqual((await api(`/api/v1/resources/${result.browser_id}`)).thread_associations, [other]);
     result.conflict_shown_and_owner_refetched = true;
     row = await browserRow(popup, result.browser_id);
@@ -389,39 +523,160 @@ try {
       assert.equal((await api(`/api/v1/resources/${resourceId}`)).status, "running");
     }
     result.session_deleted_resources_accessible = true;
+    step = "open-retained-browser-editor";
+    await frame.getByLabel("浏览器操作", { exact: true }).click();
+    await frame.getByRole("button", { name: "在编辑器中打开" }).click();
+    const browserIframe = page.locator(`iframe.workspace-runtime-preview-frame.browser[src*="browserId=${result.browser_id}"]:visible`);
+    await expect(retained.locator("iframe.workspace-runtime-preview-frame.browser")).toHaveCount(0);
+    await expect(browserIframe).toHaveCount(1);
+    await expect(browserIframe.contentFrame().locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+    assert.deepEqual((await api(`/api/v1/resources/${result.browser_id}`)).thread_associations, []);
+    result.retained_browser_editor = true;
+    step = "move-and-restore-browser-editor";
+    const groups = page.locator(".editor-group-container");
+    const browserTab = page.locator(`.tabs-container .tab[data-resource-name="${result.browser_id}"]`);
+    await expect(browserTab).toHaveCount(1);
+    const originalBrowserUrl = await browserIframe.getAttribute("src");
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.newGroupRight"));
+    await expect(groups).toHaveCount(2);
+    const destination = groups.nth(1);
+    const bounds = await destination.boundingBox();
+    assert.ok(bounds, "目标编辑器组必须可见");
+    const drop = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    await browserTab.hover();
+    await page.mouse.down();
+    try {
+      // 首次进入编辑器组只创建原生拖放层；移动到已显示的拖放层后再放下。
+      await page.mouse.move(drop.x, drop.y, { steps: 12 });
+      await expect(destination.locator("#monaco-workbench-editor-drop-overlay")).toBeAttached();
+      await page.mouse.move(drop.x + 1, drop.y + 1);
+    } finally {
+      await page.mouse.up();
+    }
+    await expect(destination.locator(browserTab)).toHaveCount(1);
+    await expect(browserTab).toHaveCount(1);
+    await expect(browserIframe.contentFrame().locator("#screen-overlay")).toBeHidden();
+    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(groups).toHaveCount(2);
+    await expect(groups.nth(1).locator(browserTab)).toHaveCount(1);
+    await expect(browserIframe).toHaveAttribute("src", originalBrowserUrl);
+    await expect(browserIframe.contentFrame().locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+    await expect(browserIframe.contentFrame().locator("#screen-overlay")).toBeHidden();
+    assert.deepEqual((await api(`/api/v1/resources/${result.browser_id}`)).thread_associations, []);
+    result.restored_browser_editor = { movedToGroup: 2, resource_id: result.browser_id };
     step = "stop-retained-resources";
-    await frame.locator("#close-browser").click();
+    const editorFrame = browserIframe.contentFrame();
+    await editorFrame.getByLabel("浏览器操作", { exact: true }).click();
+    await editorFrame.locator("#close-browser").click();
     await waitUntil("真实 Browser 停止", async () => (await api(`/api/v1/resources/${result.browser_id}`)).status === "closed");
-    await command(await terminalPanel(), "停止", "stop", result.terminal_id);
+    await terminalPanel();
+    await command(panelToolbar, "停止", "stop", result.terminal_id);
     step = "delete-retained-resources";
     for (const resourceId of [result.terminal_id, result.browser_id]) {
       const resource = await api(`/api/v1/resources/${resourceId}`);
       await api(`/api/v1/resources/${resourceId}/delete`, "POST", { expected_revision: resource.owner_revision });
     }
+    step = "restore-deleted-browser-without-replacement";
+    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await browserTab.click();
+    await expect(groups.nth(1).getByRole("alert")).toContainText("来源浏览器已删除或不再可用");
+    await expect(browserIframe).toHaveCount(0);
+    assert.deepEqual((await api("/api/v1/resources?kind=browser")).items, []);
+    result.no_browser_replacement = true;
     step = "delete-other-session";
+    // 这是装具清理，不测试删除仍在观察团队状态的 Thread；先关闭其原生编辑器。
+    const otherTab = page.locator(`.tabs-container .tab[data-resource-name="${other.thread_id}"]`);
+    await otherTab.click();
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+    await expect(otherTab).toHaveCount(0);
     await deleteSession(other.session_id);
   } else {
     const other = await createSession("工作区浏览器创建和删除");
     await selectSession(other.session_id);
+    if (phase === "management-open") {
+      step = "open-terminal-management";
+      const listReply = page.waitForResponse(reply => reply.request().method() === "GET"
+        && new URL(reply.url()).pathname === "/api/v1/resources"
+        && new URL(reply.url()).searchParams.get("kind") === "terminal");
+      const terminals = await terminalPanel();
+      assert.deepEqual((await ownedResourceReply(await listReply)).items, []);
+      const [createdReply] = await Promise.all([
+        page.waitForResponse(reply => reply.request().method() === "POST"
+          && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
+        toolbarAction("新建终端").click(),
+      ]);
+      const terminal = await ownedResourceReply(createdReply);
+      assert.deepEqual(terminal.source_thread, other);
+      assert.deepEqual(terminal.thread_associations, [other]);
+      assert.equal(terminal.retention_scope, "thread");
+      await terminals.locator(".terminal-panel-list button.active").waitFor({ state: "visible" });
+      const terminalList = await api("/api/v1/resources?kind=terminal");
+      assert.deepEqual(terminalList.items.map(item => item.resource_id), [terminal.resource_id]);
+      assert.equal(terminalList.items[0].metadata.display_buffer, undefined);
+      await terminalInput("MANAGEMENT");
+      const terminalUrl = new URL(await terminals.locator(".terminal-panel-frame").getAttribute("src"), baseUrl);
+      assert.equal(terminalUrl.searchParams.get("workspaceId"), workspaceId);
+      assert.equal(terminalUrl.searchParams.get("target_gateway_id"), gatewayId);
+      assert.equal(terminalUrl.searchParams.get("terminalId"), terminal.resource_id);
+      assert.equal(terminalUrl.searchParams.get("sessionId"), other.session_id);
+      assert.equal(terminalUrl.searchParams.get("threadId"), other.thread_id);
+      step = "terminal-appearance-in-attach";
+      result.terminalAppearance = await checkAttachAppearance(terminals.frameLocator(".terminal-panel-frame"),
+        terminalUrl, "#attach-toggle.is-attached");
+      await terminalInput("AFTER_THEME_RELOAD");
+      step = "read-selected-terminal-output";
+      const outputReply = page.waitForResponse(reply => reply.request().method() === "GET"
+        && new URL(reply.url()).pathname === `/api/v1/resources/${terminal.resource_id}`);
+      const stopped = await command(panelToolbar, "停止", "stop", terminal.resource_id);
+      assert.equal(stopped.status, "terminated");
+      const detail = await ownedResourceReply(await outputReply);
+      assert.equal(detail.resource_id, terminal.resource_id);
+      assert.ok(detail.metadata.display_buffer.includes("PERSIST_READY_MANAGEMENT"));
+      const stoppedOutput = terminals.locator(".terminal-panel-final-output");
+      await expect(stoppedOutput).toHaveAttribute("aria-busy", "false");
+      const rows = stoppedOutput.locator(".xterm-rows");
+      await expect(rows).toContainText("PERSIST_READY_AFTER_THEME_RELOAD");
+      result.stoppedOutput = { visibleMarker: "PERSIST_READY_AFTER_THEME_RELOAD", earlierMarkerInDetail: true };
+      result.terminal_management = { resource_id: terminal.resource_id, source_thread: other,
+        list_ids: terminalList.items.map(item => item.resource_id), list_omits_output: true,
+        real_pty_marker: "PERSIST_READY_MANAGEMENT", selected_output_visible: true, attach_url: terminalUrl.href };
+    }
+    step = "open-browser-management";
+    const browserListReply = phase === "management-open" ? page.waitForResponse(reply => reply.request().method() === "GET"
+      && new URL(reply.url()).pathname === "/api/v1/resources"
+      && new URL(reply.url()).searchParams.get("kind") === "browser") : null;
     const workspaceBrowsers = await browserPanel();
-    await workspaceBrowsers.getByLabel("浏览器保留范围", { exact: true }).selectOption("workspace");
+    if (browserListReply) assert.deepEqual((await ownedResourceReply(await browserListReply)).items, []);
     const [workspaceCreated] = await Promise.all([
       page.waitForResponse(reply => reply.request().method() === "POST"
         && new URL(reply.url()).pathname === "/api/v1/resources/browsers"),
-      workspaceBrowsers.getByRole("button", { name: "新建浏览器", exact: true }).click(),
+      toolbarAction("新建浏览器").click(),
     ]);
-    assert.equal(workspaceCreated.status(), 200, await workspaceCreated.text());
-    assert.equal(workspaceCreated.request().headers()["x-boxteam-workspace-id"], workspaceId);
-    assert.equal(workspaceCreated.request().headers()["x-boxteam-target-gateway-id"], gatewayId);
     const request = workspaceCreated.request().postDataJSON();
     assert.deepEqual({ session_id: request.session_id, thread_id: request.thread_id }, other);
-    const createdBody = await workspaceCreated.json();
-    assert.equal(createdBody.request_id, workspaceCreated.headers()["x-request-id"]);
-    const createdBrowser = createdBody.data;
+    const createdBrowser = await ownedResourceReply(workspaceCreated);
     assert.equal(createdBrowser.retention_scope, "workspace");
     assert.deepEqual(createdBrowser.source_thread, other);
     assert.deepEqual(createdBrowser.thread_associations, [other]);
     await attachedBrowser(workspaceBrowsers);
+    if (phase === "management-open") {
+      const browserUrl = new URL(await workspaceBrowsers.locator("iframe.workspace-runtime-preview-frame.browser").getAttribute("src"), baseUrl);
+      assert.equal(browserUrl.searchParams.get("workspaceId"), workspaceId);
+      assert.equal(browserUrl.searchParams.get("target_gateway_id"), gatewayId);
+      assert.equal(browserUrl.searchParams.get("browserId"), createdBrowser.resource_id);
+      const browserList = await api("/api/v1/resources?kind=browser");
+      assert.deepEqual(browserList.items.map(item => item.resource_id), [createdBrowser.resource_id]);
+      step = "browser-appearance-in-attach";
+      const browserFrame = workspaceBrowsers.frameLocator("iframe.workspace-runtime-preview-frame.browser");
+      const address = await browserFrame.locator("#address-input").inputValue();
+      result.browserAppearance = await checkAttachAppearance(browserFrame, browserUrl, "#attach-toggle.is-attached",
+        async standalone => expect(standalone.locator("#screen-overlay")).toBeHidden());
+      assert.equal(await browserFrame.locator("#address-input").inputValue(), address);
+      result.browser_management = { resource_id: createdBrowser.resource_id, source_thread: other,
+        list_ids: browserList.items.map(item => item.resource_id), attached: true, attach_url: browserUrl.href };
+    }
     const detachedBrowser = await command(await browserRow(workspaceBrowsers, createdBrowser.resource_id), "解除关联", "detach", createdBrowser.resource_id,
       { expectedRevision: createdBrowser.owner_revision });
     assert.deepEqual(detachedBrowser.thread_associations, []);
@@ -430,8 +685,8 @@ try {
     assert.equal(removedBrowser.status, "deleted");
     result.workspace_browser_created_and_deleted = true;
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "刷新资源树", exact: true }).waitFor({ state: "visible" });
-    await deleteSession(other.session_id);
+    await page.getByTestId("workspace-navigation-root-drop-target").waitFor({ state: "visible" });
+    if (phase === "workspace-browser") await deleteSession(other.session_id);
   }
   assert.deepEqual(result.page_errors, []);
   await auditHttpErrors();

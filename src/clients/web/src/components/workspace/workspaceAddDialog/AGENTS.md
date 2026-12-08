@@ -4,13 +4,13 @@
 
 ```text
 workspaceAddDialog/
-├── Content.tsx        设备选择、目录浏览与添加交互
+├── Content.tsx        设备选择与添加流程，复用上层 GatewayDirectoryPicker
 └── gatewayChoices.ts  从 Gateway 工作区状态派生设备选项
 ```
 
 # 可修改内容
 
-- 可以维护对话框打开后的交互和目录列表展示。
+- 可以维护对话框打开后的设备选择、导航与添加交互；目录浏览在上层共享组件中维护。
 - 可以维护只读的 Gateway 设备选项派生逻辑及其单元测试。
 
 # 不可修改内容

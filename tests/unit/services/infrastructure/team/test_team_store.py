@@ -21,7 +21,7 @@ SESSION_ID, THREAD_ID = session_id_at(CREATED), thread_id_at(CREATED)
 @pytest.fixture
 def team_store_case(tmp_path):
     control = SessionControlStore(tmp_path / "session-control.sqlite")
-    control.initialize_main_thread(THREAD_ID, CREATED, TEST_THREAD_GRAPH_BINDING)
+    control.initialize_main_thread(THREAD_ID, CREATED, TEST_THREAD_GRAPH_BINDING, agent_id="default", model_plan_id="default")
     control.initialize_fence()
     admissions = []
 
@@ -32,7 +32,7 @@ def team_store_case(tmp_path):
         yield
 
     @contextmanager
-    def owner(session_id):
+    def owner(session_id, *, read_only=False):
         assert session_id == SESSION_ID
         yield SimpleNamespace(control_store=control)
 

@@ -19,11 +19,11 @@ from app.core.workspace_identity import bind_workspace_id, load_or_create_worksp
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import router as proxy_router
-from app.services.infrastructure.log_service import LogService
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.services.infrastructure.html_snapshot_store import HtmlSnapshotStore
 
 SESSION_ID = "ses_019c257bff2c7c6989d1c38a6ae7fbf2"
 
@@ -33,8 +33,8 @@ def snapshot_endpoint(tmp_path: Path, session_bundle_factory) -> Iterator[tuple[
     sessions_root = tmp_path / ".boxteam" / "sessions"
     session_root = session_bundle_factory(sessions_root, SESSION_ID)
     resolver = get_session_path_resolver(sessions_root)
-    service = LogService(workspace_root=tmp_path, path_resolver=resolver)
-    container = SimpleNamespace(log_service=service)
+    service = HtmlSnapshotStore(workspace_root=tmp_path, path_resolver=resolver)
+    container = SimpleNamespace(html_snapshot_store=service)
 
     class Registry:
         def get(self, workspace_id: str):
@@ -106,10 +106,10 @@ def test_snapshot_corrupt_metadata_is_explicit_server_failure(snapshot_endpoint,
 
 
 def test_snapshot_wire_roundtrip_and_http_contract_reserve_removed_location() -> None:
+    from boxteam.workspace.v2 import public_pb2
     from google.protobuf import descriptor_pb2
 
     from app.main import app
-    from app.protocol.generated.boxteam.workspace.v2 import public_pb2
 
     workspace_id = "00000000-0000-4000-8000-000000000001"
     value = public_pb2.UiSnapshotResultDTO(

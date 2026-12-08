@@ -22,7 +22,7 @@ describe("MessageAttachments", () => {
     act(() => renderer.unmount());
   });
 
-  test("点击图片时把稳定附件引用交给右侧资源入口，不打开正文 modal", () => {
+  test("点击图片时打开悬浮预览，关闭后回到附件", () => {
     const opened: AttachmentRef[] = [];
     let renderer!: ReturnType<typeof create>;
     act(() => {
@@ -37,16 +37,19 @@ describe("MessageAttachments", () => {
     });
 
     const button = renderer.root.findAllByProps({
-      "aria-label": "在右侧打开附件：image.png",
+      "aria-label": "预览 image.png",
     })[0];
     act(() => button.props.onClick());
 
-    expect(opened).toEqual([image]);
-    expect(renderer.root.findAllByProps({ role: "dialog" })).toHaveLength(0);
-    renderer.unmount();
+    expect(opened).toEqual([]);
+    expect(renderer.root.findByType("dialog").props["aria-label"]).toBe("预览 image.png");
+    const close = renderer.root.findAllByType("button").find(button => button.props["aria-label"] === "关闭媒体查看器")!;
+    act(() => close.props.onClick());
+    expect(renderer.root.findAllByType("dialog")).toHaveLength(0);
+    act(() => renderer.unmount());
   });
 
-  test("通用文件即使没有图片预览也可以通过右侧入口打开", () => {
+  test("PDF 显示文件类型图标，并保留右侧打开入口", () => {
     const file: AttachmentRef = {
       file_id: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9/original/content",
       directory_uri: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_6466e450a16b77b865c5829d6b6c56d9",
@@ -69,6 +72,9 @@ describe("MessageAttachments", () => {
     const button = renderer.root.findAllByProps({
       "aria-label": "在右侧打开附件：report.pdf",
     })[0];
+    expect(button.findByProps({
+      className: "attachment-file-icon codicon codicon-file-pdf",
+    }).props["aria-hidden"]).toBe("true");
     act(() => button.props.onClick());
 
     expect(opened).toEqual([file]);

@@ -1,3 +1,4 @@
+import { TranscriptTestView } from "../../tests/fixtures/transcriptView";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -8,7 +9,7 @@ import { cloneMaps } from "../../state/appStateMaps";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { createSessionTurnTimeline, upsertTurns } from "../../state/session/turnTimeline";
-import { TurnActivitySummary } from "../../components/chat/turn/TurnActivitySummary";
+import { TurnActivitySummary as OriginalTurnActivitySummary } from "../../components/chat/turn/TurnActivitySummary";
 import { useSessionJobTurnLoader } from "../session/useSessionTurnTimeline";
 import {
   HISTORY_SOURCE_BINDING,
@@ -28,12 +29,63 @@ import {
   wait,
 } from "./testFixtures";
 import { useSessionTurnHistory } from "./useSessionTurnHistory";
+import { createMessageStreamState } from "../../state/messageStream/state";
+import { applyMessageStreamEvent } from "../../state/messageStream/eventReducer";
 
 afterEach(() => {
   restoreTurnHistoryTestGlobals();
 });
 
 describe("useSessionTurnHistory pending bootstrap", () => {
+  test("派发后尚无输出即补读来源 metadata，后续 token 不增加请求", async () => {
+    const state = appState();
+    const turn = { ...bootstrap("ready", 1).latest_turn!, status: "running" as const };
+    state.activeJobIdsBySession.set(SCOPE_KEY, turn.job_id);
+    state.pendingConversations.set(SCOPE_KEY, [{ conversationId: turn.turn_id, displayMode: "live",
+      sessionId: SESSION_ID, threadId: THREAD_ID, turnId: turn.turn_id, jobId: turn.job_id,
+      status: "running", pending: true, source: "pending", userMessage: null, assistantMessages: [], events: [] }]);
+    state.turnTimelinesBySession.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turn]),
+      phase: "ready", scopeKey: SCOPE_KEY, threadId: THREAD_ID });
+    const reads: Array<{ ids: string[]; identity: string | null; include?: string[] }> = [];
+    const load: ReturnType<typeof useSessionTurnHistory>["loadTurnDetails"] = async (ids, identity = null, _refresh, include) => {
+      reads.push({ ids, identity, include });
+    };
+    const setState = () => {};
+    function Harness({ value }: { value: AppState }): React.ReactNode {
+      const latest = React.useRef(value);
+      latest.current = value;
+      useSessionJobTurnLoader({ state: value, loadTurnDetails: load, latestStateRef: latest,
+        sessionCacheKey: SCOPE_KEY, setState });
+      return null;
+    }
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<Harness value={state} />); });
+    const update = async (modelCallId: string, text: string) => {
+      const stream = applyMessageStreamEvent(
+        createMessageStreamState(SESSION_ID, turn.turn_id, "stream-context", SCOPE_KEY, THREAD_ID), {
+          type: "model.started", event_id: modelCallId, event_seq: 1, session_id: SESSION_ID,
+          thread_id: THREAD_ID, turn_id: turn.turn_id, turn_stream_id: "stream-context",
+          model_call_id: modelCallId, payload: { model_call_id: modelCallId, attempt: 1 },
+        });
+      if (text) stream.blocks = [{ block_id: "block-context", model_call_id: modelCallId, block_index: 0,
+        carrier_type: "text", status: "running", text, items: [], redacted: false, projection: "detail" }];
+      await act(async () => { renderer.update(<Harness value={{ ...state,
+        messageStreamsByTurnStream: new Map([["stream-context", stream]]) }} />); });
+    };
+    try {
+      expect(reads).toHaveLength(0);
+      await update("call-first", "");
+      expect(reads).toHaveLength(1);
+      await update("call-first", "第一个 token");
+      await update("call-first", "更多 token");
+      await update("call-next", "下一次请求");
+      expect(reads).toEqual([
+        { ids: [turn.turn_id], identity: `active-turn:${turn.turn_id}:call-first`, include: ["metadata", "user"] },
+        { ids: [turn.turn_id], identity: `active-turn:${turn.turn_id}:call-next`, include: ["metadata", "user"] },
+      ]);
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test.each(["snapshot_first", "metadata_first", "queued_to_active", "internal_turn",
     "metadata_then_full", "full_then_metadata", "completed_metadata_expand"] as const)(
     "真实活动 Turn reader 在 %s 顺序下读取一次根消息和 metadata 并保留 live 内容", async (order) => {
@@ -51,8 +103,8 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       const metadataResponse = new Promise<Response>((resolve) => { resolveMetadata = resolve; });
       const pendingResponse = new Promise<Response>((resolve) => { resolvePending = resolve; });
       const fullResponse = new Promise<Response>((resolve) => { resolveFull = resolve; });
-      const requests: Array<{ direction: string; turn_ids?: string[]; include?: string[] }> = [];
-      const fullParts = [{ part_id: "part_active_body", kind: "text" as const, projection: "detail" as const,
+      const requests: Array<{ direction: string; turn_ids?: string[]; include?: string[]; source_view_id?: string; source_view_revision?: number }> = [];
+      const fullParts = [{ id: "part_active_body", kind: "text" as const, projection: "detail" as const,
         status: "completed" as const, source: { message_sequence: 1 }, text: "历史完整正文" }];
       const initialState = appState();
       const live: ConversationView = {
@@ -77,7 +129,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           attachments: [], execution_binding: { job_id: jobId,
             turn_id: order === "internal_turn" ? null : turnId,
             admission_idempotency_key: "admission_active_metadata" },
-          delivery_policy: "after_turn", enqueue_sequence: 1, position: 0,
+          queue_dispatch_policy: "after_execution", reorderable: true, enqueue_sequence: 1, position: 0,
           status: "queued", agent_id: "default",
           message_created_at: "2026-10-09T00:00:00Z",
           message_metadata: { updated_at: "2026-10-09T00:00:01Z" },
@@ -100,7 +152,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         if (path.endsWith("/main-thread/pending-requests")) return pendingResponse;
         if (path.endsWith("/history")) {
           const parameters = JSON.parse(String(args[1]?.body));
-          if (parameters.direction === "tail") return emptyHistoryPageResponse("req_active_tail");
+          if (parameters.direction === "tail" && !parameters.turn_ids) return emptyHistoryPageResponse("req_active_tail");
           requests.push(parameters);
           return parameters.include?.length === 2 && parameters.include.includes("metadata") && parameters.include.includes("user")
             ? metadataResponse : fullResponse;
@@ -121,8 +173,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, getCurrentTimeline,
           reloadNonce: state.sessionHistoryReloadNonce, setState });
         useSessionJobTurnLoader({ state, loadTurnDetails: history.loadTurnDetails,
-          latestStateRef: latest, sessionCacheKey: SCOPE_KEY,
-          refreshTurnHistory: history.refreshTurnHistory, setState });
+          latestStateRef: latest, sessionCacheKey: SCOPE_KEY, setState });
         const conversation = getConversationsForSession(SESSION_ID, state, SCOPE_KEY)[0];
         if (order === "completed_metadata_expand" && conversation?.displayMode === "history") {
           return <TurnActivitySummary conversation={conversation} groups={[]} showRawDetails={false}
@@ -138,7 +189,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           user_messages: userMessages,
           status: order === "completed_metadata_expand" ? "completed" : "running",
           root_logical_item_ordinal: 15, activity_stats: { duration_ms: 1000, item_count: 1 },
-          final_response: "", response_preview: "", response_parts: [] }],
+          final_response: "", response_preview: "", response_items: [] }],
       } });
       const full = Response.json({ code: 0, message: "ok", request_id: "req_active_full", data: {
         thread_id: THREAD_ID,
@@ -148,7 +199,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           user_messages: userMessages,
           status: order === "completed_metadata_expand" ? "completed" : "running",
           root_logical_item_ordinal: 15, activity_stats: { duration_ms: 1000, item_count: 1 },
-          final_response: "历史完整正文", response_preview: "历史完整正文", response_parts: fullParts }],
+          final_response: "历史完整正文", response_preview: "历史完整正文", response_items: fullParts }],
       } });
       const pending = Response.json({ code: 0, message: "ok", request_id: "req_active_pending", data: snapshot });
       let renderer!: ReactTestRenderer;
@@ -172,7 +223,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           updateState((previous) => {
             const next = cloneMaps(previous);
             writePendingSnapshot(next.pendingConversations, next.activeJobIdsBySession,
-              { ...snapshot, active_job_id: jobId, snapshot_version: 3 }, SCOPE_KEY);
+              { ...snapshot, active_job_id: jobId, snapshot_version: 3 }, SCOPE_KEY, next.pendingQueueVersions);
             return next;
           });
           await wait(40);
@@ -187,7 +238,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       }
       if (order === "full_then_metadata") {
         await act(async () => { resolveFull(full); await fullRequest; await wait(30); });
-        expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId]?.response_parts)
+        expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId]?.response_items)
           .toEqual(fullParts);
       }
       if (order !== "metadata_first") {
@@ -200,17 +251,17 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         expect(getConversationsForSession(SESSION_ID, currentState, SCOPE_KEY)[0]?.displayMode).toBe("history");
         await act(async () => { renderer.root.findByType("button").props.onClick(); await wait(30); });
         expect(requests).toHaveLength(2);
-        expect(renderer.root.findByProps({ className: "chat-thinking-preview" }).children.join(""))
-          .toBe("耗时 1.0s · Item 1 项");
-        expect(renderer.root.findByProps({ className: "chat-working-detail" }).children.join(""))
-          .toBe("正在加载中间消息…");
+        const toggle = renderer.root.findByType("button");
+        expect(toggle.props["aria-description"]).toContain("1s");
+        expect(toggle.props["aria-description"]).toContain("Item 1 项");
+        expect(toggle.props["aria-busy"]).toBe(true);
         await act(async () => { resolveFull(full); await wait(40); });
       }
       await act(async () => {
         updateState((previous) => {
           const next = cloneMaps(previous);
           for (const version of [4, 4]) writePendingSnapshot(next.pendingConversations,
-            next.activeJobIdsBySession, { ...snapshot, active_job_id: jobId, snapshot_version: version }, SCOPE_KEY);
+            next.activeJobIdsBySession, { ...snapshot, active_job_id: jobId, snapshot_version: version }, SCOPE_KEY, next.pendingQueueVersions);
           return next;
         });
         await wait(40);
@@ -220,8 +271,8 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         expectedRequests.push({ direction: "around", turn_ids: [turnId] });
       }
       if (order === "completed_metadata_expand") {
-        expectedRequests.push({ direction: "around", turn_ids: [turnId], include: ["user", "metadata", "text",
-          "reasoning_detail", "encrypted_reasoning_meta", "tool_summary", "tool_call", "tool_result", "final_response"] });
+        expectedRequests.push({ direction: "tail", turn_ids: [turnId], include: ["activity_outline", "assistant_text"],
+          ...HISTORY_SOURCE_BINDING });
       }
       expect(requests).toEqual(expectedRequests);
       const projected = getConversationsForSession(SESSION_ID, currentState, SCOPE_KEY)[0]!;
@@ -229,15 +280,16 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       expect(projected.turnItemsView).toBe("full");
       expect(projected.userMessage?.attachments?.[0].file_id).toBe(userMessages[0].attachments[0].file_id);
       if (order === "completed_metadata_expand") {
-        expect(projected.assistantMessages?.[0]?.content).toBe("历史完整正文");
-        expect(projected.responseParts).toEqual(fullParts);
+        // 轮廓片段只补所选部件，不把响应未覆盖的 final 字段当作整轮替换。
+        expect(projected.assistantMessages).toHaveLength(0);
+        expect(projected.responseItems).toEqual(fullParts);
       } else {
         expect(projected.assistantMessages).toBe(live.assistantMessages);
         expect(projected.events).toBe(live.events);
-        expect(projected.responseParts).toBeUndefined();
+        expect(projected.responseItems).toBeUndefined();
       }
       if (order === "metadata_then_full" || order === "full_then_metadata") {
-        expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId]?.response_parts)
+        expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId]?.response_items)
           .toEqual(fullParts);
         const fullTurn = currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId];
         expect(fullTurn && "final_response" in fullTurn ? fullTurn.final_response : null).toBe("历史完整正文");
@@ -306,8 +358,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         workspaceId: state.currentSessionWorkspaceId, sessionCacheKey: scopeKey, getCurrentTimeline,
         reloadNonce: state.sessionHistoryReloadNonce, setState: setHistoryState });
       useSessionJobTurnLoader({ state, loadTurnDetails: history.loadTurnDetails,
-        latestStateRef: latest, sessionCacheKey: scopeKey,
-        refreshTurnHistory: history.refreshTurnHistory, setState: setHistoryState });
+        latestStateRef: latest, sessionCacheKey: scopeKey, setState: setHistoryState });
       return null;
     }
     let renderer!: ReactTestRenderer;
@@ -319,7 +370,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       thread_id: THREAD_ID,
       ...HISTORY_SOURCE_BINDING,
       projection_epoch: 1, items: [{ ...turnDetail(1), turn_id: turnId, job_id: jobId,
-        status: "running", root_logical_item_ordinal: 15, final_response: "", response_parts: [] }],
+        status: "running", root_logical_item_ordinal: 15, final_response: "", response_items: [] }],
     } })); await wait(40); });
     holdWriteBack = false;
     expect(delayedUpdates).toHaveLength(1);
@@ -338,7 +389,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
     act(() => renderer.unmount());
   });
 
-  test("active Job 没有 queued request 时保留乐观 replay 提示", async () => {
+  test.each([1, 2])("bootstrap epoch %i 只在回退时移除旧终态并保留乐观 replay", async (epoch) => {
     const apiPort = 9113;
     const activeJobId = "job_replay_active";
     installWindow(apiPort);
@@ -347,10 +398,11 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       conversationId: "msg_replay_active",
       displayMode: "live",
       sessionId: SESSION_ID,
+      threadId: THREAD_ID,
       userMessage: {
         message_id: "msg_replay_active",
         session_id: SESSION_ID,
-        thread_id: "thr_018f0000000070008000000000000001",
+        thread_id: THREAD_ID,
         role: "user",
         content: "请重新生成",
         attachments: [],
@@ -369,7 +421,20 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       pending: true,
       source: "pending",
     };
-    currentState.pendingConversations.set(SCOPE_KEY, [optimisticReplay]);
+    const failedTurn = {
+      ...optimisticReplay,
+      conversationId: "msg_replaced",
+      jobId: "job_replaced",
+      turnId: "turn_replaced",
+      userMessage: null,
+      status: "error",
+      turnStatus: "failed",
+      pending: false,
+    } satisfies ConversationView;
+    currentState.turnTimelinesBySession.set(SCOPE_KEY, {
+      ...createSessionTurnTimeline(SCOPE_KEY), projectionEpoch: 1, threadId: THREAD_ID,
+    });
+    currentState.pendingConversations.set(SCOPE_KEY, [optimisticReplay, failedTurn]);
     globalThis.fetch = Object.assign(
       async (...args: Parameters<typeof fetch>) => {
         const path = new URL(String(args[0]), `http://127.0.0.1:${apiPort}`).pathname;
@@ -382,7 +447,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
             message: "ok",
             request_id: "req_bootstrap_replay",
             data: {
-              ...bootstrap("ready", 1),
+              ...bootstrap("ready", epoch),
               latest_turn: null,
               active_job_id: activeJobId,
               active_jobs: [{
@@ -397,7 +462,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
           });
         }
         if (path === `/api/v1/sessions/${SESSION_ID}/history`) {
-          return emptyHistoryPageResponse("req_history_replay");
+          return emptyHistoryPageResponse("req_history_replay", epoch);
         }
         if (path === `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`) {
           return Response.json({
@@ -439,7 +504,9 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       await wait(60);
     });
 
-    const replay = currentState.pendingConversations.get(SCOPE_KEY)?.[0];
+    const visible = getConversationsForSession(SESSION_ID, currentState, SCOPE_KEY);
+    expect(visible.some(conversation => conversation.jobId === failedTurn.jobId)).toBe(epoch === 1);
+    const replay = visible.find(conversation => conversation.jobId === activeJobId);
     expect(replay?.userMessage?.metadata?.replay_action).toBe("regenerate");
     expect(replay?.jobId).toBe(activeJobId);
     expect(replay?.activeJobOverlay).toBe(true);
@@ -498,8 +565,8 @@ describe("useSessionTurnHistory pending bootstrap", () => {
                 execution_binding: { job_id: "job_queued_only", turn_id: "turn_queued_only", admission_idempotency_key: "admission_queued_only" },
                 content: "排队消息真实内容",
                 attachments: [],
-                delivery_policy: "after_turn",
-                enqueue_sequence: 1,
+                queue_dispatch_policy: "after_execution",
+                reorderable: true, enqueue_sequence: 1,
                 status: "queued",
                 position: 1,
                 agent_id: "default",
@@ -547,10 +614,12 @@ describe("useSessionTurnHistory pending bootstrap", () => {
     act(() => renderer!.unmount());
   });
 
-  test("bootstrap 权威 count 为零时清除旧 queued 缓存", async () => {
+  test("bootstrap 零 count 保留队列，权威空快照确认后清除并保留水位", async () => {
     const apiPort = 9115;
     installWindow(apiPort);
     let currentState = appState();
+    let resolvePending!: (response: Response) => void;
+    const pendingResponse = new Promise<Response>(resolve => { resolvePending = resolve; });
     currentState.pendingConversations.set(SCOPE_KEY, [{
       conversationId: "old-queued",
       displayMode: "live",
@@ -579,6 +648,9 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         if (path === `/api/v1/sessions/${SESSION_ID}/history`) {
           return emptyHistoryPageResponse("req_history_empty_pending");
         }
+        if (path === `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`) {
+          return pendingResponse;
+        }
         throw new Error(`测试收到未预期请求: ${path}`);
       },
       { preconnect: originalFetch.preconnect },
@@ -604,7 +676,17 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       renderer = create(<Harness />);
       await wait(30);
     });
+    expect(currentState.pendingConversations.get(SCOPE_KEY)?.[0]?.jobId).toBe("old-queued-job");
+    await act(async () => {
+      resolvePending(Response.json({ code: 0, message: "ok", request_id: "req_pending_empty_confirmed", data: {
+        session_id: SESSION_ID, thread_id: THREAD_ID, active_job_id: null, requests: [], snapshot_version: 2,
+      } }));
+      await wait(30);
+    });
     expect(currentState.pendingConversations.has(SCOPE_KEY)).toBe(false);
+    expect(currentState.pendingQueueVersions.get(SCOPE_KEY)?.get(THREAD_ID)).toBe(2);
     act(() => renderer!.unmount());
   });
 });
+
+function TurnActivitySummary(props: React.ComponentProps<typeof OriginalTurnActivitySummary>) { return <TranscriptTestView><OriginalTurnActivitySummary {...props} /></TranscriptTestView>; }

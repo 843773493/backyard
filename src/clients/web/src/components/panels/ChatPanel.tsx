@@ -1,4 +1,7 @@
-import type { LoadAroundTurn, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
+import { TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
+import { InternalExecutionActivity } from "../chat/turn/TurnActivitySummary";
+import { t } from "../../../../shared/core/i18n/index.js";
+import type { LoadAroundTurn, LoadDirectionalTurnPage, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
 import type { SessionViewState } from "../../state/sessionViewState";
 import React from "react";
 import { Virtuoso } from "react-virtuoso";
@@ -9,25 +12,29 @@ import type {
 } from "react-virtuoso";
 import type {
   AttachmentRef,
-  DeliveryPolicy,
   SessionChangesSummary,
-  InternalExecutionHistory,
   InternalDisplayProvenance,
 } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
 import { conversationTurnKey } from "../../state/session/turnIdentity";
 import type { TurnProjectionState } from "../../state/session/turnTimeline";
+import type { ExecutionItemReference, InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
 import { isLiveConversationView } from "../../state/trace/traceAggregation";
 import ChatHistoryEmptyState from "../chat/ChatHistoryEmptyState";
 import ToolApprovalPanel from "./ToolApprovalPanel";
 import ChatHistoryPageHeader from "../chat/ChatHistoryPageHeader";
 import ChatTurn from "../chat/turn/ChatTurn";
 import InternalExecutionTranscriptItem from "../chat/InternalExecutionTranscriptItem";
+import ContextNotice from "../chat/ContextNotice";
+import { ChatItemOwnerContext } from "../chat/itemContextMenu";
+import type { ThreadSystemNotice } from "../../state/threadStatus";
 import ChatTurnErrorBoundary from "../chat/turn/ChatTurnErrorBoundary";
 import { chatTranscriptItems, type ChatTranscriptItem } from "../chat/transcriptItems";
-import { useTurnVirtualScroller, type TurnViewportController } from "../chat/useTurnVirtualScroller";
-import { errorMessage } from "../../utils/errorMessage";
-import type { ChatTurnHandlers, LoadToolDetails, LoadTurnDetails } from "../chat/turn/types";
+import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from "../chat/useTranscriptNavigation";
+import { useTranscriptVirtualScroller, type TranscriptViewportController } from "../chat/useTranscriptVirtualScroller";
+import { useTurnBodyWindow } from "../chat/useTurnBodyWindow";
+import { errorDiagnostic } from "../../utils/errorMessage";
+import type { ChatTurnHandlers, LoadTurnDetails } from "../chat/turn/types";
 import { MessageSearchLocationContext } from "../chat/messageSearchLocation";
 
 interface ChatPanelRenderState extends ChatTurnHandlers {
@@ -43,16 +50,11 @@ interface ChatPanelRenderState extends ChatTurnHandlers {
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
+  internalExecutions: readonly import("../../state/session/internalExecutionHistory").InternalExecutionRecord[];
   onLoadTurnDetails: LoadTurnDetails;
-  onLoadToolDetails?: LoadToolDetails;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
-  projectionState: TurnProjectionState;
-  hasOlderMessages: boolean;
   loadingOlderMessages: boolean;
-  historyError: string | null;
-  onRetryHistory: () => void;
-  pendingActionError: string | null;
-  locatedTurnId: string | null;
+  bodyHeights: Map<string, number>;
 }
 
 interface ChatPanelVirtuosoContext {
@@ -74,32 +76,11 @@ function ChatPanelHistoryHeader({
 }: {
   context: ChatPanelVirtuosoContext;
 }): React.ReactNode {
-  const state = currentChatPanelRenderState(context);
-  const retryHistory = React.useCallback(() => {
-    currentChatPanelRenderState(context).onRetryHistory();
-  }, [context]);
-  return (
-    <ChatHistoryPageHeader
-      projectionState={state.projectionState}
-      hasOlderMessages={state.hasOlderMessages}
-      loadingOlderMessages={state.loadingOlderMessages}
-      error={state.historyError}
-      onRetry={retryHistory}
-    />
-  );
+  return <ChatHistoryPageHeader loadingOlderMessages={currentChatPanelRenderState(context).loadingOlderMessages} />;
 }
 
-function ChatPanelFooter({
-  context,
-}: {
-  context: ChatPanelVirtuosoContext;
-}): React.ReactNode {
-  const { pendingActionError } = currentChatPanelRenderState(context);
-  return pendingActionError ? (
-    <div className="chat-turn-action-error" role="alert">
-      {pendingActionError}
-    </div>
-  ) : null;
+function ChatPanelFooter(): React.ReactNode {
+  return <div className="chat-history-page-footer" />;
 }
 
 const CHAT_PANEL_VIRTUOSO_COMPONENTS: VirtuosoComponents<
@@ -120,22 +101,43 @@ const renderChatPanelItem: ItemContent<
   ChatPanelVirtuosoContext
 > = (_index, item, context) => {
   const state = currentChatPanelRenderState(context);
+  if (item.kind === "execution_response" || item.kind === "execution_header") {
+    const execution = state.internalExecutions.find(execution => execution.execution_id === item.executionId);
+    if (!execution) throw new Error("内部展示段缺少原 execution");
+    return <ChatItemOwnerContext.Provider value={state.sessionId && state.threadId ? {sessionId:state.sessionId,threadId:state.threadId}:null}>
+      <div className="chat-virtual-item" data-execution-id={item.executionId}>
+        <InternalExecutionActivity execution={execution} item={item} showRawDetails={state.expandDetails} loadDetails={state.onLoadTurnDetails} />
+      </div>
+    </ChatItemOwnerContext.Provider>;
+  }
+  if (item.kind === "context_event") {
+    return <ChatItemOwnerContext.Provider value={state.sessionId && state.threadId ? { sessionId: state.sessionId, threadId: state.threadId } : null}>
+      <ContextNotice notices={item.notices} />
+    </ChatItemOwnerContext.Provider>;
+  }
   if (item.kind === "internal_execution") {
-    const source = item.displayPart.provenance;
-    const canOpenReport = state.onOpenChildReport && source.source_session_id === state.sessionId
-      && source.source_thread_id && source.source_thread_id !== state.threadId && source.source_execution_id;
+    if (item.displayPart.bodyEvicted) return <div className="chat-virtual-item"
+      data-item-id={item.displayPart.item_id} style={{ height: state.bodyHeights.get(item.key) }} aria-busy="true">
+      <div role="status">{t("chat.turn.loadingFull")}</div>
+    </div>;
     return (
       <div className="chat-virtual-item">
-        <InternalExecutionTranscriptItem displayPart={item.displayPart} />
-        {canOpenReport ? <button type="button" onClick={() => state.onOpenChildReport?.(source)}>查看来源报告</button> : null}
+        <InternalExecutionTranscriptItem displayPart={item.displayPart} sessionId={state.sessionId}
+          threadId={state.threadId} onOpenReport={state.onOpenChildReport} />
       </div>
     );
+  }
+  if (item.conversation.bodyEvicted) {
+    return <div className="chat-virtual-item" data-turn-id={item.conversation.turnId}
+      style={{ height: state.bodyHeights.get(item.key) }} aria-busy="true">
+      <div role="status">{t("chat.turn.loadingFull")}</div>
+    </div>;
   }
   return (
     <div
       className="chat-virtual-item"
       data-turn-id={item.conversation.turnId}
-      aria-current={state.locatedTurnId === item.conversation.turnId ? "location" : undefined}
+      data-transcript-process={JSON.stringify({kind:"turn",id:item.conversation.turnId})}
     >
       <div>
         <ChatTurnErrorBoundary
@@ -150,10 +152,7 @@ const renderChatPanelItem: ItemContent<
             sessionBusy={state.sessionBusy}
             onLoadAgentStateMessageRawContent={state.onLoadAgentStateMessageRawContent}
             onLoadTurnDetails={state.onLoadTurnDetails}
-            onLoadToolDetails={state.onLoadToolDetails}
             onReplayTurn={state.onReplayTurn}
-            onRemovePending={state.onRemovePending}
-            onChangePendingPolicy={state.onChangePendingPolicy}
             onOpenAttachment={state.onOpenAttachment}
             onForkConversation={state.onForkConversation}
           />
@@ -189,17 +188,15 @@ export default function ChatPanel({
   historyError,
   onLoadAroundTurn,
   onLoadNewerMessages,
+  onLoadLatestMessages,
   onLoadOlderMessages,
   onLoadTurnDetails,
-  onLoadToolDetails,
+  onRetainTurnBodies,
   onLoadAgentStateMessageRawContent,
-  onRetryHistory,
   sessionChangeSummary,
   sessionChangesLoading,
   onOpenChanges,
   onReplayTurn,
-  onRemovePending,
-  onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
   onOpenChildReport,
@@ -207,6 +204,8 @@ export default function ChatPanel({
   onViewStateChange,
   onViewStateRestoreStatus,
   messageNavigation,
+  onCloseMessageNavigation,
+  onNavigationNoticeChange,
   onViewportReady,
 }: {
   apiPort: number;
@@ -214,7 +213,7 @@ export default function ChatPanel({
   sessionId: string | null;
   threadId: string | null;
   conversations: ConversationView[];
-  internalExecutions?: InternalExecutionHistory[];
+  internalExecutions?: InternalExecutionRecord[];
   expandDetails: boolean;
   hasActiveSession: boolean;
   hasNewerMessages: boolean;
@@ -225,38 +224,41 @@ export default function ChatPanel({
   projectionState: TurnProjectionState;
   historyError: string | null;
   onLoadAroundTurn: LoadAroundTurn;
-  onLoadNewerMessages: () => Promise<void>;
-  onLoadOlderMessages: () => Promise<void>;
+  onLoadNewerMessages: LoadDirectionalTurnPage;
+  onLoadLatestMessages: () => Promise<void>;
+  onLoadOlderMessages: LoadDirectionalTurnPage;
   onLoadTurnDetails: LoadTurnDetails;
-  onLoadToolDetails?: LoadToolDetails;
+  onRetainTurnBodies?: (turnIds: string[], executionItems?: ExecutionItemReference[]) => void;
   onLoadAgentStateMessageRawContent: (
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
-  onRetryHistory: () => void;
   sessionChangeSummary?: SessionChangesSummary | null;
   sessionChangesLoading?: boolean;
   onOpenChanges?: () => void;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
   onOpenChildReport?: (source: InternalDisplayProvenance) => void;
   viewState?: SessionViewState | null;
-  onViewStateChange?: (payload: {
-    turn_anchor: string | null;
-    scroll_offset: number;
-    follow_latest: boolean;
-  }) => void;
+  onViewStateChange?: (payload: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void;
   onViewStateRestoreStatus?: (message: string) => void;
   messageNavigation?: TurnNavigationTarget;
-  onViewportReady?: (controller: TurnViewportController | undefined) => void;
+  onCloseMessageNavigation?: () => void;
+  onNavigationNoticeChange?: (notice: ThreadSystemNotice | undefined) => void;
+  onViewportReady?: (controller: TranscriptViewportController | undefined) => void;
 } & ChatTurnHandlers): React.ReactNode {
-  const [pendingActionError, setPendingActionError] = React.useState<string | null>(null);
-  const [pendingActionRunning, setPendingActionRunning] = React.useState(false);
+  const ownerScope = JSON.stringify([workspaceId, sessionId, threadId]);
+  const viewportRef = React.useRef<TranscriptViewportController>();
+  const capturePosition = React.useCallback(() => viewportRef.current?.capture(), []);
+  const {transcriptView, publishPosition} = useTranscriptView(ownerScope, viewState, onViewStateChange, capturePosition);
+  const connectViewport = React.useCallback((controller: TranscriptViewportController | undefined) => {
+    viewportRef.current = controller; onViewportReady?.(controller);
+  }, [onViewportReady]);
   const transcriptConversations = React.useMemo(
     () => transcriptConversationsForDisplay(conversations),
     [conversations],
   );
   const transcriptItems = React.useMemo(
-    () => chatTranscriptItems(transcriptConversations, internalExecutions),
+    () => chatTranscriptItems(transcriptConversations, internalExecutions, true),
     [transcriptConversations, internalExecutions],
   );
   const lastTurnKey = React.useMemo(() => {
@@ -271,21 +273,26 @@ export default function ChatPanel({
     bindScroller,
     firstItemIndex,
     followOutput,
+    viewportAnchored,
+    handleTranscriptClickCapture,
     handleAtBottomChange,
-    handleEndReached,
     handleStartReached,
     navigation,
+    handleListHeightChanged,
     scheduleAnchorAlignment,
     scrollToLatest,
     showJumpToLatest,
     streamRef,
     locatedMessage,
     locatedTool,
+    locatedItem,
     cancelMessageNavigation,
-  } = useTurnVirtualScroller({
+    watchDetailFailure,
+  } = useTranscriptVirtualScroller({
     items: transcriptItems,
     scopeKey,
     onLoadNewerMessages,
+  onLoadLatestMessages,
     onLoadOlderMessages,
     onLoadAroundTurn,
     hasNewerMessages,
@@ -294,15 +301,30 @@ export default function ChatPanel({
     loadingOlderMessages,
     historyLoading,
     viewState,
-    onViewStateChange,
+    onViewStateChange: publishPosition,
     onViewStateRestoreStatus,
     messageNavigation,
-    onViewportReady,
+    onViewportReady: connectViewport,
   });
+  const closeNavigation = React.useCallback(() => {
+    cancelMessageNavigation();
+    onCloseMessageNavigation?.();
+  }, [cancelMessageNavigation, onCloseMessageNavigation]);
+  const failedNavigation = navigation?.phase === "error" || navigation?.phase === "unavailable" ? navigation : undefined;
+  React.useEffect(() => {
+    if (!onNavigationNoticeChange || !failedNavigation) return;
+    onNavigationNoticeChange({ id: "transcript-navigation", kind: "navigation", message: failedNavigation.message,
+      diagnostic: failedNavigation.cause === undefined ? undefined : errorDiagnostic(failedNavigation.cause), onDismiss: closeNavigation });
+    return () => onNavigationNoticeChange(undefined);
+  }, [failedNavigation, onNavigationNoticeChange, closeNavigation]);
   const sessionBusy = conversations.some(
     (conversation) => isLiveConversationView(conversation)
       && (conversation.status === "running" || conversation.status === "queued"),
   );
+  const { heights: bodyHeights, itemsRendered } = useTurnBodyWindow({
+    items: transcriptItems, scopeKey, retain: onRetainTurnBodies,
+    onRendered: scheduleAnchorAlignment,
+  });
   // 等待事件及其恢复快照是入口；普通会话不查询工具确认。
   const approvalWaits = conversations.flatMap((conversation) =>
     conversation.sessionId === sessionId && conversation.threadId === threadId
@@ -313,60 +335,6 @@ export default function ChatPanel({
         .map((activity) => [conversation.jobId, activity.activity_id])
       : [],
   );
-  const pendingRequests = conversations
-    .filter((conversation) =>
-      conversation.pending
-      && !conversation.activeJobOverlay
-      && conversation.userMessage
-      && conversation.deliveryPolicy,
-    )
-    .map((conversation) => ({
-      message_id: conversation.userMessage!.message_id,
-      deliveryPolicy: conversation.deliveryPolicy!,
-      enqueueSequence: conversation.enqueueSequence ?? Number.MAX_SAFE_INTEGER,
-      waitingReason: conversation.waitingReason,
-      snapshotVersion: conversation.queueSnapshotVersion,
-    }))
-    .sort((left, right) => left.enqueueSequence - right.enqueueSequence);
-
-  const runPendingAction = React.useCallback(async (
-    action: () => Promise<void>,
-  ) => {
-    if (pendingActionRunning) {
-      return;
-    }
-    setPendingActionRunning(true);
-    setPendingActionError(null);
-    try {
-      await action();
-    } catch (error) {
-      setPendingActionError(errorMessage(error));
-      throw error;
-    } finally {
-      setPendingActionRunning(false);
-    }
-  }, [pendingActionRunning]);
-
-  const changePendingPolicy = React.useCallback(async (
-    messageId: string,
-    policy: DeliveryPolicy,
-  ) => {
-    const request = pendingRequests.find((item) => item.message_id === messageId);
-    await onChangePendingPolicy(messageId, policy, request?.snapshotVersion);
-  }, [onChangePendingPolicy, pendingRequests]);
-
-  const removePending = React.useCallback((messageId: string) => runPendingAction(
-    () => onRemovePending(messageId),
-  ), [onRemovePending, runPendingAction]);
-  const updatePendingPolicy = React.useCallback((
-    messageId: string,
-    policy: DeliveryPolicy,
-  ) => runPendingAction(
-    () => changePendingPolicy(messageId, policy),
-  ), [changePendingPolicy, runPendingAction]);
-  const retryHistory = React.useCallback(() => {
-    onRetryHistory();
-  }, [onRetryHistory]);
   const renderStateRef = React.useRef<ChatPanelRenderState | null>(null);
   const virtuosoContext = React.useMemo<ChatPanelVirtuosoContext>(
     () => ({ stateRef: renderStateRef }),
@@ -378,9 +346,6 @@ export default function ChatPanel({
       projectionState,
       hasOlderMessages,
       loadingOlderMessages,
-      historyError,
-      pendingActionError,
-      navigation,
     ],
   );
   renderStateRef.current = {
@@ -393,25 +358,19 @@ export default function ChatPanel({
     lastTurnKey,
     sessionBusy,
     onLoadAgentStateMessageRawContent,
+    internalExecutions,
     onLoadTurnDetails,
-    onLoadToolDetails,
     onReplayTurn,
-    onRemovePending: removePending,
-    onChangePendingPolicy: updatePendingPolicy,
     onOpenAttachment,
     onForkConversation,
-    projectionState,
-    hasOlderMessages,
     loadingOlderMessages,
-    historyError,
-    onRetryHistory: retryHistory,
-    pendingActionError,
-    locatedTurnId: navigation?.phase === "located" ? navigation.turnId : null,
+    bodyHeights,
   };
 
   return (
-    <MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, close: cancelMessageNavigation, onMount: scheduleAnchorAlignment }}><section className="chat-stream-shell">
-      {navigation ? <p className="chat-history-notice" role={navigation.phase === "error" ? "alert" : "status"}>{navigation.message}</p> : null}
+    <TranscriptViewContext.Provider value={transcriptView}><MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, item: locatedItem,
+      close: closeNavigation, onMount: scheduleAnchorAlignment, watchDetailFailure }}><section className="chat-stream-shell" aria-busy={loadingOlderMessages || historyLoading}>
+      {navigation && !failedNavigation ? <p className="visually-hidden" role="status">{navigation.message}</p> : null}
       {hasActiveSession && sessionId && threadId && approvalWaits.length > 0 ? <ToolApprovalPanel key={JSON.stringify([apiPort, workspaceId, sessionId, threadId, approvalWaits])}
         apiPort={apiPort} workspaceId={workspaceId} sessionId={sessionId} threadId={threadId} /> : null}
       <section
@@ -423,14 +382,13 @@ export default function ChatPanel({
         data-transcript-item-count={transcriptItems.length}
         data-first-turn-id={transcriptConversations[0] ? conversationTurnKey(transcriptConversations[0]) : ""}
         className="chat-stream-virtual-shell"
+        onClickCapture={handleTranscriptClickCapture}
       >
       {transcriptItems.length === 0 ? (
-        hasActiveSession ? (
+        hasActiveSession ? !historyError && (
           <ChatHistoryEmptyState
-            historyError={historyError}
             historyLoading={historyLoading}
             projectionState={projectionState}
-            onRetryHistory={retryHistory}
             sessionChangeSummary={sessionChangeSummary}
             sessionChangesLoading={sessionChangesLoading}
             onOpenChanges={onOpenChanges}
@@ -450,11 +408,11 @@ export default function ChatPanel({
         initialTopMostItemIndex={transcriptItems.length - 1}
         computeItemKey={computeChatPanelItemKey}
         startReached={handleStartReached}
-        endReached={handleEndReached}
-        followOutput={followOutput}
+        // 尺寸变化分支只判断 prop 是否为 false，不调用跟随回调。
+        followOutput={viewportAnchored ? false : followOutput}
         atBottomStateChange={handleAtBottomChange}
-        itemsRendered={scheduleAnchorAlignment}
-        totalListHeightChanged={scheduleAnchorAlignment}
+        itemsRendered={itemsRendered}
+        totalListHeightChanged={handleListHeightChanged}
         components={CHAT_PANEL_VIRTUOSO_COMPONENTS}
         itemContent={renderChatPanelItem}
       />
@@ -467,9 +425,10 @@ export default function ChatPanel({
           onClick={() => scrollToLatest("smooth")}
         >
           <span className="codicon codicon-arrow-down" aria-hidden="true" />
-          跳到最新消息
+
+          {t("chat.latest")}
         </button>
       ) : null}
-    </section></MessageSearchLocationContext.Provider>
+    </section></MessageSearchLocationContext.Provider></TranscriptViewContext.Provider>
   );
 }

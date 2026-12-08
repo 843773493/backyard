@@ -25,7 +25,7 @@ def test_final_system_scope_rejects_historical_or_nonlocal_r02_scope(root, proto
     )
     with pytest.raises(ValueError, match="real-path-not-allowed: R02"):
         if protocol == "chat_completions":
-            finalize_chat_wire(messages=[{"role": "system", "content": content}], tools=None, params={})
+            finalize_chat_wire(custom_llm_provider="openai", messages=[{"role": "system", "content": content}], tools=None, params={})
         else:
             finalize_responses_wire(
                 input_items=[{"role": "developer", "content": [{"type": "input_text", "text": content}]}],
@@ -38,9 +38,39 @@ def test_user_text_and_http_routes_keep_their_original_bytes():
     user = "- workspace 根目录（exec_command 未提供 workdir 时的 cwd）：`/user/example`"
     system = "访问 /api/v1/workspace；这是 HTTP route，并非 R02 的工作区配置。"
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    assert finalize_chat_wire(messages=messages, tools=None, params={})["messages"] == messages
+    assert finalize_chat_wire(custom_llm_provider="openai", messages=messages, tools=None, params={})["messages"] == messages
     inputs = [{"role": message["role"], "content": [{"type": "input_text", "text": message["content"]}]} for message in messages]
     assert finalize_responses_wire(input_items=inputs, tools=None, params={}, include=(), store=False)["input"] == inputs
+
+
+def test_responses_reasoning_replay_projects_summary_parts_without_changing_tool_arguments():
+    summary = [
+        {"type": "summary_text", "text": "第一段"},
+        {"type": "summary_text", "text": "第二段"},
+    ]
+    history_summary = [{**part, "index": index} for index, part in enumerate(summary)]
+    reasoning = {
+        "id": "rs_test",
+        "type": "reasoning",
+        "summary": history_summary,
+        "encrypted_content": "opaque",
+    }
+    tool_call = {
+        "type": "function_call",
+        "call_id": "call_test",
+        "name": "pick",
+        "arguments": '{"index":1}',
+    }
+
+    wire = finalize_responses_wire(
+        input_items=[reasoning, tool_call], tools=None, params={}, include=(), store=False,
+    )
+
+    assert wire["input"] == [{**reasoning, "summary": summary}, tool_call]
+    assert reasoning["summary"] == [
+        {**summary[0], "index": 0},
+        {**summary[1], "index": 1},
+    ]
 
 
 @pytest.mark.parametrize("scope", [".", "/host/private", r"C:\private"])
@@ -52,10 +82,10 @@ def test_r02_software_scope_ignores_description_and_remains_frozen(scope):
     }).decode()
     messages = [{"role": "system", "content": content}]
     if scope == ".":
-        assert finalize_chat_wire(messages=messages, tools=None, params={})["messages"] == messages
+        assert finalize_chat_wire(custom_llm_provider="openai", messages=messages, tools=None, params={})["messages"] == messages
     else:
         with pytest.raises(ValueError, match="real-path-not-allowed: R02"):
-            finalize_chat_wire(messages=messages, tools=None, params={})
+            finalize_chat_wire(custom_llm_provider="openai", messages=messages, tools=None, params={})
 
 
 @pytest.mark.parametrize("root", [".", "/home/example/project", r"C:\Users\example\project"])
@@ -74,7 +104,7 @@ def test_source_envelope_preserves_r02_scope_validation(root, protocol):
 
     def finalize():
         if protocol == "chat_completions":
-            return finalize_chat_wire(messages=[{"role": "system", "content": content}], tools=None, params={})
+            return finalize_chat_wire(custom_llm_provider="openai", messages=[{"role": "system", "content": content}], tools=None, params={})
         return finalize_responses_wire(
             input_items=[{"role": "developer", "content": [{"type": "input_text", "text": content}]}],
             tools=None, params={}, include=(), store=False,

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from uuid import uuid4
+from collections.abc import Callable
 
 import httpx
+from boxteam_plugin_sdk.request_context import get_current_request_id
 from pydantic import JsonValue
 
-from app.core.trace_middleware import get_current_request_id
-from app.gateway.auth import get_gateway_local_token
+from app.core.gateway_credentials import get_gateway_local_token
+from app.core.identifier import create_uuid_hex
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.schemas.gateway.plugin_private_inputs import (
@@ -38,6 +39,7 @@ class WorkspacePluginBindings:
         self.runtime.workspace_parameters = self.deliver_parameters
         self.snapshots: dict[str, WorkspacePluginSnapshot] = {}
         self.states: dict[str, WorkspacePluginConfigurationDTO] = {}
+        self.on_references_changed: Callable[[], None] | None = None
         self._signatures: dict[str, tuple[object, ...]] = {}
         self._changed = asyncio.Event()
         self._handoff_lock = asyncio.Lock()
@@ -142,18 +144,22 @@ class WorkspacePluginBindings:
             async with self.registry.backend_topology_lock:
                 targets = self._targets()
                 observed_signatures = {key: self._signature(target) for key, target in targets.items()}
-            failed_initializations: set[str] = set()
+            incomplete_initializations: set[str] = set()
             for workspace_id, target in targets.items():
                 if (target.plugin_creation is None or not target.desired_running
                     or (self._signatures.get(workspace_id) == self._signature(target)
                         and workspace_id not in self._pending)):
+                    continue
+                if target.managed and not self.registry.has_runtime(target.key):
+                    self._set_state(WorkspacePluginConfigurationDTO(workspace_id=workspace_id, state="waiting"))
+                    incomplete_initializations.add(workspace_id)
                     continue
                 try:
                     await self._initialize_creation(target, WorkspacePluginCreation.model_validate(target.plugin_creation))
                 except (httpx.HTTPError, LookupError, ValueError, RuntimeError) as error:
                     self._set_state(WorkspacePluginConfigurationDTO(
                         workspace_id=workspace_id, state="failed", error=str(error)))
-                    failed_initializations.add(workspace_id)
+                    incomplete_initializations.add(workspace_id)
                     logger.exception("新建工作区插件初始化失败: workspace_id=%s", workspace_id)
             async with self.registry.backend_topology_lock:
                 targets = self._targets()
@@ -164,7 +170,8 @@ class WorkspacePluginBindings:
                     await self.runtime.apply_scope([], revision="workspace-removed", workspace_id=workspace_id)
                     if self._stop_failure(workspace_id, revision="workspace-removed"):
                         continue
-                    self.snapshots.pop(workspace_id, None)
+                    if self.snapshots.pop(workspace_id, None) is not None and self.on_references_changed:
+                        self.on_references_changed()
                     if self.states.pop(workspace_id, None) is not None:
                         self.runtime._publish()
                     self._pending.discard(workspace_id)
@@ -176,7 +183,7 @@ class WorkspacePluginBindings:
                         continue
                     if self._signatures.get(workspace_id) != signature or workspace_id in self._pending:
                         self._pending.discard(workspace_id)
-                        if workspace_id not in failed_initializations:
+                        if workspace_id not in incomplete_initializations:
                             await self._refresh(targets[workspace_id])
                 self._signatures = {key: signature for key, signature in observed_signatures.items() if key in targets}
 
@@ -216,6 +223,10 @@ class WorkspacePluginBindings:
             return
         # 已提交期望与运行状态分开：非法包／启动失败不得修改原 enabled。
         self.snapshots[workspace_id] = snapshot
+        if self.on_references_changed and (
+            previous is None or previous.referenced_bindings != snapshot.referenced_bindings
+        ):
+            self.on_references_changed()
         try:
             await self.runtime.apply_scope(snapshot.bindings, revision=snapshot.revision, workspace_id=workspace_id,
                                            parameters=snapshot.parameters)
@@ -283,7 +294,7 @@ class WorkspacePluginBindings:
     async def read(self, target: WorkspaceTarget, *, startup_generation: str | None = None) -> WorkspacePluginSnapshot:
         if target.connection_kind != "local" or target.gateway_id != self.registry.gateway_id:
             raise ValueError("工作区插件配置只能从原生 owner 交接")
-        request_id = get_current_request_id() or f"workspace-plugin-handoff-{uuid4().hex}"
+        request_id = get_current_request_id() or f"workspace-plugin-handoff-{create_uuid_hex()}"
         with self.registry.backend_management_routes(workspace_ids=(target.workspace_id,),
                 allow_starting=startup_generation is not None) as routes:
             if len(routes) != 1:
@@ -308,7 +319,7 @@ class WorkspacePluginBindings:
     async def deliver_parameters(self, binding: PluginBinding, revision: str) -> dict[str, JsonValue]:
         """只在新实例启动时读取原 owner；不缓存或写入接管材料。"""
         assert binding.workspace_id is not None
-        request_id = get_current_request_id() or f"plugin-parameters-{uuid4().hex}"
+        request_id = get_current_request_id() or f"plugin-parameters-{create_uuid_hex()}"
         with self.registry.backend_management_routes(workspace_ids=(binding.workspace_id,), allow_starting=True) as routes:
             route, = routes
             response = await self.runtime.client.post(route.base_url + "/api/internal/service-plugins/parameters",

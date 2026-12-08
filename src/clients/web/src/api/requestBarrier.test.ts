@@ -1,8 +1,11 @@
+import { useRealtimeSocket } from "../../../../../tests/harness/js/realtime-socket";
+useRealtimeSocket();
 import { gatewayWorkspaceKey } from "./workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
   HttpRequestError,
+  getGatewayToken,
   invalidateGatewayToken,
 
   onGatewayTokenInvalidated,
@@ -12,7 +15,7 @@ import {
 } from "./http";
 import { getSessionAttachmentBlob } from "./session/sessionMessages";
 import { streamSessionActivity } from "./session/sessionActivity";
-import { streamSessionMessageEvents } from "./stream/sessionMessageStream";
+import { streamThreadTranscript } from "./stream/sessionMessageStream";
 import { streamSessionEvents } from "./stream/sessionTraceStream";
 import { streamWorkspaceFileEvents } from "./stream/workspaceFileEvents";
 import { getWorkspaceRawFileBlob } from "./workspaceFilesystem";
@@ -29,7 +32,7 @@ afterEach(() => {
  */
 async function runWithCompressedTimers(
   run: () => Promise<unknown>,
-): Promise<{ capturedTimeoutMs: number; settled: "resolved" | "rejected" | "pending"; message: string }> {
+): Promise<{ capturedTimeoutMs: number; settled: "resolved" | "rejected" | "pending"; message: string; cause?: string }> {
   const originalSetTimeout = globalThis.setTimeout;
   let capturedTimeoutMs = -1;
   globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
@@ -46,6 +49,7 @@ async function runWithCompressedTimers(
           capturedTimeoutMs,
           settled: "rejected" as const,
           message: error instanceof Error ? error.message : String(error),
+          cause: error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined,
         }),
       ),
       new Promise<{ capturedTimeoutMs: number; settled: "pending"; message: string }>((resolve) => {
@@ -119,9 +123,15 @@ function installRotatingCredentialBackend(options: {
   } as { businessRequests: string[]; credentialRequests: number };
 }
 
-const emptySseStream = () => new Response(": heartbeat\n\n", {
+const transcriptOwner = { sessionId: "ses_a", threadId: "thr_00000000400070008000000000000002",
+  workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }) };
+const transcriptOptions = (signal: AbortSignal) => ({
+  signal, cursor: () => null, onHistoryVersion: () => {}, onEvent: () => {}, onSettled: () => {}, onDisconnected: () => {},
+});
+
+const emptySseStream = () => new Response('{"type":"heartbeat"}\n', {
   status: 200,
-  headers: { "content-type": "text/event-stream" },
+  headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "stream_message_test" },
 });
 
 describe("统一请求屏障 requestGatewayResponse", () => {
@@ -207,50 +217,62 @@ describe("二进制与流式路径共享统一凭据刷新屏障", () => {
       .rejects.toBeInstanceOf(HttpRequestError);
   });
 
-  test("streamSessionMessageEvents 凭据轮换后重试再消费流", async () => {
-    const backend = installRotatingCredentialBackend({ businessResponse: emptySseStream });
+  test("streamThreadTranscript 凭据轮换后重试再消费流", async () => {
+    const abort = new AbortController();
+    const backend = installRotatingCredentialBackend({ businessResponse: () => new Response(
+      '{"type":"event","event":"transcript.history_version","id":null,"data":{"projection_epoch":1,"history_view_revision":0,"active_turn_stream_id":null}}\n',
+      { headers: { "content-type": "application/x-ndjson" } },
+    ) });
 
-    await streamSessionMessageEvents(48_620, "ses_a", "turn_a", { threadId: "thr_00000000400070008000000000000002", workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }) });
+    await streamThreadTranscript(48_620, transcriptOwner, {
+      ...transcriptOptions(abort.signal), onHistoryVersion: () => abort.abort(),
+    });
 
     expect(backend.businessRequests).toEqual([
-      "/api/v1/sessions/ses_a/turns/turn_a/message-stream#stale-token",
-      "/api/v1/sessions/ses_a/turns/turn_a/message-stream#fresh-token",
+      "/api/v1/sessions/ses_a/threads/thr_00000000400070008000000000000002/transcript/events#stale-token",
+      "/api/v1/sessions/ses_a/threads/thr_00000000400070008000000000000002/transcript/events#fresh-token",
     ]);
   });
 
   test("streamSessionEvents 凭据轮换后重试再消费流", async () => {
+    const abort = new AbortController();
     const backend = installRotatingCredentialBackend({ businessResponse: emptySseStream });
 
-    await streamSessionEvents(48_621, "ses_a", { workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }) });
+    await streamSessionEvents(48_621, "ses_a", { workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }), signal: abort.signal, onActivity: () => abort.abort() });
 
     expect(backend.businessRequests).toEqual([
-      "/api/v1/workspace/observations/stream#stale-token",
-      "/api/v1/workspace/observations/stream#fresh-token",
+      "/api/v1/sessions/ses_a/traces/stream#stale-token",
+      "/api/v1/sessions/ses_a/traces/stream#fresh-token",
     ]);
   });
 
   test("streamSessionActivity 凭据轮换后重试再消费流", async () => {
+    const abort = new AbortController();
     const backend = installRotatingCredentialBackend({ businessResponse: emptySseStream });
 
     await streamSessionActivity(48_622, {
       workspace_id: "00000000-0000-4000-8000-000000000001",
       gateway_id: "gateway-test",
-          }, {});
+          }, { signal: abort.signal, onActivity: () => abort.abort() });
 
     expect(backend.businessRequests).toEqual([
-      "/api/v1/workspace/observations/stream#stale-token",
-      "/api/v1/workspace/observations/stream#fresh-token",
+      "/api/v1/session-catalog/events/stream#stale-token",
+      "/api/v1/session-catalog/events/stream#fresh-token",
     ]);
   });
 
   test("streamWorkspaceFileEvents 凭据轮换后重试再消费流", async () => {
-    const backend = installRotatingCredentialBackend({ businessResponse: emptySseStream });
+    const abort = new AbortController();
+    const backend = installRotatingCredentialBackend({ businessResponse: () => new Response(
+      '{"type":"event","event":"ready","id":null,"data":{"changes":[],"overflow":false,"directories":[],"invalidated_roots":[],"operation_ids":[]}}\n',
+      { headers: { "content-type": "application/x-ndjson" } },
+    ) });
 
-    await streamWorkspaceFileEvents(48_623, ["/tmp/a.ts"], { workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }) });
+    await streamWorkspaceFileEvents(48_623, ["/tmp/a.ts"], { workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }), signal: abort.signal, onReady: () => abort.abort() });
 
     expect(backend.businessRequests).toEqual([
-      "/api/v1/workspace/observations/stream#stale-token",
-      "/api/v1/workspace/observations/stream#fresh-token",
+      "/api/v1/workspace/files/events#stale-token",
+      "/api/v1/workspace/files/events#fresh-token",
     ]);
   });
 });
@@ -266,8 +288,8 @@ describe("原始响应入口的响应头等待有界", () => {
       workspace_id: "00000000-0000-4000-8000-000000000001",
       gateway_id: "gateway-test",
           }, {})],
-    ["streamSessionMessageEvents", (port) =>
-      streamSessionMessageEvents(port, "ses_a", "turn_a", { threadId: "thr_00000000400070008000000000000002", workspaceId: gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }) })],
+    ["streamThreadTranscript", (port) =>
+      streamThreadTranscript(port, transcriptOwner, transcriptOptions(new AbortController().signal))],
     ["getWorkspaceRawFileBlob", (port) => getWorkspaceRawFileBlob(port, "docs/a.png", gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }))],
     ["getSessionAttachmentBlob", (port) =>
       getSessionAttachmentBlob(port, "ses_a", "file_a", gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }))],
@@ -278,12 +300,18 @@ describe("原始响应入口的响应头等待有界", () => {
     async (_label, run) => {
       const port = 48_640 + rawEntryPoints.findIndex(([label]) => label === _label);
       installNeverRespondingBackend(port);
+      await getGatewayToken(port);
 
       const result = await runWithCompressedTimers(() => run(port));
 
       expect(result.capturedTimeoutMs).toBe(RAW_RESPONSE_HEADER_TIMEOUT_MS);
       expect(result.settled).toBe("rejected");
-      expect(result.message).toMatch(/^请求超时: \//);
+      if (_label.startsWith("stream")) {
+        expect(result.message).toMatch(/^实时订阅连续重连失败/);
+        expect(result.cause).toMatch(/^请求超时: \//);
+      } else {
+        expect(result.message).toMatch(/^请求超时: \//);
+      }
     },
   );
 
@@ -300,13 +328,13 @@ describe("原始响应入口的响应头等待有界", () => {
         // 响应头立即可用，但响应体在远大于上限之后才结束；健康的慢响应体不能被该上限截断。
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"));
+            controller.enqueue(new TextEncoder().encode('{"type":"heartbeat"}\n'));
             globalThis.setTimeout(() => controller.close(), 400);
           },
         });
         return new Response(body, {
           status: 200,
-          headers: { "content-type": "text/event-stream" },
+          headers: { "content-type": "application/x-ndjson" },
         });
       },
       { preconnect: originalFetch.preconnect },
@@ -321,7 +349,7 @@ describe("原始响应入口的响应头等待有界", () => {
 
     await new Promise((resolve) => globalThis.setTimeout(resolve, 150));
     expect((requestSignal as AbortSignal | null)?.aborted).toBe(false);
-    expect(await response.text()).toBe(": heartbeat\n\n");
+    expect(await response.text()).toBe('{"type":"heartbeat"}\n');
   });
 });
 

@@ -10,20 +10,25 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
+from typing import Literal
+
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import (
+    ResourceChanges,
     ResourceKind,
-    ResourceSessionReader,
+    ResourceSessionAccess,
     ResourceSnapshot,
     ResourceThreadResolver,
     ResourceTransport,
     ResourceTransportGrantRejected,
     RetentionScope,
 )
+from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.phase_observer import observe_phase
 from app.core.session_lifecycle_gate import OperationHolderGate
-from app.core.shielded_cleanup import run_cleanup_shielded, run_sync_shielded
+from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.workspace_resources.creation import cancel_pending_creation
 from app.services.business.workspace_resources.facts import (
     ORPHAN_GRACE_SECONDS,
@@ -45,6 +50,12 @@ from app.services.business.workspace_resources.records import (
     ThreadRef,
 )
 from app.services.business.workspace_resources.recovery import ResourceRecovery
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannel,
+    EventChannelService,
+    EventChannelSpec,
+    channel_name,
+)
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
     ResourceLease,
@@ -69,7 +80,7 @@ class WorkspaceResourceOwner:
         *,
         workspace_root: Path,
         workspace_id: str,
-        sessions: ResourceSessionReader,
+        sessions: ResourceSessionAccess,
         threads: ResourceThreadResolver,
         transport: ResourceTransport,
         leases: ExternalResourceLeaseLedger,
@@ -86,8 +97,11 @@ class WorkspaceResourceOwner:
         self._leases = leases
         self._clock = clock
         self._thread_release_fence = thread_release_fence
+        self._observations: EventChannel[frozenset[str]] = EventChannelService().ensure_channel(EventChannelSpec(
+            name=channel_name("workspace.resources", self.kind), overflow_policy="gap", max_queue_size=64, history_size=0,
+        ))
         self._store = ResourceRecordStore(
-            workspace_root=workspace_root, workspace_id=workspace_id, kind=self.kind
+            workspace_root=workspace_root, workspace_id=workspace_id, kind=self.kind, on_changed=self.notify_changed,
         )
         self._resource_locks = {resource_id: asyncio.Lock() for resource_id in self._store.ids()}
         self._recovery = ResourceRecovery(self)
@@ -96,11 +110,30 @@ class WorkspaceResourceOwner:
             workspace_root / ".boxteam" / "sessions", namespace="workspace_resources",
         )
 
+    def notify_changed(self, resource_ids: ResourceChanges = None) -> None:
+        # EventChannel 的 None 专用于 gap；空集在本通道表示整个范围失效。
+        self._observations.publish(resource_ids or frozenset())
+
+    async def changes(self) -> AsyncIterator[ResourceChanges]:
+        subscription = self._observations.subscribe(label=f"workspace-{self.kind}")
+        try:
+            # 先订阅再触发首次读取；建连/重连期间发生的变化不会丢失。
+            yield None
+            while True:
+                changes = (await subscription.next(), *subscription.pending())
+                yield None if any(item.gap or not item.event for item in changes) else frozenset(
+                    resource_id for item in changes if item.event is not None for resource_id in item.event
+                )
+        finally:
+            self._observations.unsubscribe(subscription)
+
     @asynccontextmanager
     async def admit_thread(
         self,
         session_id: str,
         thread_id: str | None,
+        *,
+        releasing: bool = False,
     ) -> AsyncIterator[ThreadRef]:
         """短锁核定来源，长操作只持原OS holder，删除沿同一holder等待。"""
         # TODO(5.4)：worker 结算不能抢占原生 I/O；不合作取消及整个operation/shutdown期限仍须核实。
@@ -110,19 +143,15 @@ class WorkspaceResourceOwner:
                 async with budget:
                     # 锁序与删除一致：先holder，后Session；禁止网络等待长期持Session独占锁。
                     await lifetime.enter_async_context(self.deletion_holder.lock_for(session_id, exclusive=False))
-                    async with self._sessions.session_write_admission(session_id):
+                    ref = ThreadRef(session_id, thread_id or await run_sync_shielded(self._threads.main_thread_id, session_id))
+                    async with self._sessions.session_write_admission(
+                        session_id, new_operation=True, thread_id=None if releasing else ref.thread_id,
+                    ):
                         session = await self._sessions.get(session_id)
                         if session.workspace_id != self.workspace_id:
                             raise ValueError("外部资源 来源 Session 不属于当前工作区")
 
-                        def resolve() -> ThreadRef:
-                            ref = ThreadRef(
-                                session_id, thread_id or self._threads.main_thread_id(session_id)
-                            )
-                            self._threads.resolve_thread_node(ref.session_id, ref.thread_id)
-                            return ref
-
-                        ref = await run_sync_shielded(resolve)
+                        await run_sync_shielded(self._threads.resolve_thread_node, ref.session_id, ref.thread_id)
             except TimeoutError as error:
                 if not budget.expired():
                     raise
@@ -138,9 +167,13 @@ class WorkspaceResourceOwner:
     def has_session_records(self, session_id: str) -> bool:
         return any(
             any(ref.session_id == session_id for ref in record.thread_associations)
-            or (record.retention_scope == "thread" and record.source_thread.session_id == session_id)
+            or (record.retention_scope == "thread" and record.source_thread is not None and record.source_thread.session_id == session_id)
             for record in self._store.all()
         )
+
+    async def _list_runtime_resources(self, resource_ids: frozenset[str] | None = None) -> list[ResourceSnapshot]:
+        return (await self._transport.list_resources() if resource_ids is None else
+                await self._transport.list_resources(resource_ids=resource_ids))
 
     async def list_resources(
         self,
@@ -150,21 +183,22 @@ class WorkspaceResourceOwner:
         retention_scope: RetentionScope | None = None,
         source_session_id: str | None = None,
         source_thread_id: str | None = None,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[ResourceSnapshot]:
         # 一次领域列表的恢复、清单和各资源锁共同消耗入口预算。
         # TODO(5.4)：同步存储与不合作取消仍须由原执行owner核实收敛。
         deadline = timeout(30)
         try:
             async with deadline:
-                await self.recover(())
                 def matches(record: OwnedResourceRecord) -> bool:
                     refs = record.thread_associations
-                    if record.retention_scope == "thread" and not refs:
-                        refs = [record.source_thread]
+                    source = record.source_thread
+                    if record.retention_scope == "thread" and not refs and source is not None:
+                        refs = [source]
                     return (
                         (retention_scope is None or record.retention_scope == retention_scope)
-                        and (source_session_id is None or record.source_thread.session_id == source_session_id)
-                        and (source_thread_id is None or record.source_thread.thread_id == source_thread_id)
+                        and (source_session_id is None or (source is not None and source.session_id == source_session_id))
+                        and (source_thread_id is None or (source is not None and source.thread_id == source_thread_id))
                         and ((session_id is None and thread_id is None) or any(
                             (session_id is None or ref.session_id == session_id)
                             and (thread_id is None or ref.thread_id == thread_id)
@@ -172,29 +206,52 @@ class WorkspaceResourceOwner:
                         ))
                     )
 
-                records = tuple(record for record in self._store.all() if matches(record))
+                candidates = self._store.all() if resource_ids is None else (
+                    record for resource_id in resource_ids if (record := self._store.get(resource_id)) is not None
+                )
+                records = tuple(record for record in candidates if matches(record))
                 # 冷恢复仍核实完整外部清单；没有匹配的权威资源时，无需再次查询外设。
                 if not records:
                     return []
                 await self.recover(record.resource_id for record in records)
-                # 一次清单请求不占任何资源锁；只在合并各自观察时短暂持有对应锁。
+                # 一次清单请求不占任何资源锁；合并观察时只持有当前小批次的锁。
                 records = tuple(self._require_owned_resource_record(record.resource_id) for record in records)
-                observed = index_resources(await self._transport.list_resources(), self.workspace_id, self._store.ids(), self.kind)
+                observed = index_resources(await self._list_runtime_resources(resource_ids), self.workspace_id, self._store.ids(), self.kind)
                 result: list[ResourceSnapshot] = []
-                for before in records:
-                    async with self._resource_lock(before.resource_id):
-                        record = self._require_owned_resource_record(before.resource_id)
-                        if not matches(record) or (record.status == "deleted" and record.reconciliation_status == "verified"):
+                async def publish(batch: list[OwnedResourceRecord]) -> None:
+                    # 两个 owner 按原顺序持久化；取消等待本批结算，不在解锁后补账。
+                    await self._store.save(*batch)
+                    await self._sync_ledger(*batch)
+
+                for offset in range(0, len(records), 32):
+                    batch = records[offset:offset + 32]
+                    async with AsyncExitStack() as locks:
+                        # 与整组释放保持同一取锁顺序，结果仍沿原记录顺序生成。
+                        for resource_id in sorted(record.resource_id for record in batch):
+                            await locks.enter_async_context(self._resource_lock(resource_id))
+                        current: list[OwnedResourceRecord] = []
+                        for before in batch:
+                            record = self._require_owned_resource_record(before.resource_id)
+                            if not matches(record) or (record.status == "deleted" and record.reconciliation_status == "verified"):
+                                continue
+                            # 整批先核冲突，不能在本批其它资源冲突前发布部分观察。
+                            if record != before:
+                                raise ResourceConflict(f"外部资源列表读取期间状态已改变；请刷新: {record.resource_id}")
+                            observe_resource(record, observed.get(record.resource_id), self.kind)
+                            current.append(record)
+                        if not current:
                             continue
-                        # 同版本外部状态观察、未知占用等也能改变记录，不能只比较owner_revision。
-                        if record != before:
-                            raise ResourceConflict(f"外部资源列表读取期间状态已改变；请刷新: {record.resource_id}")
-                        runtime = observed.get(record.resource_id)
-                        observe_resource(record, runtime, self.kind)
-                        # TODO：逐项持久化仍重写全量JSON，后续测量大清单成本再优化写盘。
-                        await self._store.save(record)
-                        await self._sync_ledger(record)
-                        result.append(resource_projection(record, runtime, self.kind))
+
+                        publishing = asyncio.create_task(publish(current))
+                        try:
+                            await asyncio.shield(publishing)
+                        except asyncio.CancelledError as original:
+                            try:
+                                await run_cleanup_shielded(lambda publishing=publishing: publishing)
+                            except BaseException as failure:
+                                raise original from failure
+                            raise
+                        result.extend(resource_projection(record, observed.get(record.resource_id), self.kind) for record in current)
                 return sorted(result, key=lambda item: str(item["updated_at"]), reverse=True)
         except TimeoutError as error:
             if not deadline.expired():
@@ -204,7 +261,7 @@ class WorkspaceResourceOwner:
                 f"kind={self.kind}；保留已提交观察与原占用，未取得完整清单"
             ) from error
 
-    async def get_resource(self, resource_id: str) -> ResourceSnapshot:
+    async def get_resource(self, resource_id: str, *, include_output: bool = True) -> ResourceSnapshot:
         # 详情的恢复、资源锁和清单共用一次预算，不在阶段切换时重新计时。
         # TODO(5.4)：同步存储与不合作取消仍须由原执行owner核实收敛。
         deadline = timeout(30)
@@ -213,8 +270,11 @@ class WorkspaceResourceOwner:
                 await self.recover((resource_id,))
                 async with self._resource_lock(resource_id):
                     record = self._require_owned_resource_record(resource_id)
-                    observed = index_resources(await self._transport.list_resources(), self.workspace_id, self._store.ids(), self.kind)
+                    observed = index_resources(await self._list_runtime_resources(frozenset({resource_id})), self.workspace_id, self._store.ids(), self.kind)
                     runtime = observed.get(resource_id)
+                    # Terminal 清单只含摘要；保留清单缺失语义，正文仅向所选资源读取。
+                    if runtime is not None and self.kind == "terminal" and include_output:
+                        runtime = await self._transport.get_resource(resource_id)
                     observe_resource(record, runtime, self.kind)
                     await self._store.save(record)
                     await self._sync_ledger(record)
@@ -241,15 +301,14 @@ class WorkspaceResourceOwner:
         # TODO(5.4)：同步写盘与不合作取消不能由异步预算抢占，外部终态仍须原owner核实。
         deadline = timeout(30)
         try:
-            async with deadline:
-                await self.recover(() if action in {"stop", "delete"} else (resource_id,))
+            async with deadline, AsyncExitStack() as access:
                 if action in {"attach", "detach"}:
                     if thread is None:
                         raise ValueError(f"外部资源 {action} 缺少精确 Thread")
-                    async with self.admit_thread(thread.session_id, thread.thread_id):
-                        return await self._command(
-                            resource_id, action, expected_revision, thread, holder_id, operation_id,
-                        )
+                    await access.enter_async_context(self.admit_thread(
+                        thread.session_id, thread.thread_id, releasing=action == "detach",
+                    ))
+                await self.recover(() if action in {"stop", "delete"} else (resource_id,))
                 return await self._command(
                     resource_id, action, expected_revision, thread, holder_id, operation_id,
                 )
@@ -396,25 +455,97 @@ class WorkspaceResourceOwner:
         if action == "delete" and record.thread_associations:
             raise ResourceConflict("外部资源 仍有关联；请先解除关联")
         if action in {"stop", "delete"}:
-            if any(
-                lease.status == "active" and lease.lease_id != lease_id
-                for lease in self._leases.leases_for_resource(resource_id)
-            ):
-                raise ResourceConflict("外部资源 仍有有效或待核实 operation lease")
-            # 冷恢复沿同一冻结版本撤权，不能先等待只有真正停止才能结束的旧执行。
-            failure = await self._recovery.recover_locked(resource_id, for_stop=True)
-            if failure is not None:
-                raise failure
-            record = self._require_owned_resource_record(resource_id)
+            return await self._stop_record(
+                record, delete=action == "delete", thread=thread, holder_id=holder_id,
+                operation_id=operation_id, lease_id=lease_id, reason=stop_reason,
+            )
+        self._verified(record)
+        if action == "detach" and any(
+            lease.lease_id != lease_id
+            and (lease.holder_session_id, lease.holder_thread_id) == (thread.session_id, thread.thread_id)
+            for lease in self._leases.leases_for_resource(resource_id)
+        ):
+            raise ResourceConflict("目标 Thread 仍持有有效或待核实 operation lease")
+        if (
+            action == "attach"
+            and record.retention_scope == "thread"
+            and thread != record.source_thread
+        ):
+            raise ResourceConflict(
+                "临时 外部资源 只能关联来源 Thread；请先提升为 workspace"
+            )
+        if action not in {"promote", "attach", "detach"}:
+            raise ValueError(f"外部资源 不支持操作: {action}")
+        async with (
+            self._management_lease(record, thread, holder_id, operation_id, lease_id) as acquired_lease_id,
+            resource_operation_dispatch(self, record, acquired_lease_id, operation=None),
+        ):
+            if fork_attachment is not None:
+                fork_attachment.state = "dispatching"
+                fork_attachment.lease_id = acquired_lease_id
+                record.fork_attachments[fork_attachment.creation_key] = fork_attachment
+                await self._store.save(record)
+            if fork_attachment is not None:
+                await observe_phase(fork_attachment.creation_key, f"fork.live.dispatched.{self.kind}")
+            retained_associations: list[str | None] = [
+                f"{ref.session_id}/{ref.thread_id}" for ref in record.thread_associations
+                if action != "detach" or ref != thread
+            ]
+            if record.retention_scope == "workspace":
+                retained_associations.append(None)
+            await self._advance_revision(record, retained_associations=retained_associations)
+            runtime = await self._transport.get_resource(resource_id)
+            observe_resource(record, runtime, self.kind)
+            self._verified(record)
+            if action == "promote":
+                record.retention_scope = "workspace"
+                record.unattached_since = None
+            elif action == "attach":
+                if thread not in record.thread_associations:
+                    record.thread_associations.append(thread)
+                record.unattached_since = None
+            else:
+                record.thread_associations = [
+                    ref for ref in record.thread_associations if ref != thread
+                ]
+                if (
+                    record.retention_scope == "thread"
+                    and not record.thread_associations
+                ):
+                    record.unattached_since = record.unattached_since or self._now()
+            record.updated_at = self._now()
+            if fork_attachment is not None:
+                fork_attachment.state = "committed"
+                fork_attachment.committed_revision = record.owner_revision
+            await self._store.save(record)
+            if fork_attachment is not None:
+                await observe_phase(fork_attachment.creation_key, f"fork.live.committed.{self.kind}")
+            await self._sync_ledger(record)
+            return resource_projection(record, runtime, self.kind)
+
+    async def _stop_record(
+        self, record: OwnedResourceRecord, *, delete: bool, thread: ThreadRef | None,
+        holder_id: str, operation_id: str, lease_id: str | None = None, reason: str | None = None,
+    ) -> ResourceSnapshot:
+        """管理命令与生命周期清理共用停止准入；未知状态交由原进程 owner 核实。"""
+        resource_id = record.resource_id
+        if any(
+            lease.status == "active" and lease.lease_id != lease_id
+            for lease in self._leases.leases_for_resource(resource_id)
+        ):
+            raise ResourceConflict("外部资源 仍有有效 operation lease")
+        failure = await self._recovery.recover_locked(resource_id, for_stop=True)
+        if failure is not None:
+            raise failure
+        record = self._require_owned_resource_record(resource_id)
         takeover = False
         pending_creation = record.status == "creating" and record.reconciliation_status != "verified"
-        if record.reconciliation_status != "verified" and action in {"stop", "delete"}:
-            # 已停止时只对账；仍未知时必须以新的管理身份沿原停止链终止。
+        if record.reconciliation_status != "verified":
             if not pending_creation:
                 runtime = await self._transport.get_resource(resource_id)
                 await self._reconcile_stopped_record(record, runtime)
                 if record.reconciliation_status == "verified" and (
-                    record.status == "deleted" or (action == "stop" and record.status in STOPPED_STATUSES)
+                    record.status == "deleted" or (not delete and record.status in STOPPED_STATUSES)
                 ):
                     return resource_projection(record, runtime, self.kind)
                 if record.reconciliation_status != "verified":
@@ -424,95 +555,45 @@ class WorkspaceResourceOwner:
             if record.reconciliation_status != "verified":
                 if lease_id is not None:
                     raise ResourceConflict("外部资源 接管必须取得新的管理 operation 身份")
-                if action == "stop" and record.status in {"deleted", "deleting"}:
+                if not delete and record.status in {"deleted", "deleting"}:
                     raise ResourceConflict("外部资源 删除尚未核实；请显式完成 delete")
                 takeover = True
         if not takeover:
             self._verified(record)
-        # 终态对账可能已settle原占用，后续准入必须读取当前账本。
-        leases = [
-            lease
-            for lease in self._leases.leases_for_resource(resource_id)
-            if lease.lease_id != lease_id
-        ]
-        if action == "detach":
-            if any(
-                (lease.holder_session_id, lease.holder_thread_id)
-                == (thread.session_id, thread.thread_id)
-                for lease in leases
-            ):
-                raise ResourceConflict(
-                    "目标 Thread 仍持有有效或待核实 operation lease"
-                )
-        elif action in {"stop", "delete"}:
-            if leases and not takeover:
-                raise ResourceConflict("外部资源 仍有有效或待核实 operation lease")
-            if any((lease.turn_stream_id, lease.operation_id) == (holder_id, operation_id) for lease in leases):
-                raise ResourceConflict("外部资源 原 operation 结果尚未核实；请发起新的管理操作")
-        if (
-            action == "attach"
-            and record.retention_scope == "thread"
-            and thread != record.source_thread
-        ):
-            raise ResourceConflict(
-                "临时 外部资源 只能关联来源 Thread；请先提升为 workspace"
-            )
-        if action not in {"promote", "attach", "detach", "stop", "delete"}:
-            raise ValueError(f"外部资源 不支持操作: {action}")
+        leases = [lease for lease in self._leases.leases_for_resource(resource_id) if lease.lease_id != lease_id]
+        if leases and not takeover:
+            raise ResourceConflict("外部资源 仍有有效或待核实 operation lease")
+        if any((lease.turn_stream_id, lease.operation_id) == (holder_id, operation_id) for lease in leases):
+            raise ResourceConflict("外部资源 原 operation 结果尚未核实；请发起新的管理操作")
         async with self._management_lease(
             record, thread, holder_id, operation_id, lease_id, allow_unverified=takeover,
         ) as acquired_lease_id:
-            if action in {"stop", "delete"}:
-                if pending_creation:
-                    cancelled = await cancel_pending_creation(self, record, acquired_lease_id)
-                    if cancelled is not None:
-                        return cancelled
-                return await self._stop_or_delete(record, delete=action == "delete", reason=stop_reason, lease_id=acquired_lease_id)
-            async with resource_operation_dispatch(self, record, acquired_lease_id, operation=None):
-                if fork_attachment is not None:
-                    fork_attachment.state = "dispatching"
-                    fork_attachment.lease_id = acquired_lease_id
-                    record.fork_attachments[fork_attachment.creation_key] = fork_attachment
-                    await self._store.save(record)
-                if fork_attachment is not None:
-                    await observe_phase(fork_attachment.creation_key, f"fork.live.dispatched.{self.kind}")
-                await self._advance_revision(record)
-                runtime = await self._transport.get_resource(resource_id)
-                observe_resource(record, runtime, self.kind)
-                self._verified(record)
-                if action == "promote":
-                    record.retention_scope = "workspace"
-                    record.unattached_since = None
-                elif action == "attach":
-                    if thread not in record.thread_associations:
-                        record.thread_associations.append(thread)
-                    record.unattached_since = None
-                else:
-                    record.thread_associations = [
-                        ref for ref in record.thread_associations if ref != thread
-                    ]
-                    if (
-                        record.retention_scope == "thread"
-                        and not record.thread_associations
-                    ):
-                        record.unattached_since = record.unattached_since or self._now()
-                record.updated_at = self._now()
-                if fork_attachment is not None:
-                    fork_attachment.state = "committed"
-                    fork_attachment.committed_revision = record.owner_revision
-                await self._store.save(record)
-                if fork_attachment is not None:
-                    await observe_phase(fork_attachment.creation_key, f"fork.live.committed.{self.kind}")
-                await self._sync_ledger(record)
-                return resource_projection(record, runtime, self.kind)
+            if pending_creation:
+                cancelled = await cancel_pending_creation(self, record, acquired_lease_id)
+                if cancelled is not None:
+                    return cancelled
+            if delete:
+                record.thread_associations = []
+            return await self._stop_or_delete(record, delete=delete, reason=reason, lease_id=acquired_lease_id)
 
-    async def _advance_revision(self, record: OwnedResourceRecord, *, for_stop: bool = False) -> None:
+    async def _sync_owner_revision(
+        self, record: OwnedResourceRecord, *, for_stop: bool,
+        retained_associations: list[str | None] | None,
+    ) -> None:
+        await self._transport.sync_owner_revision(
+            record.resource_id, record.owner_revision, for_stop=for_stop,
+        )
+
+    async def _advance_revision(
+        self, record: OwnedResourceRecord, *, for_stop: bool = False,
+        retained_associations: list[str | None] | None = None,
+    ) -> None:
         record.owner_revision += 1
         record.updated_at = self._now()
         try:
             await self._store.save(record)
-            await self._transport.sync_owner_revision(
-                record.resource_id, record.owner_revision, for_stop=for_stop,
+            await self._sync_owner_revision(
+                record, for_stop=for_stop, retained_associations=retained_associations,
             )
         except BaseException:
             saved = self._store.get(record.resource_id)
@@ -576,14 +657,19 @@ class WorkspaceResourceOwner:
             operation_id=f"unload:{generation}",
         )
 
-    async def cleanup_session(self, session_id: str) -> int:
-        """由关闭准入后的 Session 删除 drain 调用，不重新进入其生命周期 gate。"""
+    async def cleanup_session(
+        self, session_id: str, *,
+        action: Literal["release", "stop", "delete"] = "release",
+        thread_id: str | None = None,
+    ) -> int:
+        """准入关闭后按策略停止或释放资源，不重入调用方的 Session gate。"""
         if not self._store.ids():
             return 0
         return await self._release_refs(
-            lambda ref: ref.session_id == session_id,
-            holder_id=f"session-delete:{session_id}",
-            operation_id=f"delete:{session_id}",
+            lambda ref: ref.session_id == session_id and (thread_id is None or ref.thread_id == thread_id),
+            holder_id=f"session-{action}:{session_id}",
+            operation_id=f"{action}:{session_id}:{thread_id or 'all'}",
+            action=action,
         )
 
     async def _release_refs(
@@ -592,27 +678,36 @@ class WorkspaceResourceOwner:
         *,
         holder_id: str,
         operation_id: str,
+        action: Literal["release", "stop", "delete"] = "release",
     ) -> int:
+        # 每次生命周期清理是新的管理尝试；旧未知占用只在核实终态后结清。
+        operation_id = f"{operation_id}:{create_uuid_hex()}"
         locked: dict[str, asyncio.Lock] = {}
         tasks: list[asyncio.Task[None]] = []
         failure: BaseException | None = None
 
         async def release(record: OwnedResourceRecord) -> None:
             try:
-                if record.status == "deleted":
+                if record.status == "deleted" and record.reconciliation_status == "verified":
                     return
-                async with self._management_lease(record, None, holder_id, operation_id) as lease_id:
-                    if record.retention_scope == "thread":
-                        record.thread_associations = []
-                        await self._stop_or_delete(record, delete=True, lease_id=lease_id)
-                    else:
-                        async with resource_operation_dispatch(self, record, lease_id, operation=None):
-                            await self._advance_revision(record)
-                            record.thread_associations = [
-                                ref for ref in record.thread_associations if not matches(ref)
-                            ]
-                            record.updated_at = self._now()
-                            await self._store.save(record)
+                if action != "release" or record.retention_scope == "thread":
+                    await self._stop_record(
+                        record, delete=action == "delete" or action == "release", thread=None,
+                        holder_id=holder_id, operation_id=operation_id,
+                    )
+                else:
+                    async with (
+                        self._management_lease(record, None, holder_id, operation_id) as lease_id,
+                        resource_operation_dispatch(self, record, lease_id, operation=None),
+                    ):
+                        await self._advance_revision(record, retained_associations=[
+                            None, *(f"{ref.session_id}/{ref.thread_id}" for ref in record.thread_associations if not matches(ref)),
+                        ])
+                        record.thread_associations = [
+                            ref for ref in record.thread_associations if not matches(ref)
+                        ]
+                        record.updated_at = self._now()
+                        await self._store.save(record)
             finally:
                 # 完整preflight后各任务接管自己的原锁，成功项不等其它网络回执。
                 locked.pop(record.resource_id).release()
@@ -629,11 +724,15 @@ class WorkspaceResourceOwner:
                     if (record.status != "deleted" or record.reconciliation_status != "verified")
                     and (
                         any(matches(ref) for ref in record.thread_associations)
-                        or (record.retention_scope == "thread" and matches(record.source_thread))
+                        or (record.retention_scope == "thread" and record.source_thread is not None and matches(record.source_thread))
                     )
                 ]
-                await self.recover(record.resource_id for record in affected)
-                # 重试只核原终态，不重发未知停止；网络观察不持有其它资源锁。
+                # 需要销毁的资源在停止链按 for_stop 恢复，不能先等待依赖停止的旧操作。
+                await self.recover(
+                    record.resource_id for record in affected
+                    if action == "release" and record.retention_scope == "workspace"
+                )
+                # 先核原终态；仍未知的停止交给同一管理链，网络观察不持有其它资源锁。
                 for record in affected:
                     if record.reconciliation_status != "verified":
                         async with self._resource_lock(record.resource_id):
@@ -648,10 +747,16 @@ class WorkspaceResourceOwner:
                 affected = [self._require_owned_resource_record(record.resource_id) for record in affected]
                 # 从全量preflight到任务接管之间不让出事件循环，避免新lease插入。
                 for record in affected:
-                    self._verified(record)
+                    stopping = action != "release" or record.retention_scope == "thread"
+                    if not stopping:
+                        self._verified(record)
+                    if action == "delete" and any(not matches(ref) for ref in record.thread_associations):
+                        raise ResourceConflict(f"资源仍被其它 Thread 关联，不能随当前目标删除: {record.resource_id}")
                     if any(
-                        lease.holder_session_id is None
-                        or matches(ThreadRef(lease.holder_session_id, lease.holder_thread_id))
+                        (lease.status == "active" if stopping else (
+                            lease.holder_session_id is None
+                            or matches(ThreadRef(lease.holder_session_id, lease.holder_thread_id))
+                        ))
                         for lease in self._leases.leases_for_resource(record.resource_id)
                     ):
                         raise ResourceConflict(
@@ -837,6 +942,18 @@ class WorkspaceResourceOwner:
                             await self._observe_grant_snapshot(record, snapshot)
                             rejection = error
                         else:
+                            if (
+                                grant.get("resource_id") != resource_id
+                                or type(grant.get("owner_revision")) is not int
+                                or grant["owner_revision"] != revision
+                                or any(not isinstance(grant.get(key), str) or not grant[key]
+                                       for key in ("grant_token", "expires_at"))
+                            ):
+                                error = TypeError(
+                                    f"外部资源传输授权回执无效: stage=grant.receipt, resource_id={resource_id}"
+                                )
+                                report_failure(error, detail=str(error))
+                                raise mark_public_failure(error)
                             result = {**grant, "resource": resource_projection(record, runtime, self.kind)}
                 # 核实未签发的冲突先提交同一原lease回执，不按未知授权保活。
                 if result is None:
@@ -1044,12 +1161,10 @@ class WorkspaceResourceOwner:
         # 原错误的两步收尾共用一次保护；排队和写盘期间的新取消不能跳过记录保存。
         await run_cleanup_shielded(persist)
 
-    async def _sync_ledger(self, record: OwnedResourceRecord) -> None:
+    async def _sync_ledger(self, *records: OwnedResourceRecord) -> None:
         syncing = asyncio.create_task(run_sync_shielded(
-            self._leases.update_external_state,
-            record.resource_id,
-            lifetime_scope=record.retention_scope,
-            status=lease_status(record),
+            self._leases.update_external_states,
+            [(record.resource_id, record.retention_scope, lease_status(record)) for record in records],
         ))
         try:
             await asyncio.shield(syncing)

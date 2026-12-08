@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -9,6 +11,10 @@ from typing import Literal
 
 import commentjson
 import jsonschema
+
+from app.core.atomic_fs import fsync_directory
+from configs import WORKSPACE_CONFIG_VERSION
+from configs.plugin_versions import BUNDLED_PLUGIN_VERSION
 
 ConfigProfile = Literal["default", "development"]
 CONFIG_DOMAINS = ("gateway", "workspace")
@@ -37,6 +43,7 @@ def atomic_write(path: Path, content: bytes, mode: int) -> None:
             os.fsync(stream.fileno())
         temporary_path.chmod(mode)
         os.replace(temporary_path, path)
+        fsync_directory(path.parent)
     finally:
         if temporary_path.exists():
             temporary_path.unlink()
@@ -77,12 +84,26 @@ def _profile_config_resource(domain: str, profile: ConfigProfile) -> str:
     return f"{domain}{suffix}.jsonc"
 
 
+def install_workspace_configuration(*, workspace_root: Path) -> Path:
+    """显式初始化当前工作区的最小入口；既有来源保持原样。"""
+    root = workspace_root.expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise NotADirectoryError(f"显式初始化工作区不是目录: {root}")
+    target = root / ".boxteam/workspace.jsonc"
+    if not target.exists():
+        document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local", "settings": {}}
+        atomic_write(target, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode(), 0o600)
+    return target
+
+
 def install_user_configuration(
     *,
     config_root: Path,
     profile: ConfigProfile,
     project_root: Path | None = None,
     force: bool = False,
+    bundled_packages: Sequence[dict[str, str]] = (),
+    workspace_root: Path | None = None,
 ) -> ConfigurationInstallation:
     """从静态资源安装双配置；普通模式只补缺失配置。"""
     resolved_root = config_root.expanduser().resolve()
@@ -122,10 +143,47 @@ def install_user_configuration(
         config_paths.append(config_target)
         schema_paths.append(schema_target)
         if force or not config_target.exists():
-            atomic_write(config_target, config_source.read_bytes(), 0o600)
+            content = config_source.read_bytes()
+            if profile == "default":
+                config = _read_jsonc_object(config_source)
+                domain = config_target.stem
+                content = (json.dumps({
+                    "$schema": f"./{domain}_schema.jsonc", "config_version": config["config_version"],
+                    "extends": f"builtin:{domain}", "settings": {},
+                }, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            if config_target.name == "gateway.jsonc" and bundled_packages:
+                # 系统默认项记录跟随意图，已有来源不按推测重写。
+                bundled_ids = {entry["package_id"] for entry in bundled_packages}
+                config = commentjson.loads(content.decode())
+                builtin = _read_jsonc_object(resolve_config_resource_source(
+                    "gateway_inline.jsonc", project_root=project_root,
+                ))["settings"]["gateway"]
+                entries = builtin.get("plugins", {}).get("workspace_defaults", {}).get("entries", [])
+                for entry in entries:
+                    if entry["package_id"] in bundled_ids:
+                        entry["package_version"] = BUNDLED_PLUGIN_VERSION
+                config["settings"].setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": entries}
+                content = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            atomic_write(config_target, content, 0o600)
             created_config_paths.append(config_target)
         if schema_content is not None:
             atomic_write(schema_target, schema_content, 0o600)
+        domain = config_target.stem
+        local_target = resolved_root / f"{domain}_local.jsonc"
+        config_paths.append(local_target)
+        if force or not local_target.exists():
+            config = _read_jsonc_object(config_source)
+            local = {"$schema": f"./{domain}_schema.jsonc", "config_version": config["config_version"],
+                     "extends": f"user:{domain}", "settings": {}}
+            atomic_write(local_target, (json.dumps(local, ensure_ascii=False, indent=2) + "\n").encode(), 0o600)
+            created_config_paths.append(local_target)
+
+    if workspace_root is not None:
+        workspace_target = workspace_root.expanduser().resolve() / ".boxteam/workspace.jsonc"
+        existed = workspace_target.exists()
+        config_paths.append(install_workspace_configuration(workspace_root=workspace_root))
+        if not existed:
+            created_config_paths.append(workspace_target)
 
     return ConfigurationInstallation(
         config_paths=tuple(config_paths),
@@ -139,6 +197,9 @@ def install_source_development_configuration(
     project_root: Path,
     config_root: Path,
     local_only: bool = False,
+    force: bool = False,
+    bundled_packages: Sequence[dict[str, str]] = (),
+    workspace_root: Path | None = None,
 ) -> ConfigurationInstallation:
     """把源码开发资源安装到 BOXTEAM_HOME，运行期不再读取源码文件。"""
     resolved_project_root = project_root.expanduser().resolve()
@@ -149,13 +210,37 @@ def install_source_development_configuration(
         config_root=config_root,
         profile="default" if local_only else "development",
         project_root=resolved_project_root,
-        force=True,
+        force=force,
+        bundled_packages=bundled_packages,
+        workspace_root=workspace_root,
     )
     env_path = config_root.expanduser().resolve() / ".env"
-    atomic_write(env_path, source_env_path.read_bytes(), 0o600)
+    if force or not env_path.exists():
+        atomic_write(env_path, source_env_path.read_bytes(), 0o600)
     return ConfigurationInstallation(
         config_paths=installation.config_paths,
         schema_paths=installation.schema_paths,
         created_config_paths=installation.created_config_paths,
         env_path=env_path,
     )
+
+
+def install_bundled_plugins(*, boxteam_home: Path, packages: Sequence[dict[str, str]]) -> list[str]:
+    """沿原发布入口核实内置包；启用状态仍归配置 owner。"""
+    from app.gateway.plugins.packages import PluginPackageStore
+
+    store = PluginPackageStore(boxteam_home / "plugins/packages")
+    installed = []
+    for entry in packages:
+        package_id, version = entry["package_id"], entry["package_version"]
+        sources = [key for key in ("directory", "archive") if key in entry]
+        if len(sources) != 1:
+            raise ValueError("内置插件必须且只能提供 directory 或 archive")
+        try:
+            store.get(package_id, version)
+        except FileNotFoundError:
+            installed.append(f"{package_id}@{version}")
+        install = store.install_directory if sources[0] == "directory" else store.install_zip
+        install(Path(entry[sources[0]]), expected_package_id=package_id, expected_package_version=version,
+                bundled=True)
+    return installed

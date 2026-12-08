@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { installPlugin } from '../../../support/plugin_package.mjs';
+import { selectPluginScope } from '../../../support/workbench/service_plugin_controls.mjs';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
@@ -8,6 +9,12 @@ import { parse, modify, applyEdits } from 'jsonc-parser';
 
 const input = JSON.parse(process.env.BOXTEAM_SETTINGS_SOURCE_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], writes: [], preflights: [], sourceReads: [], responses: [], sourceDiscoveries: [] };
+const pendingDiscovery = new Set();
+const discoveryRequest = request => {
+  const path = new URL(request.url()).pathname;
+  return request.method() === 'GET' && (path.endsWith('/config/sources') || path.startsWith('/api/v1/resources/')
+    || path === '/api/v1/resources' || path.startsWith('/api/v1/mcp/'));
+};
 let browser, page;
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
@@ -18,6 +25,7 @@ try {
   result.consoleErrors = [];
   page.on('console', message => { if (message.type() === 'error') result.consoleErrors.push(message.text()); });
   page.on('request', request => {
+    if (discoveryRequest(request)) pendingDiscovery.add(request);
     const url = new URL(request.url());
     if (url.pathname.endsWith('/config/sources')) result.sourceDiscoveries.push({ phase: result.phase, path: url.pathname,
       method: request.method(), gateway: request.headers()['x-boxteam-target-gateway-id'], workspace: request.headers()['x-boxteam-workspace-id'] });
@@ -29,6 +37,8 @@ try {
     else if (request.method() === 'POST') result.preflights.push(record);
     else result.sourceReads.push(record);
   });
+  page.on('requestfinished', request => pendingDiscovery.delete(request));
+  page.on('requestfailed', request => pendingDiscovery.delete(request));
   page.on('response', response => { if (new URL(response.url()).pathname.includes('/config/sources/')) result.responses.push({ path: new URL(response.url()).pathname, status: response.status() }); });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => { await globalThis.workbench.commands.executeCommand(id, ...args); }, { id, args });
   const api = (path, options = {}) => page.evaluate(async ({ path, options }) => {
@@ -40,7 +50,7 @@ try {
     return envelope.data;
   }, { path, options });
   await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   const health = await api('/api/gateway/health');
   const workspaces = await api('/api/gateway/workspaces');
@@ -56,6 +66,7 @@ try {
   const text = page.locator('.editor-instance:visible .monaco-editor .view-lines').last();
   const tab = page.locator('.tabs-container .tab.active:visible').last();
   const pick = async label => {
+    await page.mouse.move(5, 5);
     await expect(quick).toBeVisible();
     await quick.locator('.monaco-list-row').filter({ hasText: label }).first().click();
   };
@@ -72,10 +83,8 @@ try {
     await expect(tab).toHaveClass(/\bdirty\b/);
   };
   const save = async () => {
-    const saved = command('workbench.action.files.save');
-    await expect(modal).toContainText('保存目标配置来源', { timeout: 30_000 });
-    await modal.getByRole('button', { name: '保存来源', exact: true }).click();
-    await saved;
+    await command('workbench.action.files.save');
+    await expect(modal).toBeHidden();
     await expect(tab).not.toHaveClass(/\bdirty\b/);
   };
   const gatewayPath = '/api/gateway/config/sources/gateway_mutable_override';
@@ -83,12 +92,53 @@ try {
   const update = (jsonc, path, value) => applyEdits(jsonc, modify(jsonc, path, value, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
   const resourceSource = (source, gatewayScope) => quick.locator('.monaco-list-row').filter({ hasText: source + '.jsonc' })
     .filter({ hasText: gatewayScope ? '配置来源 · Gateway ·' : `配置来源 · ${workspace.name} ·` });
+  const chooseSource = async (source, gatewayScope = false, modifiers = []) => {
+    // 原列表在异步来源结算后会替换键盘焦点；点击当时的精确资源项，不沿旧 focused 行回车。
+    await resourceSource(source, gatewayScope).click({ modifiers });
+    await expect(quick).toBeHidden();
+  };
   const showSources = async (source = 'workspace_root_mutable_override', gatewayScope = false) => {
+    await page.mouse.move(5, 5);
     await command('boxteam.quickAccess.resources', result.owner);
     await expect(quick.locator('input').first()).toHaveValue('resource ');
     await quick.locator('input').first().fill('resource ' + source);
     await expect(resourceSource(source, gatewayScope)).toBeVisible();
+    // 只等本次有限来源发现请求；页面的常驻通道与后台轮询不属于Picker完成条件。
+    await expect.poll(() => pendingDiscovery.size).toBe(0);
+    await expect(quick.locator('[role="progressbar"]')).toHaveAttribute('aria-hidden', 'true');
   };
+  result.phase = 'form-draft-recovery';
+  await command('boxteam.settings.openTarget', undefined, { source_key: 'gateway_mutable_override' });
+  const form = page.locator('.settings-editor:visible').last();
+  await expect(form).toBeVisible();
+  await command('settings.action.search');
+  await page.keyboard.insertText('@id:logging.runtime.pretty');
+  const draftCheckbox = form.locator('[data-key="logging.runtime.pretty"]').getByRole('checkbox');
+  const draftValue = await draftCheckbox.getAttribute('aria-checked') === 'true' ? 'false' : 'true';
+  await draftCheckbox.click();
+  await expect(draftCheckbox).toHaveAttribute('aria-checked', draftValue);
+  await expect(tab).toHaveClass(/\bdirty\b/);
+  const gatewayJsonTab = page.locator('.tabs-container .tab').filter({ hasText: 'gateway_mutable_override.jsonc' });
+  // 跨过原生文件追踪器的 800ms 批处理窗口，再确认草稿只出现在设置页。
+  await page.waitForTimeout(1000);
+  await expect(gatewayJsonTab).toHaveCount(0);
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(form).toBeVisible({ timeout: 30_000 });
+  await expect(tab).toHaveClass(/\bdirty\b/);
+  await command('settings.action.search');
+  await page.keyboard.press('Control+A');
+  await page.keyboard.insertText('@id:logging.runtime.pretty');
+  await expect(draftCheckbox).toHaveAttribute('aria-checked', draftValue);
+  await page.waitForTimeout(1000);
+  await expect(gatewayJsonTab).toHaveCount(0);
+  await command('settings.switchToJSON');
+  await expect(gatewayJsonTab).toBeVisible();
+  await expect(gatewayJsonTab).toHaveClass(/\bdirty\b/);
+  await command('workbench.action.files.revert');
+  await command('workbench.action.closeAllEditors');
+  result.form_draft_recovered_without_json_tab = true;
+
   result.phase = 'resource-discovery';
   const readsBeforeDiscovery = result.sourceReads.length;
   await showSources();
@@ -102,39 +152,188 @@ try {
   assert.equal(result.sourceReads.length, readsBeforeDiscovery);
   result.resource_browse_only = true;
   result.phase = 'gateway-save';
-  await showSources('gateway_mutable_override', true); await resourceSource('gateway_mutable_override', true).click();
+  await showSources('gateway_mutable_override', true); await chooseSource('gateway_mutable_override', true);
   await expect(tab).toContainText('gateway_mutable_override.jsonc');
   let gatewayDocument = await api(gatewayPath, { headers: gatewayHeaders });
-  const gatewayDraft = '// Gateway 来源注释\n' + update(gatewayDocument.jsonc, ['logging', 'runtime', 'level'], 'debug');
+  const gatewayDraft = '// Gateway 来源注释\n' + update(gatewayDocument.jsonc, ['settings', 'gateway', 'logging', 'runtime', 'level'], 'debug');
   await replace(gatewayDraft);
   // 保留 Web 默认 autoSave；来源编辑必须自行只允许显式保存。
   await page.waitForTimeout(1500);
   assert.equal(result.writes.length, 0);
   await save();
   gatewayDocument = await api(gatewayPath, { headers: gatewayHeaders });
-  assert.equal(parse(gatewayDocument.jsonc).logging.runtime.level, 'debug');
+  assert.equal(parse(gatewayDocument.jsonc).settings.gateway.logging.runtime.level, 'debug');
   assert(gatewayDocument.jsonc.includes('// Gateway 来源注释'));
   assert(gatewayDocument.edit === null || gatewayDocument.edit === undefined);
   result.gateway_saved = true;
+  result.phase = 'manifest-settings-without-runtime';
+  await installPlugin(api, { gateway_id: health.gateway_id, path: input.packagePath });
+  const beforeBinding = await api(gatewayPath, { headers: gatewayHeaders });
+  const binding = { package_id: 'source.settings-probe', package_version: '1.0.0', plugin_id: 'preference', enabled: false };
+  const bindingIntent = { gateway_id: health.gateway_id, source_key: beforeBinding.source_key,
+    jsonc: update(beforeBinding.jsonc, ['settings', 'gateway', 'plugins', 'runtime', 'entries'], [binding]), base_file_digest: beforeBinding.file_digest,
+    base_layer_revision: beforeBinding.layer_revision, base_layer_digest: beforeBinding.layer_digest,
+    expected_active_revision: beforeBinding.active_revision, expected_active_digest: beforeBinding.active_digest, idempotency_key: randomUUID() };
+  await api(gatewayPath + '/preflight', { method: 'POST', headers: gatewayHeaders, body: bindingIntent });
+  await api(gatewayPath, { method: 'PUT', headers: gatewayHeaders, body: bindingIntent });
+  // 原 JSON 标签仍持有旧 CAS；先沿正式 revert 读回新来源，不能由测试给模型注入基线。
+  await open('Gateway 配置', 'gateway_mutable_override');
+  await command('workbench.action.files.revert');
+
+  {
+    const settings = page.locator('.settings-editor:visible').last();
+    await command('workbench.view.extensions');
+    const plugins = page.locator('.service-plugin-packages-view');
+    await selectPluginScope(page, 'gateway');
+    const preference = plugins.locator('[data-package-id="source.settings-probe"][data-plugin-id="preference"]');
+    await preference.getByRole('button', { name: /^管理 / }).click();
+    await page.getByRole('menuitem', { name: '插件设置', exact: true }).click({ delay: 160 });
+    await expect(settings.locator('.settings-header .view-lines')).toHaveText('@ext:source.settings-probe/preference');
+    const parameter = settings.locator('[data-key="plugins.configuration.values.source%2Esettings-probe.preference.visible"]');
+    await expect(parameter).toBeVisible();
+    await parameter.getByRole('checkbox').click();
+    const writablePluginSource = '/api/gateway/config/sources/gateway_local_mutable_override';
+    await command('workbench.action.files.save');
+    assert.equal(result.writes.at(-1).path, writablePluginSource);
+    const pluginDocument = await api(writablePluginSource, { headers: gatewayHeaders });
+    assert.equal(parse(pluginDocument.jsonc).settings.gateway.plugins.configuration.values['source.settings-probe'].preference.visible, true);
+    const runtime = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: health.gateway_id } });
+    assert(runtime.plugins.filter(plugin => plugin.binding.package_id === binding.package_id).every(plugin => !plugin.instance));
+    result.plugin_schema_saved_without_runtime = true;
+    await command('workbench.action.closeActiveEditor');
+    await command('workbench.view.explorer');
+  }
+
+  result.phase = 'shared-workspace-source-save';
+  const sharedPath = '/api/v1/config/sources/workspace_mutable_override';
+  const sharedBefore = await api(sharedPath, { headers: workspaceHeaders });
+  assert.equal(sharedBefore.writable, true);
+  await showSources('workspace_mutable_override');
+  await chooseSource('workspace_mutable_override');
+  await expect(tab).toContainText('workspace_mutable_override.jsonc');
+  await replace(sharedBefore.jsonc + '\n// 共享用户来源经正式编辑器保存\n');
+  await command('notifications.hideToasts');
+  await command('workbench.action.files.save');
+  await expect(modal).toBeHidden();
+  await expect(page.locator('.notifications-toasts').getByText('配置已保存；当前生效的设置没有变化。', { exact: true })).toBeVisible();
+  await expect(tab).not.toHaveClass(/\bdirty\b/);
+  const sharedAfter = await api(sharedPath, { headers: workspaceHeaders });
+  assert(sharedAfter.jsonc.includes('// 共享用户来源经正式编辑器保存'));
+  assert(sharedAfter.fanout.source_generation > sharedBefore.fanout.source_generation);
+  assert.equal(sharedAfter.fanout.coverage, 'observed_only');
+  const sharedResult = sharedAfter.fanout.workspaces.find(item => item.workspace_id === active.workspace_id);
+  assert.equal(sharedResult.status, 'applied');
+  assert.equal(sharedResult.result, 'unchanged');
+  result.shared_user_source = { generation: sharedAfter.fanout.source_generation,
+    fanout_id: sharedAfter.fanout.fanout_id, result: sharedResult.result, unchanged_notice_shown: true };
 
   result.phase = 'workspace-save-with-frozen-owner';
-  await showSources(); await resourceSource('workspace_root_mutable_override', false).click({ modifiers: ['Alt'] });
+  await showSources(); await chooseSource('workspace_root_mutable_override', false, ['Alt']);
   await expect(page.locator('.editor-group-container')).toHaveCount(2);
   await expect(tab).toContainText('workspace_root_mutable_override.jsonc');
   result.resource_open_and_save = true;
   let workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
-  const workspaceDraft = '// Workspace 来源注释\n' + update(workspaceDocument.jsonc, ['default_agent'], 'default');
+  const workspaceDraft = '// Workspace 来源注释\n' + update(workspaceDocument.jsonc, ['settings', 'workspace', 'default_agent'], 'default');
   await replace(workspaceDraft);
   // 焦点切换到 Gateway 设置再返回，原工作区文件的目标不随管理选择变化。
   await command('workbench.action.previousEditor');
   await command('workbench.action.nextEditor');
   await save();
   workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
-  assert.equal(parse(workspaceDocument.jsonc).default_agent, 'default');
+  assert.equal(parse(workspaceDocument.jsonc).settings.workspace.default_agent, 'default');
   assert(workspaceDocument.jsonc.includes('// Workspace 来源注释'));
   const workspaceWrite = result.writes.find(record => record.path === workspacePath);
   assert.equal(workspaceWrite.workspace_id, active.workspace_id);
   result.workspace_saved = true; result.frozen_owner = true;
+
+  result.phase = 'real-validation-marker-and-stale-array';
+  const validBeforeValidation = workspaceDocument.jsonc;
+  const proxyPath = ['settings', 'network', 'proxy'];
+  const arrayPath = [...proxyPath, 'bypass'];
+  // 原文档 schema 直接校验网络互斥块；合并后的业务路径不能冒充原文坐标。
+  const invalidArray = update(validBeforeValidation, proxyPath, { mode: 'explicit', url: 'http://proxy.invalid', bypass: ['有效条目', 7] });
+  await replace(invalidArray);
+  await command('notifications.clearAll');
+  const failureReady = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === workspacePath + '/preflight' && response.status() === 422);
+  const writesBeforeValidation = result.writes.length;
+  await command('workbench.action.files.save');
+  const validationResponse = await failureReady, validationBody = await validationResponse.json();
+  assert.equal(validationBody.request_id, validationResponse.headers()['x-request-id']);
+  const sourceUri = workspaceDocument.nodes.find(node => node.source_key === workspaceDocument.source_key).source_uri;
+  assert.equal(validationBody.detail.details.source_uri, sourceUri);
+  // oneOf 的真实诊断指向完整 proxy 块，不擅自把 union 失败改成数组元素坐标。
+  const validationIssue = validationBody.detail.details.issues.find(issue => JSON.stringify(issue.path) === JSON.stringify(proxyPath));
+  assert(validationIssue?.path_exact === true, JSON.stringify(validationBody));
+  assert.equal(validationIssue.code, 'oneOf');
+  assert.equal(result.writes.length, writesBeforeValidation, '失败预检不能进入真实PUT');
+  const validationNotice = page.locator('.notification-list-item').filter({ hasText: '草稿已保留' }).filter({ has: page.locator('.notification-list-item-message') });
+  await expect(validationNotice).toHaveCount(1);
+  const summary = await validationNotice.locator('.notification-list-item-message').innerText();
+  assert(Array.from(summary).length <= 160 && !summary.includes(validationBody.request_id), summary);
+  await page.setViewportSize({ width: 720, height: 950 });
+  await expect(validationNotice).toBeVisible();
+  assert.equal(await validationNotice.locator('.notification-list-item-message').innerText(), summary);
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await validationNotice.locator('.codicon-notifications-configure').click();
+  await page.getByRole('menuitem', { name: '复制安全诊断', exact: true }).click();
+  const copiedValidation = await page.evaluate(() => navigator.clipboard.readText());
+  assert(copiedValidation.includes(validationBody.request_id) && copiedValidation.includes(sourceUri), copiedValidation);
+  await command('workbench.actions.view.problems');
+  const exactProblems = page.locator('.markers-panel .monaco-list-row').filter({ has: page.locator('.marker-source', { hasText: 'BoxTeam' }) });
+  await expect(exactProblems).toHaveCount(1);
+  const originalProblem = await exactProblems.innerText();
+  assert(originalProblem.includes(validationIssue.message), originalProblem);
+  await command('workbench.action.closePanel');
+  await command('notifications.hideToasts');
+  await text.click(); await page.keyboard.press('Control+Home'); await page.keyboard.press('F8');
+  const markerWidget = page.locator('.editor-instance:visible .marker-widget').last();
+  await expect(markerWidget).toBeVisible();
+  await expect(markerWidget).toContainText('BoxTeam');
+  await expect(markerWidget).toContainText(validationIssue.message);
+  await page.keyboard.press('Escape');
+  // 原生复制读取当前草稿；诊断动作不得改写用户正文。
+  await text.click(); await page.keyboard.press('Control+A'); await page.keyboard.press('Control+C');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), invalidArray);
+
+  let releaseLate, lateFetched;
+  const held = new Promise(resolve => { lateFetched = resolve; });
+  const release = new Promise(resolve => { releaseLate = resolve; });
+  let heldResponse;
+  const delayRealValidation = async route => {
+    if (route.request().method() !== 'POST') { await route.continue(); return; }
+    // 延迟真实owner产生的422，保留正文和身份；不构造诊断metadata。
+    const response = await route.fetch();
+    assert.equal(response.status(), 422);
+    heldResponse = { body: await response.json(), request_id: response.headers()['x-request-id'] };
+    lateFetched(); await release;
+    await route.fulfill({ response });
+  };
+  await page.route('**/api/v1/config/sources/workspace_root_mutable_override/preflight', delayRealValidation);
+  await command('notifications.clearAll');
+  const lateSave = command('workbench.action.files.save');
+  try {
+    await held;
+    const reordered = update(invalidArray, arrayPath, [7, '有效条目']);
+    await replace(reordered);
+    releaseLate(); await lateSave;
+    await command('workbench.actions.view.problems');
+    await expect(exactProblems).toHaveCount(0);
+    await expect(page.locator('.notification-list-item-message').filter({ hasText: '草稿已保留' })).toBeVisible();
+    result.validation = { request_id: validationBody.request_id, source_uri: sourceUri, issue: validationIssue,
+      wide_and_narrow_summary: summary, copied_original: true, f8_problem: originalProblem,
+      late_request_id: heldResponse.request_id, late_issue: heldResponse.body.detail.details.issues[0],
+      same_uri_array_reordered_without_marker: true };
+  } finally {
+    releaseLate(); await page.unroute('**/api/v1/config/sources/workspace_root_mutable_override/preflight', delayRealValidation);
+    await lateSave;
+  }
+  await command('workbench.action.closePanel');
+  // 两次无效预检均未写入，直接恢复已保存版本，再开始独立的冲突场景。
+  await command('workbench.action.files.revert');
+  await expect(tab).not.toHaveClass(/\bdirty\b/);
+  workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
+  assert.equal(workspaceDocument.jsonc, validBeforeValidation);
 
   result.phase = 'real-cas-conflict';
   const draft = workspaceDocument.jsonc + '\n// 冲突时必须保留的草稿\n';
@@ -149,7 +348,7 @@ try {
   // 原热退出备份须带上编辑时的 CAS；刷新不能把旧草稿换成最新来源基线。
   page.once('dialog', dialog => dialog.accept());
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   await expect(text).toContainText('冲突时必须保留的草稿');
   await expect(tab).toHaveClass(/\bdirty\b/);
@@ -192,20 +391,6 @@ try {
   result.unknown_not_replayed = true;
   result.transportFault = '真实 PUT 提交成功后由 Playwright 丢弃响应；原键 GET 确认，不重发 PUT';
 
-  result.phase = 'manifest-settings-without-runtime';
-  await installPlugin(api, { gateway_id: health.gateway_id, path: input.packagePath });
-  const beforeBinding = await api(gatewayPath, { headers: gatewayHeaders });
-  const binding = { package_id: 'source.settings-probe', package_version: '1.0.0', plugin_id: 'preference', enabled: false };
-  const bindingIntent = { gateway_id: health.gateway_id, source_key: beforeBinding.source_key,
-    jsonc: update(beforeBinding.jsonc, ['plugins', 'runtime', 'entries'], [binding]), base_file_digest: beforeBinding.file_digest,
-    base_layer_revision: beforeBinding.layer_revision, base_layer_digest: beforeBinding.layer_digest,
-    expected_active_revision: beforeBinding.active_revision, expected_active_digest: beforeBinding.active_digest, idempotency_key: randomUUID() };
-  await api(gatewayPath + '/preflight', { method: 'POST', headers: gatewayHeaders, body: bindingIntent });
-  await api(gatewayPath, { method: 'PUT', headers: gatewayHeaders, body: bindingIntent });
-  // 原 JSON 标签仍持有旧 CAS；先沿正式 revert 读回新来源，不能由测试给模型注入基线。
-  await open('Gateway 配置', 'gateway_mutable_override');
-  await command('workbench.action.files.revert');
-
   result.phase = 'original-settings-editor';
   const oldHostRequests = [];
   const hostRequest = request => { if (new URL(request.url()).pathname.includes('/extension-configurations/')) oldHostRequests.push(request.url()); };
@@ -215,11 +400,19 @@ try {
   const settings = page.locator('.settings-editor:visible').last();
   await expect(settings).toBeVisible();
   await expect(settings.locator('.settings-context-label')).toContainText(health.gateway_id);
+  const configStatus = settings.locator('.settings-context-label details').first();
+  const configStatusToggle = configStatus.locator(':scope > summary');
+  const revisionDetail = configStatus.getByText(/生效版本：.*待应用版本：/);
+  await expect(revisionDetail).toBeHidden();
+  await configStatusToggle.click();
+  await expect(revisionDetail).toBeVisible();
+  await expect(revisionDetail).toHaveCSS('white-space', 'pre-line');
+  await configStatusToggle.click();
   await command('settings.action.search');
   await page.keyboard.insertText('@id:logging.runtime.pretty');
   const pretty = settings.locator('[data-key="logging.runtime.pretty"]');
   await expect(pretty).toBeVisible();
-  const expectedPretty = !parse((await api(gatewayPath, { headers: gatewayHeaders })).jsonc).logging.runtime.pretty;
+  const expectedPretty = !(await api(gatewayPath, { headers: gatewayHeaders })).source_effective.logging.runtime.pretty;
   const beforeFormWrite = result.writes.length;
   await pretty.getByRole('checkbox').click();
   await expect(tab).toHaveClass(/\bdirty\b/);
@@ -229,34 +422,27 @@ try {
   await expect(tab).toHaveClass(/\bdirty\b/);
   await text.click(); await page.keyboard.press('Control+A'); await page.keyboard.press('Control+C');
   const sharedDraft = await page.evaluate(() => navigator.clipboard.readText());
-  assert.equal(parse(sharedDraft).logging.runtime.pretty, expectedPretty);
+  assert.equal(parse(sharedDraft).settings.gateway.logging.runtime.pretty, expectedPretty);
   const returningForm = command('boxteam.settings.openTarget');
   await pick('Gateway 配置'); await pick('gateway_mutable_override'); await returningForm;
   await expect(settings).toBeVisible();
   assert.equal(result.writes.length, beforeFormWrite);
   result.form_and_json_share_draft = true;
-  const formSaved = command('workbench.action.files.save');
-  await expect(modal).toContainText('保存目标配置来源');
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click();
-  await formSaved;
-  await expect.poll(async () => parse((await api(gatewayPath, { headers: gatewayHeaders })).jsonc).logging.runtime.pretty).toBe(expectedPretty);
+  const groupsBeforeGrid = await page.locator('.editor-group-container').count();
+  await command('workbench.action.splitEditorRight');
+  await expect(page.locator('.editor-group-container')).toHaveCount(groupsBeforeGrid + 1);
+  await expect(page.locator('.settings-editor:visible')).toHaveCount(2);
+  const dirtySettingsGroups = await page.locator('.settings-editor:visible').evaluateAll(editors => editors.map(editor => {
+    const group = editor.closest('.editor-group-container');
+    return group ? [...group.querySelectorAll('.tabs-container .tab.dirty')].length : 0;
+  }));
+  assert(dirtySettingsGroups.every(count => count > 0), JSON.stringify(dirtySettingsGroups));
+  result.grid_kept_shared_dirty_source = true;
+  await command('workbench.action.files.save');
+  await expect.poll(async () => parse((await api(gatewayPath, { headers: gatewayHeaders })).jsonc).settings.gateway.logging.runtime.pretty).toBe(expectedPretty);
   await command('settings.action.search');
   await page.keyboard.press('Control+A'); await page.keyboard.insertText('@modified @id:logging.runtime.pretty');
   await expect(pretty).toBeVisible();
-  await command('settings.action.search');
-  await page.keyboard.press('Control+A'); await page.keyboard.insertText('@ext:source.settings-probe/preference');
-  const parameter = settings.locator('[data-key="plugins.configuration.values.source%2Esettings-probe.preference.visible"]');
-  await expect(parameter).toBeVisible();
-  await parameter.getByRole('checkbox').click();
-  await expect(tab).toHaveClass(/\bdirty\b/);
-  const parameterSaved = command('workbench.action.files.save');
-  await expect(modal).toContainText('保存目标配置来源');
-  await modal.getByRole('button', { name: '保存来源', exact: true }).click(); await parameterSaved;
-  const pluginDocument = await api(gatewayPath, { headers: gatewayHeaders });
-  assert.equal(parse(pluginDocument.jsonc).plugins.configuration.values['source.settings-probe'].preference.visible, true);
-  const runtime = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: health.gateway_id } });
-  assert(runtime.plugins.filter(plugin => plugin.binding.package_id === binding.package_id).every(plugin => !plugin.instance));
-  result.plugin_schema_saved_without_runtime = true;
   await command('settings.switchToJSON');
   await expect(text).toBeVisible();
   await expect(tab).toContainText('gateway_mutable_override');
@@ -274,8 +460,11 @@ try {
   await expect(tab).not.toHaveClass(/\bdirty\b/);
   assert.equal(result.writes.length, readonlyBefore);
   await expect(text).not.toContainText('不得写入');
-  await showSources('inline'); await resourceSource('inline', false).click();
-  await expect(tab).toContainText('inline.jsonc');
+  const workspaceSources = await api('/api/v1/config/sources', { headers: workspaceHeaders });
+  const workspaceInline = workspaceSources.sources.find(source => source.layer === 'inline' && source.source_key && source.uri);
+  assert(workspaceInline, 'Workspace inline 来源必须由原 owner 提供 URI');
+  await showSources(workspaceInline.source_key); await chooseSource(workspaceInline.source_key);
+  await expect(tab).toContainText(workspaceInline.source_key + '.jsonc');
   await text.click(); await page.keyboard.press('Control+Home'); await page.keyboard.insertText('// 工作区内置来源不得写入\n');
   await expect(tab).not.toHaveClass(/\bdirty\b/);
   await expect(text).not.toContainText('工作区内置来源不得写入');
@@ -296,15 +485,49 @@ try {
   };
   assert(inline.uri, 'Gateway inline 来源必须由原 owner 提供 URI');
   await openConfigurationUri(inline.uri, inline.source_key);
-  const workspaceSources = await api('/api/v1/config/sources', { headers: workspaceHeaders });
-  const workspaceInline = workspaceSources.sources.find(source => source.layer === 'inline' && source.source_key && source.uri);
-  assert(workspaceInline, 'Workspace inline 来源必须由原 owner 提供 URI');
+  const gatewayUser = sources.sources.find(source => source.source_key === 'gateway_mutable_override');
+  assert(gatewayUser?.uri, 'Gateway 文件来源必须由原 owner 提供 URI');
+  result.sourceCatalogs = { gateway: sources, workspace: workspaceSources };
   await openConfigurationUri(workspaceInline.uri, workspaceInline.source_key, ['Alt']);
   await text.click(); await page.keyboard.press('Control+Home'); await page.keyboard.insertText('// URI 打开仍只读\n');
   await expect(tab).not.toHaveClass(/\bdirty\b/);
   await expect(text).not.toContainText('URI 打开仍只读');
   assert.equal(result.writes.length, readonlyBefore, '配置 URI 打开不得绕过原来源 writer');
   result.configuration_uri_opened = true;
+  result.phase = 'configuration-resource-reference';
+  result.configurationReferences = [];
+  const workspaceRoot = workspaceSources.sources.find(source => source.source_key === 'workspace_root_mutable_override');
+  assert.equal(workspaceRoot?.layer, 'workspace');
+  assert(workspaceRoot.uri, '工作区文件来源必须由原 owner 提供 URI');
+  const workspaceAddress = await api('/api/gateway/resource-addresses/parse', { method: 'POST',
+    body: { uri: workspaceRoot.uri, local_gateway_id: health.gateway_id, resource_gateway_id: health.gateway_id } });
+  assert.equal(workspaceAddress.gateway_id, health.gateway_id);
+  assert.equal(workspaceAddress.scope, 'workspace');
+  assert.equal(workspaceAddress.scope_id, active.workspace_id);
+  assert.equal(workspaceAddress.kind, 'config');
+  for (const [source, gatewayScope] of [[inline, true], [gatewayUser, true], [workspaceInline, false], [workspaceRoot, false]]) {
+    const parsed = await api('/api/gateway/resource-addresses/parse', { method: 'POST',
+      body: { uri: source.uri, local_gateway_id: health.gateway_id, resource_gateway_id: health.gateway_id } });
+    await showSources(source.source_key, gatewayScope);
+    const discoveries = result.sourceDiscoveries.length, reads = result.sourceReads.length;
+    await resourceSource(source.source_key, gatewayScope).hover();
+    await resourceSource(source.source_key, gatewayScope).getByRole('button', { name: '复制资源 URI', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(parsed.reference_uri);
+    await expect(quick).toBeVisible();
+    await expect(quick.locator('input').first()).toBeFocused();
+    assert.equal(result.sourceDiscoveries.length, discoveries, '候选复制复用已发现 URI，不重查目录');
+    assert.equal(result.sourceReads.length, reads, '候选复制不得读取正文');
+    await page.keyboard.press('Escape');
+    await openConfigurationUri(source.uri, source.source_key);
+    const openedReads = result.sourceReads.length, openedDiscoveries = result.sourceDiscoveries.length;
+    await page.evaluate(() => navigator.clipboard.writeText('等待当前配置来源引用'));
+    await command('boxteam.resource.copyUri');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), parsed.reference_uri);
+    assert.equal(result.sourceReads.length, openedReads, '编辑器复制只查原来源目录，不读取正文');
+    assert.equal(result.sourceDiscoveries.length, openedDiscoveries + 1);
+    result.configurationReferences.push({ sourceKey: source.source_key, gatewayScope, uri: parsed.reference_uri });
+  }
+  assert.equal(result.writes.length, readonlyBefore);
   const status = command('boxteam.settings.sourceStatus');
   await expect(quick).toBeVisible(); await expect(quick).toContainText('来源层');
   await page.keyboard.press('Escape'); await status;

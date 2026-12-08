@@ -3,6 +3,8 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
+import { newOperationId } from '../../../../support/operation_ids.mjs';
+import { confirmContentCategories } from './default_interactions.mjs';
 
 const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
 const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
@@ -46,7 +48,7 @@ try {
     return payload.data;
   }, { path, data, owner });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   const health = await api('/api/gateway/health'), targets = await api('/api/gateway/workspaces?check_health=false');
   const workspaceOwner = { gatewayId: health.gateway_id, workspaceId: expectedWorkspaceId };
   const activeWorkspace = { gateway_id: workspaceOwner.gatewayId, workspace_id: workspaceOwner.workspaceId };
@@ -66,7 +68,7 @@ try {
   await testControl({ action: 'plan_model', session_id: owner.sessionId, thread_id: owner.threadId,
     interactions: JSON.parse(process.env.BOXTEAM_SOURCE_INTERACTIONS) });
   const accepted = await api(`/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`,
-    { message: { content: '生成完整工具结果' }, run: {} }, owner);
+    { operation_id: newOperationId(), message: { content: '生成完整工具结果' }, run: {} }, owner);
   expect(accepted.thread_id).toBe(owner.threadId);
   await expect.poll(async () => {
     const job = await api(`/api/v1/jobs/${accepted.job_id}`, undefined, owner);
@@ -77,12 +79,12 @@ try {
   }, { timeout: 30_000 }).toBe('completed');
   const history = await api(`/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/history`,
     { turn_ids: [accepted.turn_id], include: ['tool_result'] }, owner);
-  const tool = history.items.flatMap(turn => turn.response_parts).find(part => part.kind === 'tool_result'
+  const tool = history.items.flatMap(turn => turn.response_items).find(part => part.kind === 'tool_result'
     && part.result?.includes('/tool-results/'));
   // 使用原执行历史真正返回的引用，不按 Session 或工具调用 ID 拼造 URI。
   const toolUri = tool?.result.match(/boxteam:\/\/[^\s]+\/tool-results\/tool_[0-9a-f]{24}\.txt/)?.[0];
   expect(toolUri).toBeTruthy();
-  result.tool = { uri: toolUri, turnId: accepted.turn_id, partId: tool.part_id };
+  result.tool = { uri: toolUri, turnId: accepted.turn_id, partId: tool.id };
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
     await globalThis.workbench.commands.executeCommand(id, ...args);
   }, { id, args });
@@ -146,7 +148,7 @@ try {
   await command('workbench.action.gotoLine');
   await expect(quick.locator('input')).toHaveValue(/^:/);
   await quick.locator('input').fill(':1201'); await page.keyboard.press('Enter');
-  await expect(page.locator('[id="status.editor.selection"]')).toHaveText('Ln 1201, Col 1');
+  await expect(page.locator('[id="status.editor.selection"]')).toHaveText('行 1201，列 1');
   await expect(text(1).locator('.view-lines')).toContainText('BOXTEAM_MIDDLE_SECRET_7F3A9C');
   await expect(text(1).getByRole('textbox')).toHaveAttribute('aria-autocomplete', 'none');
   await text(1).getByRole('textbox').focus(); await page.keyboard.insertText('UNEXPECTED TOOL MUTATION');
@@ -192,11 +194,15 @@ try {
   result.unsupportedSourceRejected = true;
   result.phase = 'copy-file-candidate';
   await command('workbench.action.quickOpen', 'AGENTS.md');
+  await expect(quick).toContainText('文件 · 本次查询完成');
   const candidate = quick.locator('[data-quick-input-id^="boxteam-file:"]').filter({ hasText: 'AGENTS.md' });
   await expect(candidate).toHaveCount(1);
+  result.fileCandidateId = await candidate.getAttribute('data-quick-input-id');
+  await candidate.hover();
+  const copyCandidate = candidate.getByRole('button', { name: '复制资源 URI', exact: true });
   const [copied] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/resource-addresses/parse'),
-    candidate.getByRole('button', { name: '复制资源 URI', exact: true }).click(),
+    copyCandidate.click(),
   ]);
   const copiedBody = await copied.json();
   expect(copied.status()).toBe(200);
@@ -217,6 +223,45 @@ try {
   expect(result.sources.every(read => read.gatewayId === owner.gatewayId && read.workspaceId === owner.workspaceId)).toBe(true);
   expect(result.addressRequests.every(request => request.body.local_gateway_id === owner.gatewayId)).toBe(true);
   result.noExecutionOrFileFallback = true;
+
+  result.phase = 'search-original-item';
+  const query = process.env.BOXTEAM_SOURCE_SEARCH_QUERY;
+  expect(query).toBeTruthy();
+  await command('workbench.action.quickOpen', `content ${query}`);
+  await quick.locator('[data-quick-input-id="content-category-tool"]').click();
+  await confirmContentCategories(quick, ['tool']);
+  const threadUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
+  const hit = quick.locator(`[data-quick-input-id^="${threadUri}#${tool.id}/"]`);
+  await expect(hit).toHaveCount(1);
+  const around = page.waitForResponse(response => new URL(response.url()).pathname
+    === `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/history`
+    && response.request().postDataJSON()?.anchor_message?.item_id === tool.id);
+  await hit.click();
+  const aroundResponse = await around;
+  const located = await aroundResponse.json();
+  result.searchLocation = { status: aroundResponse.status(), payload: located, request: aroundResponse.request().postDataJSON() };
+  expect(aroundResponse.status()).toBe(200);
+  expect(located.data.located_message.reference.item_id).toBe(tool.id);
+  const thread = page.locator(`section.boxteam-thread[data-thread-id="${owner.threadId}"]:visible`);
+  await expect(thread.locator('.chat-message-location mark')).toHaveText(query);
+  await expect(thread.locator('textarea')).toBeEditable();
+  result.searchItemLocated = true;
+
+  result.phase = 'open-original-item-uri';
+  const itemAddress = await api('/api/gateway/resource-addresses/thread', {
+    local_gateway_id: owner.gatewayId, resource_gateway_id: owner.gatewayId,
+    workspace_id: owner.workspaceId, session_id: owner.sessionId, thread_id: owner.threadId, item_id: tool.id,
+  });
+  expect(itemAddress.item_id).toBe(tool.id);
+  await command('workbench.action.closeAllEditors');
+  await open(itemAddress.reference_uri);
+  const row = thread.locator(`.chat-tool-row[data-response-sources*='"item_id":"${tool.id}"']`);
+  await expect(row.locator('.chat-tool-details')).toBeVisible();
+  await row.locator('.chat-tool-summary').click();
+  await expect(row.locator('.chat-tool-details')).toHaveCount(0);
+  await open(itemAddress.reference_uri);
+  await expect(row.locator('.chat-tool-details')).toBeVisible();
+  result.itemUriLocated = true;
   expect(result.pageErrors).toEqual([]);
   result.phase = 'passed';
 } catch (error) {

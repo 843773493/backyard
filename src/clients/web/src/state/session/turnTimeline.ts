@@ -1,3 +1,4 @@
+import { mergeCanonicalItem, mergeCanonicalItems } from "../timeline/responseItems";
 import type {
   SessionTurnBootstrap,
   TurnDetail,
@@ -6,11 +7,12 @@ import type {
   TurnJobSummary,
   TurnPage,
   TurnSummary,
-  InternalExecutionHistory,
+  TurnResponseItem,
 } from "../../types/backend";
-import { compareInternalResponseParts } from "../timeline/responseParts";
+import { mergeInternalExecutions, type InternalExecutionRecord } from "./internalExecutionHistory";
+import { compactTurnBodies } from "./turnBodyRetention";
 
-export type TurnRecord = TurnSummary | TurnDetail;
+export type TurnRecord = (TurnSummary | TurnDetail) & { bodyEvicted?: true; activityOutline?: {beforeCursor: string | null} };
 export type TurnTimelinePhase = "idle" | "bootstrapping" | "ready" | "error";
 export type TurnProjectionState = NonNullable<
   SessionTurnBootstrap["projection_state"]
@@ -30,8 +32,11 @@ export interface SessionTurnTimeline {
   /** 后端原样返回的摘要投影，用于淘汰已展开详情，禁止前端自行重建摘要。 */
   summaryTurnsById: Record<string, TurnSummary>;
   /** Turn 之外的 internal execution 展示记录；仅由独立 history DTO 提供。 */
-  internalExecutions: InternalExecutionHistory[];
+  internalExecutions: InternalExecutionRecord[];
   detailAccessOrder: string[];
+  /** 当前挂载范围及邻近回合，属于展示态，不是后端历史窗口或分页游标。 */
+  bodyWindowTurnIds?: string[];
+  bodyWindowExecutionItemIds?: string[];
   activeJobs: TurnJobSummary[];
   beforeCursor: string | null;
   afterCursor: string | null;
@@ -196,7 +201,7 @@ function mergeTurnItems(
 
   // 初始投影会用 tool_summary 生成没有 raw/content 的占位事件；详情请求
   // 返回真实 tool_call/tool_result 后，不能把两套事件同时交给 React。
-  // 否则同一个 part_id 会在 ThinkingSection 中出现两次，并触发重复 key。
+  // 否则同一个 id 会在 过程活动组 中出现两次，并触发重复 key。
   const isSummaryPlaceholder = (item: TurnDetailItem): boolean =>
     item.event_id.includes(":tool_summary:");
   const isMaterialized = (item: TurnDetailItem): boolean =>
@@ -239,71 +244,24 @@ function mergeTurnItems(
   return [...merged.values()];
 }
 
-function partIdOf(part: unknown): string | null {
-  const value = (part as { part_id?: unknown } | null)?.part_id;
-  return typeof value === "string" && value ? value : null;
-}
-
-/**
- * 定点工具详情请求只返回被请求的工具部件（携带 tool_call_ids）。若把它的
- * response_parts 直接整体替换，会把同一 Turn 的 reasoning、final 等部件一并
- * 丢掉。这里按稳定 part_id 把定点结果补丁进现有部件：保持现有部件的后端顺序，
- * 命中的部件用定点结果覆盖（拿到 arguments/result），未命中的新部件追加到末尾。
- *
- * 只有当 incoming 的每个 part_id 都已在 current 中时才使用补丁语义（说明这是
- * 对既有部件的定点补载，而不是引入新部件的整轮详情）。否则仍按契约整体替换，
- * 避免把旧 summary 与新 detail 拼成第三套历史。
- */
-export function patchResponseParts(
-  current: readonly unknown[] | undefined | null,
-  incoming: readonly unknown[],
-): unknown[] {
-  const currentList = Array.isArray(current) ? current : [];
-  if (currentList.length === 0) return [...incoming];
-  const incomingById = new Map<string, unknown>();
-  let hasUnidentifiedPart = false;
-  for (const part of incoming) {
-    const id = partIdOf(part);
-    if (id) incomingById.set(id, part);
-    else hasUnidentifiedPart = true;
-  }
-  const currentIds = new Set<string>();
-  for (const part of currentList) {
-    const id = partIdOf(part);
-    if (id) currentIds.add(id);
-  }
-  const isPointPatch = !hasUnidentifiedPart
-    && incomingById.size > 0
-    && [...incomingById.keys()].every((id) => currentIds.has(id));
-  if (!isPointPatch) {
-    return [...incoming];
-  }
-  const patched: unknown[] = currentList.map((part) => {
-    const id = partIdOf(part);
-    if (!id) return part;
-    return incomingById.get(id) ?? part;
-  });
-  return patched;
-}
-
-function mergeResponseParts(
-  current: unknown,
-  incoming: unknown,
-): unknown[] | undefined {
-  if (Array.isArray(incoming)) {
-    // 同 revision 的 include 投影可能只请求 metadata，空部件不撤销已加载正文。
-    if (incoming.length === 0 && Array.isArray(current)) return [...current];
-    // 历史响应已经携带 canonical item identity 和后端顺序。前端不得再按
-    // message 坐标重排、按正文去重，或把旧 summary 与新 detail 拼成第三套历史。
-    return Array.isArray(current) ? patchResponseParts(current, incoming) : [...incoming];
-  }
-  return Array.isArray(current) ? [...current] : undefined;
+/** 同绑定保留已读正文；定点补读保持原顺序，完整新集合沿后端顺序替换。 */
+function mergeResponseItems(
+  current: readonly TurnResponseItem[] | undefined,
+  incoming: readonly TurnResponseItem[] | undefined,
+): TurnResponseItem[] | undefined {
+  if (!incoming?.length) return current ? [...current] : incoming ? [] : undefined;
+  const previous = new Map(current?.map(part => [part.id, part]));
+  const merged = incoming.map(part => mergeCanonicalItem(previous.get(part.id), part));
+  if (!current || !incoming.every(part => previous.has(part.id))) return merged;
+  const updated = new Map(merged.map(part => [part.id, part]));
+  return current.map(part => updated.get(part.id) ?? part);
 }
 
 function mergeSameRevisionTurn(
   current: TurnRecord,
   incoming: TurnRecord,
 ): TurnRecord {
+  if (current.bodyEvicted) return incoming;
   const currentRecord = projectionRecord(current);
   const incomingRecord = projectionRecord(incoming);
   const merged = { ...currentRecord, ...incomingRecord };
@@ -316,16 +274,21 @@ function mergeSameRevisionTurn(
     "assistant_text",
     "thinking_blocks",
     "tool_summary",
-    "response_parts",
+    "response_items",
     "final_response",
   ];
   for (const field of projectionFields) {
-    if (field === "response_parts") {
-      const mergedResponseParts = mergeResponseParts(
-        currentRecord[field],
-        incomingRecord[field],
+    if (field === "response_items") {
+      const mergedResponseItems = mergeResponseItems(
+        current.response_items,
+        incoming.response_items,
       );
-      if (mergedResponseParts !== undefined) merged[field] = mergedResponseParts;
+      if (mergedResponseItems !== undefined) {
+        // 元数据页只覆盖本页来源；同一 binding 的常规详情不能撤销已补读的页外标记。
+        const ids = new Set(mergedResponseItems.map(part => part.id));
+        merged[field] = [...mergedResponseItems, ...(current.response_items ?? [])
+          .filter(part => part.kind === "context_notice" && !ids.has(part.id))];
+      }
       continue;
     }
     const value = preferProjectionValue(
@@ -364,6 +327,15 @@ function upsertTurnRecord(
   incoming: TurnRecord,
 ): boolean {
   const current = turnsById[incoming.turn_id];
+  if (current) {
+    // 操作 revision 只约束同一补充回执；历史页的视图水位不能撤销更晚的应用事实。
+    const receipts = new Map((current.user_messages ?? []).filter(item => item.steer)
+      .map(item => [item.message_id, item.steer!]));
+    incoming = { ...incoming, user_messages: incoming.user_messages?.map(item => {
+      const known = receipts.get(item.message_id);
+      return known && (!item.steer || known.revision > item.steer.revision) ? { ...item, steer: known } : item;
+    }) } as TurnRecord;
+  }
   if (current && current.source_view_revision > incoming.source_view_revision) {
     return false;
   }
@@ -548,6 +520,7 @@ function compactTurnDetails(
     if (
       retainedDetailCount <= maxDetailCount
       && totalProjectionUnits <= maxProjectionUnits
+      || timeline.bodyWindowTurnIds?.includes(turnId)
     ) {
       retainedDetailIds.push(turnId);
       continue;
@@ -738,8 +711,9 @@ export function applyTurnDetails(
 
 function releaseHistoryPageLoading(
   timeline: SessionTurnTimeline,
-  direction: "before" | "after" | "around",
+  direction: "before" | "after" | "around" | "details",
 ): SessionTurnTimeline {
+  if (direction === "details") return timeline;
   const loadingBefore = direction === "after" ? timeline.loadingBefore : false;
   const loadingAfter = direction === "before" ? timeline.loadingAfter : false;
   if (
@@ -754,7 +728,7 @@ function releaseHistoryPageLoading(
 export function applyTurnHistoryPage(
   previous: SessionTurnTimeline,
   page: TurnHistoryPage,
-  direction: "before" | "after" | "around" = "before",
+  direction: "before" | "after" | "around" | "details" = "before",
 ): SessionTurnTimeline {
   requireMatchingEpoch(previous, page.projection_epoch);
   if (previous.restoredFromCache && previous.historyViewRevision !== null
@@ -792,10 +766,15 @@ export function applyTurnHistoryPage(
       || page.source_view_revision! < timeline.historyViewRevision
     )
   ) {
+    if (direction === "details") return { ...timeline, error: "历史视图已更新，正文补读未应用，请重新加载历史" };
     return releaseHistoryPageLoading(timeline, direction);
   }
   const pageTimeline: SessionTurnTimeline = {
     ...timeline,
+    // around 的双向游标只描述返回窗口；不能把远处旧页拼成带空洞的连续列表。
+    ...(direction === "around" ? {
+      turnsById: {}, orderedTurnIds: [], summaryTurnsById: {}, detailAccessOrder: [], loadingDetailIds: [], internalExecutions: [], bodyWindowTurnIds: undefined, bodyWindowExecutionItemIds: undefined,
+    } : {}),
     threadId: page.thread_id,
     historyViewRevision: hasPageBinding
       ? page.source_view_revision!
@@ -803,80 +782,8 @@ export function applyTurnHistoryPage(
   };
   const withSummaries = upsertTurns(pageTimeline, page.summaries ?? []);
   const next = upsertTurns(withSummaries, page.items);
-  const internalExecutions = new Map(
-    next.internalExecutions.map((execution) => [execution.execution_id, execution]),
-  );
-  const displayItemExecutions = new Map<string, string>();
-  for (const execution of next.internalExecutions) {
-    for (const part of execution.display_parts) {
-      const owner = displayItemExecutions.get(part.item_id);
-      if (owner !== undefined && owner !== execution.execution_id) {
-        throw new Error(
-          `history projection integrity: display item ${part.item_id} 属于多个 execution`,
-        );
-      }
-      displayItemExecutions.set(part.item_id, execution.execution_id);
-    }
-  }
-  for (const execution of page.internal_executions ?? []) {
-    const previous = internalExecutions.get(execution.execution_id);
-    const displayParts = new Map(
-      (previous?.display_parts ?? []).map((part) => [part.item_id, part]),
-    );
-    for (const part of execution.display_parts) {
-      const owner = displayItemExecutions.get(part.item_id);
-      if (owner !== undefined && owner !== execution.execution_id) {
-        throw new Error(
-          `history projection integrity: display item ${part.item_id} 属于多个 execution`,
-        );
-      }
-      displayItemExecutions.set(part.item_id, execution.execution_id);
-      const previousPart = displayParts.get(part.item_id);
-      if (
-        previousPart !== undefined
-        && (
-          previousPart.item_sequence !== part.item_sequence
-          || previousPart.logical_item_ordinal !== part.logical_item_ordinal
-        )
-      ) {
-        throw new Error(
-          `history projection integrity: 同一 display item 的 item_sequence 或 membership ordinal 冲突: ${part.item_id}`,
-        );
-      }
-      displayParts.set(part.item_id, part);
-    }
-    const responseParts = new Map(
-      (previous?.response_parts ?? []).map((part) => [part.part_id, part]),
-    );
-    for (const part of execution.response_parts) {
-      const previousPart = responseParts.get(part.part_id);
-      if (
-        previousPart !== undefined
-        && (
-          previousPart.source.item_id !== part.source.item_id
-          || previousPart.source.item_sequence !== part.source.item_sequence
-          || previousPart.source.logical_item_ordinal
-            !== part.source.logical_item_ordinal
-          || previousPart.source.part_ordinal !== part.source.part_ordinal
-        )
-      ) {
-        throw new Error(
-          `history projection integrity: 同一 response part 的 canonical 坐标冲突: ${part.part_id}`,
-        );
-      }
-      responseParts.set(part.part_id, part);
-    }
-    const orderedResponseParts = [...responseParts.values()];
-    orderedResponseParts.sort(compareInternalResponseParts);
-    internalExecutions.set(execution.execution_id, {
-      ...execution,
-      display_parts: [...displayParts.values()].sort((left, right) =>
-        left.logical_item_ordinal - right.logical_item_ordinal,
-      ),
-      response_parts: orderedResponseParts,
-    });
-  }
-  const nextInternalExecutions = [...internalExecutions.values()];
+  const nextInternalExecutions = mergeInternalExecutions(next.internalExecutions, page.internal_executions ?? [], page);
+  if (direction === "details") return { ...next, internalExecutions: nextInternalExecutions, error: null };
   if (direction === "around") {
     return {
       ...next,
@@ -914,6 +821,41 @@ export function applyTurnHistoryPage(
     loadingAfter: isBefore ? timeline.loadingAfter : false,
     error: null,
   };
+}
+
+/** 子分页只合并来源元数据，保留真实 Turn 游标、正文及活动统计。 */
+export function applyContextNoticePage(
+  timeline: SessionTurnTimeline, page: TurnHistoryPage, consumedCursor: string,
+): SessionTurnTimeline {
+  requireMatchingEpoch(timeline, page.projection_epoch);
+  if (page.thread_id !== timeline.threadId || page.source_view_revision !== timeline.historyViewRevision) {
+    throw new Error("上下文元数据续页不属于当前历史视图");
+  }
+  const batches = page.context_notices ?? [];
+  const merge = (parts: TurnResponseItem[], additions: TurnResponseItem[] = []) => {
+    if (!additions.length && !parts.some(part => part.context_cursor === consumedCursor)) return parts;
+    const result = new Map(parts.map(part => [part.id, part.context_cursor === consumedCursor
+      ? { ...part, context_cursor: null } : part]));
+    for (const part of additions) result.set(part.id, part);
+    return [...result.values()];
+  };
+  const turnsById = { ...timeline.turnsById };
+  const summaryTurnsById = { ...timeline.summaryTurnsById };
+  for (const [id, turn] of Object.entries(turnsById)) {
+    const additions = batches.find(batch => batch.owner_kind === "turn" && batch.owner_id === id)?.items;
+    const parts = merge(turn.response_items ?? [], additions);
+    if (parts !== turn.response_items) turnsById[id] = { ...turn, response_items: parts };
+    const summary = summaryTurnsById[id];
+    if (summary) {
+      const parts = merge(summary.response_items ?? [], additions);
+      if (parts !== summary.response_items) summaryTurnsById[id] = { ...summary, response_items: parts };
+    }
+  }
+  return { ...timeline, turnsById, summaryTurnsById,
+    internalExecutions: timeline.internalExecutions.map(execution => ({ ...execution,
+      response_items: merge(execution.response_items ?? [], batches.find(batch =>
+        batch.owner_kind === "execution" && batch.owner_id === execution.execution_id)?.items),
+    })) };
 }
 
 export function markTurnsLoading(
@@ -968,7 +910,8 @@ export function failTurnTimeline(
   }
   return {
     ...timeline,
-    phase: "error",
+    // 详情或分页失败不撤销已完成的初始化，事件订阅仍须继续推进执行状态。
+    phase: timeline.phase === "ready" ? "ready" : "error",
     loadingBefore: false,
     loadingAfter: false,
     loadingDetailIds: [],
@@ -988,7 +931,7 @@ export function writeTurnTimelineCache(
     }
   }
   next.delete(scopeKey);
-  next.set(scopeKey, compactTurnDetails(timeline));
+  next.set(scopeKey, compactTurnDetails(compactTurnBodies(timeline)));
   while (next.size > TURN_TIMELINE_CACHE_LIMIT) {
     const oldestKey = next.keys().next().value;
     if (typeof oldestKey !== "string") {
@@ -997,4 +940,47 @@ export function writeTurnTimelineCache(
     next.delete(oldestKey);
   }
   return next;
+}
+
+/** 同一 canonical owner 的轮廓页/Item 片段只丰富成员，不覆盖整轮字段或主分页游标。 */
+export function applyHistoryFragment(timeline: SessionTurnTimeline, page: import("../../types/backend").TurnHistoryPage, outline = false): SessionTurnTimeline {
+  if (page.projection_epoch !== timeline.projectionEpoch || page.source_view_revision !== timeline.historyViewRevision) return timeline;
+  const items = page.items.flatMap(detail => {
+    const current = timeline.turnsById[detail.turn_id];
+    if (!current || current.source_view_id !== page.source_view_id || current.source_view_revision !== page.source_view_revision) return [];
+    return [{ ...current, response_items: mergeCanonicalItems(current.response_items ?? [], detail.response_items ?? []),
+      ...(outline ? {activityOutline: {beforeCursor: page.before_cursor ?? null}} : {}) }];
+  });
+  const executions = (page.internal_executions ?? []).filter(execution => timeline.internalExecutions.some(current =>
+    current.execution_id === execution.execution_id && current.sourceViewId === page.source_view_id && current.sourceViewRevision === page.source_view_revision));
+  return { ...upsertTurns(timeline, items), internalExecutions: mergeInternalExecutions(timeline.internalExecutions, executions, page).map(execution =>
+    outline && executions.some(incoming => incoming.execution_id === execution.execution_id)
+      ? {...execution, activityOutline: {beforeCursor: page.before_cursor ?? null}} : execution) };
+}
+
+/** 首次读取登记活动 Turn；之后只更新用户成员和已派发的上下文标记。 */
+export function applyTurnInputHistory(timeline: SessionTurnTimeline, page: TurnHistoryPage): SessionTurnTimeline {
+  requireMatchingEpoch(timeline, page.projection_epoch);
+  if (timeline.threadId !== page.thread_id) throw new Error("输入历史的 Thread 与当前时间线不一致");
+  const next = upsertTurns(timeline, page.items.filter(turn => !timeline.turnsById[turn.turn_id]
+    && (timeline.historyViewRevision === null || turn.source_view_revision >= timeline.historyViewRevision)));
+  const turnsById = { ...next.turnsById };
+  for (const incoming of page.items) {
+    const current = turnsById[incoming.turn_id];
+    if (!current || current.bodyEvicted
+      || current.source_view_revision > incoming.source_view_revision || current.revision > incoming.revision) continue;
+    const known = new Map((current.user_messages ?? []).map(input => [input.message_id, input]));
+    const users = incoming.user_messages?.map(input => {
+      const previous = known.get(input.message_id);
+      return previous?.steer && input.steer && previous.steer.revision > input.steer.revision
+        ? { ...input, steer: previous.steer } : input;
+    });
+    const notices = incoming.response_items?.filter(part => part.kind === "context_notice");
+    const responses = notices?.length
+      ? [...new Map([...(current.response_items ?? []), ...notices].map(part => [part.id, part])).values()]
+      : current.response_items;
+    turnsById[incoming.turn_id] = { ...current, user_messages: users, response_items: responses } as TurnRecord;
+  }
+  return { ...next, turnsById, loadingDetailIds: next.loadingDetailIds
+    .filter(id => !page.items.some(turn => turn.turn_id === id)) };
 }

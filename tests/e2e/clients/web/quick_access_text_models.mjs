@@ -1,12 +1,12 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from 'playwright/test';
-import { writeWorkspaceSettings } from '../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../support/workbench/settings.mjs';
 
 /** 原编辑器并发打开、真实键盘编辑及关闭；不替换 resolver、模型或网络。 */
 export async function verifyTextModelSharing({ page, command, api, result, targets, workspace, other }) {
   await command('workbench.action.closeAllEditors');
-  await writeWorkspaceSettings({ page, command }, { 'files.autoSave': 'off' });
+  await writeUserSettings({ page, command }, { 'files.autoSave': 'off' });
   const name = 'cache-model.txt', path = target => target.rootUri + '/' + name;
   const contentA = await readFile(join(workspace, name), 'utf8');
   const contentB = await readFile(join(other, name), 'utf8');
@@ -58,7 +58,7 @@ export async function verifyTextModelSharing({ page, command, api, result, targe
   const external = contentA.replace('A source 01', 'A external authoritative');
   await writeFile(join(workspace, name), external);
   await command('workbench.action.files.save');
-  const conflict = page.getByText(/Failed to save 'cache-model.txt': The content of the file is newer/).first();
+  const conflict = page.getByText('无法保存"cache-model.txt": 文件的内容较新。请将您的版本与文件内容进行比较，或用您的更改覆盖文件内容。', { exact: true }).first();
   await expect(conflict).toBeVisible();
   result.textModelConflict = { message: await conflict.innerText() };
   await expect(lines(0)).toContainText('A unsaved shared');

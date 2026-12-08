@@ -70,7 +70,7 @@ class RuntimeResourceTargetFacts:
     resource_id: str
     workspace_id: str
     retention_scope: Literal["thread", "workspace"]
-    source_thread: tuple[str, str]
+    source_thread: tuple[str, str] | None
     thread_associations: tuple[tuple[str, str], ...]
     owner_revision: int
     status: str

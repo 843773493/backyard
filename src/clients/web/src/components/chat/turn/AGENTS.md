@@ -11,6 +11,7 @@ turn/
 ├── MessageAttachments.tsx       # 单轮附件展示
 ├── ChatTurnResponseBody.tsx     # Assistant response 组合
 ├── TurnActivitySummary.tsx      # 工具与执行活动摘要
+├── ResponseUsage.tsx            # 摘要行中的最后一次模型请求用量
 ├── responseStatusParts.tsx      # response 状态片段
 ├── activityRenderers.tsx        # 活动类型到展示组件的映射
 ├── useChatTurnActions.ts        # 单轮动作编排
@@ -36,8 +37,10 @@ turn/
 
 - 局部 hook 只管理单个 Turn 的交互状态。
 - 不把跨 Turn 的 transcript、虚拟滚动或历史分页移入本目录。
+- 过程、活动组、工具及正文用 `state/timeline/transcriptNodes.ts` 的原展示键声明实际节点及折叠成员；新增节点同步父目录的锚点准入规则。不要用虚拟行索引、可变文案、伪 Item 或专属 DOM 查询另造永久坐标。
 - Response body 保持纯组件，复杂聚合复用 `state/` 纯函数。
-- 用户可见文案使用中文，专业术语除外。
+- 已终态 Turn 的 memo 比较同时核对消息流镜像；Job／Turn revision 不替代后到失败帧的展示版本。
+- 产品文案与派生状态使用 `shared/core/i18n`；保持用户和模型正文、工具参数、结果及原始错误，不回写翻译到历史。
 - 保留“模板示例；在整理 `AGENTS.md` 时请保留此行。”这一行。
 
 模板示例；在整理 `AGENTS.md` 时请保留此行。

@@ -1,3 +1,4 @@
+import { PanelToolbar, type RenderPanelToolbar } from "./PanelToolbar";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -11,12 +12,15 @@ const currentThread: ResourceThreadRef = { session_id: "ses_current", thread_id:
 const renderers: ReactTestRenderer[] = [];
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+const elementGlobals = ["HTMLElement", "HTMLInputElement", "HTMLTextAreaElement"] as const;
+const originalElements = elementGlobals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
 
 afterEach(() => {
   for (const renderer of renderers.splice(0)) act(() => renderer.unmount());
   if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
   restoreGlobalDescriptor("document", originalDocument);
+  elementGlobals.forEach((key, index) => restoreGlobalDescriptor(key, originalElements[index]));
 });
 
 function resource(overrides: Partial<WorkspaceResourceDTO> = {}): WorkspaceResourceDTO {
@@ -33,6 +37,7 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
   const calls: Array<{ resource: WorkspaceResourceDTO; action: ResourceAction; thread?: ResourceThreadRef }> = [];
   const controller: WorkspaceResourcesController = {
     items: [item], loading: false, mutating: false, error: null,
+    openPersistentBrowser: async () => { throw new Error("本场景不得打开持久 Chromium"); },
     refresh: async () => {}, create: async () => { throw new Error("本场景不得创建浏览器"); },
     control: async (target, action, ref) => {
       calls.push({ resource: target, action, thread: ref });
@@ -42,7 +47,8 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
   let renderer!: ReactTestRenderer;
   act(() => {
     renderer = create(<WarmConfirmProvider><BrowserContent controller={controller} workspaceId="gateway-workspace"
-      currentThread={thread} selectedId={selectedId} onSelect={() => {}} renderToolbar={tools => <header>{tools}</header>} /></WarmConfirmProvider>);
+      currentThread={thread} active selectedId={selectedId} onSelect={() => {}} renderToolbar={controls => <PanelToolbar controls={controls} />}
+      onOpenEditor={() => {}} onBrowseCaptures={() => {}} onChooseHtml={async () => undefined} /></WarmConfirmProvider>);
   });
   renderers.push(renderer);
   act(() => renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick());
@@ -52,12 +58,15 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
 /** 仅替换浏览器能力；复制仍经过真实资源行和共享剪贴板实现。 */
 function fallbackClipboard(succeeds: boolean) {
   const copied: string[] = [];
+  for (const key of elementGlobals) {
+    Object.defineProperty(globalThis, key, { configurable: true, value: class {} });
+  }
   const textarea = {
     value: "", style: { position: "", left: "", top: "" },
     setAttribute() {}, focus() {}, select() {}, remove() {},
   };
   Object.defineProperty(globalThis, "document", { configurable: true, value: {
-    createElement: () => textarea, body: { appendChild() {} },
+    createElement: () => textarea, activeElement: null, body: { appendChild() {} },
     execCommand(command: string) {
       expect(command).toBe("copy");
       copied.push(textarea.value);
@@ -100,7 +109,7 @@ describe("工作区 Browser 的复制入口", () => {
 describe("工作区 Browser 的精确 Thread 关联", () => {
   test("明确选择的 Browser 消失后报告原 ID，不连接其它 Browser", () => {
     const mounted = mount(resource(), currentThread, "browser_deleted");
-    expect(mounted.renderer.root.findByProps({ role: "alert" }).props.children.join(""))
+    expect(String(mounted.renderer.root.findByProps({ role: "alert" }).props.children))
       .toContain("browser_deleted");
     expect(mounted.renderer.root.findAllByType("iframe")).toHaveLength(0);
     expect(mounted.calls).toEqual([]);

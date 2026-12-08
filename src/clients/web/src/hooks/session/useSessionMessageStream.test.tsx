@@ -1,14 +1,12 @@
+import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
+useRealtimeSocket();
+import { HttpRequestError } from "../../api/http";
 import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
-import { useSessionMessageStream } from "./useSessionMessageStream";
+import { observeTranscript, useSessionMessageStream } from "./useSessionMessageStream";
 import * as messageStreamApi from "../../api/stream/sessionMessageStream";
 import * as api from "../../api";
-import {
-  MessageStreamConnectionError,
-  MessageStreamCursorGoneError,
-} from "../../api/stream/sessionMessageStream";
 import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS } from "../sessionEventStream/sessionEventStreamPolicy";
 import type { AppState } from "../../types/frontend";
 import type { MessageStreamEvent, MessageStreamState } from "../../state/messageStream/index";
@@ -31,6 +29,7 @@ import {
 
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const REMOTE_OWNER = { ...OWNER, gatewayId: "gateway_00000000000040008000000000000002" };
+const reconcileHistory = async () => {};
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
 const REMOTE_WORKSPACE_KEY = gatewayWorkspaceKey(REMOTE_OWNER);
 
@@ -54,7 +53,6 @@ function minimalState(): AppState {
     sessionTraceHistoryBySession: new Map(),
     pendingConversations: new Map(),
     activeJobIdsBySession: new Map(),
-    unreadSessionKeys: new Set(),
     sessionViewStates: new Map(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
@@ -70,6 +68,39 @@ type Mirror = ReturnType<typeof createAppStateMirror>;
 function streamOf(mirror: Mirror): MessageStreamState | undefined {
   return [...(mirror.current().messageStreamsByTurnStream ?? new Map()).values()][0];
 }
+
+test("当前 Item 的接收时刻只来自开始样本，正文增量不重新校准旧耗时", async () => {
+  installZeroDelayWindow();
+  const sessionId = "ses_activity_clock";
+  const turnId = "turn_activity_clock";
+  const initialState = minimalState();
+  initialState.sessionsByWorkspace.set(WORKSPACE_KEY, [{ session_id: sessionId } as NonNullable<AppState["currentSession"]>]);
+  const mirror = createAppStateMirror(initialState);
+  let receive!: (event: MessageStreamEvent) => void;
+  spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
+    receive = options!.onEvent!;
+    await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), {once:true}));
+  });
+  const Harness = createSessionMessageStreamHarness({apiPort:49_762, sessionId,
+    threadId:"thr_00000000400070008000000000000002", workspaceId:WORKSPACE_KEY,
+    sessionCacheKey:sessionScopeKey(WORKSPACE_KEY, sessionId)}, mirror.setState);
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness />); await Promise.resolve(); });
+    await act(async () => { receive(streamEvent("clock", sessionId, turnId, 1, "stream.opened", {}));
+      receive(streamEvent("clock", sessionId, turnId, 2, "block.started", {
+      block_id:"thinking", carrier_type:"thinking", activity_timing:{elapsed_ms:1000},
+    })); });
+    expect(streamOf(mirror)?.lastEventReceivedAt).toBeNumber();
+    await act(async () => { receive(streamEvent("clock", sessionId, turnId, 3, "block.delta", {
+      block_id:"thinking", operation:"append", text:"继续思考",
+    })); });
+    expect(streamOf(mirror)?.blocks[0]?.activity_timing).toEqual({elapsed_ms:1000});
+    expect(streamOf(mirror)?.lastEventReceivedAt).toBeUndefined();
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+  }
+});
 
 /**
  * 把 window.setTimeout 压成 0 延迟，避免真实退避把有界重连用例拖到分钟级。
@@ -96,6 +127,7 @@ function streamEvent(
 ): MessageStreamEvent {
   return { thread_id: "thr_00000000400070008000000000000002",
     event_id: `evt_${streamId}_${eventSeq}`,
+    job_id: streamId === "stream_open" ? "job_stream_open" : `job_${streamId}`,
     session_id: sessionId,
     turn_id: turnId,
     turn_stream_id: `strm_${streamId}`,
@@ -105,21 +137,21 @@ function streamEvent(
   } as MessageStreamEvent;
 }
 
-/** SSE 线格式的事件块。 */
-function sseBlock(event: MessageStreamEvent): string {
-  return `id: ${event.event_seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+/** NDJSON 线格式的事件块。 */
+function eventBlock(event: MessageStreamEvent): string {
+  return JSON.stringify({ type: "event", event: event.type, id: String(event.event_seq), data: event }) + "\n";
 }
 
-/** 由事件序列拼出完整的 text/event-stream 响应。 */
-function sseResponse(events: MessageStreamEvent[]): Response {
-  return new Response(events.map(sseBlock).join(""), {
+/** 由事件序列拼出完整的 application/x-ndjson 响应。 */
+function eventResponse(events: MessageStreamEvent[]): Response {
+  return new Response(events.map(eventBlock).join(""), {
     status: 200,
-    headers: { "content-type": "text/event-stream" },
+    headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": events[0]!.turn_stream_id },
   });
 }
 
-/** 保持连接打开的 SSE 响应（用于「终态后服务端不关流」「半死连接」等场景）。 */
-function sseStreamResponse(chunks: string[]): Response {
+/** 保持连接打开的 NDJSON 响应（用于「终态后服务端不关流」「半死连接」等场景）。 */
+function eventStreamResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -128,7 +160,7 @@ function sseStreamResponse(chunks: string[]): Response {
   });
   return new Response(body, {
     status: 200,
-    headers: { "content-type": "text/event-stream" },
+    headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": JSON.parse(chunks[0]!).data.turn_stream_id },
   });
 }
 
@@ -138,15 +170,15 @@ function terminalStreamResponse(
   sessionId: string,
   turnId: string,
 ): Response {
-  return sseResponse([
-    streamEvent(streamId, sessionId, turnId, 1, "stream.opened", { status: "open" }),
-    streamEvent(streamId, sessionId, turnId, 2, "stream.completed", {}),
+  return eventStreamResponse([
+    eventBlock(streamEvent(streamId, sessionId, turnId, 1, "stream.opened", { status: "open" })),
+    eventBlock(streamEvent(streamId, sessionId, turnId, 2, "stream.completed", {})),
   ]);
 }
 
 /** 只含前缀四种事件的非终态流，用于验收增量游标与正文。 */
 function partialStreamResponse(): Response {
-  return sseResponse([
+  return eventResponse([
     streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 1, "stream.opened", { status: "open" }),
     streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 2, "model.started", { model_call_id: "call_async", attempt: 1 }),
     streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 3, "block.started", { block_id: "block_async", block_index: 0, carrier_type: "text" }),
@@ -154,17 +186,17 @@ function partialStreamResponse(): Response {
   ]);
 }
 
-/** 终态后服务端仍保持 SSE 连接：客户端不等待流关闭就必须收口。 */
+/** 终态后服务端仍保持事件连接：客户端不等待流关闭就必须收口。 */
 function openAfterTerminalStreamResponse(): Response {
-  return sseStreamResponse([
-    sseBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 1, "stream.opened", { status: "open" })),
-    sseBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 2, "stream.completed", {})),
+  return eventStreamResponse([
+    eventBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 1, "stream.opened", { status: "open" })),
+    eventBlock(streamEvent("stream_open", "ses_stream_open", "turn_stream_open", 2, "stream.completed", {})),
   ]);
 }
 
 /** 终态 failure 用例的 stream.snapshot 快照流。 */
 function snapshotStreamResponse(failureJson: string): Response {
-  return sseResponse([
+  return eventResponse([
     streamEvent("failure_norm", "ses_failure_norm", "turn_failure_norm", 1, "stream.snapshot", {
       snapshot_seq: 1,
       stream_status: "failed",
@@ -184,32 +216,10 @@ function snapshotStreamResponse(failureJson: string): Response {
 
 /** 终态 failure 用例的 stream.failed 事件流。 */
 function failedStreamResponse(payload: Record<string, unknown>): Response {
-  return sseResponse([
-    streamEvent("failure_norm", "ses_failure_norm", "turn_failure_norm", 1, "stream.failed", payload),
+  return eventResponse([
+    streamEvent("failure_norm", "ses_failure_norm", "turn_failure_norm", 1, "stream.opened", {}),
+    streamEvent("failure_norm", "ses_failure_norm", "turn_failure_norm", 2, "stream.failed", payload),
   ]);
-}
-
-/** 权威 Turn 快照响应：只覆盖用例关心的字段，其余给安全的非终态默认值。 */
-function streamSnapshot(
-  overrides: Record<string, unknown>,
-): Record<string, unknown> {
-  return { thread_id: "thr_00000000400070008000000000000002",
-    session_id: "ses_snapshot",
-    turn_id: "turn_snapshot",
-    turn_stream_id: "strm_snapshot",
-    snapshot_seq: 0,
-    stream_status: "open",
-    agent_loop_status: "running",
-    current_attempt: 1,
-    blocks: [],
-    tool_executions: [],
-    tool_calls: [],
-    model_calls: [],
-    activities: [],
-    resource_refs: [],
-    resumable: true,
-    ...overrides,
-  };
 }
 
 /**
@@ -230,7 +240,6 @@ function streamHarness(props: {
   const Harness = createSessionMessageStreamHarness({ threadId: "thr_00000000400070008000000000000002",
     apiPort: props.port,
     sessionId: props.sessionId,
-    turnId: props.turnId,
     workspaceId: props.workspaceId,
     sessionCacheKey: sessionScopeKey(props.workspaceId, props.sessionId),
   }, mirror.setState);
@@ -274,19 +283,126 @@ async function flushReconnectRounds(
 }
 
 describe("useSessionMessageStream 有界重连", () => {
+  test("两个视图共享原 Thread 订阅，换 execution 后忽略原流迟到终态", async () => {
+    installGatewayTestWindow(49_759);
+    const sessionId = "ses_shared_transcript";
+    const turnId = "turn_shared_transcript";
+    const { Harness, mirror } = streamHarness({ port: 49_759, sessionId, turnId, workspaceId: WORKSPACE_KEY });
+    let observe!: Parameters<typeof messageStreamApi.streamThreadTranscript>[2];
+    const stream = spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
+      observe = options;
+      await new Promise<void>(resolve => options.signal.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    function Views({ split }: { split: boolean }) {
+      return <><Harness key="primary" />{split && <Harness key="secondary" />}</>;
+    }
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<Views split />); });
+    try {
+      expect(stream).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        observe.onHistoryVersion({ projection_epoch: 1, history_view_revision: 1, active_turn_stream_id: "strm_first" });
+        observe.onEvent({ ...streamEvent("first", sessionId, turnId, 1, "stream.opened", {}), execution_id: "exec_first" });
+        observe.onEvent({ ...streamEvent("first", sessionId, turnId, 2, "stream.completed", {}), execution_id: "exec_first" });
+        observe.onHistoryVersion({ projection_epoch: 1, history_view_revision: 2, active_turn_stream_id: "strm_second" });
+        observe.onEvent({ ...streamEvent("second", sessionId, turnId, 1, "stream.opened", {}), execution_id: "exec_second" });
+        observe.onEvent({ ...streamEvent("first", sessionId, turnId, 3, "stream.failed", {}), execution_id: "exec_first" });
+      });
+      expect(streamOf(mirror)).toMatchObject({ executionId: "exec_second", streamStatus: "open" });
+      expect(observe.cursor()).toEqual({ turnStreamId: "strm_second", afterSeq: 1 });
+      await act(async () => renderer.update(<Views split={false} />));
+      expect(observe.signal.aborted).toBe(false);
+      expect(stream).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+    expect(observe.signal.aborted).toBe(true);
+  });
+
+  test("同步探测卸载不发订阅，存活挂载在微任务中立即订阅", async () => {
+    installGatewayTestWindow(49_760);
+    const { Harness } = streamHarness({
+      port: 49_760, sessionId: "ses_effect_probe", turnId: "turn_effect_probe", workspaceId: WORKSPACE_KEY,
+    });
+    const signals: AbortSignal[] = [];
+    spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
+      signals.push(options!.signal!);
+      await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(<Harness />); });
+    act(() => renderer.unmount());
+    act(() => { renderer = create(<Harness />); });
+    expect(signals).toHaveLength(0);
+    try {
+      await act(async () => { await Promise.resolve(); });
+      expect(signals).toHaveLength(1);
+      expect(signals[0]!.aborted).toBe(false);
+    } finally {
+      act(() => renderer.unmount());
+    }
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
+  test("标签页仍观察正文时，显式重新同步也只重建一次共享订阅", async () => {
+    installGatewayTestWindow(49_760);
+    const sessionId = "ses_reload_status";
+    const threadId = "thr_00000000400070008000000000000002";
+    const sessionCacheKey = sessionScopeKey(WORKSPACE_KEY, sessionId);
+    const mirror = createAppStateMirror(minimalState());
+    mirror.current().sessionsByWorkspace.set(WORKSPACE_KEY, [
+      { session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>,
+    ]);
+    const signals: AbortSignal[] = [];
+    spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
+      signals.push(options!.signal!);
+      await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    function Harness({ reloadNonce }: { reloadNonce: number }) {
+      useSessionMessageStream({ apiPort: 49_760, sessionId, threadId,
+        workspaceId: WORKSPACE_KEY, sessionCacheKey,
+        setState: mirror.setState, reconcileHistory, reloadNonce });
+      return null;
+    }
+    let renderer!: ReactTestRenderer;
+    const releaseTab = observeTranscript(49_760, { sessionId, threadId, sessionCacheKey, workspaceId: WORKSPACE_KEY }, { newOutput: () => {} });
+    try {
+      await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
+      expect(signals).toHaveLength(1);
+      await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
+      expect(signals).toHaveLength(2);
+      expect(signals[0]!.aborted).toBe(true);
+      expect(signals[1]!.aborted).toBe(false);
+      await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
+      expect(signals).toHaveLength(2);
+      act(() => renderer.unmount());
+      expect(signals[1]!.aborted).toBe(false);
+    } finally {
+      releaseTab();
+    }
+    expect(signals[1]!.aborted).toBe(true);
+  });
+
   test("child 列表切到同 Session ID 的另一 Gateway 时，新 render 不暴露旧 owner 列表", async () => {
     installGatewayTestWindow(49_761);
     const sessionId = "ses_same_children";
     const requests: WorkspaceOwner[] = [];
     let resolveSecond!: (response: Response) => void;
     installGatewayFetch(({ path, init }) => {
+      if (path.endsWith("/child-threads/events")) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"children_changed","id":null,"data":{"resource_ids":null}}\n'));
+          },
+        }));
+      }
       if (!path.endsWith("/child-threads")) return undefined;
       const headers = new Headers(init?.headers);
       const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
       expect([OWNER, REMOTE_OWNER]).toContainEqual(owner);
       requests.push(owner);
       const result: ChildThreadList = { parent_session_id: sessionId, teams: [], total: 1,
-        items: [{ thread_id: "thr_child_a", created_at: "2026-10-14T00:00:00Z", status: "idle" }] };
+        items: [{ thread_id: "thr_child_a", archive_operation: undefined, created_at: "2026-10-14T00:00:00Z", status: "idle" }] };
       return owner.gatewayId === OWNER.gatewayId ? Response.json({ data: result, request_id: "req_child_a" })
         : new Promise((resolve) => { resolveSecond = resolve; });
     });
@@ -316,12 +432,11 @@ describe("useSessionMessageStream 有界重连", () => {
       mirror.current().sessionsByWorkspace.set(workspaceId, [{ session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>]);
     }
     const targets: string[] = [];
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
-      .mockImplementation(async (_port, _sessionId, _turnId, options) => {
-        const workspaceId = options?.workspaceId;
+    const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript")
+      .mockImplementation(async (_port, _owner, options) => {
+        const workspaceId = _owner.workspaceId;
         if (!workspaceId) throw new Error("消息流缺少冻结的 Gateway 目标");
         targets.push(workspaceId);
-        options?.onConnected?.("strm_same_owner");
         options?.onEvent?.(streamEvent("same_owner", sessionId, turnId, 1, "stream.snapshot", {
           snapshot_seq: 1, stream_status: "completed", agent_loop_status: "completed", current_attempt: 1,
           blocks: [], tool_executions: [], tool_calls: [], model_calls: [], activities: [], resource_refs: [],
@@ -329,8 +444,8 @@ describe("useSessionMessageStream 有界重连", () => {
         }));
       });
     function Stream({ workspaceId }: { workspaceId: string }): React.ReactNode {
-      useSessionMessageStream({ threadId: "thr_00000000400070008000000000000002", apiPort: 49_760, sessionId, turnId, workspaceId,
-        sessionCacheKey: sessionScopeKey(workspaceId, sessionId), setState: mirror.setState });
+      useSessionMessageStream({ threadId: "thr_00000000400070008000000000000002", apiPort: 49_760, sessionId, workspaceId,
+        sessionCacheKey: sessionScopeKey(workspaceId, sessionId), setState: mirror.setState, reconcileHistory });
       return null;
     }
     function Harness(): React.ReactNode {
@@ -354,10 +469,10 @@ describe("useSessionMessageStream 有界重连", () => {
     }
   });
 
-  test("连续建连失败到达上限后停止重连并写出可见终态", async () => {
+  test("共享入口交付的永久 HTTP 错误只报告一次，不在 Hook 外层重开预算", async () => {
     installZeroDelayWindow();
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
-      .mockRejectedValue(new MessageStreamConnectionError(404, "Not Found"));
+    const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript")
+      .mockRejectedValue(new HttpRequestError(404, "Not Found", "not found", "/stream", null));
 
     const { mirror, Harness } = streamHarness({
       port: 49_731,
@@ -365,24 +480,23 @@ describe("useSessionMessageStream 有界重连", () => {
       turnId: "turn_bounded",
       workspaceId: "ws_bounded",
     });
-    // 冲刷远超上限的轮次：若上限判定缺失，重连次数会继续无界增长。
     await flushReconnectRounds(Harness);
 
-    expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(streamOf(mirror)?.connectionStatus).toBe("retry_exhausted");
-    expect(streamOf(mirror)?.protocolError).toContain("无法连接 Turn 消息流");
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+        expect(mirror.current().status).toContain("not found");
     streamSpy.mockRestore();
   });
 
-  test("建立连接并持续有心跳活动时不会被上限误判为放弃", async () => {
+  test("共享入口恢复期间通过 onDisconnected 显示状态且不重建 Hook 订阅", async () => {
     installZeroDelayWindow();
-    // 每次建连都立即报告活动（等价于收到心跳），随后断开重连；onActivity
-    // 归零计数，因此连续远超上限次「先建立后断开」必须一直重连。
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
-      .mockImplementation(async (_port, _sessionId, _turnId, options) => {
-        options?.onActivity?.();
-        options?.onConnected?.(null);
-        throw new Error("断开");
+    const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript")
+      .mockImplementation(async (_port, _owner, options) => {
+        options.onEvent(streamEvent("bounded_active", _owner.sessionId, "turn_bounded_active", 1,
+          "stream.opened", { status: "open" }));
+        options?.onDisconnected?.(new TypeError("断开"));
+        await new Promise<void>((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
       });
 
     const { mirror, Harness } = streamHarness({
@@ -393,75 +507,12 @@ describe("useSessionMessageStream 有界重连", () => {
     });
     await flushReconnectRounds(Harness);
 
-    expect(streamSpy.mock.calls.length)
-      .toBeGreaterThan(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(streamOf(mirror)?.connectionStatus).not.toBe("retry_exhausted");
-    streamSpy.mockRestore();
-  });
-
-  test("410 游标失效且快照非终态时同走有界重连，不形成无上限紧循环", async () => {
-    installZeroDelayWindow();
-    // 上游持续对该 Turn 返回 410（保留窗口已裁掉游标），而快照端点仍可用且
-    // 始终是非终态：恢复路径若不退避也不计数，就会退化成「流请求→快照→流请求」
-    // 的紧循环，状态永远停在 connecting。这里必须与普通重连同一口径收敛。
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
-      .mockRejectedValue(new MessageStreamCursorGoneError(7));
-    const snapshotSpy = spyOn(messageStreamApi, "getSessionMessageStreamSnapshot")
-      .mockResolvedValue(streamSnapshot({ thread_id: "thr_00000000400070008000000000000002",
-        session_id: "ses_gone_loop",
-        turn_id: "turn_gone_loop",
-        turn_stream_id: "strm_gone_loop",
-        snapshot_seq: 7,
-      }) as never);
-
-    const { mirror, Harness } = streamHarness({
-      port: 49_733,
-      sessionId: "ses_gone_loop",
-      turnId: "turn_gone_loop",
-      workspaceId: "ws_gone_loop",
-    });
-    await flushReconnectRounds(Harness);
-
-    // 快照恢复能力必须保留：每一轮都先读了权威快照。
-    expect(snapshotSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    // 到达上限即停止，流请求次数与普通重连完全一致，不得无界增长。
-    expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(streamOf(mirror)?.connectionStatus).toBe("retry_exhausted");
-    expect(streamOf(mirror)?.protocolError).toBe("消息流 event_seq 游标已失效: 7");
-    streamSpy.mockRestore();
-    snapshotSpy.mockRestore();
-  });
-
-  test("410 游标失效后快照给出终态时立即收口且不再重连", async () => {
-    installZeroDelayWindow();
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
-      .mockRejectedValue(new MessageStreamCursorGoneError(7));
-    const snapshotSpy = spyOn(messageStreamApi, "getSessionMessageStreamSnapshot")
-      .mockResolvedValue(streamSnapshot({ thread_id: "thr_00000000400070008000000000000002",
-        session_id: "ses_gone_terminal",
-        turn_id: "turn_gone_terminal",
-        turn_stream_id: "strm_gone_terminal",
-        snapshot_seq: 7,
-        stream_status: "completed",
-        agent_loop_status: "completed",
-        resumable: false,
-      }) as never);
-
-    const { mirror, Harness } = streamHarness({
-      port: 49_734,
-      sessionId: "ses_gone_terminal",
-      turnId: "turn_gone_terminal",
-      workspaceId: "ws_gone_terminal",
-    });
-    await flushReconnectRounds(Harness);
-
     expect(streamSpy).toHaveBeenCalledTimes(1);
-    expect(snapshotSpy).toHaveBeenCalledTimes(1);
-    expect(streamOf(mirror)?.streamStatus).toBe("completed");
-    expect(streamOf(mirror)?.connectionStatus).toBe("terminal");
+    expect(streamOf(mirror)?.connectionStatus).toBe("disconnected");
+    expect(streamOf(mirror)?.protocolError).toBe("断开");
     streamSpy.mockRestore();
-    snapshotSpy.mockRestore();
   });
+
 });
 
 describe("useSessionMessageStream 首次连接", () => {
@@ -474,46 +525,49 @@ describe("useSessionMessageStream 首次连接", () => {
     const child = "thr_child";
     const callbacks = new Map<string, (event: MessageStreamEvent) => void>();
     const requests: string[] = [];
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
-      .mockImplementation(async (_port, _session, _turn, options) => {
-        requests.push(options.threadId);
-        callbacks.set(options.threadId, options.onEvent!);
+    const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript")
+      .mockImplementation(async (_port, _owner, options) => {
+        requests.push(_owner.threadId);
+        callbacks.set(_owner.threadId, options.onEvent!);
         await new Promise<void>((resolve) => options.signal!.addEventListener("abort", () => resolve(), { once: true }));
       });
     const initial = minimalState();
     initial.sessionsByWorkspace.set("workspace_thread", [{ session_id: sessionId, thread_id: main } as NonNullable<AppState["currentSession"]>]);
     const mirror = createAppStateMirror(initial);
     function Harness({ threadId }: { threadId: string }): React.ReactNode {
-      useSessionMessageStream({ apiPort: 49_883, sessionId, threadId, turnId,
-        workspaceId: "workspace_thread", sessionCacheKey: scope, setState: mirror.setState });
+      useSessionMessageStream({ apiPort: 49_883, sessionId, threadId,
+        workspaceId: "workspace_thread", sessionCacheKey: scope, setState: mirror.setState, reconcileHistory });
       return null;
     }
     let renderer!: ReactTestRenderer;
     try {
       await act(async () => { renderer = create(<Harness threadId={main} />); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      expect(mirror.current().messageStreamsByTurnStream?.get(`${scope}::${main}::pending:${turnId}`)?.threadId).toBe(main);
+      await act(async () => callbacks.get(main)!({ ...streamEvent("same", sessionId, turnId, 1, "stream.opened", {}), thread_id: main }));
+      expect(mirror.current().messageStreamsByTurnStream?.get(`${scope}::${main}::strm_same`)?.threadId).toBe(main);
       await act(async () => { renderer.update(<Harness threadId={child} />); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
       expect(requests).toEqual([main, child]);
+      await act(async () => callbacks.get(child)!({ ...streamEvent("same", sessionId, turnId, 1, "stream.opened", {}), thread_id: child }));
       expect(mirror.current().messageStreamsByTurnStream?.size).toBe(2);
       mirror.setState((previous) => ({ ...previous,
         currentSession: { session_id: sessionId, thread_id: child } as NonNullable<AppState["currentSession"]>,
         currentSessionWorkspaceId: "workspace_thread", activeGatewayWorkspaceId: "workspace_thread", status: "child 正在运行",
-        activeJobIdsBySession: new Map([[scope, "same-job"]]),
+        activeJobIdsBySession: new Map([[scope, "another-job"]]),
         pendingConversations: new Map([[scope, [{ conversationId: "same-message", displayMode: "live", sessionId,
-          threadId: child, turnId, jobId: "same-job", userMessage: null, assistantMessages: [], events: [],
+          threadId: child, turnId, jobId: "child-job", executionId: "execution-child", userMessage: null, assistantMessages: [], events: [],
           status: "running", pending: true, source: "pending" }]]]),
       }));
       const before = mirror.current();
-      await act(async () => { callbacks.get(main)!({ ...streamEvent("same", sessionId, turnId, 1, "stream.failed", {
+      await act(async () => { callbacks.get(main)!({ ...streamEvent("same", sessionId, turnId, 2, "stream.failed", {
         code: "old-failure", message: "main 的迟到失败", resumable: false,
       }), thread_id: main }); });
       expect(mirror.current()).toBe(before);
-      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("same-job");
+      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
       expect(mirror.current().pendingConversations.get(scope)?.[0]?.pending).toBe(true);
-      await act(async () => { callbacks.get(child)!({ ...streamEvent("same", sessionId, turnId, 1, "stream.completed", {}), thread_id: child }); });
-      expect(mirror.current().activeJobIdsBySession.has(scope)).toBe(false);
+      await act(async () => { callbacks.get(child)!({ ...streamEvent("same", sessionId, turnId, 2, "stream.completed", {}), thread_id: child, job_id: "child-job" }); });
+      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
+      expect(mirror.current().pendingConversations.get(scope)?.[0]).toMatchObject({ jobId: "child-job", pending: false, status: "done" });
       expect(mirror.current().messageStreamsByTurnStream?.get(`${scope}::${child}::strm_same`)?.streamStatus).toBe("completed");
     } finally {
       if (renderer) act(() => renderer.unmount());
@@ -547,7 +601,8 @@ describe("useSessionMessageStream 首次连接", () => {
         await act(async () => { renderer.update(<Logs workspaceId="gateway_logs_b" />); });
         gate.release([]);
         await oldRead;
-        expect(logSpy).toHaveBeenCalledWith(49_763, sessionId, "gateway_logs_a");
+        expect(logSpy).toHaveBeenCalledWith(49_763, sessionId, "gateway_logs_a", expect.any(AbortSignal));
+        expect(logSpy.mock.calls[0]?.[3]?.aborted).toBe(true);
         expect(mirror.current()).toBe(newOwner);
       } finally {
         act(() => renderer.unmount()); logSpy.mockRestore();
@@ -561,7 +616,7 @@ describe("useSessionMessageStream 首次连接", () => {
     const workspaceId = "gateway_deleted_stream";
     const scope = sessionScopeKey(workspaceId, sessionId);
     let onEvent!: (event: MessageStreamEvent) => void;
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents").mockImplementation(async (_port, _session, _turn, options) => {
+    const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
       onEvent = options!.onEvent!;
       await new Promise<void>((resolve) => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
     });
@@ -570,6 +625,7 @@ describe("useSessionMessageStream 首次连接", () => {
     try {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
       expect(onEvent).toBeDefined();
+      await act(async () => onEvent(streamEvent("deleted", sessionId, "turn_deleted", 1, "stream.opened", {})));
       expect(mirror.current().messageStreamsByTurnStream?.size).toBe(1);
       mirror.setState((previous) => applySessionListConvergence(previous, workspaceId, []));
       await act(async () => {
@@ -582,7 +638,7 @@ describe("useSessionMessageStream 首次连接", () => {
     }
   });
 
-  test("首个 404 后有限退避重试，随后 200 继续消费终态", async () => {
+  test("首个 503 由共享入口有限退避重试，随后 200 继续消费终态", async () => {
     const port = 49_410;
     installGatewayTestWindow(port);
     let streamRequests = 0;
@@ -590,7 +646,7 @@ describe("useSessionMessageStream 首次连接", () => {
       expectOwnerHeaders(init);
       streamRequests += 1;
       if (streamRequests === 1) {
-        return new Response("not ready", { status: 404, statusText: "Not Found" });
+        return new Response("not ready", { status: 503, statusText: "Service Unavailable" });
       }
       return terminalStreamResponse("stream_retry", "ses_stream_retry", "turn_stream_retry");
     }, { token: "stream-retry-token" });
@@ -648,7 +704,7 @@ describe("useSessionMessageStream 首次连接", () => {
     unmount();
   });
 
-  test("收到终态事件后不等待 SSE 关闭就清理前端运行态", async () => {
+  test("收到终态事件后不等待 事件流关闭就清理前端运行态", async () => {
     const port = 49_412;
     installGatewayTestWindow(port);
     installGatewayFetch(
@@ -688,8 +744,8 @@ describe("useSessionMessageStream 首次连接", () => {
     const newWorkspaceId = "ws_new_owner";
     const oldScope = sessionScopeKey(oldWorkspaceId, sessionId);
     let onEvent: ((event: MessageStreamEvent) => void) | undefined;
-    const streamSpy = spyOn(messageStreamApi, "streamSessionMessageEvents")
-      .mockImplementation(async (_port, _sessionId, _turnId, options) => {
+    const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript")
+      .mockImplementation(async (_port, _owner, options) => {
         onEvent = options?.onEvent;
         await new Promise<void>((resolve) => {
           options?.signal?.addEventListener("abort", () => resolve(), { once: true });
@@ -727,10 +783,9 @@ describe("useSessionMessageStream 首次连接", () => {
       useSessionMessageStream({ threadId: "thr_00000000400070008000000000000002",
         apiPort: port,
         sessionId,
-        turnId,
         workspaceId: oldWorkspaceId,
         sessionCacheKey: oldScope,
-        setState,
+        setState, reconcileHistory,
       });
       return null;
     }
@@ -778,7 +833,7 @@ describe("useSessionMessageStream 首次连接", () => {
       streamRequests += 1;
       return streamRequests === 1
         ? partialStreamResponse()
-        : sseResponse([
+        : eventResponse([
             streamEvent("stream_async", "ses_stream_async", "turn_stream_async", 5, "stream.completed", {}),
           ]);
     }, { token: "stream-async-token" });
@@ -796,10 +851,9 @@ describe("useSessionMessageStream 首次连接", () => {
       useSessionMessageStream({ threadId: "thr_00000000400070008000000000000002",
         apiPort: port,
         sessionId: "ses_stream_async",
-        turnId: "turn_stream_async",
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: sessionScopeKey(WORKSPACE_KEY, "ses_stream_async"),
-        setState,
+        setState, reconcileHistory,
       });
       return null;
     }
@@ -903,10 +957,9 @@ describe("useSessionMessageStream 连接与终态语义", () => {
         expectOwnerHeaders(init);
         return new Response(
           // 信封缺失 event_id / turn_stream_id：非法事件，重复取同一字节永远失败。
-          "id: 1\n"
-          + "event: block.delta\n"
-          + 'data: {"session_id":"ses_protocol","turn_id":"turn_protocol","event_seq":1,"type":"block.delta","payload":{}}\n\n',
-          { status: 200, headers: { "content-type": "text/event-stream" } },
+          JSON.stringify({ type: "event", event: "block.delta", id: "1", data:
+            { session_id: "ses_protocol", turn_id: "turn_protocol", event_seq: 1, type: "block.delta", payload: {} } }) + "\n",
+          { status: 200, headers: { "content-type": "application/x-ndjson", "X-Message-Stream-ID": "strm_test" } },
         );
       },
       { token: "ms-protocol-token" },
@@ -921,46 +974,7 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     await runFor(Harness, 250);
 
     // 非法协议事件不会自愈；必须把真实原因写进诊断字段供用户与开发者定位。
-    expect(streamOf(mirror)?.protocolError).toBe("消息流事件缺少合法的信封字段");
-  });
-
-  test("游标失效且快照也读不到时写可见诊断，不停留在静默重连", async () => {
-    const port = 49_720;
-    installGatewayTestWindow(port);
-    let snapshotRequests = 0;
-    installGatewayFetch(({ path, init }) => {
-      expectOwnerHeaders(init);
-      if (path.includes("/message-stream/snapshot")) {
-        snapshotRequests += 1;
-        return new Response(JSON.stringify({ detail: "快照服务不可用" }), {
-          status: 503,
-          statusText: "Service Unavailable",
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (path.includes("/message-stream")) {
-        return new Response(JSON.stringify({ detail: "游标失效" }), {
-          status: 410,
-          statusText: "Gone",
-          headers: { "content-type": "application/json" },
-        });
-      }
-      return undefined;
-    }, { token: "ms-guard-snapshot-token" });
-
-    const { mirror, Harness } = streamHarness({
-      port,
-      sessionId: "ses_gap",
-      turnId: "turn_gap",
-      workspaceId: WORKSPACE_KEY,
-    });
-    await runFor(Harness, 400);
-
-    // 连接已放弃时必须把快照读取失败的原因写进诊断字段，让界面能区分
-    // 「协议/恢复失败」与「单纯断线重连」，不能只标 disconnected 后静默重试。
-    expect(snapshotRequests).toBeGreaterThan(0);
-    expect(streamOf(mirror)?.connectionStatus).toBe("disconnected");
-    expect(streamOf(mirror)?.protocolError).toBe("请求失败 503 Service Unavailable: 快照服务不可用");
+    expect(mirror.current().status).toContain("消息流事件缺少合法的信封字段");
   });
 
   test("interrupted 终态归类为已取消而不是任务失败", async () => {
@@ -968,8 +982,9 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     installGatewayTestWindow(port);
     installGatewayFetch(({ init }) => {
       expectOwnerHeaders(init);
-      return sseResponse([
-        streamEvent("cancel", "ses_cancel", "turn_cancel", 1, "stream.interrupted", { interrupt_request_id: "ir_1", status: "interrupted" }),
+      return eventResponse([
+        streamEvent("cancel", "ses_cancel", "turn_cancel", 1, "stream.opened", {}),
+        streamEvent("cancel", "ses_cancel", "turn_cancel", 2, "stream.interrupted", { interrupt_request_id: "ir_1", status: "interrupted" }),
       ]);
     }, { token: "ms-guard-cancel-token" });
 
@@ -1010,49 +1025,6 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     expect(pending[0]?.turnStatus).toBe("cancelled");
   });
 
-  test("半死连接在默认空闲阈值后写出可见断开诊断，而不是无限挂起", async () => {
-    const port = 49_723;
-    jest.useFakeTimers();
-    installGatewayTestWindow(port);
-    installGatewayFetch(({ path, init }) => {
-      expectOwnerHeaders(init);
-      if (path.includes("/message-stream")) {
-        // 建立连接后一个字节都不再发送：进程被 SIGSTOP / TCP 半开 / 网络黑洞。
-        return new Response(
-          new ReadableStream<Uint8Array>({ start() {} }),
-          { status: 200, headers: { "content-type": "text/event-stream" } },
-        );
-      }
-      return undefined;
-    }, { token: "ms-idle-token" });
-
-    const { mirror, Harness } = streamHarness({
-      port,
-      sessionId: "ses_idle_visible",
-      turnId: "turn_idle_visible",
-      workspaceId: WORKSPACE_KEY,
-    });
-    const { unmount } = await renderHarness(Harness);
-    // 逐轮推进计时器直到连接建立：凭据 + 流两条请求都要落地，且全程无业务字节。
-    for (let round = 0; round < 20 && streamOf(mirror)?.connectionStatus !== "connected"; round += 1) {
-      await act(async () => {
-        jest.advanceTimersByTime(200);
-        for (let micro = 0; micro < 50; micro += 1) await Promise.resolve();
-      });
-    }
-    expect(streamOf(mirror)?.connectionStatus).toBe("connected");
-
-    await act(async () => {
-      // 越过全仓唯一的 SSE 空闲阈值：无字节连接必须响亮失败并留下可见诊断。
-      jest.advanceTimersByTime(SSE_IDLE_TIMEOUT_MS);
-      for (let round = 0; round < 60; round += 1) await Promise.resolve();
-    });
-
-    expect(streamOf(mirror)?.connectionStatus).toBe("disconnected");
-    expect(streamOf(mirror)?.protocolError).toContain("未收到任何数据");
-    unmount();
-  });
-
   test("组件卸载会 abort 在途消息流连接", async () => {
     const port = 49_722;
     installGatewayTestWindow(port);
@@ -1060,13 +1032,7 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     const hanging = createDeferredResult<Response>();
     installGatewayFetch(({ path, init }) => {
       expectOwnerHeaders(init);
-      if (path.includes("/message-stream/snapshot")) {
-        return new Response(JSON.stringify({ detail: "无快照" }), {
-          status: 404,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (path.includes("/message-stream")) {
+      if (path.includes("/transcript/events")) {
         streamSignal = init?.signal ?? null;
         return hanging.promise;
       }
@@ -1092,77 +1058,4 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     expect(signal.aborted).toBe(true);
   });
 
-  test("gap 态主动读取一次权威快照补齐，同一缺口不重试也不轮询", async () => {
-    const port = 49_724;
-    installGatewayTestWindow(port);
-    // 连接保持打开：1、2 连续，随后直接跳到 5，制造一个本连接内的事件序号缺口。
-    // 这条路径没有任何错误分支可命中（连接没断），旧实现只能被动等 service 补发
-    // stream.snapshot，页面会永久停在缺口态。
-    installGatewayFetch(({ path, init }) => {
-      expectOwnerHeaders(init);
-      if (!path.includes("/message-stream")) return undefined;
-      const encoder = new TextEncoder();
-      return new Response(new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(encoder.encode([
-            sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 1, "stream.opened", { status: "open" })),
-            sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 2, "model.started", { model_call_id: "call_gap", attempt: 1 })),
-            sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 5, "block.delta", { block_id: "block_gap", operation: "append", text: "缺口后" })),
-          ].join("")));
-          // 该乱序帧在兜底快照（seq 5）落地、兜底锁存之后才到达：同一缺口内的
-          // 第二次乱序不得再次触发兜底请求。
-          globalThis.setTimeout(() => {
-            controller.enqueue(encoder.encode(
-              sseBlock(streamEvent("gap_rescue", "ses_gap_rescue", "turn_gap_rescue", 8, "block.delta", { block_id: "block_gap", operation: "append", text: "仍在缺口" })),
-            ));
-          }, 150);
-          // 之后保持连接不关闭。
-        },
-      }), { status: 200, headers: { "content-type": "text/event-stream" } });
-    }, { token: "ms-gap-rescue-token" });
-
-    let snapshotRequests = 0;
-    const snapshotSpy = spyOn(messageStreamApi, "getSessionMessageStreamSnapshot")
-      .mockImplementation(async () => {
-        snapshotRequests += 1;
-        return streamSnapshot({ thread_id: "thr_00000000400070008000000000000002",
-          session_id: "ses_gap_rescue",
-          turn_id: "turn_gap_rescue",
-          turn_stream_id: "strm_gap_rescue",
-          snapshot_seq: 5,
-        }) as never;
-      });
-
-    const { mirror, Harness } = streamHarness({
-      port,
-      sessionId: "ses_gap_rescue",
-      turnId: "turn_gap_rescue",
-      workspaceId: WORKSPACE_KEY,
-    });
-    const { unmount } = await renderHarness(Harness);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
-
-    const stream = streamOf(mirror);
-    // 缺口必须被主动补齐，而不是无限停在缺口态。这份快照只到 seq 5，未覆盖后续
-    // 的乱序事件，因此缺口在兜底之后仍然存在——正是「服务端不补发」的真实场景。
-    expect(snapshotRequests).toBe(1);
-    expect(stream?.pendingEvents.map((item: { event_seq: number }) => item.event_seq))
-      .toEqual([8]);
-    expect(stream?.lastEventSeq).toBe(5);
-    expect(stream?.connectionStatus).toBe("gap");
-
-    // 再冲刷若干轮：缺口始终未被恢复，同一缺口内不得再次请求快照，证明兜底是
-    // 一次性的、绝不重试或轮询。
-    for (let round = 0; round < 5; round += 1) {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      });
-    }
-    expect(snapshotRequests).toBe(1);
-
-    snapshotSpy.mockRestore();
-    unmount();
-  });
 });

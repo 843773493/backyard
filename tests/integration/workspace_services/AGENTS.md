@@ -12,6 +12,8 @@ workspace_services/
 
 按被测辅助服务选择目录；纯解析和状态计算留在对应模块的单元测试，经过完整用户入口的流程归 E2E。
 
+跨 Terminal／Browser 的资源入口测试使用明确装配两种插件的 `resource_client`。独立进程的关闭用例从同一已构建插件包读取各自入口和管理合同，复用 `developer_tools_shutdown.py` 装具。冷恢复测试从 `tests/support/resource_owners/cold_runtime.py` 装配正式资源 owner。
+
 `test_http_shutdown_deadline.py`通过真实Terminal／Browser进程、HTTP及POSIX SIGTERM，验证正常关闭保持143，不完整创建请求的正文不能无限阻塞已排空Manager的HTTP收尾：默认5秒后明确诊断并退出1，原持久资源集合仍为空。suite `integration-service-http-shutdown`固定60秒／4GiB；空Manager场景不代替资源排空、整个shutdown、Gateway/Web或Windows验收。
 
 `test_http_json_errors.py` 复用原双辅助服务装具，通过真实 HTTP 核对 Terminal／Browser 非法 JSON 的三类原生路径输入只留诊断、不创建资源；随后正常请求仍可创建和删除真实 PTY／本地文件页面。空正文、正常 JSON、分块 UTF-8、原始 cause 和日志失败由共享解析器单测验证。suite `integration-service-json-errors` 固定90秒；Linux按每进程4GiB数据段保护，不代表整树总内存预算，也不代表 Python owner、Gateway／Web 或 Backend 重启验收。
@@ -22,7 +24,7 @@ workspace_services/
 
 同一测试的`shutdown_environment`只临时改写本次隔离工作区配置，并用目录fd提供Unix socket所需的短临时路径：写入前登记原字节恢复，打开fd后立即登记关闭，短路径核验也在释放范围内。准备失败、测试失败或fd关闭失败仍尝试恢复配置，异常沿标准退出栈保留；不改用户服务环境或持久配置。
 
-`test_resource_orphan_sweep.py`复用现有双辅助服务fixture，经正式Session、Terminal/Browser创建/detach、原孤儿回收与显式管理核实，验证同批peer在首项回执等待中完成真实删除，原30秒预算跨撤权和删除回执保持唯一；删除已落盘但Python未收到回执时保留unknown/原lease，核实只对账且不重发删除。通过 `bun run test:matrix -- --suite=integration-resource-orphan-sweep` 运行，固定120秒/4GiB；真实Node、PTY/Chromium与HTTP不替代Gateway/Web、Windows、不合作操作终止或完整shutdown验收。
+`test_resource_orphan_sweep.py`复用原插件Gateway装具并冷建正式Workspace服务图，经正式Session、Terminal/Browser创建/detach、原孤儿回收与显式管理核实，验证同批peer在首项回执等待中完成真实删除，原30秒预算跨撤权和删除回执保持唯一；删除已落盘但Python未收到回执时保留unknown/原lease，核实只对账且不重发删除，无Thread关联的Workspace资源保持存活。冷图不启动周期worker，避免抢先回收候选；完整Workspace生命周期另行验证。通过 `bun run test:matrix -- --suite=integration-resource-orphan-sweep` 运行，固定120秒/4GiB；真实Node、PTY/Chromium、Gateway插件路由与HTTP不替代完整Gateway/Web、Windows、不合作操作终止或完整shutdown验收。
 
 `test_resource_orphan_errors.py`复用原双服务/ASGI fixture，经正式创建、detach、原孤儿回收和显式delete生成并核实真实删除。失败与回执等待同批时覆盖到期/取消，核原错误/cause、精确lease冷读、健康项终态及管理核实不重发；ContextVar仅推进本次回收及子任务的业务时刻，不推进既有周期worker。定向pytest带进程外180秒/4GiB并走原独占闸门，通用`integration-python`会发现此文件；不修改Web测试、原suite期限或共享debug，不代表真实等待30秒、Backend重启、Gateway/Web、Windows或不合作终止验收。
 

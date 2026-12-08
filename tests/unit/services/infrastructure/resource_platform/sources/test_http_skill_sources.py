@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
-from app.core.lifecycle import LifetimeScope
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservationChannel,
 )
@@ -65,14 +65,14 @@ async def http_case(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[HttpCase]:
     owner = ConfiguredSkillSources(scope="gateway", scope_id="gateway_0123456789abcdef0123456789abcdef", channel=ResourceObservationChannel())
     case = HttpCase(owner)
     capability = skill_source_config.skill_fetch_capability("http")
-    monkeypatch.setattr(skill_source_config, "SKILL_FETCH_CAPABILITIES", {
-        "http": SkillFetchCapability(config_type=capability.config_type,
-            create=lambda: HttpSkillFetch(httpx.AsyncClient(transport=httpx.MockTransport(case.respond)))),
-    })
-    try:
-        yield case
-    finally:
-        await owner.close()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(case.respond)) as client:
+        monkeypatch.setattr(skill_source_config, "SKILL_FETCH_CAPABILITIES", {
+            "http": SkillFetchCapability(config_type=capability.config_type, create=lambda: HttpSkillFetch(client)),
+        })
+        try:
+            yield case
+        finally:
+            await owner.close()
 
 
 async def _start(case: HttpCase, config: SkillSourceConfig) -> None:

@@ -6,24 +6,48 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
+from boxteam_plugin_sdk.tool_ui import ToolUi
+
 from app.agents.custom_tools import load_custom_tool_factory
 from app.agents.policy import (
     ResolvedToolPolicy,
     ToolPolicyResolver,
     build_agent_tool_universe,
-    custom_tool_spec_names,
     parse_custom_tool_specs,
+    resolve_agent_custom_tool_specs,
     resolve_tool_policy,
     resolve_tool_selectors,
 )
+from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
 from app.schemas.internal_v2.config import McpCleanupDTO
 from configs.runtime import merge_json_objects
 
 
 class ConfigAgentToolsMixin:
     if TYPE_CHECKING:
+        _plugin_service_ui: tuple[PluginBindingUi, ...]
         _mcp_cleanup_provider: Callable[[], tuple[McpCleanupDTO, ...]] | None
         _mcp_configuration_guard: Callable[[object, object], AbstractContextManager[None]]
+
+    def set_plugin_service_ui(self, declarations: list[PluginBindingUi]) -> None:
+        """原绑定交接的临时展示值，不参与配置与执行版本。"""
+        self._plugin_service_ui = tuple(declarations)
+
+    def get_plugin_tool_ui(self, tool_id: str, *, binding: PluginBinding | None = None,
+                           service_id: str, plugin_id: str | None = None) -> ToolUi | None:
+        active, _ = self.get_workspace_plugin_binding_snapshot()
+        for declaration in self._plugin_service_ui:
+            if not declaration.binding.enabled or not any(declaration.binding.same_execution(item) for item in active):
+                continue
+            if binding is not None:
+                if not declaration.binding.same_execution(binding):
+                    continue
+            elif (declaration.binding.package_id, declaration.binding.plugin_id) != ("boxteam.developer-tools", plugin_id):
+                continue
+            service = declaration.services.get(service_id)
+            if service is not None:
+                return service.tools.get(tool_id)
+        return None
 
     def set_mcp_configuration_guard(self, guard: Callable[[object, object], AbstractContextManager[None]]) -> None:
         """来源 writer 复用原 MCP owner 的版本切换准入，不持有第二份连接状态。"""
@@ -37,7 +61,7 @@ class ConfigAgentToolsMixin:
 
     def get_agent_tool_config(self, agent_id: str | None = None) -> dict[str, Any]:
         config = self._get_effective_config()
-        resolved_agent_id = self._normalize_agent_id(agent_id)
+        resolved_agent_id = config["default_agent"] if agent_id is None else agent_id
         return self._agent_tool_config_from_loaded(
             config,
             agent_id=resolved_agent_id,
@@ -50,19 +74,24 @@ class ConfigAgentToolsMixin:
         """返回当前 Workspace 和 Agent 合并后的唯一工具策略解析器。"""
 
         config = self._get_effective_config()
-        resolved_agent_id = self._normalize_agent_id(agent_id)
+        resolved_agent_id = config["default_agent"] if agent_id is None else agent_id
+        agents = config.get("agents", {})
+        if not isinstance(agents, dict):
+            raise TypeError("agents 配置必须是对象")
+        agent_config = agents.get(resolved_agent_id)
+        if not isinstance(agent_config, dict):
+            if resolved_agent_id not in agents:
+                raise ValueError(f"agent {resolved_agent_id} 不存在")
+            raise TypeError(f"agent {resolved_agent_id} 配置必须是对象")
+        legacy_tool_config = self._agent_tool_config_from_loaded(
+            config,
+            agent_id=resolved_agent_id,
+        )
         tooling = config.get("tooling", {})
         if tooling is None:
             tooling = {}
         if not isinstance(tooling, dict):
             raise TypeError("tooling 配置必须是对象")
-
-        agents = config.get("agents", {})
-        if not isinstance(agents, dict):
-            raise TypeError("agents 配置必须是对象")
-        agent_config = agents.get(resolved_agent_id, {})
-        if not isinstance(agent_config, dict):
-            raise TypeError(f"agent {resolved_agent_id} 配置必须是对象")
         agent_tools = agent_config.get("tools", {})
         if agent_tools is None:
             agent_tools = {}
@@ -105,7 +134,11 @@ class ConfigAgentToolsMixin:
 
         # 现有 allowlist/denylist 和 confirmation_required 继续作为静态限制，
         # 但统一转换到 ToolPolicyResolver，不再由各个运行时调用方分别解释。
-        legacy_policy = self.resolve_agent_tool_policy(resolved_agent_id)
+        legacy_policy = self._resolve_agent_tool_policy_from_loaded(
+            config,
+            agent_id=resolved_agent_id,
+            tool_config=legacy_tool_config,
+        )
         restrictions["execution_disabled"] = list(
             dict.fromkeys(
                 [
@@ -113,10 +146,6 @@ class ConfigAgentToolsMixin:
                     *legacy_policy.disabled_names,
                 ]
             )
-        )
-        legacy_tool_config = self._agent_tool_config_from_loaded(
-            config,
-            agent_id=resolved_agent_id,
         )
         restrictions["confirmation_required"] = list(
             dict.fromkeys(
@@ -157,15 +186,27 @@ class ConfigAgentToolsMixin:
         """返回配置、目录展示和运行时共同使用的权威工具策略。"""
 
         config = self._get_effective_config()
-        resolved_agent_id = self._normalize_agent_id(agent_id)
+        resolved_agent_id = config["default_agent"] if agent_id is None else agent_id
         tool_config = self._agent_tool_config_from_loaded(
             config,
             agent_id=resolved_agent_id,
         )
-        custom_tool_names = custom_tool_spec_names(
-            tool_config["custom"],
-            context=f"agent {resolved_agent_id} 的 tools.custom",
+        return self._resolve_agent_tool_policy_from_loaded(
+            config,
+            agent_id=resolved_agent_id,
+            tool_config=tool_config,
         )
+
+    def _resolve_agent_tool_policy_from_loaded(
+        self,
+        config: dict[str, Any],
+        *,
+        agent_id: str,
+        tool_config: dict[str, Any],
+    ) -> ResolvedToolPolicy:
+        custom_tool_names = frozenset(spec.name for spec in resolve_agent_custom_tool_specs(
+            tool_config["custom"], context=f"agent {agent_id} 的 tools.custom",
+        ))
         extension_names = custom_tool_names | self._resolved_mcp_tool_names(tool_config)
         development = config.get("development") or {}
         universe = build_agent_tool_universe(
@@ -177,7 +218,7 @@ class ConfigAgentToolsMixin:
             extension_names=extension_names,
             allowlist=tool_config["allowlist"],
             denylist=tool_config["denylist"],
-            context=f"agent {resolved_agent_id} 的工具策略",
+            context=f"agent {agent_id} 的工具策略",
         )
 
     def resolve_agent_confirmation_tool_names(
@@ -185,15 +226,14 @@ class ConfigAgentToolsMixin:
         agent_id: str | None = None,
     ) -> frozenset[str]:
         config = self._get_effective_config()
-        resolved_agent_id = self._normalize_agent_id(agent_id)
+        resolved_agent_id = config["default_agent"] if agent_id is None else agent_id
         tool_config = self._agent_tool_config_from_loaded(
             config,
             agent_id=resolved_agent_id,
         )
-        custom_tool_names = custom_tool_spec_names(
-            tool_config["custom"],
-            context=f"agent {resolved_agent_id} 的 tools.custom",
-        )
+        custom_tool_names = frozenset(spec.name for spec in resolve_agent_custom_tool_specs(
+            tool_config["custom"], context=f"agent {resolved_agent_id} 的 tools.custom",
+        ))
         extension_names = custom_tool_names | self._resolved_mcp_tool_names(tool_config)
         development = config.get("development") or {}
         universe = build_agent_tool_universe(
@@ -214,20 +254,13 @@ class ConfigAgentToolsMixin:
         agent_id: str,
     ) -> dict[str, Any]:
         agents = config.get("agents", {})
-        if not agents or agent_id not in agents:
-            if agent_id != "default":
-                raise ValueError(f"agent {agent_id} 不存在")
-            return {
-                "allowlist": [],
-                "denylist": [],
-                "confirmation_required": [],
-                "custom": [],
-            }
         if not isinstance(agents, dict):
-            raise ValueError("agents 配置必须是对象")
-        agent_config = agents[agent_id]
+            raise TypeError("agents 配置必须是对象")
+        agent_config = agents.get(agent_id)
         if not isinstance(agent_config, dict):
-            raise ValueError(f"agent {agent_id} 的配置必须是对象")
+            if agent_id not in agents:
+                raise ValueError(f"agent {agent_id} 不存在")
+            raise TypeError(f"agent {agent_id} 的配置必须是对象")
         return self._parse_agent_tool_config(
             agent_config.get("tools", {}),
             agent_id=agent_id,
@@ -268,10 +301,9 @@ class ConfigAgentToolsMixin:
                 # 写回共享解析器产生的 strip/类型归一化结果，避免 schema、
                 # 工具目录和 factory 分别观察到不同的扩展工具声明。
                 raw_tools_config["custom"] = tool_config["custom"]
-            custom_tool_names = custom_tool_spec_names(
-                tool_config["custom"],
-                context=f"agent {agent_id} 的 tools.custom",
-            )
+            custom_tool_names = frozenset(spec.name for spec in resolve_agent_custom_tool_specs(
+                tool_config["custom"], context=f"agent {agent_id} 的 tools.custom",
+            ))
             extension_names = custom_tool_names | self._resolved_mcp_tool_names(
                 tool_config,
                 mcp_tool_names=mcp_tool_names,

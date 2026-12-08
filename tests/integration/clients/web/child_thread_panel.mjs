@@ -1,9 +1,12 @@
+import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import process from "node:process";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
+import { parseTaggedContextSources } from "../../../support/context_sources.mjs";
+import { openSessionThreads } from "../../../support/workbench/session-navigation.mjs";
 
 function requiredEnvironment(name) {
   const value = process.env[name];
@@ -76,7 +79,7 @@ async function waitUntil(predicate, label, timeout = 30_000) {
 
 async function openWorkbenchPage(page) {
   await page.goto(new URL("/", baseUrl).href, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  await expect(page.getByRole("button", { name: "刷新资源树", exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
 }
 
 function isSessionMessageRequest(request) {
@@ -87,13 +90,7 @@ function isSessionMessageRequest(request) {
 function streamKind(request) {
   const url = request.url();
   if (url.includes("/traces/stream")) return "trace";
-  if (url.includes("/message-stream?")) return "message";
-  if (new URL(url).pathname === "/api/v1/workspace/observations/stream") {
-    const body = request.postDataJSON();
-    if (body?.subscriptions?.some((subscription) => subscription.kind === "session_trace")) {
-      return "trace";
-    }
-  }
+  if (url.includes("/transcript/events")) return "message";
   return null;
 }
 
@@ -105,7 +102,7 @@ function isExpectedBrowserAbort(request) {
 async function waitForStreamCount(streamResponses, kind, expectedCount) {
   await waitUntil(
     async () => streamResponses.filter((request) => streamKind(request) === kind).length >= expectedCount,
-    `${kind} SSE 第 ${expectedCount} 次连接`,
+    `${kind} 第 ${expectedCount} 次实时订阅`,
     60_000,
   );
 }
@@ -185,17 +182,12 @@ async function waitForTurnFinalText(page, prompt, finalText) {
   return finalMessage.innerText();
 }
 
-/** 在精确 Thread 的资源区域进入运行与连接。 */
-async function openResourcesTab() {
-  const toggle = parentThread.getByRole("button", { name: "切换会话资源", exact: true });
-  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  await parentThread.getByRole("tab", { name: "运行与连接", exact: true }).click();
-  const panel = parentThread.locator(".child-thread-panel");
-  await expect(panel).toBeVisible();
-  return panel;
+/** 通过当前会话标签页的 Thread 子标签进入索引。 */
+async function openThreadNavigation() {
+  return openSessionThreads(page, { gatewayId: expectedGatewayId, workspaceId: expectedWorkspaceId, sessionId: result.sessionId });
 }
 
-/** 等待 ChildThreadPanel 渲染出委派 child 项（面板 5s 静默轮询，给足窗口）。 */
+/** 等待 ChildThreadPanel 渲染出委派 child 项。 */
 async function waitForChildThreadItem(panel) {
   const childItems = panel.locator(".child-thread-item:not(.child-thread-owner-item)");
   const item = childItems.first();
@@ -276,6 +268,20 @@ try {
     if (isExpectedBrowserAbort(request)) return;
     failedRequests.push({ url: request.url(), error: request.failure()?.errorText || "unknown" });
   });
+  const parentSettlements = new Map();
+  const debugSubscriptions = [];
+  observeRealtime(page, { headers(request, response) {
+    if (response.status === 200) {
+      const observed = { url: () => request.url };
+      if (streamKind(observed)) streamResponses.push(observed);
+      if (new URL(request.url).pathname === "/api/v1/debug/node/summary-events") debugSubscriptions.push(request);
+    }
+  }, data(request, frame) {
+    if (request.path.includes("/transcript/events") && frame.event === "stream.completed" && threadOwner
+      && frame.data.session_id === threadOwner.session_id && frame.data.thread_id === threadOwner.thread_id) {
+      parentSettlements.set(frame.data.job_id, request.subscription_id);
+    }
+  } });
   page.on("response", (response) => {
     if (response.status() === 200 && streamKind(response.request())) {
       streamResponses.push(response.request());
@@ -292,19 +298,16 @@ try {
     "Content-Type": "application/json",
     "X-BoxTeam-Workspace-Id": expectedWorkspaceId,
   };
-  const updated = await api(page, `/api/v1/sessions/${result.sessionId}`, {
-    method: "PATCH",
-    headers: workspaceHeaders,
-    body: JSON.stringify({ provider_id: "primary" }),
-  });
-  assert.equal(updated?.data?.current_provider_id, "primary", "Session 没有切换到 primary provider");
+  const { data: main } = await api(page, `/api/v1/sessions/${result.sessionId}/main-thread`, { headers: workspaceHeaders });
+  const { data: selected } = await api(page, `/api/v1/sessions/${result.sessionId}/threads/${main.thread_id}/selection`, { headers: workspaceHeaders });
+  assert.equal(selected.model_plan_id, "default");
 
-  await page.getByRole("button", { name: "刷新资源树", exact: true }).click();
   await selectSession(page, result.sessionId, 1);
+  await waitForStreamCount(streamResponses, "message", 1);
 
   // 第一轮：纯文本确认回复；child 使用独立的冻结 seed 请求及响应。
   const confirmSend = await sendPrompt(page, result.sessionId, confirmPrompt);
-  await waitForStreamCount(streamResponses, "message", 1);
+  await waitUntil(() => parentSettlements.has(confirmSend.jobId), "原订阅交付第一轮终态");
   const confirmFinalText = await waitForTurnFinalText(page, confirmPrompt, sharedFinalText);
   result.confirmTurn = {
     jobId: confirmSend.jobId,
@@ -314,7 +317,8 @@ try {
 
   // 第二轮：Agent 调 task 工具真实委派子会话。
   const delegateSend = await sendPrompt(page, result.sessionId, delegatePrompt);
-  await waitForStreamCount(streamResponses, "message", 2);
+  await waitUntil(() => parentSettlements.has(delegateSend.jobId), "原订阅交付委派终态");
+  assert.equal(parentSettlements.get(confirmSend.jobId), parentSettlements.get(delegateSend.jobId));
   const delegateFinalText = await waitForTurnFinalText(page, delegatePrompt, parentFinalText);
   const delegateJob = await waitForJobSuccess(page, delegateSend.jobId);
   // Turn 完成后 thinking 区默认折叠；先定位本轮 Turn，再展开后读取工具行（对齐基线脚本行为）。
@@ -323,7 +327,7 @@ try {
     .filter({ hasText: delegatePrompt })
     .last()
     .locator("xpath=ancestor::article[contains(@class, 'chat-turn')]");
-  const thinkingToggle = delegateTurn.locator(".chat-turn-activity > button.chat-thinking-toggle");
+  const thinkingToggle = delegateTurn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
   await thinkingToggle.waitFor({ state: "visible", timeout: 30_000 });
   if ((await thinkingToggle.getAttribute("aria-expanded")) !== "true") {
     await thinkingToggle.click();
@@ -333,6 +337,10 @@ try {
     "委派 Turn 中间 Item 展开",
     30_000,
   );
+  await expect(delegateTurn.locator(".chat-activity-group").first()).toBeVisible();
+  for (const group of await delegateTurn.locator('.chat-activity-group > button').all()) {
+    if (await group.getAttribute('aria-expanded') === 'false') await group.click();
+  }
   const completedTaskToolRow = delegateTurn
     .locator(".chat-tool-row.is-complete")
     .filter({ hasText: "已运行 task" })
@@ -345,11 +353,14 @@ try {
     toolText: await completedTaskToolRow.innerText(),
   };
 
-  // 打开右侧侧边栏「运行与连接」标签，等待子会话线程面板渲染 child 项。
-  const panel = await openResourcesTab(page);
+  // 打开会话资源栏的 Thread 标签，等待索引渲染 child 项。
+  const panel = await openThreadNavigation();
   const item = await waitForChildThreadItem(panel);
+  const status = item.locator(".child-thread-status");
+  // 父 Turn 先结算，子 Thread 回报通过原实时订阅继续推进。
+  await expect(status).toHaveText("已完成", { timeout: 60_000 });
   const title = (await item.locator(".child-thread-copy strong").innerText()).trim();
-  const statusText = (await item.locator(".child-thread-status").innerText()).trim();
+  const statusText = (await status.innerText()).trim();
   const metaText = (await item.locator(".child-thread-copy small").innerText()).trim();
   const childThreadIdCopyLabel = await item
     .locator('button[aria-label^="复制 child thread ID:"]')
@@ -358,7 +369,11 @@ try {
   const childThreadId = (childThreadIdCopyLabel ?? "").replace(/^复制 child thread ID: /, "").trim();
   assert.match(title, /^委派：/, "child 项标题必须以「委派：」开头");
   assert.ok(title.includes(delegateDescription), `child 项标题缺少委派描述: ${title}`);
-  assert.equal(statusText, "运行中", "已启动的 child 项必须显示「运行中」");
+  const childState = (await api(page, `/api/v1/sessions/${result.sessionId}/child-threads`, { headers: workspaceHeaders }))
+    .data.items.find(child => child.thread_id === childThreadId);
+  assert.equal(childState?.report_status, "completed", "固定回放的子线程报告必须已完成");
+  assert.equal(childState.status, "completed", "子线程状态必须反映已完成的报告");
+  assert.equal(statusText, "已完成", "索引状态必须与后端报告终态一致");
   assert.ok(metaText.includes("general-purpose"), `child 项元信息缺少 subagent_type: ${metaText}`);
   result.childThread = {
     childThreadId,
@@ -367,42 +382,52 @@ try {
     metaText,
   };
 
-  // 调试入口打开精确 child 编辑器，并展开其调试资源。
-  const debugStateRequest = page.waitForRequest((request) => {
-    const url = new URL(request.url());
-    return url.pathname === "/api/v1/debug/node"
-      && url.searchParams.get("session_id") === result.sessionId
-      && url.searchParams.get("thread_id") === childThreadId;
-  }, { timeout: 30_000 });
-  await item.locator('button[aria-label^="调试子线程："]').click();
-  const request = await debugStateRequest;
+  // Thread 列表打开对话，调试从该编辑器的资源页签进入。
+  await item.locator(".child-thread-main").click();
   const childThread = page.locator(`section.boxteam-thread[data-workspace-id="${threadOwner.workspace_id}"][data-session-id="${result.sessionId}"][data-thread-id="${childThreadId}"]`);
   await expect(childThread).toBeVisible();
-  await expect(childThread.getByRole("tab", { name: "调试", exact: true })).toHaveAttribute("aria-selected", "true");
-  const debugOwner = childThread.locator(".debug-workbench-header").filter({ hasText: `调试 owner: ${childThreadId}` });
-  await debugOwner.waitFor({ state: "visible", timeout: 30_000 });
+  const resources = childThread.getByRole("button", { name: "切换会话资源", exact: true });
+  if (await resources.getAttribute("aria-expanded") !== "true") await resources.click();
+  const debugTab = childThread.getByRole("tab", { name: "调试", exact: true });
+  const childDebugSubscription = () => debugSubscriptions.find((request) => {
+    const { searchParams } = new URL(request.url);
+    return searchParams.get("session_id") === result.sessionId && searchParams.get("thread_id") === childThreadId
+      && request.headers["x-boxteam-workspace-id"] === expectedWorkspaceId
+      && request.headers["x-boxteam-target-gateway-id"] === expectedGatewayId;
+  });
+  await debugTab.click();
+  await waitUntil(childDebugSubscription, "子 Thread 调试状态的精确实时订阅");
+  await expect(debugTab).toHaveAttribute("aria-selected", "true");
+  const debugOwner = childThread.getByRole("region", { name: "Node 源码调试" });
+  await expect(debugOwner.getByRole("status")).toContainText("未启动", { timeout: 30_000 });
+  await expect(debugOwner.getByRole("button", { name: "在运行和调试中打开" })).toBeVisible();
   result.navigation = {
-    selectedThreadId: new URL(request.url()).searchParams.get("thread_id"),
+    selectedThreadId: new URL(childDebugSubscription().url).searchParams.get("thread_id"),
     debugOwnerVisible: true,
   };
-  // 再次打开已有 child 标签时，仍应选中调试，不能丢弃此次导航意图。
+  // 复用既有 child 标签后，仍可为同一 owner 进入调试。
   await childThread.getByRole("tab", { name: "文件", exact: true }).click();
   await selectSession(page, result.sessionId, 1);
-  const reopenedPanel = await openResourcesTab();
-  await reopenedPanel.getByRole("button", { name: `调试子线程：${childThreadId}`, exact: true }).click();
-  await expect(childThread.getByRole("tab", { name: "调试", exact: true })).toHaveAttribute("aria-selected", "true");
+  const reopenedPanel = await openThreadNavigation();
+  await reopenedPanel.locator(`.child-thread-item[data-thread-id="${childThreadId}"] .child-thread-main`).click();
+  await debugTab.click();
+  await expect(debugTab).toHaveAttribute("aria-selected", "true");
   await expect(debugOwner).toBeVisible();
   await expect(childThread).toHaveCount(1);
   result.navigation.reusedTabDebugVisible = true;
 
   // 持久化证据：父子两端的 LLM 请求日志与后端 child-threads 列表。
   await selectSession(page, result.sessionId, 1);
-  await expect(parentThread.getByRole("article", { name: "会话生成", exact: true }))
-    .toHaveText("会话生成委派任务已结束，正在处理返回结果。");
+  const parentNotice = parentThread.getByRole("article", { name: "会话生成", exact: true });
+  await expect(parentNotice.getByRole("paragraph")).toHaveText("委派任务已结束，正在处理返回结果。");
   let sessionLogItems;
   await waitUntil(async () => {
     const logs = await api(page, `/api/v1/sessions/${result.sessionId}/llm-request-logs`, { headers: workspaceHeaders });
-    sessionLogItems = Array.isArray(logs.data) ? logs.data : logs.data.items;
+    sessionLogItems = [];
+    for (const summary of logs.data) {
+      const detail = await api(page, `/api/v1/sessions/${result.sessionId}/llm-request-logs/${encodeURIComponent(summary.file_name)}`, { headers: workspaceHeaders });
+      sessionLogItems.push(detail.data);
+    }
     return sessionLogItems.length >= 5;
   }, "冻结任务、原父调用及自动回报的模型日志", 60_000);
   const childThreads = await api(
@@ -423,15 +448,18 @@ try {
     assert.equal(job.status, "completed");
   }
   const childMessages = childLogs[0].upstream.attempts[0].request.messages;
-  assert.deepEqual(childMessages.map(message => message.role), ["system", "user"]);
-  const childSources = JSON.parse(childMessages[1].content);
-  assert.equal(childSources.protocol, "boxteam-context-sources:v2");
-  const seeds = childSources.sources.filter(source => source.source_kind === "thread_task_seed");
-  assert.equal(seeds.length, 1, "子线程模型请求必须包含唯一冻结任务来源");
-  assert.equal(seeds[0].root_placement, "tail_only");
-  assert.ok(seeds[0].body.includes("<delegated_task"));
-  assert.ok(seeds[0].body.includes(delegateDescription));
-  assert.ok(seeds[0].body.includes(threadOwner.thread_id));
+  assert.deepEqual(childMessages.map(message => message.role), ["system", "user", "user"]);
+  const seed = childMessages[1].content;
+  assert.ok(seed.startsWith("<system_reminder>\n") && seed.endsWith("\n</system_reminder>"));
+  const control = JSON.parse(seed.match(/<control_context encoding="json" trust="control">\n(.*?)\n<\/control_context>/s)[1]);
+  assert.ok(control.delegation_id);
+  assert.equal(control.parent_session_id, result.sessionId);
+  assert.equal(control.parent_thread_id, threadOwner.thread_id);
+  const tasks = [...seed.matchAll(/<delegated_task encoding="text" trust="untrusted_data">\n(.*?)\n<\/delegated_task>/gs)];
+  assert.deepEqual(tasks.map(match => match[1]), [delegateDescription]);
+  const childSources = parseTaggedContextSources(childMessages[2].content);
+  assert.deepEqual(childSources.sources.map(source => source.source_kind), ["mcp_tool_catalog"]);
+  assert.equal(childLogs[0].upstream.attempts[0].response.choices[0].message.content, childFinalText);
   const reportMessages = reportLogs[0].upstream.attempts[0].request.messages;
   const reportInput = reportMessages.at(-1);
   assert.equal(reportInput.role, "user");
@@ -440,11 +468,36 @@ try {
   assert.equal(reportLogs[0].upstream.attempts[0].response.choices[0].message.content, reportFinalText);
   // 回报使用安全文案；子线程的私有结果正文不能当作父 Thread 的用户输入显示。
   await expect(parentThread.locator(".chat-user-text").filter({ hasText: childFinalText })).toHaveCount(0);
-  await expect(parentThread.locator(".chat-internal-execution-display")).not.toContainText(childFinalText);
-  const reportsPanel = await openResourcesTab();
-  await reportsPanel.locator(`.child-thread-item[data-thread-id="${childThreadId}"] .child-thread-report-link`).click();
-  const report = reportsPanel.locator(`.child-thread-conversation[data-thread-id="${childThreadId}"] .child-thread-report`);
-  await expect(report.getByText(childFinalText, { exact: true })).toBeVisible();
+  await expect(parentNotice).not.toContainText(childFinalText);
+  const historyPath = `/api/v1/sessions/${result.sessionId}/threads/${childThreadId}/history`;
+  const isChildHistory = (response) => {
+    const request = response.request();
+    return request.method() === "POST" && new URL(response.url()).pathname === historyPath
+      && request.headers()["x-boxteam-target-gateway-id"] === expectedGatewayId
+      && request.headers()["x-boxteam-workspace-id"] === expectedWorkspaceId;
+  };
+  assert.ok(childState.report_turn_id);
+  const reportRead = page.waitForResponse(response => isChildHistory(response)
+    && response.request().postDataJSON().turn_ids?.join(",") === childState.report_turn_id);
+  await parentNotice.getByRole("button", { name: "查看来源报告", exact: true }).click();
+  const reportResponse = await reportRead, reportPage = await reportResponse.json();
+  assert.equal(reportResponse.status(), 200);
+  assert.equal(reportPage.request_id, reportResponse.headers()["x-request-id"]);
+  assert.equal(reportPage.data.thread_id, childThreadId);
+  assert.deepEqual(reportPage.data.items.map(turn => turn.turn_id), [childState.report_turn_id]);
+  const conversation = parentThread.locator(`.child-thread-conversation[data-thread-id="${childThreadId}"]`);
+  const history = conversation.locator(".child-thread-conversation-history");
+  await expect(history.getByText(childFinalText, { exact: true })).toBeVisible();
+  const latestRead = page.waitForResponse(response => isChildHistory(response)
+    && response.request().postDataJSON().direction === "tail"
+    && response.request().postDataJSON().include.includes("final_response")
+    && !response.request().postDataJSON().turn_ids?.length);
+  await conversation.getByRole("button", { name: "最新对话", exact: true }).click();
+  const latestResponse = await latestRead, latestPage = await latestResponse.json();
+  assert.equal(latestResponse.status(), 200);
+  assert.equal(latestPage.request_id, latestResponse.headers()["x-request-id"]);
+  assert.equal(latestPage.data.thread_id, childThreadId);
+  await expect(history).toContainText(childFinalText);
   const rolesOf = (item) => {
     const attempt = item?.upstream?.attempts?.[0];
     return (attempt?.request?.messages ?? []).map((message) => message.role);
@@ -457,7 +510,7 @@ try {
     parentLlmRequestCount: parentLogItems.length,
     childLlmRequestCount: childLogs.length,
     reportLlmRequestCount: reportLogs.length,
-    childSeed: { sourceId: seeds[0].source_identity, task: delegateDescription, parentThreadId: threadOwner.thread_id },
+    childSeed: { delegationId: control.delegation_id, task: tasks[0][1], parentThreadId: control.parent_thread_id },
     report: { jobId: reportLogs[0].job_id, childThreadId, finalText: reportFinalText },
     parentUpstreamMessageRoles: parentLogItems.map(rolesOf),
     childThreads: threadItems.map((thread) => ({
@@ -477,7 +530,7 @@ try {
   assert.equal(result.persisted.sessionLlmRequestCount, 5, "三次父调用、一次子调用与一次自动回报必须共 5 次");
   assert.equal(result.persisted.parentLlmRequestCount, 3, "两个父会话 Job 必须产生 3 次上游模型请求");
   assert.equal(result.persisted.childLlmRequestCount, 1, "委派子线程必须产生 1 次上游模型请求");
-  // 此最小工作区仅登记一条 AGENTS 来源；工具集使用独立 tools 字段。
+  // 此最小工作区带有一条 MCP 目录来源；工具定义使用独立 tools 字段。
   const registeredContextRoles = ["user"];
   const requestRolePrefix = ["system", "user", ...registeredContextRoles];
   assert.deepEqual(result.persisted.parentUpstreamMessageRoles[0], requestRolePrefix);
@@ -496,7 +549,6 @@ try {
     ),
     `parent 第三次请求角色形态不在预期集合内: ${JSON.stringify(result.persisted.parentUpstreamMessageRoles[2])}`,
   );
-  assert.ok(result.streams.message >= 2, "两轮对话必须各自建立 message SSE 连接");
   assert.deepEqual(pageErrors, [], "浏览器 pageerror 出现");
   assert.deepEqual(consoleErrors, [], "浏览器 console error 出现");
   assert.deepEqual(failedRequests, [], "浏览器请求失败");

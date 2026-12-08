@@ -1,6 +1,6 @@
 # 目录用途
 
-`app/gateway/federation/` 存放 Gateway 联邦控制面：一个中心 hub 与其直接 spoke
+`app/gateway/federation/` 存放 Gateway 联邦控制面：入口 hub 与直接目标 spoke
 之间通过 SSH `-L` loopback 建立的长期全双工 WebSocket 对等 RPC channel，以及
 绑定 origin/transit path/audience/capability/target/nonce 的 discovery/operation
 grant 与 `permissions.federation` 策略快照。
@@ -19,13 +19,22 @@ federation/
 ├── policy.py                      federation capability 策略快照
 ├── ports.py + workspace_port.py   RPC 依赖协议及本地工作区查询/执行端口
 ├── skill_sources.py               通过已登记 channel 读取 Workspace Skill owner
-├── store.py + schema.sql          replay registry、channel、route hint 持久化
-└── errors.py                      稳定联邦错误码与异常映射
+└── store.py + schema.sql          replay registry、channel、route hint 持久化
 ```
+
+稳定联邦错误码与关闭码使用 `app/protocol/federation.py`；Backend 客户端不导入联邦运行时。
 
 `rpc.py` 是共享 channel 与授权状态的协调 owner；hub/spoke 的路径差异留在同一
 dispatch 流程中，纯帧、载荷、grant 和策略规则分别归上面的专用模块。不要按
 “一侧一个实现”拆出重复信任逻辑，也不要把 Gateway 协议逻辑放入 Workspace 业务层。
+
+hub/spoke 按连接方向解释；A、C 可各自通过 SSH 访问 B，同一 B 接受多个已认证入口。
+通道按对端身份独立登记、替换和释放，关闭或撤销 A 不得影响 C。直达 B 的业务、Skill
+读取与事件订阅不依赖“唯一 hub”；只有缺少明确中继的反向协作才要求入口唯一，歧义
+明确拒绝，不自动选路。会话状态与事件继续归 B 的工作区 owner，页面订阅沿入口
+`/api/gateway/realtime` 和原 HTTP 流透明代理，不经 RPC 复制业务状态或建立第二事件总线。
+
+五种授权目标值由 `app/schemas/gateway/federation_targets.py` 唯一定义，Gateway 和 Workspace 直接消费同一合同；`grants.py` 只拥有 grant 签发、解码、验证和授权操作规则，不转导出共享目标类型。
 
 ## 可修改内容
 

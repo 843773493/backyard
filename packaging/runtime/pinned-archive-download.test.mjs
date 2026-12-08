@@ -184,9 +184,9 @@ async function observePinnedArchive(scriptUrl, archiveKind, scenario) {
     try {
       observation.returnedArchivePath = await Promise.race([
         module.namespace[{
-          "linux-python": "downloadPinnedLinuxPython",
+          "linux-python": "downloadPinnedPosixPython",
           "windows-python": "downloadPinnedWindowsPython",
-          "linux-node": "downloadPinnedLinuxNode",
+          "linux-node": "downloadPinnedPosixNode",
           "windows-node": "downloadPinnedWindowsNode",
         }[archiveKind]](fixtureRoot),
         new Promise((_resolve, reject) => {

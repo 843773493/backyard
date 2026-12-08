@@ -1,9 +1,5 @@
 // 快照 hydration：把后端权威 snapshot 反序列化为完整消息流状态，并重放已缓冲的乱序事件。
-import type {
-  MessageStreamSnapshot,
-  MessageStreamSnapshotResponse,
-} from "../../api/stream/messageStreamSnapshot";
-import { drainPendingEvents } from "./eventReducer";
+import type { MessageStreamSnapshot } from "../../api/stream/messageStreamSnapshot";
 import {
   MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS,
   MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS,
@@ -15,6 +11,7 @@ import {
   failureFromValue,
   isTerminalStatus,
   optionalTextValue,
+  toolUiFromValue,
   sortActivities,
   sortBlocks,
   sortToolExecutions,
@@ -25,6 +22,7 @@ import type {
   MessageStreamActiveState,
   MessageStreamActivity,
   MessageStreamBlock,
+  MessageStreamEvent,
   MessageStreamLifecycle,
   MessageStreamState,
   MessageStreamToolExecution,
@@ -38,49 +36,18 @@ type SnapshotActivity = MessageStreamSnapshot["activities"][number];
 
 type SnapshotActiveState = NonNullable<MessageStreamSnapshot["active_state"]>;
 
-export function applyMessageStreamSnapshot(
-  current: MessageStreamState,
-  snapshot: MessageStreamSnapshotResponse,
-): MessageStreamState {
-  if (current.sessionId !== snapshot.session_id || current.turnId !== snapshot.turn_id
-    || current.threadId !== snapshot.thread_id) {
-    return {
-      ...current,
-      connectionStatus: "gap",
-      protocolError: "消息流快照关联键与当前 Turn 不一致",
-    };
-  }
-  if (current.workspaceId && snapshot.workspace_id && current.workspaceId !== snapshot.workspace_id) {
-    return {
-      ...current,
-      connectionStatus: "gap",
-      protocolError: "消息流快照 workspace_id 与当前工作区不一致",
-    };
-  }
-  if (current.turnStreamId && current.turnStreamId !== snapshot.turn_stream_id) {
-    return {
-      ...current,
-      connectionStatus: "gap",
-      protocolError: "消息流快照 turn_stream_id 在同一 Turn 内发生变化",
-    };
-  }
-  if (snapshot.snapshot_seq < current.lastEventSeq) return current;
-  return drainPendingEvents(applySnapshotState(current, snapshot, snapshot));
-}
-
-type MessageStreamSnapshotIdentity = Pick<
-  MessageStreamSnapshotResponse,
-  "session_id" | "thread_id" | "turn_id" | "turn_stream_id" | "workspace_id"
->;
-
 export function applySnapshotState(
   current: MessageStreamState,
   snapshot: MessageStreamSnapshot,
-  identity: MessageStreamSnapshotIdentity,
+  identity: Pick<MessageStreamEvent, "turn_stream_id" | "workspace_id">,
 ): MessageStreamState {
   const next = createMessageStreamState(current.sessionId, current.turnId, identity.turn_stream_id, current.sessionCacheKey, current.threadId);
+  next.executionId = snapshot.execution_id;
+  next.startedAt = snapshot.started_at;
   next.workspaceId = snapshot.workspace_id ?? identity.workspace_id ?? current.workspaceId;
   next.lastEventSeq = snapshot.snapshot_seq;
+  next.terminalCommitId = snapshot.terminal_commit_id ?? null;
+  next.terminalOutcome = snapshot.terminal_outcome ?? null;
   next.streamStatus = snapshot.stream_status;
   next.agentLoopStatus = snapshot.agent_loop_status;
   next.currentModelCallId = snapshot.current_model_call_id ?? null;
@@ -122,6 +89,7 @@ export function applySnapshotState(
 
 function lifecycleFromSnapshot(value: MessageStreamLifecycle): MessageStreamLifecycle {
   return {
+    activity_timing: value.activity_timing,
     started_seq: value.started_seq,
     last_event_seq: value.last_event_seq,
     completed_seq: value.completed_seq,
@@ -170,6 +138,7 @@ function blockCompletionReason(value: SnapshotBlock): string | undefined {
 
 function toolFromSnapshot(value: SnapshotToolExecution): MessageStreamToolExecution {
   return {
+    ui: toolUiFromValue(value.ui),
     tool_execution_id: value.tool_execution_id,
     tool_call_id: value.tool_call_id,
     tool_invocation_id: optionalTextValue(value.tool_invocation_id),
@@ -177,6 +146,7 @@ function toolFromSnapshot(value: SnapshotToolExecution): MessageStreamToolExecut
     tool_name: defaultedTextValue(value.tool_name, "tool"),
     status: toolExecutionStatusValue(value.status),
     outcome: toolExecutionOutcomeValue(value.outcome),
+    execution_completed_at: optionalTextValue(value.execution_completed_at),
     completion_reason: optionalTextValue(value.completion_reason),
     result: value.result
       ? boundedMessageStreamText(value.result, MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS)

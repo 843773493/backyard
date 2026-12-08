@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.tool_testing.store import ToolTestStore
 from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
@@ -49,7 +50,7 @@ def test_store_io_failure_keeps_original_in_diagnostics(
     store.reset_tool("apply_patch")
     payload = {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "1"}
     store.write_run("run_a", payload)
-    case = store.prepare_case_dir(tool_name="apply_patch", provider_id="provider", case_id="case")
+    case = store.prepare_case_dir(tool_name="apply_patch", model_ref=ModelReferenceDTO(provider_id="provider", model_id="general"), case_id="case")
     original = PermissionError(13, f"原生 I/O 错误 {native}", native)
     if sink_fails:
         diagnostic_sink.primary = original
@@ -65,8 +66,8 @@ def test_store_io_failure_keeps_original_in_diagnostics(
     operation = {
         "initialize": lambda: ToolTestStore(root=store.root),
         "reset_tool": lambda: store.reset_tool("apply_patch"),
-        "prepare_case": lambda: store.prepare_case_dir(tool_name="apply_patch", provider_id="provider", case_id="case"),
-        "write_case": lambda: store.write_case_json(tool_name="apply_patch", provider_id="provider", case_id="case", file_name="result.json", payload={}),
+        "prepare_case": lambda: store.prepare_case_dir(tool_name="apply_patch", model_ref=ModelReferenceDTO(provider_id="provider", model_id="general"), case_id="case"),
+        "write_case": lambda: store.write_case_json(tool_name="apply_patch", model_ref=ModelReferenceDTO(provider_id="provider", model_id="general"), case_id="case", file_name="result.json", payload={}),
         "write_run": lambda: store.write_run("run_a", payload),
         "read_run": lambda: store.read_run("run_a"),
         "list_runs": lambda: store.list_runs(),
@@ -86,7 +87,8 @@ def test_store_io_failure_keeps_original_in_diagnostics(
     assert native not in str(caught.value) and str(store.root) not in str(caught.value)
     assert f"stage={stage}" in str(caught.value) and "errno=13" in str(caught.value)
     record, = [entry for entry in caplog.records if entry.name == "app.tool_testing.store"]
-    assert record.exc_info is not None and record.exc_info[1] is original
+    assert record.exc_info is None
+    assert native in record.getMessage() and "PermissionError" in record.getMessage()
     if sink_fails:
         secondary, = diagnostic_sink.errors
         assert str(secondary) in "\n".join(original.__notes__)
@@ -170,14 +172,15 @@ def test_corrupt_record_rejection_survives_diagnostic_io_failure(
         record.write_bytes(broken)
     blocker = tmp_path / "diagnostic-sink-private"
     blocker.write_text("普通文件不能作为日志目录")
-    primaries: list[BaseException | None] = []
+    diagnostics: list[str] = []
     secondaries: list[OSError] = []
     call_handlers = logging.Logger.callHandlers
 
     def reject_log(logger: logging.Logger, record: logging.LogRecord) -> None:
         call_handlers(logger, record)
         if record.name == store_module.logger.name:
-            primaries.append(record.exc_info[1] if record.exc_info else None)
+            assert record.exc_info is None
+            diagnostics.append(record.getMessage())
             try:
                 (blocker / "service.log").write_text(record.getMessage())
             except OSError as error:
@@ -189,10 +192,11 @@ def test_corrupt_record_rejection_survives_diagnostic_io_failure(
         error_type = TypeError if damage in {"object", "directory"} else ValueError
         with pytest.raises(error_type) as caught:
             store.list_runs() if listing else store.read_run("run_a")
-    primary, = primaries
+    diagnostic, = diagnostics
     secondary, = secondaries
+    primary = caught.value.__cause__
     assert primary is not None
-    assert caught.value.__cause__ is primary
+    assert type(primary).__name__ in diagnostic and str(primary) in diagnostic
     assert str(secondary) in "\n".join(primary.__notes__)
     assert "diagnostic_sink_error=NotADirectoryError" in str(caught.value)
     assert "private" not in str(caught.value) and str(store.root) not in str(caught.value)

@@ -1,226 +1,179 @@
+// Workspace v5：节点文档、完整 scope settings 与业务 API 投影各有明确校验入口。
 {
-  // ============================================================
-  // BoxTeam Workspace 配置模式定义 (JSON Schema)
-  // ============================================================
-  // 此文件定义了 workspace.jsonc 配置文件的验证模式。
-  // 用于 JSON Schema 验证，确保配置文件结构正确。
-  //
-  // 文件位置: configs/workspace_schema.jsonc
-  // 参考标准: https://json-schema.org/
-  //
-  // 配置生效规则:
-  // - llm、agents、development 支持热重载；有效配置变化后从下一轮 Job 开始生效，
-  //   已经运行中的 Job 会继续使用启动时的配置快照。
-  // - default_agent 支持热重载，但只影响后续新建会话；已有会话保持其 agent_id。
-  // - ui 配置支持热重载，后续配置读取使用新值。
-  // - mcp.servers 使用 Gateway 插件服务引用或外部 Streamable HTTP endpoint，运行时由原 MCP owner 管理。
-  //   MCP supervision 参数需重启工作区。
-  // - 用户级配置与工作区级配置深度合并；被高优先级值遮蔽的低优先级变化
-  //   不会触发有效配置 revision 变化。
-  // ============================================================
-
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://boxteam.dev/schemas/workspace-config-v2.json",
-  "x-boxteam-config-domain": "workspace",
-  "x-boxteam-policy-manifest": [
-    { "pattern": "/ui/**", "policy": "next_session", "activation_scope": "next_session", "identity_key": null },
-    { "pattern": "/llm/providers", "policy": "next_job", "activation_scope": "next_job", "identity_key": null },
-    { "pattern": "/agents/*/instructions/**", "policy": "next_job", "activation_scope": "next_job", "identity_key": null },
-    { "pattern": "/runtime/agent/run/timeout_seconds", "policy": "next_job", "activation_scope": "next_job", "identity_key": null },
-    { "pattern": "/runtime/agent/run/mode", "policy": "next_session", "activation_scope": "next_session", "identity_key": null },
-    { "pattern": "/runtime/gateway/connection/**", "policy": "next_job", "activation_scope": "next_job", "identity_key": null },
-    { "pattern": "/context/resource_activation", "policy": "next_job", "activation_scope": "next_job", "identity_key": null },
-    { "pattern": "/context/resource_activation/**", "policy": "next_job", "activation_scope": "next_job", "identity_key": null },
-    { "pattern": "/context/source_messages/grouping", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/resources/skill_sources/gateway_updates/**", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/resources/skill_sources/sources", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/resources/skill_sources/sources/**", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/plugins", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/plugins/**", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/supervision", "policy": "restart_workspace", "activation_scope": "restart_workspace", "identity_key": null },
-    { "pattern": "/mcp/supervision/**", "policy": "restart_workspace", "activation_scope": "restart_workspace", "identity_key": null },
-    { "pattern": "/mcp/servers", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/enabled", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/transport", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/service", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/service/**", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/url", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/headers", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/headers/*", "policy": "immediate_read", "activation_scope": "current", "identity_key": null },
-    { "pattern": "/mcp/servers/*/headers/*/*", "policy": "immediate_read", "activation_scope": "current", "identity_key": null }
-  ],
-  "title": "BoxTeam Workspace Config Schema",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "config_version",
-    "llm",
-    "default_agent",
-    "agents"
+    "settings"
   ],
-  "properties": {
-    "$schema": {
-      "type": "string"
-    },
-    "config_version": {
-      "type": "integer",
-      "const": 2,
-      "description": "配置格式版本；旧 logger 必须通过 migrate-runtime-config 显式迁移。"
-    },
-    "llm": {
+  "$defs": {
+    "DirectProxy": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "direct",
+          "default": "direct",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "title": "DirectProxy",
       "type": "object",
-      "description": "LLM Provider 配置。支持热重载，从下一轮 Job 开始生效；运行中的 Job 保持原配置快照。",
+      "required": [
+        "mode"
+      ]
+    },
+    "EnvironmentProxy": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "environment",
+          "default": "environment",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "title": "EnvironmentProxy",
+      "type": "object",
+      "required": [
+        "mode"
+      ]
+    },
+    "ExplicitProxy": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "explicit",
+          "default": "explicit",
+          "title": "Mode",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "bypass": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Bypass",
+          "type": "array"
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyAuthentication"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "mode",
+        "url"
+      ],
+      "title": "ExplicitProxy",
+      "type": "object"
+    },
+    "ProxyAuthentication": {
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "minLength": 1,
+          "title": "Username",
+          "type": "string"
+        },
+        "password": {
+          "pattern": "^secret:sec_[0-9a-f]{32}$",
+          "title": "Password",
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "password"
+      ],
+      "title": "ProxyAuthentication",
+      "type": "object"
+    },
+    "networkSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "proxy": {
+          "discriminator": {
+            "mapping": {
+              "direct": "#/$defs/DirectProxy",
+              "environment": "#/$defs/EnvironmentProxy",
+              "explicit": "#/$defs/ExplicitProxy"
+            },
+            "propertyName": "mode"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EnvironmentProxy"
+            },
+            {
+              "$ref": "#/$defs/DirectProxy"
+            },
+            {
+              "$ref": "#/$defs/ExplicitProxy"
+            }
+          ],
+          "title": "Proxy",
+          "x-merge": "replace"
+        }
+      },
+      "title": "NetworkSettings",
+      "type": "object"
+    },
+    "profileSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "network": {
+          "$ref": "#/$defs/networkSettings"
+        },
+        "model_options": {
+          "$ref": "#/$defs/modelOptions"
+        }
+      }
+    },
+    "scopeSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "network": {
+          "$ref": "#/$defs/networkSettings"
+        },
+        "model_options": {
+          "$ref": "#/$defs/modelOptions"
+        },
+        "workspace": {
+          "type": "object"
+        }
+      }
+    },
+    "configNode": {
+      "type": "object",
       "additionalProperties": false,
       "required": [
-        "providers"
+        "settings"
       ],
       "properties": {
-        "providers": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/provider"
-          }
-        }
-      }
-    },
-    "resources": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["skill_sources"],
-      "properties": {
-        "skill_sources": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["gateway_updates"],
-          "properties": {
-            "sources": {
-              "type": "array", "default": [],
-              "description": "Workspace owner 获取的私有网络 Skill；获取地址保持私有，不因代理获取改变 network 层归属。id 唯一且稳定；同层 priority 越大越优先，同名同优先级报冲突。",
-              "items": {
-                "type": "object", "additionalProperties": false, "required": ["id", "name", "fetch"],
-                "properties": {
-                  "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 64},
-                  "name": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 64},
-                  "priority": {"type": "integer", "default": 0},
-                  "fetch": {
-                    "type": "object", "additionalProperties": false, "required": ["protocol", "url"],
-                    "properties": {
-                      "protocol": {"const": "http"},
-                      "url": {"type": "string", "pattern": "^https?://[^/]+", "description": "仅 owner 用于获取；禁止 fragment，最终 typed 校验绝对 HTTP(S) 地址。"},
-                      "timeout_seconds": {"type": "number", "exclusiveMinimum": 0, "default": 30}
-                    }
-                  },
-                  "updates": {
-                    "type": "object", "additionalProperties": false, "required": ["mode"],
-                    "description": "缺省为每1小时 poll；HTTP 获取尚未登记事件协议，event/event_poll 明确拒绝。",
-                    "properties": {"mode": {"enum": ["poll", "manual"]}, "poll_interval": {"type": ["string", "null"], "pattern": "^[1-9][0-9]*(m|h)$"}},
-                    "if": {"properties": {"mode": {"const": "poll"}}},
-                    "then": {"required": ["poll_interval"], "properties": {"poll_interval": {"type": "string"}}},
-                    "else": {"properties": {"poll_interval": {"type": "null"}}}
-                  }
-                }
-              }
-            },
-            "gateway_updates": {
-              "type": "object",
-              "description": "Gateway 快照获取触发策略；对象按配置层递归合并，经配置 shadow 提交时切换，原订阅随后排空。",
-              "additionalProperties": false,
-              "required": ["mode", "poll_interval"],
-              "properties": {
-                "mode": {"enum": ["event", "poll", "manual", "event_poll"]},
-                "poll_interval": {"type": ["string", "null"], "pattern": "^[1-9][0-9]*(m|h)$"}
-              },
-              "if": {"properties": {"mode": {"enum": ["poll", "event_poll"]}}},
-              "then": {"properties": {"poll_interval": {"type": "string"}}},
-              "else": {"properties": {"poll_interval": {"type": "null"}}}
-            }
-          }
-        }
-      }
-    },
-    "context": {
-      "type": "object",
-      "description": "上下文注入生命周期配置。",
-      "additionalProperties": false,
-      "required": ["resource_activation"],
-      "properties": {
-        "source_messages": {
-          "type": "object",
-          "description": "来源消息分组；按已有配置层覆盖，只影响后续新 preparation，不重组历史封存。",
-          "additionalProperties": false,
-          "properties": {
-            "grouping": {
-              "type": "string",
-              "enum": ["aggregate", "separate"],
-              "default": "aggregate"
-            }
-          }
+        "extends": {
+          "type": "string",
+          "minLength": 1
         },
-        "resource_activation": {
-          "type": "object",
-          "description": "资源上下文 activation 边界；修改后只在下一个 Turn active slot 冻结。",
-          "additionalProperties": false,
-          "required": ["default_boundary", "overrides"],
-          "properties": {
-            "default_boundary": {
-              "type": "string",
-              "enum": ["turn", "model_call"],
-              "default": "turn"
-            },
-            "overrides": {
-              "type": "object",
-              "description": "按已登记 resource kind 覆盖 effective boundary。",
-              "additionalProperties": {
-                "type": "string",
-                "enum": ["turn", "model_call"]
-              },
-              "propertyNames": {
-                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
-              }
-            }
-          }
+        "settings": {
+          "$ref": "#/$defs/profileSettings"
         }
       }
     },
-    "default_agent": {
-      "type": "string",
-      "description": "Default agent key in the agents object. 支持热重载，但只影响后续新建会话；已有会话保持其 agent_id。",
-      "pattern": "^[a-zA-Z0-9._-]{2,64}$",
-      "default": "default"
-    },
-    "agents": {
-      "type": "object",
-      "description": "Workspace agent registry, keyed by agent name. 支持热重载，从下一轮 Job 开始生效；运行中的 Job 保持原配置快照。",
-      "minProperties": 1,
-      "additionalProperties": {
-        "$ref": "#/$defs/agentConfig"
-      },
-      "propertyNames": {
-        "pattern": "^[a-zA-Z0-9._-]{2,64}$"
-      }
-    },
-    "tooling": {
-      "$ref": "#/$defs/toolingConfig"
-    },
-    "ui": {
-      "$ref": "#/$defs/uiConfig"
-    },
-    "mcp": {
-      "$ref": "#/$defs/mcpConfig"
-    },
-    "development": {
-      "$ref": "#/$defs/developmentConfig"
-    },
-    "runtime": {
-      "$ref": "#/$defs/runtimeConfig"
-    },
-    "plugins": {
-      "$ref": "#/$defs/workspacePluginsConfig"
-    }
-  },
-  "$defs": {
     "toolingConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -236,14 +189,19 @@
         }
       }
     },
-
     "toolPolicyPatch": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "execution_enabled": { "type": "boolean" },
-        "model_visible": { "type": "boolean" },
-        "confirmation_required": { "type": "boolean" },
+        "execution_enabled": {
+          "type": "boolean"
+        },
+        "model_visible": {
+          "type": "boolean"
+        },
+        "confirmation_required": {
+          "type": "boolean"
+        },
         "limits": {
           "type": "object",
           "additionalProperties": false,
@@ -262,40 +220,51 @@
         }
       }
     },
-
     "toolPolicyRules": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "by_origin": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/toolPolicyPatch" }
+          "additionalProperties": {
+            "$ref": "#/$defs/toolPolicyPatch"
+          }
         },
         "by_kind": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/toolPolicyPatch" }
+          "additionalProperties": {
+            "$ref": "#/$defs/toolPolicyPatch"
+          }
         },
         "by_group": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/toolPolicyPatch" }
+          "additionalProperties": {
+            "$ref": "#/$defs/toolPolicyPatch"
+          }
         },
         "by_tool": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/toolPolicyPatch" }
+          "additionalProperties": {
+            "$ref": "#/$defs/toolPolicyPatch"
+          }
         }
       }
     },
-
     "toolPolicyRestrictions": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "execution_disabled": { "$ref": "#/$defs/toolPolicySelectors" },
-        "model_hidden": { "$ref": "#/$defs/toolPolicySelectors" },
-        "confirmation_required": { "$ref": "#/$defs/toolPolicySelectors" }
+        "execution_disabled": {
+          "$ref": "#/$defs/toolPolicySelectors"
+        },
+        "model_hidden": {
+          "$ref": "#/$defs/toolPolicySelectors"
+        },
+        "confirmation_required": {
+          "$ref": "#/$defs/toolPolicySelectors"
+        }
       }
     },
-
     "toolPolicySelectors": {
       "type": "array",
       "uniqueItems": true,
@@ -306,34 +275,314 @@
       },
       "default": []
     },
-
+    "sessionStopPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "jobs",
+        "pending_messages",
+        "debug",
+        "background_task",
+        "terminal",
+        "browser",
+        "collaboration",
+        "goal",
+        "thread_runtime"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "thread",
+            "session"
+          ]
+        },
+        "jobs": {
+          "enum": [
+            "interrupt",
+            "cancel",
+            "delete"
+          ]
+        },
+        "pending_messages": {
+          "enum": [
+            "continue",
+            "keep",
+            "discard"
+          ]
+        },
+        "debug": {
+          "enum": [
+            "keep",
+            "stop"
+          ]
+        },
+        "background_task": {
+          "enum": [
+            "keep",
+            "stop",
+            "delete"
+          ]
+        },
+        "terminal": {
+          "enum": [
+            "keep",
+            "stop",
+            "delete",
+            "release"
+          ]
+        },
+        "browser": {
+          "enum": [
+            "keep",
+            "stop",
+            "delete",
+            "release"
+          ]
+        },
+        "collaboration": {
+          "enum": [
+            "keep",
+            "stop"
+          ]
+        },
+        "goal": {
+          "enum": [
+            "keep",
+            "pause"
+          ]
+        },
+        "thread_runtime": {
+          "enum": [
+            "keep",
+            "close"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "thread_runtime": {
+                "const": "close"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "terminal": {
+                "enum": [
+                  "release",
+                  "delete"
+                ]
+              },
+              "browser": {
+                "enum": [
+                  "release",
+                  "delete"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "thread"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "collaboration": {
+                "const": "keep"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "jobs": {
+                "const": "delete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pending_messages": {
+                "const": "discard"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "pending_messages": {
+                "const": "continue"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "jobs": {
+                "const": "interrupt"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "sessionStopConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interrupt",
+        "stop"
+      ],
+      "properties": {
+        "interrupt": {
+          "$ref": "#/$defs/sessionStopPolicy"
+        },
+        "stop": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/sessionStopPolicy"
+            },
+            {
+              "properties": {
+                "jobs": {
+                  "enum": [
+                    "cancel",
+                    "delete"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
     "runtimeConfig": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "agent": { "$ref": "#/$defs/agentRuntimeConfig" },
-        "gateway": { "$ref": "#/$defs/gatewayRuntimeConfig" },
-        "workspace": { "$ref": "#/$defs/workspaceRuntimeConfig" },
-        "events": { "$ref": "#/$defs/eventsRuntimeConfig" },
-        "debug": { "$ref": "#/$defs/debugRuntimeConfig" }
+        "browser": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "recording_max_bytes": {
+              "type": "integer",
+              "minimum": 262144,
+              "maximum": 9007199254740991,
+              "default": 1000000000,
+              "description": "单次浏览器录制的最大文件字节数，含 WebM 容器。开始时读取，修改仅影响新录制。"
+            }
+          }
+        },
+        "agent": {
+          "$ref": "#/$defs/agentRuntimeConfig"
+        },
+        "compaction": {
+          "$ref": "#/$defs/compactionRuntimeConfig"
+        },
+        "gateway": {
+          "$ref": "#/$defs/gatewayRuntimeConfig"
+        },
+        "workspace": {
+          "$ref": "#/$defs/workspaceRuntimeConfig"
+        },
+        "events": {
+          "$ref": "#/$defs/eventsRuntimeConfig"
+        },
+        "session_stop": {
+          "$ref": "#/$defs/sessionStopConfig"
+        },
+        "debug": {
+          "$ref": "#/$defs/debugRuntimeConfig"
+        }
       }
     },
-
+    "compactionRuntimeConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "trusted_sources": {
+              "type": "array",
+              "default": [],
+              "description": "可由用户主动获取的受信 HTTPS 压缩策略目录；不会自动拉取，也不会发送模型凭据、模型清单或工作区数据。修改后重启 Workspace 生效。",
+              "items": {
+                "$ref": "#/$defs/trustedCompactionCatalogSource"
+              }
+            }
+          }
+        }
+      }
+    },
+    "trustedCompactionCatalogSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "url"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1,
+          "description": "无凭据、query 和 fragment 的绝对 HTTPS URL。"
+        },
+        "timeout_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "default": 15
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152,
+          "default": 262144
+        }
+      }
+    },
     "workspacePluginsConfig": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "runtime": { "$ref": "#/$defs/workspacePluginRuntimeConfig" },
+        "runtime": {
+          "$ref": "#/$defs/workspacePluginRuntimeConfig"
+        },
         "configuration": {
-          "type": "object", "additionalProperties": false,
+          "type": "object",
+          "additionalProperties": false,
           "properties": {
             "values": {
-              "type": "object", "default": {},
-              "propertyNames": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+              "type": "object",
+              "default": {},
+              "propertyNames": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
               "additionalProperties": {
                 "type": "object",
-                "propertyNames": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
-                "additionalProperties": {"type": "object"}
+                "propertyNames": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                },
+                "additionalProperties": {
+                  "type": "object"
+                }
               },
               "description": "按包 ID／插件 ID 保存参数。未绑定参数仅保留原来源，不生效；绑定时按确切版本 schema 校验。"
             }
@@ -341,7 +590,6 @@
         }
       }
     },
-
     "workspacePluginRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -352,18 +600,42 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["package_id", "plugin_id", "package_version", "enabled"],
+            "required": [
+              "package_id",
+              "plugin_id",
+              "package_version",
+              "enabled"
+            ],
             "properties": {
-              "package_id": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
-              "plugin_id": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
-              "package_version": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9.+_-]*$" },
-              "enabled": { "type": "boolean" }
+              "package_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "plugin_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "package_version": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?:@bundled|[A-Za-z0-9][A-Za-z0-9.+_-]*)$",
+                "description": "精确包版本，或 @bundled 跟随目标发行清单中的内置版本；固定版本须填精确版本。"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "pinned": {
+                "type": "boolean",
+                "default": false,
+                "description": "固定当前包版本，不参与批量切版。启用和停用不改变固定状态。"
+              }
             }
           }
         }
       }
     },
-
     "debugRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -375,7 +647,12 @@
         },
         "default_adapter": {
           "type": "string",
-          "enum": ["node_inspector", "debugpy", "dap", "vscode"],
+          "enum": [
+            "node_inspector",
+            "debugpy",
+            "dap",
+            "vscode"
+          ],
           "default": "node_inspector",
           "description": "未指定 launch profile 时使用的逻辑调试 adapter。"
         },
@@ -385,18 +662,23 @@
           "default": 10,
           "description": "单个调试后端命令的超时时间。"
         },
-        "node": { "$ref": "#/$defs/nodeDebugRuntimeConfig" },
-        "python": { "$ref": "#/$defs/pythonDebugRuntimeConfig" },
+        "node": {
+          "$ref": "#/$defs/nodeDebugRuntimeConfig"
+        },
+        "python": {
+          "$ref": "#/$defs/pythonDebugRuntimeConfig"
+        },
         "launch_profiles": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/debugLaunchProfile" },
+          "additionalProperties": {
+            "$ref": "#/$defs/debugLaunchProfile"
+          },
           "propertyNames": {
             "pattern": "^[a-zA-Z0-9._-]{1,64}$"
           }
         }
       }
     },
-
     "nodeDebugRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -419,7 +701,6 @@
         }
       }
     },
-
     "pythonDebugRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -442,14 +723,18 @@
         }
       }
     },
-
     "debugLaunchProfile": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "adapter": {
           "type": "string",
-          "enum": ["node_inspector", "debugpy", "dap", "vscode"],
+          "enum": [
+            "node_inspector",
+            "debugpy",
+            "dap",
+            "vscode"
+          ],
           "default": "node_inspector"
         },
         "runtime": {
@@ -468,12 +753,13 @@
         "args": {
           "type": "array",
           "maxItems": 20,
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": []
         }
       }
     },
-
     "agentRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -482,16 +768,36 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "mode": { "enum": ["single_agent", "team"] , "default": "single_agent" },
-            "response_mode": { "type": "string", "minLength": 1, "default": "stream" },
-            "async": { "type": "boolean", "default": true },
-            "max_steps": { "type": "integer", "minimum": 1, "default": 20 },
-            "timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "default": 600 }
+            "mode": {
+              "enum": [
+                "single_agent",
+                "team"
+              ],
+              "default": "single_agent"
+            },
+            "response_mode": {
+              "type": "string",
+              "minLength": 1,
+              "default": "stream"
+            },
+            "async": {
+              "type": "boolean",
+              "default": true
+            },
+            "max_steps": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 20
+            },
+            "timeout_seconds": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "default": 600
+            }
           }
         }
       }
     },
-
     "gatewayRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -500,13 +806,21 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "url": { "type": "string", "format": "uri", "minLength": 1, "default": "http://127.0.0.1:8014" },
-            "timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "default": 30 }
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "minLength": 1,
+              "default": "http://127.0.0.1:8014"
+            },
+            "timeout_seconds": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "default": 30
+            }
           }
         }
       }
     },
-
     "workspaceRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -519,22 +833,34 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "default_limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 500 }
+                "default_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000,
+                  "default": 500
+                }
               }
             },
             "preview": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "max_bytes": { "type": "integer", "minimum": 1, "default": 1048576 },
-                "binary_sample_bytes": { "type": "integer", "minimum": 1, "default": 8192 }
+                "max_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 1048576
+                },
+                "binary_sample_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 8192
+                }
               }
             }
           }
         }
       }
     },
-
     "eventsRuntimeConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -543,10 +869,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            // 上界是跨层契约：浏览器端唯一空闲阈值 SSE_IDLE_TIMEOUT_MS=45000ms，
-            // 取 3×心跳余量，因此心跳必须 <= 15s。超过上界的配置在此响亮失败，
-            // 而不是让前端把健康长连误判为断线。见
-            // tests/contracts/api/test_sse_idle_heartbeat_contract.py。
             "heartbeat_interval_seconds": {
               "type": "number",
               "exclusiveMinimum": 0,
@@ -557,7 +879,6 @@
         }
       }
     },
-
     "uiConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -565,7 +886,7 @@
         "default_model": {
           "type": "string",
           "minLength": 1,
-          "description": "可选的 UI 展示模型；省略时根据 default_agent.primary_provider 动态解析。"
+          "description": "可选的 UI 展示模型；省略时根据默认 Agent 的 model.primary 引用动态解析。"
         },
         "default_orchestration": {
           "type": "string",
@@ -594,7 +915,6 @@
         }
       }
     },
-
     "mcpConfig": {
       "type": "object",
       "description": "当前工作区后端可使用 Gateway 插件提供的 MCP 服务，或连接外部 Streamable HTTP MCP endpoint。工作区后端不启动 stdio MCP 子进程；连接切换与恢复由 Gateway 插件服务管理。监督参数仍需重启，混合候选整体延后。",
@@ -625,58 +945,121 @@
         }
       }
     },
-
     "mcpServer": {
       "oneOf": [
-        { "$ref": "#/$defs/mcpPluginServer" },
-        { "$ref": "#/$defs/mcpStreamableHttpServer" }
+        {
+          "$ref": "#/$defs/mcpPluginServer"
+        },
+        {
+          "$ref": "#/$defs/mcpStreamableHttpServer"
+        }
       ]
     },
-
     "mcpPluginServer": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["transport", "service"],
+      "required": [
+        "transport",
+        "service"
+      ],
       "properties": {
-        "enabled": { "type": "boolean", "default": false },
-        "transport": { "const": "plugin" },
-        "service": { "$ref": "#/$defs/mcpServiceReference" }
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "transport": {
+          "const": "plugin"
+        },
+        "service": {
+          "$ref": "#/$defs/mcpServiceReference"
+        }
       }
     },
-
     "mcpServiceReference": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["gateway_id", "package_id", "package_version", "plugin_id", "service_id"],
+      "required": [
+        "gateway_id",
+        "package_id",
+        "package_version",
+        "plugin_id",
+        "service_id"
+      ],
       "properties": {
-        "gateway_id": { "type": "string", "pattern": "^gateway_[0-9a-f]{32}$" },
-        "workspace_id": { "type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
-        "package_id": { "type": "string", "minLength": 1 },
-        "package_version": { "type": "string", "minLength": 1 },
-        "plugin_id": { "type": "string", "minLength": 1 },
-        "service_id": { "type": "string", "minLength": 1 }
+        "gateway_id": {
+          "type": "string",
+          "pattern": "^gateway_[0-9a-f]{32}$"
+        },
+        "workspace_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "package_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "package_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "plugin_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "service_id": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
-
     "mcpPrivateHeaderRef": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "workspace_id", "server_id", "header_name", "endpoint", "version"],
+      "required": [
+        "kind",
+        "workspace_id",
+        "server_id",
+        "header_name",
+        "endpoint",
+        "version"
+      ],
       "description": "仅引用工作区私有凭据的不可变版本；精确绑定 Server、header 名与展开后的 endpoint。更换任一身份必须重新写入，不迁移明文。",
       "properties": {
-        "kind": { "const": "mcp_private_header" },
-        "workspace_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
-        "server_id": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{1,63}$" },
-        "header_name": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$" },
-        "endpoint": {
-          "type": "string", "format": "uri", "minLength": 1,
-          "pattern": "^[^#]*$",
-          "not": { "pattern": "^[^:/?#]+://[^/?#]*@" }
+        "kind": {
+          "const": "mcp_private_header"
         },
-        "version": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+        "workspace_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "server_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{1,63}$"
+        },
+        "header_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+        },
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1,
+          "pattern": "^[^#]*$",
+          "not": {
+            "pattern": "^[^:/?#]+://[^/?#]*@"
+          }
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
       }
     },
-
     "mcpStreamableHttpServer": {
       "type": "object",
       "additionalProperties": false,
@@ -701,8 +1084,12 @@
           "type": "object",
           "additionalProperties": {
             "oneOf": [
-              { "type": "string" },
-              { "$ref": "#/$defs/mcpPrivateHeaderRef" }
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/mcpPrivateHeaderRef"
+              }
             ]
           },
           "default": {}
@@ -710,7 +1097,9 @@
         "oauth": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["redirect_uri"],
+          "required": [
+            "redirect_uri"
+          ],
           "description": "显式启用标准 MCP OAuth；回调必须到实际工作区 owner。未配置时保留 headers 凭据引用行为；变更本对象需重启工作区。",
           "properties": {
             "redirect_uri": {
@@ -723,7 +1112,6 @@
         }
       }
     },
-
     "developmentConfig": {
       "type": "object",
       "description": "仅由开发安装生成器写入的功能开关。支持热重载，从下一轮 Job 开始生效。",
@@ -735,391 +1123,40 @@
         }
       }
     },
-
     "provider": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "id",
-        "endpoint",
-        "model",
-        "custom_llm_provider",
-        "api_mode"
-      ],
-      "allOf": [
-        {
-          "if": {
-            "required": ["auth"]
-          },
-          "then": {
-            "properties": {
-              "custom_llm_provider": {
-                "const": "chatgpt"
-              },
-              "api_mode": {
-                "properties": {
-                  "protocol": {
-                    "const": "responses"
-                  }
-                }
-              }
-            }
-          },
-          "else": {
-            "required": ["api_key"]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "api_mode": {
-                "properties": {
-                  "protocol": {
-                    "const": "anthropic_messages"
-                  }
-                }
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "custom_llm_provider": {
-                "const": "anthropic"
-              }
-              // 已验证：Anthropic Messages adapter 只在该 provider 适配族下实例化。
-            }
-          }
-        }
+        "config_ref",
+        "models"
       ],
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Stable unique ID of the provider, referenced by agents.*.model",
-          "pattern": "^[a-zA-Z0-9._-]{2,64}$",
-          "minLength": 2,
-          "maxLength": 64
-        },
-        "endpoint": {
-          "type": "string",
-          "format": "uri",
-          "minLength": 1
-        },
-        "model": {
+        "name": {
           "type": "string",
           "minLength": 1
         },
-        "api_key": {
-          "description": "Can be a literal API key string, or an environment variable reference like ${OPENAI_API_KEY}.",
-          "type": "string",
-          "minLength": 1
-        },
-        "auth": {
+        "models": {
           "type": "object",
-          "additionalProperties": false,
-          "required": ["type", "method"],
-          "description": "Provider 专属认证。ChatGPT OAuth 凭据由 LiteLLM 在 BOXTEAM_HOME/auth/chatgpt 下独立维护。",
-          "properties": {
-            "type": {
-              "const": "oauth"
-            },
-            "method": {
-              "const": "chatgpt"
-            }
-          }
-        },
-        "custom_llm_provider": {
-          "type": "string",
-          "minLength": 1,
-          "description": "LiteLLM custom_llm_provider 参数，例如 openai、openrouter、anthropic。"
-        },
-        "api_mode": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "protocol",
-            "model_info",
-            "supports_reasoning"
-          ],
-          "description": "Provider 请求协议、LiteLLM 对齐的模型能力、reasoning 线格式以及请求特性。",
-          "properties": {
-            "protocol": {
-              "type": "string",
-              "enum": [
-                "chat_completions",
-                "responses",
-                "anthropic_messages"
-              ],
-              "description": "选择 LiteLLM 请求协议；custom_llm_provider 只选择适配族，不替代协议。"
-              // 已验证：AgentFactory 根据 protocol 分派 Chat Completions、Responses 和 Anthropic Messages。
-            },
-            "model_info": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "模型能力声明，字段名与 LiteLLM ModelInfo 的 supports_* 字段保持一致；supports_video_input 是本项目对视频输入的显式补充。",
-              "properties": {
-                "max_input_tokens": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "description": "显式声明模型输入上下文容量，写入 LangChain model.profile；不作为上游请求参数，也不推导输出上限。"
-                },
-                "supports_vision": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "模型是否接受图片输入；对应 LiteLLM supports_vision。"
-                  // 已验证：多模态输入路由使用该字段推导 image 能力。
-                },
-                "supports_video_input": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "模型是否接受视频输入；LiteLLM 当前没有统一 supports_video 字段，因此由本项目显式声明。"
-                  // 已验证：视频 content block 校验使用该字段，不再读取旧 capabilities 数组。
-                },
-                "supports_audio_input": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "模型是否接受音频输入；对应 LiteLLM supports_audio_input。"
-                  // 已验证：音频 content block 校验使用 LiteLLM 对齐字段。
-                },
-                "supports_audio_output": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "模型是否能输出音频；对应 LiteLLM supports_audio_output，当前只作为能力声明保存。"
-                  // 已验证：配置解析保留该能力，当前请求适配不把它误当成输入能力。
-                },
-                "supports_function_calling": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "模型是否支持工具/函数调用；对应 LiteLLM supports_function_calling。"
-                  // 已验证：模型能力路由可读取该字段。
-                },
-                "supports_reasoning": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "模型是否支持 reasoning；必须与 supports_reasoning 下至少一个实际线格式字段一致。"
-                  // 已验证：解析器会拒绝该字段与具体 reasoning 线格式不一致的配置。
-                }
-              }
-            },
-            "supports_reasoning": {
-              "type": "object",
-              "description": "按 protocol 声明模型返回和接收的 reasoning 字段；这里描述 wire format，不复制到 AIMessage.additional_kwargs。",
-              "oneOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "reasoning_content": {
-                      "type": "boolean",
-                      "default": false,
-                      "description": "Chat Completions 的 assistant.reasoning_content。"
-                      // 已验证：Chat Completions adapter 用该字段投影历史 reasoning_content。
-                    },
-                    "thinking_blocks": {
-                      "type": "boolean",
-                      "default": false,
-                      "description": "Chat Completions 兼容端返回 thinking_blocks。"
-                      // 已验证：Chat Completions adapter 可从 payload 提取 thinking_blocks。
-                    }
-                  },
-                  "anyOf": [
-                    {"required": ["reasoning_content"]},
-                    {"required": ["thinking_blocks"]}
-                  ]
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "reasoning_items": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": ["summary", "encrypted_content"],
-                      "properties": {
-                        "summary": {
-                          "type": "boolean",
-                          "description": "Responses reasoning item 的 summary。"
-                          // 已验证：Responses 历史投影会保留 summary。
-                        },
-                        "encrypted_content": {
-                          "type": "boolean",
-                          "description": "Responses reasoning item 的 encrypted_content。"
-                          // 已验证：只有 replay_policy.same_source 时才回放该字段。
-                        }
-                      }
-                    }
-                  },
-                  "required": ["reasoning_items"]
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "thinking_blocks": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": ["thinking", "redacted_thinking"],
-                      "properties": {
-                        "thinking": {
-                          "type": "boolean",
-                          "description": "Anthropic Messages thinking block 的明文 thinking。"
-                          // 已验证：Anthropic 配置解析会映射到 thinking_blocks_thinking。
-                        },
-                        "redacted_thinking": {
-                          "type": "boolean",
-                          "description": "Anthropic Messages thinking block 的 redacted_thinking。"
-                          // 已验证：Anthropic 配置解析会映射到 thinking_blocks_redacted_thinking。
-                        }
-                      }
-                    }
-                  },
-                  "required": ["thinking_blocks"]
-                }
-              ]
-            },
-            "request_features": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "请求适配器可选附加的特性，不属于模型输入输出能力。",
-              "properties": {
-                "prompt_cache_key": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "是否向 Chat Completions 请求附加 prompt_cache_key。"
-                  // 已验证：prompt cache key 路径读取该字段，不再读取旧 capabilities 数组。
-                }
-              }
-            },
-            "replay_policy": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "历史 reasoning 回放规则；加密内容不能仅凭 custom_llm_provider 相同而回放。",
-              "properties": {
-                "encrypted_content": {
-                  "type": "string",
-                  "enum": ["same_source"],
-                  "default": "same_source",
-                  "description": "只允许同一稳定 provider 实例 ID 回放 Responses encrypted_content。"
-                  // 已验证：密文来源比较使用 provider.id，而不是 custom_llm_provider。
-                }
-              }
-            }
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9._-]{1,64}$"
           },
-          "allOf": [
-            {
-              "if": {
-                "properties": {
-                  "protocol": {"const": "chat_completions"}
-                }
-              },
-              "then": {
-                "properties": {
-                  "supports_reasoning": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "reasoning_content": {"type": "boolean"},
-                      "thinking_blocks": {"type": "boolean"}
-                    },
-                    "anyOf": [
-                      {"required": ["reasoning_content"]},
-                      {"required": ["thinking_blocks"]}
-                    ]
-                  }
-                }
-              }
-            },
-            {
-              "if": {
-                "properties": {
-                  "protocol": {"const": "responses"}
-                }
-              },
-              "then": {
-                "properties": {
-                  "supports_reasoning": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "reasoning_items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["summary", "encrypted_content"],
-                        "properties": {
-                          "summary": {"type": "boolean"},
-                          "encrypted_content": {"type": "boolean"}
-                        }
-                      }
-                    },
-                    "required": ["reasoning_items"]
-                  }
-                }
-              }
-            },
-            {
-              "if": {
-                "properties": {
-                  "protocol": {"const": "anthropic_messages"}
-                }
-              },
-              "then": {
-                "properties": {
-                  "supports_reasoning": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "thinking_blocks": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["thinking", "redacted_thinking"],
-                        "properties": {
-                          "thinking": {"type": "boolean"},
-                          "redacted_thinking": {"type": "boolean"}
-                        }
-                      }
-                    },
-                    "required": ["thinking_blocks"]
-                  }
-                }
-              }
-            }
-          ]
+          "additionalProperties": {
+            "$ref": "#/$defs/modelDefinition"
+          }
         },
-        "auth_header": {
+        "config_ref": {
           "type": "string",
           "minLength": 1
-        },
-        "request_options": {
-          "type": "object",
-          "description": "Provider-specific request options passed to the chat model client.",
-          "additionalProperties": false,
-          "default": {},
-          "properties": {
-            "overrides": {
-              "type": "object",
-              "description": "Raw LiteLLM completion parameters. These values override agent-level defaults such as temperature, top_p and max_tokens. Put provider body extensions under extra_body.",
-              "additionalProperties": true,
-              "default": {}
-            },
-            "default_headers": {
-              "type": "object",
-              "description": "Additional default HTTP headers for this provider.",
-              "additionalProperties": {
-                "type": "string"
-              },
-              "default": {}
-            },
-            "no_proxy": {
-              "type": "boolean",
-              "default": false,
-              "description": "该 Provider 的请求是否绕过 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY；用于本地或内网网关，避免被全局代理拦截。需要重启工作区后端。"
-              // 已验证：为该 Provider 注入 trust_env=False 的 HTTP client，不修改全局 NO_PROXY。
-            }
-          }
         }
       }
     },
-
     "agentConfig": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "name",
         "instructions",
-        "model"
+        "model_plan_id"
       ],
       "properties": {
         "name": {
@@ -1162,6 +1199,9 @@
         "instructions": {
           "$ref": "#/$defs/agentInstructions"
         },
+        "model_plan_id": {
+          "$ref": "#/$defs/modelPlanId"
+        },
         "model": {
           "$ref": "#/$defs/agentModel"
         },
@@ -1179,7 +1219,6 @@
         }
       }
     },
-
     "agentPersona": {
       "type": "object",
       "additionalProperties": false,
@@ -1214,7 +1253,6 @@
         }
       }
     },
-
     "agentInstructions": {
       "type": "object",
       "additionalProperties": false,
@@ -1228,7 +1266,10 @@
           "maxLength": 30000
         },
         "system_prompt_file": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 1,
           "description": "null 使用 inline system_prompt；files 资源 URI 由目标文件 owner 稳定读取并替换正文，不接受真实路径或请求期读取。"
         },
@@ -1242,7 +1283,10 @@
               "description": "R02 可覆盖说明；不修改软件生成的工作区范围、Agent 身份及配置候选事实。省略时不附加说明。"
             },
             "description_file": {
-              "type": ["string", "null"],
+              "type": [
+                "string",
+                "null"
+              ],
               "minLength": 1,
               "description": "null 使用 inline description；files 资源 URI 替换说明正文，软件身份事实仍由运行时生成。"
             }
@@ -1258,30 +1302,10 @@
         }
       }
     },
-
     "agentModel": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "primary_provider"
-      ],
       "properties": {
-        "primary_provider": {
-          "type": "string",
-          "description": "Primary provider ID from llm.providers[].id",
-          "pattern": "^[a-zA-Z0-9._-]{2,64}$"
-        },
-        "fallback_providers": {
-          "type": "array",
-          "description": "Fallback provider IDs from llm.providers[].id, used in order",
-          "items": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9._-]{2,64}$"
-          },
-          "uniqueItems": true,
-          "maxItems": 10,
-          "default": []
-        },
         "temperature": {
           "type": "number",
           "minimum": 0,
@@ -1301,6 +1325,32 @@
         }
       }
     },
+    "modelPlanId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+    },
+    "modelPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "primary"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "primary": {
+          "$ref": "#/$defs/modelReference",
+          "x-merge": "replace"
+        },
+        "fallbacks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/modelReference"
+          }
+        }
+      }
+    },
     "agentTools": {
       "type": "object",
       "additionalProperties": false,
@@ -1309,8 +1359,12 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "rules": { "$ref": "#/$defs/toolPolicyRules" },
-            "restrictions": { "$ref": "#/$defs/toolPolicyRestrictions" }
+            "rules": {
+              "$ref": "#/$defs/toolPolicyRules"
+            },
+            "restrictions": {
+              "$ref": "#/$defs/toolPolicyRestrictions"
+            }
           }
         },
         "tool_choice": {
@@ -1368,15 +1422,34 @@
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["tool_id"],
+                "required": [
+                  "tool_id"
+                ],
                 "properties": {
                   "tool_id": {
                     "type": "string",
                     "enum": [
-                      "connections.manage", "read_context", "search_context", "discover_workspaces", "search_resources", "web_search", "fetch_webpage",
-                      "listBrowserPage", "openBrowserPage", "readPage", "navigatePage", "clickElement",
-                      "typeInPage", "hoverElement", "dragElement", "handleDialog",
-                      "screenshotPage", "runPlaywrightCode", "test_tool_2", "large_test_output"
+                      "send_channel_message",
+                      "connections.manage",
+                      "read_context",
+                      "search_context",
+                      "discover_workspaces",
+                      "search_resources",
+                      "web_search",
+                      "fetch_webpage",
+                      "listBrowserPage",
+                      "openBrowserPage",
+                      "readPage",
+                      "navigatePage",
+                      "clickElement",
+                      "typeInPage",
+                      "hoverElement",
+                      "dragElement",
+                      "handleDialog",
+                      "screenshotPage",
+                      "runPlaywrightCode",
+                      "test_tool_2",
+                      "large_test_output"
                     ]
                   },
                   "options": {
@@ -1395,6 +1468,7 @@
                     "maxItems": 20,
                     "default": []
                   },
+                  "ui": {"type": "object", "additionalProperties": false, "properties": {"activity": {"type": "object", "additionalProperties": false, "properties": {"running": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}}}}},
                   "description": {
                     "type": "string",
                     "minLength": 1,
@@ -1405,15 +1479,18 @@
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["name", "factory"],
+                "required": [
+                  "name",
+                  "factory"
+                ],
                 "properties": {
                   "name": {
                     "type": "string",
-                    "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{1,63}$"
+                    "pattern": "^\\s*[a-zA-Z][a-zA-Z0-9._-]{1,63}\\s*$"
                   },
                   "factory": {
                     "type": "string",
-                    "pattern": "^[a-zA-Z_][a-zA-Z0-9_.]*:[a-zA-Z_][a-zA-Z0-9_.]*$"
+                    "pattern": "^\\s*[a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*:[a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*\\s*$"
                   },
                   "options": {
                     "type": "object",
@@ -1431,6 +1508,7 @@
                     "maxItems": 20,
                     "default": []
                   },
+                  "ui": {"type": "object", "additionalProperties": false, "properties": {"activity": {"type": "object", "additionalProperties": false, "properties": {"running": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}}}}},
                   "description": {
                     "type": "string",
                     "minLength": 1,
@@ -1473,7 +1551,6 @@
         }
       }
     },
-
     "agentExecution": {
       "type": "object",
       "additionalProperties": false,
@@ -1507,7 +1584,6 @@
         }
       }
     },
-
     "agentEnv": {
       "type": "object",
       "additionalProperties": false,
@@ -1534,6 +1610,1083 @@
           "default": {}
         }
       }
+    },
+    "modelOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1
+        },
+        "api_key": {
+          "type": "string",
+          "pattern": "^(?:secret:sec_[a-f0-9]{32}|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|)$",
+          "description": "所属 Gateway 的密钥引用、目标 Workspace 的环境引用或显式无认证空值；不接受密钥字面量。"
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "method"
+          ],
+          "description": "Provider 专属认证。ChatGPT OAuth 凭据由 LiteLLM 在 BOXTEAM_HOME/auth/chatgpt 下独立维护。",
+          "properties": {
+            "type": {
+              "const": "oauth"
+            },
+            "method": {
+              "const": "chatgpt"
+            }
+          }
+        },
+        "custom_llm_provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "LiteLLM custom_llm_provider 参数，例如 openai、openrouter、anthropic。"
+        },
+        "api_mode": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "沿单父节点解析的协议、传输、能力和 reasoning 线格式。",
+          "properties": {
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "chat_completions",
+                "responses",
+                "anthropic_messages"
+              ],
+              "description": "选择 LiteLLM 请求协议；custom_llm_provider 只选择适配族，不替代协议。"
+            },
+            "model_info": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "模型能力声明，字段名与 LiteLLM ModelInfo 的 supports_* 字段保持一致；supports_video_input 是本项目对视频输入的显式补充。",
+              "properties": {
+                "max_input_tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "显式声明模型输入上下文容量，写入 LangChain model.profile；不作为上游请求参数，也不推导输出上限。"
+                },
+                "context_window": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "显式声明模型输入与输出共用的总窗口，与 max_input_tokens 同时约束；不作为上游请求参数，也不推导输出上限。"
+                },
+                "supports_vision": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "模型是否接受图片输入；对应 LiteLLM supports_vision。"
+                },
+                "supports_video_input": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "模型是否接受视频输入；LiteLLM 当前没有统一 supports_video 字段，因此由本项目显式声明。"
+                },
+                "supports_audio_input": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "模型是否接受音频输入；对应 LiteLLM supports_audio_input。"
+                },
+                "supports_audio_output": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "模型是否能输出音频；对应 LiteLLM supports_audio_output，当前只作为能力声明保存。"
+                },
+                "supports_function_calling": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "模型是否支持工具/函数调用；对应 LiteLLM supports_function_calling。"
+                },
+                "supports_reasoning": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "模型是否支持 reasoning；必须与 supports_reasoning 下至少一个实际线格式字段一致。"
+                }
+              }
+            },
+            "supports_reasoning": {
+              "type": "object",
+              "description": "按 protocol 声明模型返回和接收的 reasoning 字段；这里描述 wire format，不复制到 AIMessage.additional_kwargs。",
+              "x-merge": "replace",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reasoning_content": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Chat Completions 的 assistant.reasoning_content。"
+                    },
+                    "thinking_blocks": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Chat Completions 兼容端返回 thinking_blocks。"
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "required": [
+                        "reasoning_content"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "thinking_blocks"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reasoning_items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "summary",
+                        "encrypted_content"
+                      ],
+                      "properties": {
+                        "summary": {
+                          "type": "boolean",
+                          "description": "Responses reasoning item 的 summary。"
+                        },
+                        "encrypted_content": {
+                          "type": "boolean",
+                          "description": "Responses reasoning item 的 encrypted_content。"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "reasoning_items"
+                  ]
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "thinking_blocks": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "thinking",
+                        "redacted_thinking"
+                      ],
+                      "properties": {
+                        "thinking": {
+                          "type": "boolean",
+                          "description": "Anthropic Messages thinking block 的明文 thinking。"
+                        },
+                        "redacted_thinking": {
+                          "type": "boolean",
+                          "description": "Anthropic Messages thinking block 的 redacted_thinking。"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "thinking_blocks"
+                  ]
+                },
+                {
+                  "maxProperties": 0
+                }
+              ]
+            },
+            "request_features": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "请求适配器可选附加的特性，不属于模型输入输出能力。",
+              "properties": {
+                "prompt_cache_key": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "是否向 Chat Completions 请求附加 prompt_cache_key。"
+                }
+              }
+            },
+            "replay_policy": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "历史 reasoning 回放规则；加密内容不能仅凭 custom_llm_provider 相同而回放。",
+              "properties": {
+                "encrypted_content": {
+                  "type": "string",
+                  "enum": [
+                    "same_source"
+                  ],
+                  "default": "same_source",
+                  "description": "仅相同完整模型、归属、连接、协议和认证来源可回放密文。"
+                }
+              }
+            },
+            "streaming": {
+              "type": "boolean",
+              "description": "上游传输模式；内置 Workspace 根明确声明 true。"
+            }
+          }
+        },
+        "auth_header": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_options": {
+          "type": "object",
+          "description": "Provider-specific request options passed to the chat model client.",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "default_headers": {
+              "type": "object",
+              "description": "Additional default HTTP headers for this provider.",
+              "x-key-casefold": true,
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            },
+            "parameters": {
+              "type": "object",
+              "description": "请求默认或覆盖；Agent 及本次调用显式参数优先，最终 null 表示不发送，扩展放入 extra_body。",
+              "x-key-aliases": {
+                "max_tokens": "max_output_tokens"
+              },
+              "additionalProperties": {
+                "x-merge": "replace"
+              },
+              "default": {}
+            }
+          }
+        }
+      }
+    },
+    "resolvedModelOptions": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/connectionModelOptions"
+        },
+        {
+          "properties": {
+            "api_mode": {
+              "required": [
+                "model_info",
+                "supports_reasoning"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "modelDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "config_ref"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config_ref": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "modelReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider_id",
+        "model_id"
+      ],
+      "properties": {
+        "provider_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]{2,64}$"
+        },
+        "model_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+        }
+      }
+    },
+    "workspaceSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "llm",
+        "default_agent",
+        "agents"
+      ],
+      "properties": {
+        "llm": {
+          "type": "object",
+          "description": "LLM Provider 配置。支持热重载，从下一轮 Job 开始生效；运行中的 Job 保持原配置快照。",
+          "additionalProperties": false,
+          "required": [
+            "providers",
+            "model_plans"
+          ],
+          "properties": {
+            "model_plans": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/modelPlanId"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/modelPlan"
+              }
+            },
+            "providers": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "pattern": "^[a-zA-Z0-9._-]{2,64}$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/provider"
+              }
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "skill_sources"
+          ],
+          "properties": {
+            "skill_sources": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "gateway_updates"
+              ],
+              "properties": {
+                "sources": {
+                  "type": "array",
+                  "default": [],
+                  "description": "Workspace owner 获取的私有网络 Skill；获取地址保持私有，不因代理获取改变 network 层归属。id 唯一且稳定；同层 priority 越大越优先，同名同优先级报冲突。",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "name",
+                      "fetch"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                        "maxLength": 64
+                      },
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                        "maxLength": 64
+                      },
+                      "priority": {
+                        "type": "integer",
+                        "default": 0
+                      },
+                      "fetch": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "protocol",
+                          "url"
+                        ],
+                        "properties": {
+                          "protocol": {
+                            "const": "http"
+                          },
+                          "url": {
+                            "type": "string",
+                            "pattern": "^https?://[^/]+",
+                            "description": "仅 owner 用于获取；禁止 fragment，最终 typed 校验绝对 HTTP(S) 地址。"
+                          },
+                          "timeout_seconds": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "default": 30
+                          }
+                        }
+                      },
+                      "updates": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "mode"
+                        ],
+                        "description": "缺省为每1小时 poll；HTTP 获取尚未登记事件协议，event/event_poll 明确拒绝。",
+                        "properties": {
+                          "mode": {
+                            "enum": [
+                              "poll",
+                              "manual"
+                            ]
+                          },
+                          "poll_interval": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "pattern": "^[1-9][0-9]*(m|h)$"
+                          }
+                        },
+                        "if": {
+                          "properties": {
+                            "mode": {
+                              "const": "poll"
+                            }
+                          }
+                        },
+                        "then": {
+                          "required": [
+                            "poll_interval"
+                          ],
+                          "properties": {
+                            "poll_interval": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "else": {
+                          "properties": {
+                            "poll_interval": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "gateway_updates": {
+                  "type": "object",
+                  "description": "Gateway 快照获取触发策略；对象按配置层递归合并，经配置 shadow 提交时切换，原订阅随后排空。",
+                  "additionalProperties": false,
+                  "required": [
+                    "mode",
+                    "poll_interval"
+                  ],
+                  "properties": {
+                    "mode": {
+                      "enum": [
+                        "event",
+                        "poll",
+                        "manual",
+                        "event_poll"
+                      ]
+                    },
+                    "poll_interval": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[1-9][0-9]*(m|h)$"
+                    }
+                  },
+                  "if": {
+                    "properties": {
+                      "mode": {
+                        "enum": [
+                          "poll",
+                          "event_poll"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "poll_interval": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "poll_interval": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "context": {
+          "type": "object",
+          "description": "上下文注入生命周期配置。",
+          "additionalProperties": false,
+          "required": [
+            "resource_activation"
+          ],
+          "properties": {
+            "compaction": {
+              "type": "object",
+              "description": "上下文压缩最晚位置，沿实际父链继承；省略时使用策略目录默认值。达到该位置但摘要尚未就绪时，下一模型请求可能等待。在途摘要保留冻结策略。",
+              "additionalProperties": false,
+              "properties": {
+                "apply_fraction": { "type": "number", "minimum": 0.60, "maximum": 0.99, "description": "最晚压缩位置（60%–99%）；删除本地值恢复继承。" }
+              }
+            },
+            "source_messages": {
+              "type": "object",
+              "description": "来源消息分组；按已有配置层覆盖，只影响后续新 preparation，不重组历史封存。",
+              "additionalProperties": false,
+              "properties": {
+                "grouping": {
+                  "type": "string",
+                  "enum": [
+                    "aggregate",
+                    "separate"
+                  ],
+                  "default": "aggregate"
+                }
+              }
+            },
+            "resource_activation": {
+              "type": "object",
+              "description": "资源上下文 activation 边界；修改后只在下一个 Turn active slot 冻结。",
+              "additionalProperties": false,
+              "required": [
+                "default_boundary",
+                "overrides"
+              ],
+              "properties": {
+                "default_boundary": {
+                  "type": "string",
+                  "enum": [
+                    "turn",
+                    "model_call"
+                  ],
+                  "default": "turn"
+                },
+                "overrides": {
+                  "type": "object",
+                  "description": "按已登记 resource kind 覆盖 effective boundary。",
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "turn",
+                      "model_call"
+                    ]
+                  },
+                  "propertyNames": {
+                    "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "default_agent": {
+          "type": "string",
+          "description": "Agent 目录中的默认 ID。热更新只影响后续需要解析默认值的操作，已有 Thread 保留当前选择。",
+          "pattern": "^[a-zA-Z0-9._-]{2,64}$",
+          "default": "default"
+        },
+        "agents": {
+          "type": "object",
+          "description": "按 Agent 名称索引的工作区 Agent 注册表。支持热重载，从下一轮 Job 开始生效；运行中的 Job 保持原配置快照。timezone、persona、safety、env、tools.tool_choice、tools.timeout_ms、execution.stream、execution.max_turns、execution.max_history_messages 和 execution.max_context_tokens 当前未接入，保存这些字段不会改变运行行为。",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/agentConfig"
+          },
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9._-]{2,64}$"
+          }
+        },
+        "tooling": {
+          "$ref": "#/$defs/toolingConfig"
+        },
+        "ui": {
+          "$ref": "#/$defs/uiConfig"
+        },
+        "mcp": {
+          "$ref": "#/$defs/mcpConfig"
+        },
+        "development": {
+          "$ref": "#/$defs/developmentConfig"
+        },
+        "runtime": {
+          "$ref": "#/$defs/runtimeConfig"
+        },
+        "plugins": {
+          "$ref": "#/$defs/workspacePluginsConfig"
+        }
+      }
+    },
+    "connectionModelOptions": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/modelOptions"
+        },
+        {
+          "required": [
+            "endpoint",
+            "custom_llm_provider",
+            "api_mode"
+          ],
+          "properties": {
+            "api_mode": {
+              "required": [
+                "protocol"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "auth"
+            ]
+          },
+          "then": {
+            "properties": {
+              "custom_llm_provider": {
+                "const": "chatgpt"
+              },
+              "api_mode": {
+                "properties": {
+                  "protocol": {
+                    "const": "responses"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "required": [
+              "api_key"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "api_mode": {
+                "properties": {
+                  "protocol": {
+                    "const": "anthropic_messages"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "custom_llm_provider": {
+                "const": "anthropic"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "effectiveSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspace",
+        "network",
+        "model_options"
+      ],
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/workspaceSettings"
+        },
+        "network": {
+          "$ref": "#/$defs/networkSettings"
+        },
+        "model_options": {
+          "$ref": "#/$defs/modelOptions"
+        }
+      }
+    },
+    "effectiveOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "network",
+        "model_options"
+      ],
+      "properties": {
+        "network": {
+          "$ref": "#/$defs/networkSettings"
+        },
+        "model_options": {
+          "$ref": "#/$defs/connectionModelOptions"
+        }
+      }
+    },
+    "workspacePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config_version",
+        "network",
+        "llm",
+        "default_agent",
+        "agents"
+      ],
+      "properties": {
+        "config_version": {
+          "type": "integer",
+          "const": 6
+        },
+        "network": {
+          "$ref": "#/$defs/networkSettings"
+        },
+        "llm": {
+          "$ref": "#/$defs/workspaceSettings/properties/llm"
+        },
+        "resources": {
+          "$ref": "#/$defs/workspaceSettings/properties/resources"
+        },
+        "context": {
+          "$ref": "#/$defs/workspaceSettings/properties/context"
+        },
+        "default_agent": {
+          "$ref": "#/$defs/workspaceSettings/properties/default_agent"
+        },
+        "agents": {
+          "$ref": "#/$defs/workspaceSettings/properties/agents"
+        },
+        "tooling": {
+          "$ref": "#/$defs/workspaceSettings/properties/tooling"
+        },
+        "ui": {
+          "$ref": "#/$defs/workspaceSettings/properties/ui"
+        },
+        "mcp": {
+          "$ref": "#/$defs/workspaceSettings/properties/mcp"
+        },
+        "development": {
+          "$ref": "#/$defs/workspaceSettings/properties/development"
+        },
+        "runtime": {
+          "$ref": "#/$defs/workspaceSettings/properties/runtime"
+        },
+        "plugins": {
+          "$ref": "#/$defs/workspaceSettings/properties/plugins"
+        }
+      }
     }
-  }
+  },
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "config_version": {
+      "type": "integer",
+      "const": 6
+    },
+    "extends": {
+      "type": "string",
+      "minLength": 1
+    },
+    "settings": {
+      "$ref": "#/$defs/scopeSettings"
+    },
+    "profiles": {
+      "type": "object",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/configNode"
+      }
+    }
+  },
+  "$id": "https://boxteam.dev/schemas/workspace-config-v6.json",
+  "title": "BoxTeam Workspace Config Schema",
+  "x-boxteam-config-domain": "workspace",
+  "x-boxteam-policy-manifest": [
+    {
+      "pattern": "/network",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/network/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/session_stop/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/browser/recording_max_bytes",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/ui/default_model",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/ui/default_orchestration",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/ui/max_concurrent_agents",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/ui/allow_shell_tools",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/ui/ignored_paths",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/ui/ignored_paths/**",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/ui/auto_summarize",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/llm/providers",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/llm/providers/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/llm/model_plans",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/llm/model_plans/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/default_agent",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/agents",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/agents/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/agent/run/timeout_seconds",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/agent/run/mode",
+      "policy": "next_session",
+      "activation_scope": "next_session",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/gateway/connection/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/compaction/catalog/trusted_sources",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/compaction/catalog/trusted_sources/**",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
+      "identity_key": null
+    },
+    {
+      "pattern": "/context/resource_activation",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/context/resource_activation/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/context/compaction",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/context/compaction/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/context/source_messages/grouping",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/resources/skill_sources/gateway_updates/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/resources/skill_sources/sources",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/resources/skill_sources/sources/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/plugins",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/plugins/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/supervision",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/supervision/**",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/enabled",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/transport",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/service",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/service/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/url",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/headers",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/headers/*",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/mcp/servers/*/headers/*/*",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    }
+  ]
 }

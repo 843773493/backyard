@@ -5,11 +5,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
-from app.core.identifier import create_uuid_hex
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
@@ -48,43 +46,9 @@ from app.services.infrastructure.rollout_context.runtime.composer import (
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     DetailUnavailableError,
 )
-from app.services.infrastructure.rollout_context.storage.schema import (
-    ROLLOUT_SCHEMA_VERSION,
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
-from tests.harness.python.run_context import TestRunContext
-
-
-@pytest.fixture
-def registry_db(request, session_bundle_factory):
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
-    session_id = f"ses_{create_uuid_hex()}"
-    session_bundle_factory(sessions, session_id)
-    saver = RolloutCheckpointSaver(
-        sessions,
-    )
-    accepted = saver.accept_turn(
-        session_id,
-        thread_id=saver._storage.storage.main_thread_id(session_id), accepted_ingress_id="registry-ingress",
-        acceptance_idempotency_key="registry-root",
-        job_id="registry-job",
-        admission_idempotency_key="registry-admission",
-        payload="独立草稿",
-        payload_kind="text",
-    )
-    with saver._storage.storage._connect(
-        saver._storage.storage.main_thread_id(session_id), "", session_id=session_id
-    ) as owner_connection:
-        database_path = owner_connection.execute("PRAGMA database_list").fetchone()[2]
-    connection = sqlite3.connect(database_path)
-    connection.execute("PRAGMA foreign_keys = ON")
-    assert connection.execute(
-        "SELECT schema_version, database_state FROM database_meta"
-    ).fetchone() == (ROLLOUT_SCHEMA_VERSION, "active")
-    try:
-        yield saver, session_id, connection, accepted
-    finally:
-        connection.close()
 
 
 @pytest.fixture
@@ -133,8 +97,6 @@ def _create(connection, draft):
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         return create_registration(connection, draft)
-
-
 
 
 def test_registry_roundtrip_has_no_early_binding_or_body(registry_db, draft, monkeypatch):
@@ -459,16 +421,25 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
     with pytest.raises(ValueError, match="同事务 assembly"), connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        bind_sealed_registration(connection, registered)
+        snapshot_json = store_snapshot(connection, snapshot.to_dict())
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     assert (
         read_registration(connection, session, draft.thread_id, draft.plan_id).plan_state
         == "unsealed"
     )
+    # 绑定前清单若发生变化必须拒绝；回滚后不得留下半封存记录。
+    with pytest.raises(ValueError, match="同事务 assembly"), connection:
+        connection.execute("BEGIN IMMEDIATE")
+        registered = preflight()
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        connection.execute("UPDATE context_assemblies SET snapshot_json = ' {}'")
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
+    assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (0,)
     with pytest.raises(RuntimeError, match="injected crash"), connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered)
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
         assert (
             read_registration(connection, session, draft.thread_id, draft.plan_id).plan_state
             == "sealed"
@@ -484,12 +455,12 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered)
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        bind_sealed_registration(connection, registered)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     with pytest.raises(ValueError, match="同一 plan 已封存为不同请求") as error:
         preflight(
             damaged,
@@ -527,6 +498,7 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
 
 
 def _insert_snapshot(connection, snapshot):
+    snapshot_json = store_snapshot(connection, snapshot.to_dict())
     # 本用例验证 registry 的事务 port，不冒充完整 storage commit/selection 写入。
     connection.execute(
         "INSERT INTO context_assemblies(assembly_id, session_id, thread_id, turn_id, execution_id, plan_id, "
@@ -543,9 +515,11 @@ def _insert_snapshot(connection, snapshot):
             snapshot.request_hash,
             snapshot.history_view_revision,
             snapshot.source_overlay_epoch,
-            store_snapshot(connection, snapshot.to_dict()),
+            snapshot_json,
         ),
     )
+
+    return snapshot_json
 
 
 @pytest.mark.parametrize(
@@ -900,8 +874,8 @@ def test_tool_registry_binding_is_atomic_and_plan_cannot_get_second_assembly(
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight_seal(connection, snapshot, **seal_options)
-        _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered)
+        snapshot_json = _insert_snapshot(connection, snapshot)
+        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
     assert connection.execute(
         "SELECT assembly_id FROM tool_set_snapshots"
     ).fetchall() == [("tools-assembly",)]

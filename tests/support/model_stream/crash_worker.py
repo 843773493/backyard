@@ -9,7 +9,6 @@ import time
 from pathlib import Path
 from typing import Literal
 
-import httpx
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
@@ -21,6 +20,7 @@ from app.agents.providers.wire_finalize import (
     responses_wire_params,
     responses_wire_profile,
 )
+from app.runtime.network_proxy import ProxyRoutes
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
@@ -40,11 +40,6 @@ from app.core.turn_execution_scope import (
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.runtime.litellm_runtime import (
-    AsyncHTTPHandler,
-    litellm,
-    litellm_http_handler,
-)
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -55,7 +50,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.model_stream.frozen_provider import create_frozen_provider_activation
 from tests.support.session_catalog_owner import fixture_catalog_scope
@@ -105,7 +100,7 @@ def _model(provider: ProviderKind, endpoint: str):
             api_base=endpoint,
             custom_llm_provider="openai",
             streaming=True,
-        )
+            proxy_routes=ProxyRoutes(()),        )
     return BoxteamOpenAIResponsesModel(
         model="gpt-5.6-luna",
         api_key="test-key",
@@ -113,30 +108,11 @@ def _model(provider: ProviderKind, endpoint: str):
         custom_llm_provider="openai",
         responses_store=False,
         streaming=True,
+        proxy_routes=ProxyRoutes(()),
     )
 
 
 async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
-    client = httpx.AsyncClient()
-    previous_session = litellm.aclient_session
-    if previous_session is not None:
-        raise RuntimeError("崩溃 worker 启动前 LiteLLM async session 已存在")
-    injected_handler = AsyncHTTPHandler.__new__(AsyncHTTPHandler)
-    injected_handler.timeout = None
-    injected_handler.event_hooks = None
-    injected_handler.client_alias = "boxteam-provider-crash-worker"
-    injected_handler.client = client
-    previous_factory = litellm_http_handler.get_async_httpx_client
-
-    def get_injected_async_client(
-        *_args: object,
-        **_kwargs: object,
-    ) -> AsyncHTTPHandler:
-        return injected_handler
-
-    litellm_http_handler.get_async_httpx_client = get_injected_async_client
-    litellm.aclient_session = client
-
     sessions_root = Path(args.sessions_root)
     seed_catalog_session_bundle(sessions_root, args.session_id)
     resolver = get_session_path_resolver(sessions_root)
@@ -185,6 +161,7 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
     sink_token = set_current_model_delta_sink(
         _ReadyDeltaSink(runtime, Path(args.ready_path))
     )
+    model = None
     try:
         model = _model(args.provider, args.endpoint)
         is_responses = args.provider == "responses"
@@ -242,15 +219,6 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
                 assembly_id=snapshot.assembly_id,
             ) == snapshot
             assert snapshot.model_call_id == model_call_id
-            native_projection = (
-                saver.project_context_plan_to_native(
-                    args.session_id,
-                    thread_id,
-                    prepared["plan"],
-                )
-                if is_responses
-                else None
-            )
             await runtime.start_model(model_call_id, args.provider)
             _observe_phase("model_started")
 
@@ -260,7 +228,8 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
                     execution_admission_scope(admission, langgraph_thread_id=thread_id),
                     sealed_assembly_dispatch_scope(
                         prepared["dispatch_ref"], snapshot,
-                        resource_refs=prepared["resource_refs"], native_projection=native_projection,
+                        resource_refs=prepared["resource_refs"],
+                        provider_params=prepared["provider_params"],
                     ),
                 ):
                     async for _chunk in model.astream(
@@ -274,10 +243,8 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
         reset_current_model_delta_sink(sink_token)
         reset_current_turn_execution_scope(scope_token)
         await scope.close()
-        litellm_http_handler.get_async_httpx_client = previous_factory
-        if litellm.aclient_session is client:
-            litellm.aclient_session = previous_session
-        await client.aclose()
+        if model is not None:
+            await model.aclose()
 
 
 async def _run(args: argparse.Namespace) -> None:

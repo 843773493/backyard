@@ -7,12 +7,6 @@ import time
 from typing import TYPE_CHECKING
 
 from app.core.resource_uri import ResourceUriGrammarError
-from app.gateway.federation.errors import (
-    FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_UNKNOWN_PEER,
-    FederationError,
-)
 from app.gateway.federation.messages import (
     FEDERATION_DEADLINE_SECONDS,
     remaining_deadline,
@@ -21,13 +15,19 @@ from app.gateway.federation.ports import new_origin_nonce
 from app.gateway.federation.protocol import METHOD_SKILL_SOURCES, require_str
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.protocol.federation import (
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
+)
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationRequest,
     GatewaySkillSourceMetadataDTO,
     GatewaySkillSourcesMetadataDTO,
 )
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
     navigation_deadline,
 )
@@ -150,10 +150,10 @@ async def serve_gateway_skill_sources(
     service: FederationRpcService, request: dict[str, object],
     *, session: FederationChannelSession, deadline_at: float | None,
 ) -> dict[str, object]:
-    """spoke 仅接受当前唯一 hub 直达自己的来源读取，不转发到任何 Gateway。"""
+    """目标只接受已登记入口直达自己的来源读取，不转发到任何 Gateway。"""
     remaining_deadline(deadline_at)
-    if session.local_role != "spoke" or service.hub_channel is not session:
-        raise FederationError(FEDERATION_CAPABILITY_DENIED, "Gateway Skill source 只允许唯一 hub 直达 owner")
+    if session.local_role != "spoke":
+        raise FederationError(FEDERATION_CAPABILITY_DENIED, "Gateway Skill source 只允许已登记入口直达 owner")
     if request.get("origin_gateway_id") != session.peer_gateway_id or request.get("gateway_id") != service.gateway_id:
         raise FederationError(FEDERATION_UNKNOWN_PEER, "Gateway Skill source origin/target owner mismatch")
     service._authorize(capability="read", origin=session.peer_gateway_id, session=session)

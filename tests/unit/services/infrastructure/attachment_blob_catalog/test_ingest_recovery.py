@@ -12,14 +12,14 @@ from pathlib import Path
 
 import portalocker
 import pytest
-
-from app.core.resource_uri import parse_resource_uri
-from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import (
+from boxteam_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
 )
+
+from app.core.resource_uri import parse_resource_uri
+from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.message import AttachmentRef
 from app.services.infrastructure.attachment_blob_catalog import (
     recovery as recovery_module,
@@ -50,7 +50,7 @@ class RecoveryCase:
 async def recovery_case(tmp_path: Path, session_bundle_factory) -> AsyncIterator[RecoveryCase]:
     for identity in (SESSION_ID, PEER_ID):
         session_bundle_factory(tmp_path / ".boxteam/sessions", identity)
-    with closing(AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".boxteam/resources.json"))) as store:
+    with closing(AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".boxteam/resources.sqlite"))) as store:
         ref, = await store.persist_inline(SESSION_ID, [AttachmentRef(
             file_id="inline:recovery.txt", name="recovery.txt", content_type="text/plain",
             data_url="data:text/plain;base64,Y3dk",
@@ -159,13 +159,13 @@ async def test_startup_snapshot_finishes_before_recovery_or_cancellation(
     catalog = store._path_resolver.catalog_store
     snapshot = catalog.read_nodes_snapshot
 
-    def read_snapshot():
+    def read_snapshot(*, kind):
         loop.call_soon_threadsafe(entered.set)
         if not release.wait(3):
             expired.append(True)
             raise TimeoutError("启动快照阻塞事件循环")
         assert threading.get_ident() != event_thread
-        return snapshot()
+        return snapshot(kind=kind)
 
     with monkeypatch.context() as patch:
         patch.setattr(catalog, "read_nodes_snapshot", read_snapshot)

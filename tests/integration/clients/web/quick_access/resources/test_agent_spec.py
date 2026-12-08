@@ -14,17 +14,11 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
-)
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
-)
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_port_reservations as metadata_port_reservations,  # noqa: PLC0414
-)
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
+)
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -32,11 +26,8 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture(autouse=True)
-def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared) if prepared else request.getfixturevalue("web_workbench_assets")
-    assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+def metadata_web_assets(resource_web_assets: Path) -> Path:
+    return resource_web_assets
 
 
 async def test_discover_and_open_workspace_agents(
@@ -71,7 +62,7 @@ async def test_discover_and_open_workspace_agents(
     assert completed.returncode == 0, completed.stdout + completed.stderr
     result = json.loads(result_path.read_text())
     assert result["phase"] == "complete" and result["pageErrors"] == []
-    assert all(result[key] for key in ("browseOnly", "scopeCancel", "originalOpen", "readOnly", "sideAndOwner",
+    assert all(result[key] for key in ("browseOnly", "scopeCancel", "copyUnopened", "originalOpen", "readOnly", "sideAndOwner",
                                       "explicitOwner", "deletedSource"))
     assert result["forbiddenWrites"] == []
     with provider.control._condition:

@@ -70,8 +70,8 @@ async def test_cold_receipt_rejection_preserves_error_and_unpublished_state(
         "unregistered": "/private/unregistered-receipt", "duplicate": rid,
     }[invalid]
 
-    async def invalid_listing() -> list[dict[str, object]]:
-        items = await listing()
+    async def invalid_listing(**query) -> list[dict[str, object]]:
+        items = await listing(**query)
         if invalid == "duplicate":
             return items + [dict(items[0])]
         if invalid == "unregistered":
@@ -93,10 +93,10 @@ async def test_cold_receipt_rejection_preserves_error_and_unpublished_state(
     assert str(error) == expected
     assert public_failure_message(error) == f"{error_type.__name__}: {expected}"
     assert "receipt-log-secret" not in str(error)
-    assert repr(rejected) in caplog.text
+    diagnostic, = (record.getMessage() for record in caplog.records if record.name == "app.core.failures")
+    assert f"{error_type.__name__}: {expected}" in diagnostic and repr(rejected) in diagnostic
     if receipt_log_failure is not None:
         assert any(str(receipt_log_failure) in note for note in error.__notes__)
-        assert any(record.exc_info is not None and record.exc_info[1] is error for record in caplog.records)
     assert path.read_bytes() == before and ledger_path.read_bytes() == leases
     assert owner._recovery._pending is None
     # 清单恢复后沿同一入口重新核实原资源，不重建外部资源或吞掉拒绝。

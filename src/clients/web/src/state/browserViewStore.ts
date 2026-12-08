@@ -1,20 +1,20 @@
+import { LOCAL_DATABASES, openBrowserDatabase } from "./browserPersistence";
+import { migrateUiSettingsV1ToV2 } from "./uiSettings/migrations/v1_indexeddb_to_v2_indexeddb";
+
 /** 浏览器展示数据的唯一持久化入口；事务提交后才向调用方报告成功。 */
-const DATABASE = "boxteam-browser-views";
+const DATABASE = LOCAL_DATABASES.views.name;
 const STORE = "views";
 let database: Promise<IDBDatabase> | undefined;
 
 export function openBrowserViewDatabase(): Promise<IDBDatabase> {
   if (!database) {
-    database = new Promise((resolve, reject) => {
-      const request = indexedDB.open(DATABASE, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-      request.onerror = () => reject(new Error(`打开浏览器视图数据库失败：${request.error?.message}`));
-      request.onblocked = () => reject(new Error("浏览器视图数据库升级被其他窗口阻塞，请关闭旧窗口后重试"));
-      request.onsuccess = () => {
-        const db = request.result;
-        db.onversionchange = () => { db.close(); database = undefined; };
-        resolve(db);
-      };
+    database = openBrowserDatabase(LOCAL_DATABASES.views, (db, transaction, oldVersion, fail) => {
+      if (oldVersion === 0) db.createObjectStore(STORE);
+      else if (oldVersion === 1) migrateUiSettingsV1ToV2(transaction.objectStore(STORE), fail);
+      else throw new Error(`不支持的浏览器视图来源版本：${oldVersion}`);
+    }).then(db => {
+      db.onversionchange = () => { db.close(); database = undefined; };
+      return db;
     });
     void database.catch(() => { database = undefined; });
   }
@@ -45,9 +45,12 @@ export async function updateBrowserView<T>(key: string, update: (current: T | un
     const request = store.get(key) as IDBRequest<T | undefined>;
     let value: T | undefined;
     let failure: unknown;
+    let changed = false;
     request.onsuccess = () => {
       try {
         value = update(request.result);
+        if (value === request.result) return;
+        changed = true;
         if (value === undefined) store.delete(key);
         else store.put(value, key);
       } catch (error) {
@@ -55,7 +58,7 @@ export async function updateBrowserView<T>(key: string, update: (current: T | un
         transaction.abort();
       }
     };
-    transaction.oncomplete = () => { publishChange(key); resolve(value); };
+    transaction.oncomplete = () => { if (changed) publishChange(key); resolve(value); };
     transaction.onabort = () => reject(failure ?? new Error(`保存浏览器视图失败：${transaction.error?.message}`));
   });
 }

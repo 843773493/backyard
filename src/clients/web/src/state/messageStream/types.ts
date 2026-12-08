@@ -1,4 +1,5 @@
 // 消息流协议派生类型：事件信封、实体结构、状态结构与连接状态。
+import type { TurnResponseItem } from "../../types/backend";
 import type { MessageStreamSnapshot } from "../../api/stream/messageStreamSnapshot";
 
 export type MessageStreamEventType =
@@ -42,6 +43,7 @@ interface MessageStreamEventEnvelope {
   tool_invocation_id?: string;
   tool_attempt_id?: string;
   job_id?: string;
+  execution_id?: string;
 }
 
 export interface MessageStreamDataEvent extends MessageStreamEventEnvelope {
@@ -57,6 +59,7 @@ export interface MessageStreamSnapshotEvent extends MessageStreamEventEnvelope {
 export type MessageStreamEvent = MessageStreamDataEvent | MessageStreamSnapshotEvent;
 
 export interface MessageStreamLifecycle {
+  activity_timing?: TurnResponseItem["activity_timing"];
   started_seq?: number;
   last_event_seq?: number;
   completed_seq?: number;
@@ -80,13 +83,16 @@ export interface MessageStreamBlock extends MessageStreamLifecycle {
 }
 
 export interface MessageStreamToolExecution extends MessageStreamLifecycle {
+  ui?: TurnResponseItem["ui"];
+  /** 真实完成观察；completed_at 仍是事件镜像发布时间。 */
+  execution_completed_at?: string;
   tool_execution_id: string;
   tool_call_id: string;
   tool_invocation_id?: string;
   tool_attempt_id?: string;
   tool_name: string;
   status: "running" | "completed" | "failed";
-  outcome?: "success" | "provider_error" | "execution_lost" | "outcome_unknown";
+  outcome?: "success" | "provider_error" | "execution_lost" | "outcome_unknown" | "cancelled";
   completion_reason?: string;
   result?: string;
   error?: string;
@@ -137,7 +143,11 @@ export interface MessageStreamState {
   threadId: string;
   turnId: string;
   turnStreamId: string;
+  executionId?: string;
+  startedAt?: string;
   lastEventSeq: number;
+  terminalCommitId?: number | null;
+  terminalOutcome?: string | null;
   streamStatus: "open" | "interrupting" | "completed" | "interrupted" | "failed";
   agentLoopStatus: string;
   currentModelCallId: string | null;
@@ -154,6 +164,7 @@ export interface MessageStreamState {
   failure: {
     code: string;
     message: string;
+    details?: Record<string, unknown>;
     afterInterruptRequested: boolean;
     resumable: boolean;
   } | null;
@@ -172,4 +183,22 @@ export interface MessageStreamState {
     | "terminal"
     | "retry_exhausted";
   protocolError: string | null;
+  /** 原接收入口最近一次已接受事件的单调时刻；不持久化、不逐 Item 记账。 */
+  lastEventReceivedAt?: number;
 }
+
+/** 当前镜像的轻量展示投影，不保存选择、正文或成员的本地计时基线。 */
+export type LiveActivityItem = {
+  id: string;
+  kind: "tool" | "thinking";
+  toolName?: string;
+  ui?: TurnResponseItem["ui"];
+  startedAt?: string;
+  elapsed?: TurnResponseItem["activity_timing"];
+  sampleCurrent: boolean;
+  receivedAt?: number;
+  status?: string;
+  modelCall?: string;
+  callId?: string;
+  groupId?: string;
+};

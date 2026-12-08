@@ -7,7 +7,6 @@ import os
 import shutil
 import subprocess
 from collections.abc import Generator
-from contextlib import ExitStack
 from pathlib import Path
 
 import commentjson
@@ -15,15 +14,20 @@ import httpx
 import pytest
 
 from app.core.workspace_identity import read_workspace_id
+from app.prompting.validation import parse_root_section
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - pytest 显式导入共享构建装具
 )
-from tests.support.e2e_control.harness import E2EProcessLease
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -34,49 +38,69 @@ from tests.support.processes.workspace import (
     start_backend_process,
 )
 
+FINAL_RESPONSE = (
+    "浏览器 SSE 工具调用已完成。\n\n"
+    "[查看说明](<README.md#L2>) · [交付报告](<交付 报告.bin>)"
+)
+
+
+@pytest.fixture(scope="module")
+def chat_backend_boxteam_home(request: pytest.FixtureRequest) -> Path:
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    return context.boxteam_home_for_node(request.node.nodeid)
+
+
+@pytest.fixture
+def chat_loop_web_assets(request: pytest.FixtureRequest) -> Path:
+    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    assets = source_workbench_assets(request, prepared)
+    assert (assets / "version.json").is_file(), assets
+    return assets
+
 
 @pytest.fixture(scope="module")
 def chat_backend(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
+    chat_backend_boxteam_home: Path,
 ) -> Generator[tuple[str, Path, ModelStreamReplay], None, None]:
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     workspace_root = Path(integration_workspace_root_path).resolve()
     config_path = Path(integration_workspace_config_path)
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    provider = next(
-        item for item in config["llm"]["providers"] if item["id"] == "primary"
-    )
-    provider.update(
+    workspace = config["settings"]["workspace"]
+    provider = workspace["llm"]["providers"]["primary"]
+    config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {
             "endpoint": f"http://127.0.0.1:{port_block.port(10)}/v1",
-            "model": "browser-chat-tool-loop-stub",
             "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
             "custom_llm_provider": "openai",
         }
     )
+    provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
+    workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
+    gateway_connection = workspace.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})
+    if gateway_connection.get("url") in {None, "http://127.0.0.1:8014"}:
+        gateway_connection["url"] = f"http://127.0.0.1:{port_block.port(20)}"
     config_path.write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    with ExitStack() as services, model_stream_replay(
-        context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),
+    with model_stream_replay(
+        context.run_root / "artifacts", runtime_root=context.runtime_root_for_node(request.node.nodeid),
         business_assertion="real-web-composer-read-file-tool-loop",
     ) as replay:
         # 整个服务组保留绑定，避免等待闸门或启动其它服务时被客户端临时源端口抢占。
-        lease = E2EProcessLease(
-            context.runtime_root_for_node(request.node.nodeid) / "service-ports.json",
-            tuple(port_block.port(offset) for offset in (0, 10, 20)),
-        )
-        lease.acquire()
-        services.callback(lease.release)
+        for offset in (0, 10, 20):
+            port_block.port(offset)
         backend = start_backend_process(
             workspace_root=str(workspace_root),
             port=port_block.port(0),
             log_name="basic-chat-tool-loop-browser-backend",
             asgi_app="tests.support.e2e_control.backend_app:app",
+            boxteam_home=chat_backend_boxteam_home,
             env_overrides={
                 "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
                 "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
@@ -93,7 +117,9 @@ def chat_backend(
 async def test_basic_chat_tool_loop_through_real_browser_composer(
     request: pytest.FixtureRequest,
     chat_backend: tuple[str, Path, ModelStreamReplay],
-    web_workbench_assets: Path,
+    chat_backend_boxteam_home: Path,
+    chat_loop_web_assets: Path,
+    prepared_developer_tools_package: Path,
 ) -> None:
     project_root = Path.cwd().resolve()
     backend_url, workspace_root, replay = chat_backend
@@ -107,13 +133,15 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         pytest.fail("浏览器 Composer 集成需要 Chromium")
 
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=backend_url,
         port=port_block.port(20),
+        boxteam_home=chat_backend_boxteam_home,
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(web_workbench_assets)
+            "BOXTEAM_WEB_ASSETS": str(chat_loop_web_assets)
         },
     )
     artifacts = context.artifacts_dir
@@ -122,6 +150,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
     result_path.unlink(missing_ok=True)
     screenshot_path.unlink(missing_ok=True)
     try:
+        (workspace_root / "交付 报告.bin").write_bytes(b"\x00BoxTeam\xff")
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{gateway.port}",
             headers=LOCAL_TOKEN_HEADERS,
@@ -141,14 +170,22 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
                 item for item in workspaces.json()["data"]["items"]
                 if (item["gateway_id"], item["workspace_id"]) == (gateway_id, workspace_id)
             ]) == 1
+            await enable_developer_tools_plugins(
+                client, gateway_id=gateway_id, workspace_id=workspace_id,
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
+            )
 
         environment = os.environ.copy()
         responses = [
             ([{"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "call_browser_chat_tool_loop", "type": "function",
                 "function": {"name": "read_file", "arguments": '{"path":"'},
-            }]}, {"tool_calls": [{"index": 0, "function": {"arguments": 'README.md"}'}}]}], "tool_calls"),
-            ([{"role": "assistant", "content": "浏览器 SSE 工具调用已完成。"}], "stop"),
+            }]}, {"tool_calls": [{"index": 0, "function": {"arguments": 'README.md"}'}}]}], "tool_calls",
+             {"prompt_tokens": 8_000, "completion_tokens": 10, "total_tokens": 8_010}),
+            ([{"role": "assistant", "content": FINAL_RESPONSE}], "stop", {
+                "prompt_tokens": 13_245, "completion_tokens": 25, "total_tokens": 13_270,
+                "prompt_tokens_details": {"cached_tokens": 11_904},
+            }),
         ]
         interactions = [build_cassette(
             asset_id="browser-chat-tool-loop", model="browser-chat-tool-loop-stub",
@@ -156,8 +193,9 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             frames=chat_completion_frames(
                 response_id=f"chatcmpl-browser-tool-loop-{index}", model="browser-chat-tool-loop-stub",
                 deltas=deltas, finish_reason=finish_reason,
+                usage=usage,
             ),
-        ).raw["interactions"][0] for index, (deltas, finish_reason) in enumerate(responses, start=1)]
+        ).raw["interactions"][0] for index, (deltas, finish_reason, usage) in enumerate(responses, start=1)]
         parallel_interactions = [build_cassette(
             asset_id="browser-parallel-threads", model="browser-chat-tool-loop-stub",
             url=f"http://127.0.0.1:{port_block.port(10)}/v1/chat/completions",
@@ -211,11 +249,12 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         assert result["workspaceId"] == workspace_id
         assert result["composerSendRequest"] is True
         assert result["sentMessage"] == "请读取 README.md，然后告诉我工具调用是否完成。"
-        assert result["traceSseConnected"] is True
-        assert result["messageSseConnected"] is True
+        assert result["traceSubscribed"] is True
+        assert result["messageSubscribed"] is True
         assert result["completedToolVisible"] is True
         assert "read_file" in result["completedToolText"]
         assert result["finalTextVisible"] is True
+        assert result["autoFoldPreservedComposer"] is True
         assert result["noPageErrors"] is True, result["pageErrors"]
         assert result["workbenchLoaded"] is True
         clipboard_failure = result["clipboardFailure"]
@@ -308,8 +347,10 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         assert interrupt_failure["sessionId"] == result["sessionId"]
         assert interrupt_failure["threadId"] == result["threadId"]
         assert interrupt_failure["activeJobId"] == parallel["receipts"][0]["job_id"]
+        assert interrupt_failure["executionId"]
         assert interrupt_failure["interceptions"] == [{
-            "path": f"/api/v1/sessions/{result['sessionId']}/interrupt",
+            "path": "/api/v1/jobs/control", "sessionId": result["sessionId"],
+            "executionId": interrupt_failure["executionId"],
             "threadId": result["threadId"], "gatewayId": gateway_id, "workspaceId": workspace_id,
         }]
         calls = parallel["calls"]
@@ -330,11 +371,11 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             # fork 复制 canonical 对话，CSM 在 child 首次执行时独立激活，位置不属于继承前缀。
             assert [message for message in messages if message["role"] in {"assistant", "tool"}] == [
                 assistant, tool_result,
-                {"role": "assistant", "content": [{"text": "浏览器 SSE 工具调用已完成。", "type": "text"}]},
+                {"role": "assistant", "content": [{"text": FINAL_RESPONSE, "type": "text"}]},
             ]
-            context_frames = [json.loads(message["content"]) for message in messages
+            context_frames = [parse_root_section(message["content"], tag="context_sources") for message in messages
                 if message["role"] == "user" and isinstance(message["content"], str)
-                and message["content"].startswith('{"protocol":"boxteam-context-sources:v2"')]
+                and message["content"].startswith('<context_sources ')]
             assert len(context_frames) == 1
             assert context_frames[0]["sources"]
         file = result["file"]

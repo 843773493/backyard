@@ -477,12 +477,11 @@ class GatewayRegistryMixin:
                                 )
                             )
                         )
-                        manual_update_system_default = (
+                        manual_update_bootstrap_target = (
                             scope_owner == "manual"
                             and existing_target is not None
                             and existing_owner == target_owner == "system"
-                            and bool(existing_target.get("system_default"))
-                            and bool(target.get("system_default"))
+                            and existing_target.get("connection_kind") == "local"
                             and all(
                                 existing_target.get(field) == target.get(field)
                                 for field in (
@@ -500,7 +499,7 @@ class GatewayRegistryMixin:
                         )
                         if target_owner not in scope_target_owners and not (
                             system_update_existing_target
-                            or manual_update_system_default
+                            or manual_update_bootstrap_target
                             or (
                                 existing_target is not None
                                 and dump_json(existing_target) == dump_json(target)

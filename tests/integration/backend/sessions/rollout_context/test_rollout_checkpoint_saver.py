@@ -39,8 +39,8 @@ from app.domain.itemized.records import RuntimeNoticePayload
 from app.prompting.factory import PromptSection, internal_message_factory
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.message_display import project_message_for_display
-from app.services.business.system_reminder_checkpoint_service import (
-    submit_checkpoint_reminder,
+from app.services.business.runtime_reminder import (
+    submit_runtime_reminder,
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
@@ -71,7 +71,8 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     _RolloutOperationLock,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
-from app.services.infrastructure.rollout_history_reader import RolloutHistoryReader
+from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
+from configs.installer import install_workspace_configuration
 from tests.support.rollout.fixture_output import commit_fixture_output
 from tests.support.session_catalog_owner import fixture_catalog_scope
 from tests.support.workspaces import prepare_default_test_workspace
@@ -996,7 +997,10 @@ def test_rollout_preserves_langchain_invalid_tool_calls_field(
         assert assistant_records[1]["payload"]["invalid_tool_calls"][0]["id"] == (
             "call-invalid"
         )
-        assert all(record["format_version"] == 2 for record in records)
+        assert all(
+            record["format_version"] == storage_version.ROLLOUT_FORMAT_VERSION
+            for record in records
+        )
         assert all(record["record_type"] == "item" for record in records)
         assert all(
             "message" not in record and "role" not in record for record in records
@@ -1139,9 +1143,11 @@ def test_put_repairs_empty_message_channel_version(
 
         restored = saver.get_tuple(build_checkpoint_config(thread_id))
         assert restored is not None
-        assert restored.checkpoint["channel_versions"]["messages"].startswith(
-            "checkpoint:"
-        )
+        version = restored.checkpoint["channel_versions"]["messages"]
+        assert isinstance(version, str)
+        assert int(version.split(".")[0]) == 1
+        assert int(saver.get_next_version(version, None).split(".")[0]) == 2
+        assert [message.id for message in restored.checkpoint["channel_values"]["messages"]] == ["user-empty-version"]
 
 
 async def test_checkpoint_namespace_queries_do_not_cross_match(
@@ -1957,7 +1963,7 @@ def test_hidden_system_reminder_does_not_create_empty_chat_turn(
         )
 
         assert (
-            submit_checkpoint_reminder(
+            submit_runtime_reminder(
                 checkpointer=saver,
                 session_id=SESSION_ID,
                 thread_id=thread_id,
@@ -2033,7 +2039,7 @@ def test_checkpoint_reminder_reuses_event_identity_and_separates_events(
         turn_id="turn-reminder-events",
     )
 
-    assert submit_checkpoint_reminder(
+    assert submit_runtime_reminder(
         checkpointer=saver,
         session_id=SESSION_ID,
         thread_id=thread_id,
@@ -2043,7 +2049,7 @@ def test_checkpoint_reminder_reuses_event_identity_and_separates_events(
         event_identity="timeout-event-1", execution_id=admission.execution_id,
     )
     # metadata key 顺序变化不能破坏同一事件的 canonical identity。
-    assert submit_checkpoint_reminder(
+    assert submit_runtime_reminder(
         checkpointer=saver,
         session_id=SESSION_ID,
         thread_id=thread_id,
@@ -2052,7 +2058,7 @@ def test_checkpoint_reminder_reuses_event_identity_and_separates_events(
         checkpoint_source="job_timeout",
         event_identity="timeout-event-1", execution_id=admission.execution_id,
     )
-    assert submit_checkpoint_reminder(
+    assert submit_runtime_reminder(
         checkpointer=saver,
         session_id=SESSION_ID,
         thread_id=thread_id,
@@ -2122,7 +2128,7 @@ def test_checkpoint_reminder_source_transaction_rolls_back_jsonl_on_sqlite_failu
             fail_view_membership,
         )
         with pytest.raises(RuntimeError, match="injected SQLite view failure"):
-            submit_checkpoint_reminder(
+            submit_runtime_reminder(
                 checkpointer=saver,
                 session_id=SESSION_ID,
                 thread_id=thread_id,
@@ -2237,16 +2243,17 @@ def test_legacy_hidden_reminder_turn_is_excluded_from_history(
             "turn_id": "turn-legacy-reminder",
         },
     )
-    admission = saver.admit_internal_execution(
+    # 仅为历史查询准备旧封存记录；新产品准入不再接受缺 schema 的输入。
+    notice, = LangChainMessageCodec().items_for_message(
+        legacy_reminder, item_sequence=1, message_id="legacy-reminder", turn_id=None,
+        execution_id="execution-legacy-reminder", timestamp=legacy_reminder.response_metadata["created_at"],
+    )
+    admission = saver._storage.executions.admit_internal_execution(
         SESSION_ID,
         thread_id=thread_id,
         job_id="job-legacy-reminder",
-        intent=InternalExecutionIntent(
-            message_id="legacy-reminder",
-            execution_id="execution-legacy-reminder",
-            admission_idempotency_key="admission-legacy-reminder",
-        ),
-        message=legacy_reminder,
+        execution_id="execution-legacy-reminder", admission_idempotency_key="admission-legacy-reminder",
+        runtime_notice_item=notice, request_input={"kind": "runtime_notice", "payload": notice.payload},
     )
     with _execution_scope(admission):
         saver.put(
@@ -2834,6 +2841,7 @@ def container_workspaces(integration_workspace_root_path: str) -> tuple[Path, Pa
         workspace_root=first / "other-workspace",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
+    install_workspace_configuration(workspace_root=second)
     return first, second
 
 
@@ -2857,7 +2865,7 @@ def test_application_container_exposes_one_checkpoint_entrypoint(
     assert checkpointer is container.session_turn_replay_service._checkpointer
     assert (
         checkpointer
-        is container.context_compaction_service._checkpoint_store._checkpointer
+        is container.context_compaction_service._checkpoint_adapter._checkpointer
     )
     assert (
         checkpointer
@@ -2877,12 +2885,12 @@ def test_application_container_exposes_one_checkpoint_entrypoint(
         checkpointer._storage
         is not other_container.message_service._checkpointer._storage
     )
+    initial_execution = container.thread_initial_execution_service
+    assert container.session_subagent_service._thread_creation_factory is initial_execution._factory
+    assert initial_execution._saver is checkpointer
+    assert container.terminal_completion_notification_service._saver is checkpointer
     assert (
-        container.session_subagent_service._parent_session_reader
-        is container.session_service
-    )
-    assert (
-        container.terminal_steering_service._session_orchestrator
+        container.terminal_completion_notification_service._session_orchestrator
         is container.session_orchestrator
     )
 
@@ -3128,8 +3136,9 @@ def test_read_rejects_storage_commit_with_incomplete_item_catalog(
             )
             connection.commit()
 
+        # 全历史提交数量属于显式完整诊断，普通 checkpoint 读取只核末尾边界。
         with pytest.raises(RuntimeError, match="item catalog 数量不一致"):
-            saver.get_tuple(build_checkpoint_config(thread_id))
+            saver._storage.storage.validate_index(SESSION_ID, thread_id)
 
 
 def test_read_rejects_catalog_locator_that_does_not_match_canonical_jsonl(
@@ -3163,7 +3172,7 @@ def test_read_rejects_catalog_locator_that_does_not_match_canonical_jsonl(
             connection.commit()
 
         # 摘要 snapshot 先校验 SQLite locator 边界，无需打开正文才发现少一个字节。
-        with pytest.raises(RuntimeError, match="committed_jsonl_offset.*不一致"):
+        with pytest.raises(RuntimeError, match="database_meta 与 item catalog 末尾边界不一致"):
             saver.get_tuple(build_checkpoint_config(thread_id))
 
 
@@ -3241,11 +3250,11 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             "result_message_sequence",
         },
         "reasoning_blocks": {
-            "message_sequence",
-            "content_block_index",
-            "item_index",
+            "item_id",
+            "kind",
             "carrier_type",
-            "provider_id",
+            "reasoning_text",
+            "summary_text",
         },
         "checkpoints": {
             "checkpoint_id",

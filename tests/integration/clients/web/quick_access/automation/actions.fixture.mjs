@@ -1,3 +1,4 @@
+import '../../../../../harness/js/workbench-locale.ts';
 import { Emitter, Event } from '../../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { CancellationTokenSource } from '../../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { CommandsRegistry } from '../../../../../../src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
@@ -7,8 +8,8 @@ import { INotificationService } from '../../../../../../src/clients/workbench/up
 import { IEditorService } from '../../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { AutomationQuickAccess } from '../../../../../../src/clients/workbench/src/automation/quickAccess.js';
 import { taskActionCommand } from '../../../../../../src/clients/workbench/src/automation/actions.js';
-import { ThreadInput } from '../../../../../../src/clients/workbench/src/threadInput.js';
-import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspaceContext.js';
+import { ThreadInput } from '../../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { invalidateGatewayToken } from '../../../../../../src/clients/web/src/api/http.js';
 import { availableTaskActions } from '../../../../../../src/clients/web/src/hooks/persistentTasks/taskActions.js';
@@ -23,19 +24,20 @@ const record = index => ({
   configuration: { name: 'Needle 自动化', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
     condition: { type_id: 'builtin.always', version: '1' }, context: { type_id: 'builtin.literal', version: '1', content: '仅检查' },
     action: { type_id: 'builtin.runtime_source', version: '1',
-      target_uri: `boxteam://workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, delivery_mode: 'context_only', delivery_policy: 'after_turn' },
+      target_uri: `boxteam://workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
     policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' } },
 });
 
 /** 运行真实 Provider、Command 与 API；仅宿主 Picker／Editor／Dialog 和 HTTP 响应为装具。 */
 export async function automationContract(mode) {
-  const before = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), buttons = new Emitter(), cancellation = new CancellationTokenSource();
+  const before = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), buttons = new Emitter(), hides = new Emitter(), cancellation = new CancellationTokenSource();
   const requests = [], errors = [], choices = [], opened = [], notices = [], confirmations = [], shows = [];
+  const emptyOwnerCommand = ['command-owner-gateway-returned', 'command-owner-identity'].includes(mode);
   const targets = owners.map((owner, index) => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: `工作区 ${index}`, status: 'ready' }));
   const initial = { ...before, gatewayId: 'control-gateway', loading: false, error: null, workspaces: targets,
-    activeId: mode === 'owner-cancel' ? null : gatewayWorkspaceKey(owners[0]) };
+    activeId: mode === 'owner-cancel' || emptyOwnerCommand ? null : gatewayWorkspaceKey(owners[0]) };
   workspaceContext.publish(initial);
-  let records = owners.map((_, index) => record(index)), releaseList, releaseWrite, releaseChoice, releaseRead, aborted = false;
+  let records = owners.map((_, index) => record(index)), releaseList, releaseWrite, releaseChoice, releaseRead, workspacesCalls = 0, aborted = false, providerDisposedOnHide = false;
   if (mode === 'resume') records[0].lifecycle = 'paused';
   if (mode === 'unsupported-edit') records[0].configuration.trigger.version = '999';
   const success = data => Response.json({ code: 0, request_id: 'task-contract', data }, { headers: { 'X-Request-ID': 'task-contract' } });
@@ -44,6 +46,11 @@ export async function automationContract(mode) {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ path, method, owner: headers.get('X-BoxTeam-Target-Gateway-Id'), body });
     if (path === '/api/gateway/workspaces') {
+      workspacesCalls++;
+      if (mode === 'command-gateway-returned' && workspacesCalls > 1) {
+        workspaceContext.publish({ ...initial, gatewayId: owners[1].gatewayId });
+        workspaceContext.publish(initial);
+      }
       const response = () => success({ items: targets, active_workspace: targets[0] });
       if (mode === 'freeze') return new Promise(resolve => { releaseList = () => resolve(response()); });
       return response();
@@ -51,6 +58,9 @@ export async function automationContract(mode) {
     if (path === '/api/v1/persistent-tasks' && method === 'GET') {
       if ((mode === 'pending-identity' || mode === 'pending-close') && index === 0) {
         init.signal.addEventListener('abort', () => { aborted = true; });
+        return new Promise(resolve => { releaseRead = () => resolve(success({ items: [records[index]], runtime: { state: 'running', recovering_tasks: 0 } })); });
+      }
+      if (mode === 'command-list-gateway-returned' && workspacesCalls > 1) {
         return new Promise(resolve => { releaseRead = () => resolve(success({ items: [records[index]], runtime: { state: 'running', recovering_tasks: 0 } })); });
       }
       return success({ items: [records[index]], runtime: { state: 'running', recovering_tasks: 0 } });
@@ -64,6 +74,7 @@ export async function automationContract(mode) {
       const response = () => {
         if (body.action) records[index] = { ...records[index], revision: body.expected_revision + 1,
           lifecycle: { pause: 'paused', resume: 'active', terminate: 'terminated' }[body.action] };
+        if (mode === 'unknown') throw new TypeError('任务写入后连接断开');
         return success(body.action ? records[index] : { task_id: records[index].task_id, run_id: 'trial-run', check_only: body.check_only });
       };
       if (mode === 'accepted-close' || mode === 'accepted-terminate-close') {
@@ -74,10 +85,14 @@ export async function automationContract(mode) {
     }
     throw new Error(`非预期任务请求：${method} ${path}`);
   });
-  const quick = { quickAccess: { show: (value, options) => shows.push({ value, options }) }, async pick(items, options) {
+  const quick = { onShow: Event.None, quickAccess: { show: (value, options) => shows.push({ value, options }) }, async pick(items, options) {
+    if (mode.startsWith('scope-')) picker.hide();
     choices.push({ items: items.map(item => ({ label: item.label, action: item.action })), title: options.title });
     if (mode === 'owner-cancel' || mode === 'action-cancel') return undefined;
-    if (mode === 'identity') return new Promise(resolve => { releaseChoice = () => resolve(items.find(item => item.action === 'pause')); });
+    if (mode.startsWith('scope-')) return new Promise(resolve => { releaseChoice = () => resolve(mode.endsWith('cancel') ? undefined : [items[0]]); });
+    if (emptyOwnerCommand && items[0]?.owner) return new Promise(resolve => { releaseChoice = () => resolve(items[0]); });
+    if (mode === 'identity' || mode.startsWith('gateway-returned')) return new Promise(resolve => { releaseChoice = () => resolve(mode.endsWith('cancel') ? undefined : items.find(item => item.action === 'pause')); });
+    if (mode === 'action-select') return items.find(item => item.action === 'pause');
     return items[0];
   } };
   const origin = new ThreadInput({ ...owners[1], workspaceKey: gatewayWorkspaceKey(owners[1]), sessionId: 'session', threadId: 'thread', title: '发起Thread' });
@@ -99,9 +114,15 @@ export async function automationContract(mode) {
   } };
   const picker = { value: 'automation Needle', items: [], activeItems: [], selectedItems: [], buttons: [],
     keyMods: { alt: false, ctrlCmd: false }, onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerButton: buttons.event,
-    onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None, hide() { this.hidden = true; } };
+    onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None, onDidHide: hides.event,
+    hide() { this.hidden = true; hides.fire(); } };
   const provider = new AutomationQuickAccess(quick, commands, notifications);
   const lifetime = provider.provide(picker, cancellation.token, { searchOwners: owners });
+  // 原 QuickAccessController 在 onDidHide 同步取消未选择的查询并释放 Provider。
+  const releaseHide = Event.once(picker.onDidHide)(() => {
+    if (!picker.selectedItems.length) cancellation.cancel();
+    lifetime.dispose(); providerDisposedOnHide = true;
+  });
   const until = async predicate => {
     for (let n = 0; n < 200; n++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
     throw new Error('任务合同未收敛');
@@ -127,15 +148,48 @@ export async function automationContract(mode) {
     requests.length = 0;
     if (mode === 'browse') {
       picker.activeItems = [picker.items[1]]; cancellation.cancel();
-    } else if (mode === 'identity' || mode === 'action-cancel') {
-      picker.selectedItems = [picker.items[1]]; accepts.fire({ inBackground: false });
-      if (mode === 'identity') { await until(() => releaseChoice); invalidateGatewayToken(0); releaseChoice(); }
+    } else if (mode.startsWith('scope-')) {
+      buttons.fire(picker.buttons[0]);
+      await until(() => releaseChoice);
+      if (mode.startsWith('scope-gateway-returned')) {
+        workspaceContext.publish({ ...initial, gatewayId: owners[1].gatewayId });
+        workspaceContext.publish(initial);
+      }
+      releaseChoice();
       await until(() => errors.length || shows.length);
+    } else if (mode === 'identity' || mode.startsWith('gateway-returned') || mode === 'action-cancel' || mode === 'action-select') {
+      picker.selectedItems = [picker.items[1]]; accepts.fire({ inBackground: false });
+      if (mode === 'identity' || mode.startsWith('gateway-returned')) {
+        await until(() => releaseChoice);
+        if (mode === 'identity') invalidateGatewayToken(0);
+        else {
+          workspaceContext.publish({ ...initial, gatewayId: owners[1].gatewayId });
+          workspaceContext.publish(initial);
+        }
+        releaseChoice();
+      }
+      await until(() => errors.length || shows.length || notices.includes('pending-closed'));
     } else {
       const action = ['pause', 'resume', 'check', 'checkOnly', 'details', 'history', 'edit'].includes(mode) ? mode
         : mode.startsWith('terminate') || mode === 'accepted-terminate-close' ? 'terminate' : 'pause';
-      const supplied = mode === 'origin' || mode === 'owner-cancel' ? undefined : { owner: { ...owners[0] }, task: structuredClone(records[0]) };
+      const supplied = mode === 'origin' || mode === 'owner-cancel' || mode === 'command-list-gateway-returned' || emptyOwnerCommand
+        ? undefined : { owner: { ...owners[0] }, task: structuredClone(records[0]) };
       const operation = commands.executeCommand(taskActionCommand(action), supplied).catch(cause => { errors.push(String(cause)); return false; });
+      if (emptyOwnerCommand) {
+        await until(() => releaseChoice);
+        if (mode === 'command-owner-identity') invalidateGatewayToken(0);
+        else {
+          workspaceContext.publish({ ...initial, gatewayId: null });
+          workspaceContext.publish(initial);
+        }
+        releaseChoice();
+      }
+      if (mode === 'command-list-gateway-returned') {
+        await until(() => releaseRead);
+        workspaceContext.publish({ ...initial, gatewayId: null });
+        workspaceContext.publish(initial);
+        releaseRead();
+      }
       if (mode === 'freeze') {
         await until(() => releaseList);
         supplied.owner.gatewayId = owners[1].gatewayId; supplied.task.revision = 99;
@@ -148,11 +202,11 @@ export async function automationContract(mode) {
       }
       result = await operation;
     }
-    return { requests, errors, choices, opened, notices, confirmations, shows, rows, result, aborted,
+    return { requests, errors, choices, opened, notices, confirmations, shows, rows, result, aborted, records, providerDisposedOnHide,
       goalActions: availableTaskActions({ ...record(0), application_type: 'goal', configuration: null,
         goal: { session_id: 'session', objective: 'Goal' } }) };
   } finally {
-    lifetime.dispose(); cancellation.dispose(); changes.dispose(); accepts.dispose(); buttons.dispose();
+    lifetime.dispose(); releaseHide.dispose(); cancellation.dispose(); changes.dispose(); accepts.dispose(); buttons.dispose(); hides.dispose();
     unwrapSessionApiFetch(); workspaceContext.publish(before);
   }
 }

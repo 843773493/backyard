@@ -17,9 +17,11 @@ from app.api import resources
 from app.api.deps import get_resource_navigation
 from app.core.resource_uri import resource_display_uri, skill_display_uri
 from app.core.trace_middleware import TraceMiddleware
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    NAVIGATION_DEADLINE_HEADER,
+)
 from app.services.infrastructure.resource_platform.sources import resource_navigation
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    NAVIGATION_DEADLINE_HEADER,
     ResourceNavigation,
 )
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (

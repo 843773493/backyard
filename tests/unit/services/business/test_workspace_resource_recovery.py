@@ -58,17 +58,17 @@ async def test_expiry_before_sync_preserves_facts_and_releases_only_its_own_wait
     original = bundle.transport.list_resources
     calls = 0
 
-    async def blocked_listing() -> list[dict[str, object]]:
+    async def blocked_listing(**query) -> list[dict[str, object]]:
         nonlocal calls
         calls += 1
         entered.set()
         await release.wait()
-        return await original()
+        return await original(**query)
 
     monkeypatch.setattr(bundle.transport, "list_resources", blocked_listing)
     before = owner._store.get(rid)
     assert before is not None
-    ledger = (bundle.root / ".boxteam/resources.json").read_bytes()
+    ledger = (bundle.root / ".boxteam/resources.sqlite").read_bytes()
     first = None
     lock = owner._resource_lock(rid)
     if phase == "concurrent_listing":
@@ -96,7 +96,7 @@ async def test_expiry_before_sync_preserves_facts_and_releases_only_its_own_wait
             assert stored is not None and stored.reconciliation_status == "verified"
         else:
             assert owner._store.get(rid) == before
-            assert (bundle.root / ".boxteam/resources.json").read_bytes() == ledger
+            assert (bundle.root / ".boxteam/resources.sqlite").read_bytes() == ledger
             assert owner._recovery._pending is None
         if first is not None:
             assert not first.done()
@@ -148,14 +148,14 @@ async def test_one_deadline_spans_listing_and_sync_and_retry_keeps_the_frozen_re
     original_sync = bundle.transport.sync_owner_revision
     revisions: list[tuple[str, int]] = []
 
-    async def listing() -> list[dict[str, object]]:
+    async def listing(**query) -> list[dict[str, object]]:
         listed.set()
         await release_listing.wait()
-        return await original_list()
+        return await original_list(**query)
 
-    async def syncing(resource_id: str, revision: int, *, for_stop: bool) -> None:
+    async def syncing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         revisions.append((resource_id, revision))
-        await original_sync(resource_id, revision, for_stop=for_stop)
+        await original_sync(resource_id, revision, for_stop=for_stop, **revision_options)
         if resource_id == rid:
             entered.set()
             await release_sync.wait()
@@ -209,7 +209,7 @@ async def test_transport_timeout_is_preserved_without_becoming_a_budget_expiry(
     owner = bundle.restart()
     failure = TimeoutError("原transport读取超时")
 
-    async def failed_listing() -> list[dict[str, object]]:
+    async def failed_listing(**query) -> list[dict[str, object]]:
         raise failure
 
     monkeypatch.setattr(bundle.transport, "list_resources", failed_listing)
@@ -233,8 +233,8 @@ async def test_slow_initial_listing_does_not_block_peer_or_replace_its_frozen_ve
     revisions: list[tuple[str, int]] = []
     failure = ConnectionError("首次清单回执丢失")
 
-    async def receiving() -> list[dict[str, object]]:
-        snapshot = await listing()
+    async def receiving(**query) -> list[dict[str, object]]:
+        snapshot = await listing(**query)
         task = asyncio.current_task()
         assert task is not None
         if task.get_name() == "slow-cold-listing":
@@ -244,9 +244,9 @@ async def test_slow_initial_listing_does_not_block_peer_or_replace_its_frozen_ve
                 raise failure
         return snapshot
 
-    async def syncing(resource_id: str, revision: int, *, for_stop: bool) -> None:
+    async def syncing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         revisions.append((resource_id, revision))
-        await sync(resource_id, revision, for_stop=for_stop)
+        await sync(resource_id, revision, for_stop=for_stop, **revision_options)
 
     monkeypatch.setattr(bundle.transport, "list_resources", receiving)
     monkeypatch.setattr(bundle.transport, "sync_owner_revision", syncing)
@@ -309,9 +309,9 @@ async def test_cold_management_revokes_before_waiting_for_the_original_operation
     entered = asyncio.Event()
     calls: list[tuple[int, bool]] = []
 
-    async def syncing(resource_id: str, revision: int, *, for_stop: bool) -> None:
+    async def syncing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         calls.append((revision, for_stop))
-        await original_sync(resource_id, revision, for_stop=for_stop)
+        await original_sync(resource_id, revision, for_stop=for_stop, **revision_options)
         if not for_stop:
             if entered.is_set():
                 raise RuntimeError("普通排空仍在等待真实停止，管理入口不能先等待它")
@@ -361,7 +361,7 @@ async def test_stale_cold_management_does_not_revoke_the_pending_version(
     owner = bundle.restart()
     await owner.recover(())
     before = owner._store.path.read_bytes()
-    ledger = (bundle.root / ".boxteam/resources.json").read_bytes()
+    ledger = (bundle.root / ".boxteam/resources.sqlite").read_bytes()
     with pytest.raises(ResourceConflict, match="版本冲突"):
         await owner.command(
             rid, action=action, expected_revision=1,
@@ -369,7 +369,7 @@ async def test_stale_cold_management_does_not_revoke_the_pending_version(
         )
     assert owner._recovery._pending == {rid: RecoveryVersion(2)}
     assert owner._store.path.read_bytes() == before
-    assert (bundle.root / ".boxteam/resources.json").read_bytes() == ledger
+    assert (bundle.root / ".boxteam/resources.sqlite").read_bytes() == ledger
     assert (await bundle.transport.get_resource(rid))["transport_owner_revision"] == 1
     assert not bundle.transport.deleted
 
@@ -381,7 +381,7 @@ async def test_related_cold_delete_keeps_pending_authorization_unchanged(
     owner = bundle.restart()
     await owner.recover(())
     before = owner._store.path.read_bytes()
-    ledger = (bundle.root / ".boxteam/resources.json").read_bytes()
+    ledger = (bundle.root / ".boxteam/resources.sqlite").read_bytes()
     with pytest.raises(ResourceConflict, match="仍有关联"):
         await owner.command(
             rid, action="delete", expected_revision=2,
@@ -389,7 +389,7 @@ async def test_related_cold_delete_keeps_pending_authorization_unchanged(
         )
     assert owner._recovery._pending == {rid: RecoveryVersion(2)}
     assert owner._store.path.read_bytes() == before
-    assert (bundle.root / ".boxteam/resources.json").read_bytes() == ledger
+    assert (bundle.root / ".boxteam/resources.sqlite").read_bytes() == ledger
     assert (await bundle.transport.get_resource(rid))["transport_owner_revision"] == 1
     assert not bundle.transport.deleted
 

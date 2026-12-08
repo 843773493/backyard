@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from contextlib import closing
 
 from app.schemas.internal_v2.mcp import McpConnectionOperationDTO
@@ -36,14 +37,17 @@ class McpConnectionOperationStore:
             rows = connection.execute("SELECT * FROM mcp_connection_operations WHERE status IN ('pending', 'waiting_user', 'verifying') ORDER BY created_at").fetchall()
         return tuple(self._operation(dict(row)) for row in rows)
 
-    def latest(self) -> list[McpConnectionOperationDTO]:
-        """管理视图从原操作行读取各 Server 最近一次意图，不建立状态副本。"""
+    def latest(self, connection_ids: Iterable[str]) -> list[McpConnectionOperationDTO]:
+        """仅查可见连接原账本最后受理的行，点查与每连接历史长度无关。"""
         with closing(self._store.connection()) as connection:
-            rows = connection.execute(
-                "SELECT * FROM mcp_connection_operations WHERE rowid IN "
-                "(SELECT MAX(rowid) FROM mcp_connection_operations GROUP BY server_id) ORDER BY server_id"
-            ).fetchall()
-        return [self._operation(dict(row)) for row in rows]
+            return [
+                self._operation(dict(row))
+                for connection_id in connection_ids
+                if (row := connection.execute(
+                    "SELECT * FROM mcp_connection_operations WHERE connection_id = ? ORDER BY rowid DESC LIMIT 1",
+                    (connection_id,),
+                ).fetchone()) is not None
+            ]
 
     def begin(self, *, operation_id: str, connection_id: str, server_id: str, action: str,
               configuration_ref: str, deadline: float) -> tuple[McpConnectionOperationDTO, bool]:
@@ -68,7 +72,7 @@ class McpConnectionOperationStore:
                     connection.commit()
                     return operation, False
                 connection.execute(
-                    "INSERT INTO mcp_connection_operations VALUES (?, ?, ?, ?, ?, 'pending', 'queued', ?, ?, ?, NULL)",
+                    "INSERT INTO mcp_connection_operations (operation_id, connection_id, server_id, action, configuration_ref, status, stage, created_at, deadline, updated_at, error_code) VALUES (?, ?, ?, ?, ?, 'pending', 'queued', ?, ?, ?, NULL)",
                     (operation_id, connection_id, server_id, action, configuration_ref, now, deadline, now),
                 )
                 connection.execute("INSERT INTO mcp_connection_operation_aliases VALUES (?, ?)", (operation_id, operation_id))
@@ -78,21 +82,24 @@ class McpConnectionOperationStore:
                 raise
         return self.get(operation_id), True
 
-    def advance(self, operation_id: str, *, status: str, stage: str, error_code: str | None = None) -> McpConnectionOperationDTO:
+    def advance(self, operation_id: str, *, status: str, stage: str, error_code: str | None = None, error_message: str | None = None) -> McpConnectionOperationDTO:
         """终态不可被晚回调改写；真实目录提交前的资格由同一行核实。"""
         with closing(self._store.connection()) as connection:
             connection.execute(
-                "UPDATE mcp_connection_operations SET status = ?, stage = ?, error_code = ?, updated_at = ? "
+                "UPDATE mcp_connection_operations SET status = ?, stage = ?, error_code = ?, error_message = ?, updated_at = ? "
                 "WHERE operation_id = ? AND status IN ('pending', 'waiting_user', 'verifying')",
-                (status, stage, error_code, time.time(), operation_id),
+                (status, stage, error_code, error_message, time.time(), operation_id),
             )
         return self.get(operation_id)
 
-    def record_cleanup_failure(self, operation_id: str, error_code: str) -> None:
+    def record_cleanup_failure(
+        self, operation_id: str, error_code: str, *, error_message: str | None = None,
+    ) -> McpConnectionOperationDTO:
         """取消／过期不恢复准入；清理失败作为同一终态的诊断补全。"""
         with closing(self._store.connection()) as connection:
             connection.execute(
-                "UPDATE mcp_connection_operations SET stage = 'cleanup', error_code = ?, updated_at = ? "
+                "UPDATE mcp_connection_operations SET stage = 'cleanup', error_code = ?, error_message = ?, updated_at = ? "
                 "WHERE operation_id = ? AND status IN ('cancelled', 'expired')",
-                (error_code, time.time(), operation_id),
+                (error_code, error_message, time.time(), operation_id),
             )
+        return self.get(operation_id)

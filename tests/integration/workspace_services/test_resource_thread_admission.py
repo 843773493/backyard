@@ -27,30 +27,30 @@ from app.services.business.terminal_resources.operations import TerminalOperatio
 from app.services.business.workspace_resources import owner as owner_module
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.processes.native_step import (
+    NativeStep,
+    wait_for_native_step,
+    yield_event_loop_turns,
+)
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
-    NativeStep,
-    _entered,
-    _turns,
-)
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_thread_admission_and_delete(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
-    _client, root, run = browser_client
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, _sid, _context):
+    _client, root, run = resource_client
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, _sid, _context):
         session = await container.session_service.create(SessionCreateRequest(title="独立资源删除"))
         sid = session.session_id
         tid = container.session_catalog.resolver.main_thread_id(sid)
@@ -198,12 +198,12 @@ async def test_real_thread_admission_and_delete(
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_admission_io_settles_before_cancellation_releases_gates(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext], owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
-    _client, root, run = browser_client
+    _client, root, run = resource_client
     evidence = []
-    async with workspace_tool_runtime(root, startup_mount=owner_mount) as (container, _sid, _context):
+    async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, _sid, _context):
         sessions = container.session_service
         session = await sessions.create(SessionCreateRequest(title="同步准入原Session"))
         sid, tid = session.session_id, session.thread_id
@@ -290,7 +290,7 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
 
                 async def queue(operation, *args, **kwargs):
                     tasks.append(loop.run_in_executor(None, pool_step.block))
-                    await _entered(pool_step)
+                    await wait_for_native_step(pool_step)
                     queued.set()
                     assert worker is not None
                     return await worker(operation, *args, **kwargs)
@@ -303,7 +303,7 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                     patch.setattr(owner._transport, method, creating)
                     if stage == "catalog-lock":
                         tasks.append(loop.run_in_executor(None, hold_catalog))
-                        await _entered(native)
+                        await wait_for_native_step(native)
                     if stage == "pool":
                         patch.setattr(loop, "_default_executor", executor)
                         patch.setattr(owner_module, "run_sync_shielded", queue)
@@ -314,7 +314,7 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                             await asyncio.wait_for(queued.wait(), 2)
                             assert not native.calls
                         elif stage != "catalog-lock":
-                            await _entered(native)
+                            await wait_for_native_step(native)
                         else:
                             async with asyncio.timeout(2):
                                 while reads == 0:
@@ -324,7 +324,7 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                             pending.cancel("产品Thread同步准入取消")
                         else:
                             budget.reschedule(loop.time())
-                        await _turns()
+                        await yield_event_loop_turns()
                         assert not pending.done() and not gate_entered.is_set()
                         assert dispatched == [] and read_bodies == []
                         # 原catalog锁/线程池可阻塞读取；辅助服务HTTP和事件循环仍须可调度。
@@ -337,7 +337,7 @@ async def test_real_admission_io_settles_before_cancellation_releases_gates(
                                 assert not proof.acquired
                         if stage == "pool":
                             pool_step.release.set()
-                            await _entered(native)
+                            await wait_for_native_step(native)
                         native.release.set()
                         expected = asyncio.CancelledError if stage in {"session-read", "main", "read-active", "catalog-lock"} else TimeoutError
                         with pytest.raises(expected) as caught:

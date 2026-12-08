@@ -43,15 +43,22 @@ def shutdown_lifetime(
     original_config_bytes = b"// Preserve original formatting\n{}\n"
     config_path.write_bytes(original_config_bytes)
     config = {
-        "llm": {"providers": [
-            {"id": "primary", "model": "chat-fixture", "api_mode": "chat_completions"},
-            {"id": "backup_3", "model": "responses-fixture", "api_mode": "responses"},
-        ]},
-        "agents": {"default": {"model": {"fallback_providers": ["backup_3"]}}},
+        "config_version": 6,
+        "settings": {"workspace": {
+            "llm": {
+                "providers": {"primary": {"models": {"default": {"model": "chat-fixture"}}}},
+                "model_plans": {"default": {"fallbacks": [{"provider_id": "backup_3", "model_id": "default"}]}},
+            },
+        }},
+        "profiles": {
+            "provider.primary": {"settings": {"model_options": {"api_mode": {"protocol": "chat_completions"}}}},
+            "provider.backup_3": {"settings": {"model_options": {"api_mode": {"protocol": "responses"}}}},
+        },
     }
     # 只验证装具资源归属；配置解析与schema校验是明确的替身边界。
     monkeypatch.setattr(shutdown_case, "read_jsonc_object", Mock(return_value=config))
-    monkeypatch.setattr(shutdown_case, "validate_config", Mock())
+    monkeypatch.setattr(shutdown_case, "validate_config_document_payload", Mock())
+    monkeypatch.setattr(shutdown_case, "integration_ports_for_file", Mock(return_value=Mock(port=Mock(return_value=9999))))
     original_open, original_close = os.open, os.close
     owned_descriptors: list[int] = []
 
@@ -62,7 +69,7 @@ def shutdown_lifetime(
 
     monkeypatch.setattr(shutdown_case.os, "open", track_open)
     fixture = shutdown_case.shutdown_environment.__wrapped__(
-        str(config_path), str(tmp_path / "workspace"),
+        request, str(config_path), str(tmp_path / "workspace"),
         shutdown_case.shutdown_cassette.__wrapped__(request.param), request.param,
     )
     state = ShutdownEnvironmentLifetime(
@@ -89,13 +96,14 @@ def test_shutdown_environment_exposes_live_short_path_then_restores_exact_config
     assert Path(expected_path).resolve() == state.temporary_directory
     assert not descriptor_released(descriptor)
     config = json.loads(state.config_path.read_text())
-    primary = config["llm"]["providers"][0]
-    assert primary["endpoint"] == (
-        "https://www.cctq.ai/v1" if primary["api_mode"] == "responses" else "https://opencode.ai/zen/v1"
+    primary = config["settings"]["workspace"]["llm"]["providers"]["primary"]
+    options = config["profiles"]["provider.primary"]["settings"]["model_options"]
+    assert options["endpoint"] == (
+        "https://www.cctq.ai/v1" if options["api_mode"]["protocol"] == "responses" else "https://opencode.ai/zen/v1"
     )
-    assert primary["api_key"] == "fixture-key"
-    assert primary["model"] == ("gpt-5.6-luna" if primary["api_mode"] == "responses" else "big-pickle")
-    assert config["agents"]["default"]["model"]["fallback_providers"] == []
+    assert options["api_key"] == ""
+    assert primary["models"]["default"]["model"] == ("gpt-5.6-luna" if options["api_mode"]["protocol"] == "responses" else "big-pickle")
+    assert config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] == []
 
     state.fixture.close()
 

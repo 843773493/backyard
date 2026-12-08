@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import shutil
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -133,7 +134,7 @@ async def test_cli_prepares_independent_resources_and_complete_legacy_bindings(s
 async def test_versions_and_retention_survive_catalog_conversion(
     legacy_case_factory, state: str,
 ) -> None:
-    case = legacy_case_factory("preview" if state == "preview" else "queued")
+    case = await legacy_case_factory("preview" if state == "preview" else "queued")
     preview = base64.b64decode(case.evidence["preview_base64"]) if state == "preview" else None
     released = datetime(2020, 1, 2, tzinfo=UTC)
     until = released + timedelta(days=90)
@@ -253,23 +254,24 @@ async def test_mismatched_inputs_or_catalog_are_rejected_without_repair(backup_c
 
 
 async def test_product_execution_and_two_forks_preserve_frozen_payloads_and_capture_hashes(
-    legacy_case_factory,
+    legacy_schema3_inputs, tmp_path: Path,
 ) -> None:
-    case = legacy_case_factory("forks")
-    keys = case.evidence["fork_keys"]
-    original_payloads = [(kind, metadata, raw) for kind, metadata, raw in case.evidence["fork_payloads"]]
+    workspace, evidence = legacy_schema3_inputs("forks")
+    keys = evidence["fork_keys"]
+    original_payloads = [(kind, metadata, raw) for kind, metadata, raw in evidence["fork_payloads"]]
     assert original_payloads and {row[1]["copy_operation_id"] for row in original_payloads} == set(keys)
     assert all(row[1]["state"] == "committed" for row in original_payloads if row[0] == "claim")
-    captures = case.evidence["captures"]
+    captures = evidence["captures"]
     assert all(capture is not None for capture in captures)
-    capture_root = case.workspace / ".boxteam/navigation/fork-source-captures"
+    capture_root = workspace / ".boxteam/navigation/fork-source-captures"
     frozen_captures = frozen_files(capture_root)
     assert frozen_captures
     assert captures[0]["state"] == captures[1]["state"] == "materialized"
     assert (capture_root / captures[0]["snapshot_id"]).is_dir()
     assert not (capture_root / captures[1]["snapshot_id"]).exists()
-    output = case.output
-    backup.prepare_backup(case.workspace, output)
+    # 固定历史由当时的 owner 冻结。只消费已发布备份，不接纳旧工作区进当前运行时。
+    output = tmp_path / "snapshot"
+    shutil.copytree(evidence["snapshot"], output)
     directories.convert_backup(output)
     response = catalog.prepare_converted_catalog(output)
     assert response["legacy_fork_payloads"] == len(original_payloads)
@@ -290,7 +292,7 @@ async def test_product_execution_and_two_forks_preserve_frozen_payloads_and_capt
                 preimage = metadata["copy_operation_id"] + metadata["source_snapshot_id"] + metadata["operation_preimage_hash"] + raw
                 assert hashlib.sha256(preimage.encode()).hexdigest() == metadata["preimage_hash"]
         # 关键历史由产品生成；新解析仅依赖新 catalog 和新目录，来源与备份正文均可离线。
-        originals = [case.workspace / ".boxteam/attachments", output / "data/attachments"]
+        originals = [workspace / ".boxteam/attachments", output / "data/attachments"]
         for original in originals:
             original.rename(original.with_name("attachments.offline"))
         try:

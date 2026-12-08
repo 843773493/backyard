@@ -186,6 +186,9 @@ def user_message(
     ]
     response_metadata.pop("display_content", None)
     response_metadata.pop("attachments", None)
+    response_metadata.pop("message_skills", None)
+    if projection.skills:
+        response_metadata["message_skills"] = projection.skills
     return TurnUserMessageDTO(
         message_id=message_id(message, f"{turn_id}:user:{index}"),
         content=projection.visible_text,

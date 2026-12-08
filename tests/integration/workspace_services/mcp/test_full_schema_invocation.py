@@ -4,42 +4,36 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.messages import ToolMessage
 
 from app.agents.model_tool_schema import export_model_tool_json_schema
 from app.agents.policy.tool_capability import ToolPolicyResolver
-from app.agents.tools.custom_invocation import (
+from app.agents.tool_invocation_context import ToolInvocationContext
+from app.agents.tools.extension_invocation import (
     create_extension_tool_invoker_tool,
     sealed_extension_catalog_binding_resolver,
 )
 from app.agents.tools.tool_discovery import create_search_tools_tool
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.identifier import create_uuid_hex
-from app.core.lifecycle import LifetimeScope
 from app.core.session_thread_context import session_thread_owner_scope
-from app.domain.itemized.hashing import canonical_json_bytes
-from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from app.services.infrastructure.mcp import McpCatalogOwner, McpCatalogRelistError
-from app.services.infrastructure.mcp.catalog_activation import (
-    MCP_TOOL_CATALOG_RESOURCE_ID,
+from app.services.infrastructure.mcp import McpCatalogRelistError
+from app.services.infrastructure.mcp.catalog_publication import (
     McpCatalogResourcePublisher,
-    extension_dispatch_from_activation,
 )
-from app.services.infrastructure.mcp.extension_catalog import extension_schema_hash
-from app.services.infrastructure.mcp.invocation import McpResourceUse
-from app.services.infrastructure.mcp.tool_definitions import (
-    tool_catalog_from_activation,
+from app.services.infrastructure.mcp.extension_catalog import (
+    MCP_TOOL_CATALOG_RESOURCE_ID,
+    extension_schema_hash,
+)
+from app.services.infrastructure.mcp.frozen_catalog import (
+    restore_frozen_extension_dispatch,
+    restore_frozen_tool_catalog,
 )
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
@@ -48,105 +42,17 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.infrastructure.tool_output_store import ToolOutputStore
-from tests.integration.backend.sessions.rollout_context.test_context_plan_registry import (
-    registry_db as registry_db,  # noqa: PLC0414 - 当前正式测试路径的 Saver fixture
+from tests.support.mcp.schema_runtime import SchemaServerCase
+from tests.support.mcp.schema_runtime import (
+    schema_server_case as schema_server_case,  # noqa: PLC0414 - pytest fixture
 )
-from tests.integration.workspace_services.mcp.schema_server import (
+from tests.support.mcp.schema_server import (
     RESULT_AUDIO_BASE64,
     RESULT_IMAGE_BASE64,
 )
-from tests.support.mcp.http_endpoint import sdk_http_session_factory
-
-
-@dataclass
-class SchemaServerCase:
-    owner: McpCatalogOwner
-    definitions: Path
-    receipts: Path
-    workspace_root: Path
-    expected_shutdown_failure: ExceptionGroup[Exception] | None = None
-
-    @asynccontextmanager
-    async def started(self) -> AsyncIterator[SchemaServerCase]:
-        await self.owner.start()
-        try:
-            yield self
-        finally:
-            await self.owner.shutdown()
-
-    def publish(self, schema: dict[str, object]) -> None:
-        self.definitions.write_text(json.dumps({"probe": schema}), encoding="utf-8")
-
-    def received(self) -> list[dict[str, object]]:
-        if not self.receipts.exists():
-            return []
-        return [json.loads(line) for line in self.receipts.read_text(encoding="utf-8").splitlines()]
-
-    @contextmanager
-    def execution_target(self, binding, use):
-        # 独立协议测试显式注入归属；真实 Agent 路径仍由调用中间件取得身份。
-        assert use is None  # 这组协议测试不装配 Agent，归属由夹具显式提供。
-        model_call_id, call_id = create_uuid_hex(), create_uuid_hex()
-        operation_id = software_tool_operation_id("mcp_call", "schema-test", "schema-test-thread", model_call_id, call_id)
-        use = McpResourceUse(
-            holder_id=operation_id, operation_id=operation_id,
-            session_id="schema-test", thread_id="schema-test-thread", model_call_id=model_call_id,
-        )
-        with self.owner.execution_handles.reserve_model_call(
-            self.owner.binding_snapshot(), session_id=use.session_id, thread_id=use.thread_id, model_call_id=model_call_id,
-        ) as retain:
-            retain([{"name": "invoke_extension_tool", "id": call_id, "args": {"tool_name": binding.target_id}}])
-        with self.owner.execution_handles.execution_target(binding, use) as execution:
-            yield execution
-
-    def invoker(self):
-        return create_extension_tool_invoker_tool(
-            self.owner.get_tools(),
-            catalog_binding_resolver=sealed_extension_catalog_binding_resolver(self.owner.binding_snapshot()),
-            target_resolver=self.execution_target,
-        )
-
-
-@pytest.fixture
-async def schema_server_case(request: pytest.FixtureRequest, bridge_endpoint_factory) -> AsyncIterator[SchemaServerCase]:
-    async with bridge_endpoint_factory() as (endpoint, token):
-        root = endpoint.context.workspace_root
-        owner = McpCatalogOwner(
-            leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.json"),
-            raw_config={"supervision": {"sealed_call_timeout_seconds": getattr(request, "param", 1800)}, "servers": {"schema": {
-                "enabled": True, "transport": "streamable_http", "url": endpoint.url,
-                "headers": {"X-Local-Token": token},
-            }}},
-            workspace_root=root, event_service=EventChannelService(), session_factory=sdk_http_session_factory,
-        )
-        case = SchemaServerCase(owner, endpoint.definitions, endpoint.receipts, root)
-        try:
-            yield case
-        finally:
-            try:
-                await owner.shutdown()
-            except ExceptionGroup as error:
-                expected = case.expected_shutdown_failure
-                if expected is None or _exception_leaf_ids(error) != _exception_leaf_ids(expected):
-                    raise
-
-
-def contains_error(error: BaseException, expected: BaseException) -> bool:
-    if error is expected:
-        return True
-    if isinstance(error, BaseExceptionGroup) and any(contains_error(child, expected) for child in error.exceptions):
-        return True
-    return error.__cause__ is not None and contains_error(error.__cause__, expected)
-
-
-def _exception_leaf_ids(error: BaseException) -> tuple[int, ...]:
-    if isinstance(error, BaseExceptionGroup):
-        return tuple(sorted(
-            identity for child in error.exceptions for identity in _exception_leaf_ids(child)
-        ))
-    if error.__cause__ is not None:
-        return _exception_leaf_ids(error.__cause__)
-    return (id(error),)
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
+)
 
 
 async def test_real_http_lifecycle_is_owned_across_distinct_caller_tasks(
@@ -159,7 +65,7 @@ async def test_real_http_lifecycle_is_owned_across_distinct_caller_tasks(
         for runtime in runtimes:
             record = case.owner._leases.get(runtime.connection_ref)
             assert record is not None and record.status == "running" and record.process is None
-            cold = ExternalResourceLeaseLedger(state_path=case.workspace_root / ".boxteam/resources.json")
+            cold = ExternalResourceLeaseLedger(state_path=case.workspace_root / ".boxteam/resources.sqlite")
             assert cold.get(runtime.connection_ref) == record
         case.publish({"type": "object", "required": ["text"]})
         await asyncio.create_task(case.owner.relist_servers_without_notifications())
@@ -338,29 +244,28 @@ async def test_search_frozen_full_definition_then_execute_real_bridge(
             frozen = activation["activation_snapshot"]
 
             def catalog(owner):
-                return tool_catalog_from_activation(
+                return restore_frozen_tool_catalog(
                     frozen, lambda snapshot, binding: owner.read_resource_activation_payload(snapshot, binding, storage_owner=(session, thread)),
                 )
 
             resolver = ToolPolicyResolver(policy_defaults={"model_visible": False}, policy_rules={}, restrictions={})
             store = ToolOutputStore(workspace_root=case.workspace_root)
 
-            async def materialize(definition, entry):
-                return store.materialize(
-                    session_id=session, tool_name="search_tools", tool_call_id="search-stdio",
-                    text=canonical_json_bytes(entry).decode(),
-                    output_key=f"search-stdio:{definition.provenance.resource_id}:{definition.provenance.revision}",
-                )
-
+            invocation_context = ToolInvocationContext()
             search = create_search_tools_tool(
                 catalog_resolver=lambda: catalog(saver),
                 policy_resolver=lambda frozen_catalog: {
                     definition.metadata.tool_id: resolver.resolve(definition.metadata) for definition in frozen_catalog.definitions
                 },
-                definition_writer=materialize, response_byte_limit=store.inline_byte_limit,
+                tool_output_store=store, session_id=session,
+                invocation_context=invocation_context, response_byte_limit=store.inline_byte_limit,
             )
-            found = await search.ainvoke({"type": "tool_call", "id": "search-stdio", "name": search.name,
-                                         "args": {"query": "probe"}})
+            token = invocation_context.set_tool_call_id("search-stdio")
+            try:
+                found = await search.ainvoke({"type": "tool_call", "id": "search-stdio", "name": search.name,
+                                             "args": {"query": "probe"}})
+            finally:
+                invocation_context.reset_tool_call_id(token)
             assert isinstance(found, ToolMessage) and found.tool_call_id == "search-stdio"
             assert isinstance(found.content, str)
             entry, = json.loads(found.content)["results"]
@@ -376,7 +281,7 @@ async def test_search_frozen_full_definition_then_execute_real_bridge(
             assert entry["effective_policy"]["model_visible"] is False
             assert case.received() == []
             parent, = (binding for binding in frozen.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
-            dispatch = extension_dispatch_from_activation(
+            dispatch = restore_frozen_extension_dispatch(
                 snapshot=frozen, binding=parent, model_call_id=activation["model_call_id"],
                 payload=saver.read_resource_activation_payload(frozen, parent, storage_owner=(session, thread)),
             )

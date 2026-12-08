@@ -16,10 +16,13 @@ import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store._schema import (
     _LOCATOR_PREFIX,
@@ -41,25 +44,179 @@ from app.core.session_catalog_store.validators import (
 # 根级 active session 直接可见；其它候选只有完整 active 祖先链到根才可见。
 # UNION 在损坏的环上收敛；孤儿/环与旧从根遍历行为一致，不成为列表成员。
 _SESSION_LIST_VISIBLE = """
-    kind = 'session' AND state = 'active'
+    kind = 'session' AND state = 'active' AND archived_at IS NULL
     AND (candidate.parent_node_id IS NULL OR (
-        WITH RECURSIVE ancestors(node_id, parent_node_id, state) AS (
-            SELECT node_id, parent_node_id, state FROM nodes
+        WITH RECURSIVE ancestors(node_id, parent_node_id, state, archived_at) AS (
+            SELECT node_id, parent_node_id, state, archived_at FROM nodes
             WHERE node_id = candidate.parent_node_id
             UNION
-            SELECT parent.node_id, parent.parent_node_id, parent.state
+            SELECT parent.node_id, parent.parent_node_id, parent.state, parent.archived_at
             FROM nodes AS parent JOIN ancestors AS child
                 ON parent.node_id = child.parent_node_id
             WHERE child.state = 'active'
         )
-        SELECT MIN(state = 'active') AND MAX(parent_node_id IS NULL)
+        SELECT MIN(state = 'active' AND archived_at IS NULL) AND MAX(parent_node_id IS NULL)
         FROM ancestors
     ))
 """
 
 
+@dataclass(frozen=True)
+class CatalogReadRange:
+    catalog_revision: int
+    nodes: list[SessionCatalogNode]
+    parent_session_ids: dict[str, str | None]
+    visible_node_ids: frozenset[str]
+    node_ids_with_children: frozenset[str]
+    total: int = 0
+    offset: int = 0
+    parent_paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
 class CatalogQueriesMixin:
     """catalog 只读查询方法族（唯一实现点）。"""
+
+    def require_session_archive_open(
+        self, session_id: str, archived_at: str | None, thread_id: str | None,
+    ) -> None:
+        """调用方持准入锁，传入同一范围内读取的 Session 节点状态。"""
+        if archived_at is not None:
+            raise SessionArchiveConflictError("session_archived", session_id, thread_id, "会话已归档，请先恢复会话")
+        if self.session_archival_pending(session_id):
+            raise SessionArchiveConflictError("archive_in_progress", session_id, thread_id, "会话正在归档，请等待停止收尾")
+
+    def session_archival_pending(self, session_id: str) -> bool:
+        with self.read_transaction() as connection:
+            # SQLite 需要显式匹配归档回执的部分索引条件，才能按会话查找。
+            return connection.execute(
+                "SELECT 1 FROM navigation_mutation_records "
+                "WHERE target_node_id = ? AND kind IN ('archive_session', 'restore_session') "
+                "AND kind = 'archive_session' AND state = 'running' LIMIT 1",
+                (session_id,),
+            ).fetchone() is not None
+
+    def session_archive_operation(self, session_id: str) -> sqlite3.Row | None:
+        with self.read_transaction() as connection:
+            return connection.execute(
+                "SELECT operation_id, queue_seq AS sequence, state, receipt_revision, error_detail "
+                "FROM navigation_mutation_records WHERE target_node_id = ? "
+                "AND kind IN ('archive_session', 'restore_session') AND state != 'queued' "
+                "ORDER BY queue_seq DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+
+    def read_catalog_children(
+        self, parent_node_id: str | None, *, limit: int | None,
+        page_offset: Callable[[int, int], int], minimum_catalog_revision: int,
+    ) -> CatalogReadRange:
+        """同一事务只投影本页；版本下限先于父节点存在性判断。"""
+        with self.read_transaction() as connection:
+            revision = _catalog_revision_in(connection, minimum_catalog_revision)
+            if parent_node_id is not None:
+                parent = self._node_from_row(self._require_node(connection, parent_node_id))
+                if parent.node_id not in self._catalog_range_in(connection, revision, [parent]).visible_node_ids:
+                    raise KeyError(f"会话目录节点不存在: {parent_node_id}")
+            total = int(connection.execute(
+                "SELECT COUNT(*) FROM nodes WHERE parent_node_id IS ? AND state = 'active' AND archived_at IS NULL",
+                (parent_node_id,),
+            ).fetchone()[0])
+            offset = page_offset(revision, total)
+            rows = connection.execute(
+                f"SELECT {_NODE_COLUMNS} FROM nodes WHERE parent_node_id IS ? AND state = 'active' AND archived_at IS NULL "
+                "ORDER BY kind != 'folder', catalog_casefold(display_name), node_id LIMIT ? OFFSET ?",
+                (parent_node_id, -1 if limit is None else limit, offset),
+            ).fetchall()
+            result = self._catalog_range_in(connection, revision, [self._node_from_row(row) for row in rows])
+            return CatalogReadRange(
+                revision, result.nodes, result.parent_session_ids,
+                result.visible_node_ids, result.node_ids_with_children, total, offset,
+            )
+
+    def read_archived_sessions(
+        self, *, query: str, limit: int, page_offset: Callable[[int, int], int],
+    ) -> CatalogReadRange:
+        with self.read_transaction() as connection:
+            revision = _catalog_revision_in(connection, 0)
+            predicate = (
+                "kind = 'session' AND state = 'active' AND archived_at IS NOT NULL "
+                "AND (instr(catalog_casefold(display_name), ?) OR instr(node_id, ?))"
+            )
+            filters = (query, query)
+            total = int(connection.execute(
+                f"SELECT COUNT(*) FROM nodes WHERE {predicate}", filters,
+            ).fetchone()[0])
+            offset = page_offset(revision, total)
+            rows = connection.execute(
+                f"SELECT {_NODE_COLUMNS} FROM nodes WHERE {predicate} "
+                "ORDER BY archived_at DESC, node_id LIMIT ? OFFSET ?",
+                (*filters, limit, offset),
+            ).fetchall()
+            result = self._catalog_range_in(connection, revision, [self._node_from_row(row) for row in rows], include_parent_paths=True)
+            return replace(result, total=total, offset=offset)
+
+    def read_catalog_nodes(self, node_ids: list[str], *, minimum_catalog_revision: int) -> CatalogReadRange:
+        """指定 ID 的有界可见性确认；不从某一分页推断目标不存在。"""
+        with self.read_transaction() as connection:
+            revision = _catalog_revision_in(connection, minimum_catalog_revision)
+            nodes = []
+            for node_id in sorted(set(node_ids)):
+                row = connection.execute(f"SELECT {_NODE_COLUMNS} FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+                if row is not None:
+                    nodes.append(self._node_from_row(row))
+            return self._catalog_range_in(connection, revision, nodes)
+
+    def read_catalog_breadcrumb(self, node_id: str, *, minimum_catalog_revision: int) -> CatalogReadRange:
+        with self.read_transaction() as connection:
+            revision = _catalog_revision_in(connection, minimum_catalog_revision)
+            nodes = []
+            current_id: str | None = node_id
+            visited: set[str] = set()
+            while current_id is not None:
+                if current_id in visited:
+                    raise RuntimeError(f"会话目录包含循环: {current_id}")
+                visited.add(current_id)
+                node = self._node_from_row(self._require_node(connection, current_id))
+                nodes.append(node)
+                current_id = node.parent_node_id
+            return self._catalog_range_in(connection, revision, list(reversed(nodes)))
+
+    def _catalog_range_in(self, connection: sqlite3.Connection, revision: int, nodes: list[SessionCatalogNode], *,
+                          include_parent_paths: bool = False) -> CatalogReadRange:
+        by_id = {node.node_id: node for node in nodes}
+        parents: dict[str, str | None] = {}
+        paths: dict[str, tuple[str, ...]] = {}
+        visible: set[str] = set()
+        children: set[str] = set()
+        for node in nodes:
+            nearest = None
+            active = node.state == "active" and node.archived_at is None
+            current_id = node.parent_node_id
+            visited = {node.node_id}
+            path = []
+            while current_id is not None:
+                if current_id in visited:
+                    raise RuntimeError(f"会话目录包含循环: {current_id}")
+                visited.add(current_id)
+                parent = by_id.get(current_id)
+                if parent is None:
+                    parent = self._node_from_row(self._require_node(connection, current_id))
+                    by_id[current_id] = parent
+                if nearest is None and parent.kind == "session":
+                    nearest = parent.node_id
+                if include_parent_paths:
+                    path.append(parent.display_name)
+                active &= parent.state == "active" and parent.archived_at is None
+                current_id = parent.parent_node_id
+            parents[node.node_id] = nearest
+            if path:
+                paths[node.node_id] = tuple(reversed(path))
+            if active:
+                visible.add(node.node_id)
+                if connection.execute(
+                    "SELECT 1 FROM nodes WHERE parent_node_id = ? AND state = 'active' AND archived_at IS NULL LIMIT 1", (node.node_id,),
+                ).fetchone() is not None:
+                    children.add(node.node_id)
+        return CatalogReadRange(revision, nodes, parents, frozenset(visible), frozenset(children), parent_paths=paths)
 
     def count_children(self, node_id: str) -> int:
         """返回直接子节点数。"""
@@ -163,8 +320,9 @@ class CatalogQueriesMixin:
 
     def read_nodes_snapshot(
         self, *, check: Callable[[], None] | None = None,
+        kind: Literal["session", "folder"] | None = None,
     ) -> tuple[int, list[SessionCatalogNode]]:
-        """在同一只读事务中返回 navigation revision 与全部节点行。"""
+        """在同一只读事务中返回 navigation revision 与指定类型节点行。"""
         with self.read_transaction() as connection:
             if check is not None:
                 check()
@@ -178,7 +336,9 @@ class CatalogQueriesMixin:
                 )
             nodes: list[SessionCatalogNode] = []
             with closing(connection.execute(
-                f"SELECT {_NODE_COLUMNS} FROM nodes ORDER BY node_id"
+                f"SELECT {_NODE_COLUMNS} FROM nodes "
+                "WHERE (? IS NULL OR kind = ?) ORDER BY node_id",
+                (kind, kind),
             )) as rows:
                 for row in rows:
                     if check is not None:
@@ -188,6 +348,7 @@ class CatalogQueriesMixin:
 
     def read_reachable_nodes(
         self, *, include_deleting: bool,
+        kind: Literal["session", "folder"] | None = None,
     ) -> list[SessionCatalogNode]:
         """同一读快照从根枚举，按稳定 ID 返回节点及所需的删除中子树。"""
         with self.read_transaction() as connection:
@@ -203,9 +364,10 @@ class CatalogQueriesMixin:
                     WHERE ? OR child.state = 'active'
                 )
                 SELECT {_NODE_COLUMNS} FROM nodes
-                WHERE node_id IN (SELECT node_id FROM reachable) ORDER BY node_id
+                WHERE node_id IN (SELECT node_id FROM reachable)
+                    AND (? IS NULL OR kind = ?) ORDER BY node_id
                 """,
-                (include_deleting, include_deleting),
+                (include_deleting, include_deleting, kind, kind),
             ).fetchall()
             return [self._node_from_row(row) for row in rows]
 
@@ -414,8 +576,19 @@ def _session_list_member_fingerprint(node_id: str, created_at: str) -> bytes:
     return hashlib.sha256(encoded).digest()
 
 
+def _catalog_revision_in(connection: sqlite3.Connection, minimum: int) -> int:
+    row = connection.execute("SELECT navigation_revision FROM catalog_metadata WHERE singleton_id = 1").fetchone()
+    if row is None:
+        raise CatalogMaintenanceRequiredError("session catalog 缺少 navigation revision 记录")
+    revision = int(row[0])
+    if revision < minimum:
+        raise RuntimeError(f"会话目录权威版本低于读取下限: catalog_revision={revision}, minimum_catalog_revision={minimum}")
+    return revision
+
+
 def _register_session_list_functions(connection: sqlite3.Connection) -> None:
     """每个 catalog 连接都注册同一派生索引函数，包含只读重开。"""
+    connection.create_function("catalog_casefold", 1, str.casefold, deterministic=True)
     connection.create_function(
         "session_list_created_us", 1, _session_list_created_us, deterministic=True
     )

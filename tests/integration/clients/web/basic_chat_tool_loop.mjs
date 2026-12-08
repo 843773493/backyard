@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { observeRealtime } from "../../../support/workbench/realtime.mjs";
+import { readFile, writeFile } from "node:fs/promises";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -8,6 +9,7 @@ import { webSelectors } from "../../../clients/selectors/web-selectors.mjs";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
+import { openSessionThreads } from "../../../support/workbench/session-navigation.mjs";
 
 function requiredEnvironment(name) {
   const value = process.env[name];
@@ -69,6 +71,7 @@ async function waitUntil(predicate, label, timeout = 30_000) {
 async function openWorkbenchPage(page) {
   const target = new URL(baseUrl);
   await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
 }
 
 function isSessionMessageRequest(request) {
@@ -132,11 +135,11 @@ async function verifyPreviewTabs(page, owner) {
   await mainTab.dblclick();
   await expect(mainTab.locator(".tab-label.italic")).toHaveCount(0);
 
-  // 只延迟真实主 Thread 查询：用户随后选择原版 Tab，迟到导航不能抢回活动编辑器。
+  // 只延迟携带主 Thread 身份的真实 Session 查询：用户随后选择原版 Tab，迟到导航不能抢回活动编辑器。
   const held = [];
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  const navigationUrl = url => url.pathname === `/api/v1/sessions/${owner.sessionId}/main-thread`;
+  const navigationUrl = url => url.pathname === `/api/v1/sessions/${owner.sessionId}`;
   const holdNavigation = async route => {
     const request = route.request();
     if (request.method() !== "GET" || !hasWorkspaceOwner(request, owner)) {
@@ -161,6 +164,7 @@ async function verifyPreviewTabs(page, owner) {
     const payload = await response.json();
     expect(payload.request_id).toBe(response.headers()["x-request-id"]);
     expect(payload.data.session_id).toBe(owner.sessionId);
+    expect(payload.data.workspace_id).toBe(owner.workspaceId);
     expect(payload.data.thread_id).toBe(owner.threadId);
     await expect(mainRow).not.toHaveAttribute("aria-busy", "true");
     await expect(spareTab).toHaveClass(/\bactive\b/);
@@ -174,7 +178,7 @@ async function verifyPreviewTabs(page, owner) {
   // 通过原版关闭按钮释放 EditorPane，再从导航重开；关闭不能变成删除业务会话。
   for (const current of [spareTab, mainTab]) {
     await current.hover();
-    await current.getByRole("button", { name: /^Close(?: \(|$)/ }).click();
+    await current.getByRole("button", { name: /^(?:Close|关闭)(?: \(|$)/ }).click();
     await expect(current).toHaveCount(0);
   }
   await expect(group.locator("section.boxteam-thread")).toHaveCount(0);
@@ -211,7 +215,11 @@ async function verifyClipboardFailure(page, owner, composer) {
       if (command !== "copy") throw new Error(`未声明的剪贴板装具命令：${command}`);
       counts.fallback += 1; return false;
     } });
-    globalThis.clipboardFailureFixture = { counts, restore() {
+    globalThis.clipboardFailureFixture = { counts, acceptDiagnostic() {
+      Object.defineProperty(target, "writeText", { configurable: true, value: async (text) => {
+        this.diagnostic = text;
+      } });
+    }, restore() {
       if (writeDescriptor) Object.defineProperty(target, "writeText", writeDescriptor);
       else delete target.writeText;
       if (copyDescriptor) Object.defineProperty(document, "execCommand", copyDescriptor);
@@ -222,10 +230,18 @@ async function verifyClipboardFailure(page, owner, composer) {
     await sessionRow(page, owner).click({ button: "right" });
     await page.getByRole("menuitem", { name: "复制 ID", exact: true }).click();
     const message = `复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId}): Clipboard API 失败：${detail}；兼容复制失败：浏览器拒绝复制文本`;
-    await expect(page.locator(".notifications-toasts").getByText(message, { exact: true })).toBeVisible();
-    await expect(composer).toHaveValue(draft);
+    const notice = page.locator(".notifications-toasts .notification-list-item")
+      .filter({ hasText: owner.sessionId });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(`复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId})`);
     const counts = await page.evaluate(() => ({ ...globalThis.clipboardFailureFixture.counts }));
     expect(counts).toEqual({ write: 1, fallback: 1 });
+    await page.evaluate(() => globalThis.clipboardFailureFixture.acceptDiagnostic());
+    await notice.hover();
+    await notice.getByRole("button", { name: /^(?:More Actions|更多操作)/ }).click();
+    await page.getByRole("menuitem", { name: "复制安全诊断", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic)).toContain(message);
+    await expect(composer).toHaveValue(draft);
     await composer.fill("");
     return { boundary: "浏览器Clipboard API及兼容复制为显式拒绝替身，无业务HTTP替身",
       gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, sessionId: owner.sessionId,
@@ -267,7 +283,8 @@ async function verifyParallelThreads(page, owner, initialJobId) {
   await right.getByRole("tab", { name: "运行与连接", exact: true }).click();
   await expect(mainResourceToggle).toHaveAttribute("aria-expanded", "false");
   await expect(main.getByRole("tab", { name: "运行与连接", exact: true })).toHaveCount(0);
-  await right.locator(`.child-thread-item[data-thread-id="${fork.thread_id}"] .child-thread-main`).click();
+  const threads = await openSessionThreads(page, owner);
+  await threads.locator(`.child-thread-item[data-thread-id="${fork.thread_id}"] .child-thread-main`).click();
   const child = groups.nth(1).locator(`${threadSelector}[data-thread-id="${fork.thread_id}"]`);
   await expect(main).toBeVisible();
   await expect(child).toBeVisible();
@@ -336,17 +353,22 @@ async function verifyParallelThreads(page, owner, initialJobId) {
 
 async function verifyInterruptFailure(page, owner, main, child, receipt) {
   const detail = "停止被拒绝（显式 HTTP 拒绝装具）";
-  const path = `/api/v1/sessions/${owner.sessionId}/interrupt`;
-  const url = new URL(`${path}?thread_id=${owner.threadId}`, baseUrl).href;
+  const path = "/api/v1/jobs/control";
+  const query = new URLSearchParams({ session_id: owner.sessionId, thread_id: owner.threadId });
+  const url = new URL(`${path}?${query}`, baseUrl).href;
   const interceptions = [];
   let rejectedAt;
   const reject = async route => {
     const request = route.request();
-    expect(request.method()).toBe("POST");
+    if (request.method() !== "POST") return route.fallback();
     expect(request.headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
     expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
+    const payload = request.postDataJSON();
+    expect(payload).toEqual({ action: "interrupt", expected_execution_id: expect.any(String) });
     rejectedAt = Date.now();
-    interceptions.push({ path, threadId: new URL(request.url()).searchParams.get("thread_id"),
+    const target = new URL(request.url());
+    interceptions.push({ path, sessionId: target.searchParams.get("session_id"), threadId: target.searchParams.get("thread_id"),
+      executionId: payload.expected_execution_id,
       gatewayId: request.headers()["x-boxteam-target-gateway-id"],
       workspaceId: request.headers()["x-boxteam-workspace-id"] });
     await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail }) });
@@ -358,25 +380,35 @@ async function verifyInterruptFailure(page, owner, main, child, receipt) {
     const recovery = page.waitForResponse(response => {
       const request = response.request(), target = new URL(request.url());
       return rejectedAt && request.timing().startTime >= rejectedAt && request.method() === "GET"
-        && target.pathname === `/api/v1/sessions/${owner.sessionId}/pending-requests`
+        && target.pathname === path && target.searchParams.get("session_id") === owner.sessionId
         && target.searchParams.get("thread_id") === owner.threadId
         && hasWorkspaceOwner(request, owner) && response.status() === 200;
     });
-    await main.locator("#interruptButton").click();
+    await main.locator("#interruptButton").click({ button: "right" });
+    await page.getByRole("menu", { name: "执行控制", exact: true })
+      .getByRole("menuitem", { name: "打断", exact: true }).click();
     const response = await recovery, snapshot = await response.json();
     expect(response.headers()["x-request-id"]).toBe(snapshot.request_id);
     expect(snapshot.request_id).toBeTruthy();
     expect(snapshot.data.session_id).toBe(owner.sessionId);
     expect(snapshot.data.thread_id).toBe(owner.threadId);
-    expect(snapshot.data.active_job_id).toBe(receipt.job_id);
-    await expect(main.getByRole("alert")).toContainText(detail);
+    expect(snapshot.data.job_id).toBe(receipt.job_id);
+    expect(snapshot.data.execution_id).toBe(interceptions[0].executionId);
+    expect(snapshot.data.state).toBe("running");
+    const notices = main.locator("button[data-status-section=system]");
+    await expect(notices).toBeVisible();
+    if (await notices.getAttribute("aria-expanded") !== "true") await notices.click();
+    const notice = main.locator("section[data-status-panel=system]").getByRole("listitem")
+      .filter({ hasText: detail });
+    await expect(notice).toBeVisible();
+    await expect(notice.locator("strong")).toHaveText("执行控制失败");
     await expect(child.getByText(detail, { exact: false })).toHaveCount(0);
     await expect(main.locator(webSelectors.composer)).toHaveValue(draft);
     await expect(main.locator("#interruptButton")).toBeVisible();
     expect(interceptions).toHaveLength(1);
-    return { boundary: "仅精确 main Thread 的 interrupt POST 使用409替身；队列重读和双Thread模型执行经过真实Gateway",
+    return { boundary: "仅精确 main Thread 的执行控制 POST 使用409替身；控制重读和双Thread模型执行经过真实Gateway",
       interceptions, requestId: snapshot.request_id, sessionId: snapshot.data.session_id,
-      threadId: snapshot.data.thread_id, activeJobId: snapshot.data.active_job_id,
+      threadId: snapshot.data.thread_id, activeJobId: snapshot.data.job_id, executionId: snapshot.data.execution_id,
       errorVisible: true, errorIsolated: true, draftPreserved: true };
   } finally {
     await page.unroute(url, reject);
@@ -403,6 +435,7 @@ async function verifyNativeFileEditor(page, owner) {
   await row.click();
   await expect(main.locator('[aria-label="文件代码预览区"]:visible')).toContainText("统一测试工作区");
   await expect(tabs).toHaveCount(before);
+  await main.getByRole("button", { name: "返回文件树", exact: true }).click();
   await row.click({ button: "right" });
   await main.getByRole("menuitem", { name: "VS Code", exact: true }).click();
   // 原版 Menu 延迟 100ms 安装 mouseup，防止打开菜单的那次点击误触动作。
@@ -453,7 +486,11 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     expect(request.method()).toBe("POST");
     expect(request.headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
     expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
-    expect(request.postDataJSON()).toEqual({ action: "edit_and_continue", content: edited, acknowledge_context_only: true });
+    expect(request.postDataJSON()).toEqual({
+      action: "edit_and_continue", content: edited, acknowledge_context_only: true,
+      attachment_selection: { attachments: [] },
+      selection_revision: before.thread_selection.revision,
+    });
     interceptions.push({ method: request.method(), path: new URL(request.url()).pathname,
       gatewayId: request.headers()["x-boxteam-target-gateway-id"],
       workspaceId: request.headers()["x-boxteam-workspace-id"], payload: request.postDataJSON() });
@@ -463,8 +500,9 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
   await page.route(replayUrl, rejectReplay);
   try {
     await composer.fill(draft);
-    await turn.getByRole("button", { name: "消息操作", exact: true }).click();
-    await thread.getByRole("menuitem", { name: "编辑并从此处继续", exact: true }).click();
+    await turn.locator(".chat-user-bubble").click({ button: "right" });
+    // 原生菜单保留 100ms 的防误触窗口，鼠标松开须晚于此窗口。
+    await page.getByRole("menuitem", { name: "编辑并从此处继续", exact: true }).click({ delay: 120 });
     const edit = turn.getByRole("textbox", { name: "编辑用户消息", exact: true });
     await expect(edit).toHaveValue(userMessage);
     await edit.fill(edited);
@@ -568,6 +606,7 @@ const runContext = TestRunContext.fromTestFile(fileURLToPath(import.meta.url));
 const perf = new Perf(runContext);
 let page;
 let executionError;
+let heldFinalCall;
 const pageErrors = [];
 const streamResponses = [];
 const traceStreams = [];
@@ -584,24 +623,15 @@ try {
   const observer = await observePage(page, perf, context);
   if (observer.close) runContext.addCleanup("页面性能观察", () => observer.close());
   page.on("pageerror", (error) => pageErrors.push(String(error)));
-  page.on("response", (response) => {
-    if (
-      response.status() === 200
-      && (response.url().includes("/workspace/observations/stream")
-        || response.url().includes("/message-stream?"))
-    ) {
-      streamResponses.push(response.url());
-      if (response.url().includes("/workspace/observations/stream")) {
-        const subscriptions = response.request().postDataJSON().subscriptions;
-        if (response.headers()["content-type"]?.includes("text/event-stream")) {
-          traceStreams.push(...subscriptions.filter((entry) => entry.kind === "session_trace").map(entry => ({
-            ...entry, gatewayId: response.request().headers()["x-boxteam-target-gateway-id"],
-            workspaceId: response.request().headers()["x-boxteam-workspace-id"],
-          })));
-        }
-      }
-    }
-  });
+  observeRealtime(page, { headers(request, response) {
+    if (response.status !== 200) return;
+    if (request.path.includes('/traces/stream') || request.path.includes('/transcript/events')) streamResponses.push(request.url);
+    const match = new URL(request.url).pathname.match(/\/sessions\/([^/]+)\/traces\/stream$/);
+    if (match && response.headers['content-type']?.split(';', 1)[0] === 'application/x-ndjson') traceStreams.push({
+      session_id: match[1], thread_id: new URL(request.url).searchParams.get('thread_id'),
+      gatewayId: request.headers['x-boxteam-target-gateway-id'], workspaceId: request.headers['x-boxteam-workspace-id'],
+    });
+  } });
   result.phase = "gateway-bootstrap";
   await openWorkbenchPage(page);
   const gatewayId = requiredEnvironment("BOXTEAM_BROWSER_GATEWAY_ID");
@@ -619,24 +649,17 @@ try {
   const created = await api(page, "/api/v1/sessions", {
     method: "POST",
     headers: workspaceHeaders,
-    body: JSON.stringify({ title: "浏览器工具循环", agent_id: "default" }),
+    body: JSON.stringify({ title: "新会话", agent_id: "default" }),
   });
   const sessionId = created?.data?.session_id;
   if (typeof sessionId !== "string" || !sessionId) {
     throw new Error("创建浏览器工具循环会话缺少 session_id");
   }
   expect(created.data.workspace_id).toBe(workspaceId);
-  const updated = await api(page, `/api/v1/sessions/${sessionId}`, {
-    method: "PATCH",
-    headers: workspaceHeaders,
-    body: JSON.stringify({ provider_id: "primary" }),
-  });
-  if (updated?.data?.current_provider_id !== "primary") {
-    throw new Error("浏览器工具循环会话没有切换到 primary provider");
-  }
-  const mainThread = await api(page, `/api/v1/sessions/${sessionId}/main-thread`, { headers: workspaceHeaders });
-  expect(mainThread.data.session_id).toBe(sessionId);
-  const threadId = mainThread.data.thread_id;
+  const mainThread = created.data.initial_thread_selection;
+  expect(mainThread.model_plan_id).toEqual("default");
+  expect(mainThread.session_id).toBe(sessionId);
+  const threadId = mainThread.thread_id;
   const owner = { gatewayId, workspaceId, sessionId, threadId };
   Object.assign(result, { sessionId, threadId });
   const modelCallIds = await testControl({
@@ -647,7 +670,8 @@ try {
 
   result.phase = "thread-open";
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.getByTestId(`workspace-node-${workspaceSelectionKey(owner)}`)).toBeVisible();
+  await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
+  await expect(page.getByTestId(`workspace-node-${workspaceSelectionKey(owner)}`)).toBeVisible({timeout:30_000});
   const sessionButton = sessionRow(page, owner);
   await sessionButton.waitFor({ state: "visible", timeout: 30_000 });
   await sessionButton.click();
@@ -655,9 +679,14 @@ try {
   await thread.waitFor({ state: "visible", timeout: 30_000 });
   const composer = thread.locator(webSelectors.composer);
   await composer.waitFor({ state: "visible", timeout: 30_000 });
+  const catalogRow = target => target.getByTestId(`catalog-node-${workspaceSelectionKey(owner)}-${sessionId}`);
+  const tabLabel = target => target.locator(`.tabs-container .tab[data-resource-name="${threadId}"] .tab-label`);
+  const threadTitle = target => target.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .native-thread-picker .button-label`);
+  await expect(tabLabel(page)).toHaveText(/^新会话/);
+  await expect(threadTitle(page)).toHaveText("新会话");
   await waitUntil(
     async () => traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
-    "会话 trace SSE",
+    "会话 Trace 实时订阅",
   );
   result.phase = "tab-lifecycle";
   const tabs = await verifyPreviewTabs(page, owner);
@@ -667,6 +696,13 @@ try {
   result.phase = "navigation-clipboard-failure";
   result.clipboardFailure = await verifyClipboardFailure(page, owner, composer);
 
+  // 持有真实第二次模型响应：过程已运行，终态尚未提交。
+  heldFinalCall = modelCallIds[1];
+  expect(typeof heldFinalCall).toBe("string");
+  await testControl({ action: "arm", operation_id: heldFinalCall, phase: "model.response_ready" });
+  runContext.addCleanup("最终响应屏障", async () => {
+    if (heldFinalCall) await testControl({ action: "release", operation_id: heldFinalCall, phase: "model.response_ready" });
+  });
   result.phase = "send-message";
   const sendRequestPromise = page.waitForRequest(isSessionMessageRequest, {
     timeout: 30_000,
@@ -706,21 +742,89 @@ try {
 
   result.phase = "message-stream";
   await waitUntil(
-    async () => streamResponses.some((url) => url.includes("/message-stream?")),
-    "Turn message SSE",
+    async () => streamResponses.some((url) => url.includes("/transcript/events")),
+    "Turn 消息实时订阅",
   );
+  await testControl({ action: "acknowledged", operation_id: heldFinalCall, phase: "model.response_ready" });
+  result.phase = "rename-open-session";
+  const autoTitle = "请读取 README.md，然后告诉";
+  await expect(catalogRow(page)).toContainText(autoTitle);
+  await expect(tabLabel(page)).toContainText(autoTitle);
+  await expect(threadTitle(page)).toHaveText(autoTitle);
+  // 第二端是独立配置；在同一次执行仍进行时改名，两个已经打开的标签须即时更新。
+  const renameContext = await browser.newContext();
+  try {
+    const renamePage = await renameContext.newPage();
+    await openWorkbenchPage(renamePage);
+    await sessionRow(renamePage, owner).click();
+    await expect(tabLabel(renamePage)).toContainText(autoTitle);
+    await catalogRow(renamePage).click({ button: "right" });
+    await renamePage.getByRole("menuitem", { name: "重命名", exact: true }).click();
+    const rename = renamePage.getByRole("dialog", { name: "重命名会话", exact: true });
+    const manualTitle = "两个已打开标签同步改名";
+    await rename.getByLabel("会话名称", { exact: true }).fill(manualTitle);
+    await rename.getByRole("button", { name: "保存", exact: true }).click();
+    for (const target of [page, renamePage]) {
+      await expect(catalogRow(target)).toContainText(manualTitle);
+      await expect(tabLabel(target)).toContainText(manualTitle);
+      await expect(threadTitle(target)).toHaveText(manualTitle);
+    }
+    result.sessionTitleSync = { auto: autoTitle, renamed: manualTitle, contexts: 2 };
+  } finally {
+    await renameContext.close();
+  }
+  result.phase = "message-stream";
+  const liveHeader = turn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
+  await expect(liveHeader).toHaveAttribute("aria-expanded", "true");
+  await expect(turn.getByText(expectedFinalText, { exact: true })).toHaveCount(0);
+  const pendingDraft = "这条草稿不能被终态收起清除或抢走焦点";
+  await composer.fill(pendingDraft);
+  await expect(composer).toBeFocused();
+  await testControl({ action: "release", operation_id: heldFinalCall, phase: "model.response_ready" });
+  heldFinalCall = undefined;
   result.phase = "final-reply";
   await waitUntil(
     async () => turn.getByText(expectedFinalText, { exact: true }).isVisible(),
     "浏览器最终回复",
   );
+  await expect(liveHeader).toHaveAttribute("aria-expanded", "false");
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(pendingDraft);
+  result.autoFoldPreservedComposer = true;
+  await composer.fill("");
+  result.phase = "chat-file-download";
+  const downloadBinding = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/gateway/files/download-binding" && hasWorkspaceOwner(response.request(), owner));
+  for (const [label, filename, fromMenu] of [
+    ["查看说明", "README.md", true],
+    ["交付报告", "交付 报告.bin", false],
+  ]) {
+    const link = turn.locator("button.chat-file-reference").filter({ hasText: label });
+    if (fromMenu) await link.click({ button: "right" });
+    const download = page.waitForEvent("download");
+    const binding = downloadBinding();
+    const button = fromMenu ? page.getByRole("menuitem", { name: "下载", exact: true }) : link;
+    await button.click({ delay: fromMenu ? 120 : 0 });
+    const response = await binding;
+    expect(response.ok()).toBe(true);
+    expect(new URL(response.url()).searchParams.get("path")).toBe(filename);
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(filename);
+    const bytes = await readFile(await file.path());
+    if (fromMenu) expect(bytes.toString("utf8")).toContain("统一测试工作区");
+    else expect(bytes).toEqual(Buffer.from([0, ...Buffer.from("BoxTeam"), 255]));
+  }
   result.phase = "tool-details";
   perf.record("end", "ui.send.final_visible", { stage_id: crypto.randomUUID(), status: "passed", inclusive: true,
     elapsed_ns: Math.round((performance.now() - sendStarted) * 1e6) });
   await observer.checkpoint("send.final_visible");
-  const thinkingToggle = turn.getByRole("button", { name: /^展开 Turn 中间消息：/ });
+  const thinkingToggle = turn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
   await thinkingToggle.waitFor({ state: "visible", timeout: 30_000 });
   await thinkingToggle.click();
+  await expect(turn.locator(".chat-activity-group").first()).toBeVisible();
+  for (const group of await turn.locator('.chat-activity-group > button').all()) {
+    if (await group.getAttribute('aria-expanded') === 'false') await group.click();
+  }
   const completedTool = turn.locator(".chat-tool-row.is-complete").filter({
     hasText: "已运行 read_file",
   });
@@ -743,6 +847,34 @@ try {
   }
 
   const completedToolVisible = await completedTool.isVisible();
+  result.phase = "last-model-request-history";
+  await waitForCompletedJob(page, accepted.job_id, workspaceHeaders);
+  const historyContext = await browser.newContext({ viewport: { width: 1920, height: 1100 } });
+  try {
+    const historyPage = await historyContext.newPage();
+    await openWorkbenchPage(historyPage);
+    const bootstrapPath = `/api/v1/sessions/${sessionId}/bootstrap`;
+    const bootstrap = (await api(historyPage, `${bootstrapPath}?thread_id=${threadId}`, { headers: workspaceHeaders })).data;
+    expect(bootstrap.latest_turn).toMatchObject({
+      turn_id: turnId,
+      last_model_request: {
+        model: "browser-chat-tool-loop-stub",
+        usage: {
+          input_tokens: 13_245, output_tokens: 25, total_tokens: 13_270,
+          cache_read_input_tokens: 11_904, model_calls: 1, reported_model_calls: 1,
+        },
+      },
+    });
+    await sessionRow(historyPage, owner).click();
+    const historyTurn = historyPage.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .chat-turn[data-turn-id="${turnId}"]`);
+    await expect(historyTurn.getByText(expectedFinalText, { exact: true })).toBeVisible();
+    await expect(historyTurn.locator(".chat-usage-total")).toHaveText("Token 13.3k");
+    await expect(historyTurn.locator(".chat-usage-cache")).toHaveText("缓存命中 89.9%");
+    await expect(historyTurn.locator(".chat-usage-model")).toContainText("browser-chat-tool-loop-stub");
+    result.lastModelRequestHistory = bootstrap.latest_turn.last_model_request;
+  } finally {
+    await historyContext.close();
+  }
   result.phase = "replay-failure";
   result.replayFailure = await verifyReplayFailure(page, owner, turnId, accepted.message_id, accepted.job_id);
   result.phase = "parallel-threads";
@@ -762,8 +894,8 @@ try {
     modelCallIds,
     composerSendRequest: true,
     sentMessage: sentPayload.message.content,
-    traceSseConnected: traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
-    messageSseConnected: streamResponses.some((url) => url.includes("/message-stream?")),
+    traceSubscribed: traceStreams.some(entry => entry.gatewayId === gatewayId && entry.workspaceId === workspaceId && entry.session_id === sessionId),
+    messageSubscribed: streamResponses.some((url) => url.includes("/transcript/events")),
     completedToolVisible,
     completedToolText,
     finalTextVisible: true,

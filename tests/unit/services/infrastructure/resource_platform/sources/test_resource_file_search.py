@@ -13,8 +13,10 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationSearchOptions,
 )
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
+)
+from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
@@ -443,11 +445,12 @@ async def test_multiline_crlf_emoji_positions_are_codepoints_not_snippet_offsets
     assert not no_match.matches and not no_match.truncated
 
 
-async def test_clipped_snippet_keeps_utf16_coordinates_of_hidden_emoji_prefix(navigation_case):
+@pytest.mark.parametrize("suffix", ["", "汉" * 100000], ids=["short", "long-line"])
+async def test_clipped_snippet_keeps_utf16_coordinates_of_hidden_emoji_prefix(navigation_case, suffix):
     owner, workspace, uri = navigation_case
-    (workspace / "text.txt").write_text("😀" * 100 + "needle", encoding="utf-8")
+    (workspace / "text.txt").write_text("😀" * 100 + "needle" + suffix, encoding="utf-8")
     page = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="search", search_mode="content",
-        query="needle", max_snippet_bytes=16), local_gateway_id=GATEWAY_ID)
+        query="needle", max_snippet_bytes=16, max_bytes=512 * 1024), local_gateway_id=GATEWAY_ID)
     match, = page.matches
     assert (match.column, match.end_column, match.snippet_start_column) == (101, 107, 99)
     assert (match.utf16_column, match.utf16_end_column, match.snippet_start_utf16_column) == (201, 207, 197)
@@ -490,14 +493,15 @@ async def test_all_matches_page_within_one_line_and_bind_options(navigation_case
 
 
 @pytest.mark.parametrize("search_mode,query", [("content", "hit"), ("fuzzy", "mt")])
-async def test_path_filters_prune_excluded_subtree_and_skip_nonincluded_binary(navigation_case, search_mode, query):
+async def test_path_filters_prune_excluded_subtree_and_skip_nonincluded_binary(navigation_case, symbolic_link, search_mode, query):
     owner, workspace, uri = navigation_case
     for name in ("src/main.txt", "excluded/ignored.txt", "src/ignored.skip", "binary.dat"):
         file = workspace / name
         file.parent.mkdir(exist_ok=True)
         file.write_bytes(b"hit\n" if name.endswith("main.txt") else b"\xffinvalid UTF8")
+    symbolic_link(workspace / "loop", workspace / "loop")
     page = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="search", search_mode=search_mode, query=query,
-        search_options={"include_globs": ["**/*.txt"], "exclude_globs": ["excluded/**"]}), local_gateway_id=GATEWAY_ID)
+        search_options={"include_globs": ["**/*.txt"], "exclude_globs": ["excluded/**", "loop"]}), local_gateway_id=GATEWAY_ID)
     assert [entry.uri for entry in page.entries] == [uri + "/src/main.txt"]
 
 

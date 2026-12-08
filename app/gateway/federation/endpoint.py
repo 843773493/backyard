@@ -24,15 +24,10 @@ from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
     FederationRequestHandler,
+    build_hello_payload,
     new_channel_instance_id,
     parse_hello_payload,
-)
-from app.gateway.federation.errors import (
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_INVALID_CREDENTIAL,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_MISSING_CREDENTIAL,
-    FederationError,
+    parse_peer_capabilities,
 )
 from app.gateway.federation.identity import (
     load_or_create_signing_key,
@@ -45,6 +40,13 @@ from app.gateway.federation.protocol import (
     FederationFrame,
 )
 from app.gateway.federation.transport import FastApiWebSocketTransport
+from app.protocol.federation import (
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_INVALID_CREDENTIAL,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_MISSING_CREDENTIAL,
+    FederationError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -151,15 +153,13 @@ async def _perform_server_handshake(
         peer=peer,
         credential_digest=hashlib.sha256(credential.token.encode()).hexdigest(),
         local_role=server.local_role,
+        capabilities=parse_peer_capabilities(frame.payload),
     )
     await transport.send_text(
         FederationFrame(
             frame_type=FRAME_WELCOME,
-            payload={
-                "gateway_id": server.local_gateway_id,
-                "public_key_pem": public_key_pem(private_key),
-                "channel_epoch": channel_epoch,
-            },
+            payload=build_hello_payload(local_gateway_id=server.local_gateway_id,
+                public_key_pem=public_key_pem(private_key), channel_epoch=channel_epoch),
         ).encode()
     )
     return FederationChannelSession(

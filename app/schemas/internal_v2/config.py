@@ -5,6 +5,8 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config_sources import ConfigSourceLayer, ConfigSourceURI
+from app.schemas.config_nodes import ConfigNodeInspectionDTO
+from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 
 
 class ConfigDTO(BaseModel):
@@ -147,6 +149,18 @@ class ConfigSourceOriginDTO(BaseModel):
     shadowed_sources: list[str]
 
 
+class ConfigSourceBaselineDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: ConfigSourceURI
+    presence: Literal["present", "absent"]
+    layer_revision: int | None
+    layer_digest: str | None
+    source_generation: int | None
+    file_presence: Literal["present", "absent"] | None
+    file_digest: str | None
+
+
 class ConfigSourceEditDTO(BaseModel):
     idempotency_key: str
     candidate_id: str
@@ -154,6 +168,23 @@ class ConfigSourceEditDTO(BaseModel):
     file_digest: str
     source_saved: bool
     layer_imported: bool
+
+
+class ConfigSourceFanoutWorkspaceDTO(BaseModel):
+    workspace_id: str
+    status: str
+    layer_revision: int | None
+    layer_digest: str | None
+    result: str | None
+    error: str | None
+
+
+class ConfigSourceFanoutDTO(BaseModel):
+    coverage: Literal["observed_only"] = "observed_only"
+    source_generation: int
+    fanout_id: str
+    result: str
+    workspaces: list[ConfigSourceFanoutWorkspaceDTO]
 
 
 class ConfigSourceDocumentDTO(BaseModel):
@@ -173,10 +204,56 @@ class ConfigSourceDocumentDTO(BaseModel):
     json_schema: dict[str, object]
     effective: dict[str, object]
     source_effective: dict[str, object]
+    source_inherited: dict[str, object]
+    source_inherited_origins: list[ConfigSourceOriginDTO]
     layers: list[ConfigSourceLayerViewDTO]
+    nodes: list[ConfigNodeInspectionDTO]
     origins: list[ConfigSourceOriginDTO]
+    source_baseline: dict[str, ConfigSourceBaselineDTO]
+    active_origins: list[ConfigSourceOriginDTO]
     status: ConfigReloadStatusDTO
     edit: ConfigSourceEditDTO | None
+    fanout: ConfigSourceFanoutDTO | None = None
+
+
+class ConfigModelOptionOriginDTO(BaseModel):
+    path: str
+    source_key: str
+    definition: Literal["node", "catalog", "builtin"]
+    definition_path: str
+    node_id: str | None = None
+
+
+class ConfigOptionsInspectionDTO(BaseModel):
+    config_ref: str
+    node_id: str
+    chain: list[ConfigNodeInspectionDTO]
+    local_settings: dict[str, object]
+    inherited_settings: dict[str, object]
+    network: dict[str, object]
+    shared: bool
+    options: dict[str, object]
+    origins: list[ConfigModelOptionOriginDTO]
+    catalog_url: str | None = None
+
+
+class ConfigModelInspectionDTO(ConfigOptionsInspectionDTO):
+    model_ref: ModelReferenceDTO
+    model: str
+
+
+class ConfigProviderInspectionDTO(ConfigOptionsInspectionDTO):
+    provider_id: str
+
+
+class ConfigActiveOptionsInspectionDTO(BaseModel):
+    gateway_id: str
+    workspace_id: str
+    active_revision: int
+    active_digest: str
+    source_baseline: dict[str, ConfigSourceBaselineDTO]
+    provider_options: ConfigProviderInspectionDTO | None = None
+    model_options: ConfigModelInspectionDTO | None = None
 
 
 class ConfigSourcePreflightDTO(BaseModel):
@@ -184,6 +261,10 @@ class ConfigSourcePreflightDTO(BaseModel):
     candidate: dict[str, object]
     candidate_digest: str
     changed_paths: list[str]
+    model_options: ConfigModelInspectionDTO | None = None
+    active_model_options: ConfigModelInspectionDTO | None = None
+    provider_options: ConfigProviderInspectionDTO | None = None
+    active_provider_options: ConfigProviderInspectionDTO | None = None
 
 
 class ConfigStartupContractDTO(BaseModel):

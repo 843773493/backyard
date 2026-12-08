@@ -17,6 +17,7 @@ from app.schemas.internal_v2.persistent_task import (
 )
 from app.schemas.internal_v2.session_navigation.generation_state import GenerationState
 
+from .associations import add_generation_sessions, set_configuration_sessions
 from .store import PersistentTaskStore
 
 
@@ -63,6 +64,7 @@ def install_generator(store: PersistentTaskStore, request: SessionGeneratorImpor
         connection.executemany("INSERT INTO persistent_task_definitions VALUES (?,?,?)", [
             (request.task_id, index, value.model_dump_json()) for index, value in enumerate(configurations, 1)
         ])
+        set_configuration_sessions(connection, request.task_id, request.configuration, store.workspace_id)
         schedule = request.configuration.trigger.schedule()
         if schedule is not None:
             candidate = request.next_run_at or schedule.next_time(request.created_at)
@@ -86,6 +88,9 @@ def install_generator(store: PersistentTaskStore, request: SessionGeneratorImpor
                 run.scheduled_for.isoformat() if run.scheduled_for is not None else None,
                 run.state.model_dump_json() if run.state else None,
             ))
+            if run.state is not None:
+                result = run.state.result(run_id=run.run_id, workspace_id=store.workspace_id, error=run.error)
+                add_generation_sessions(connection, request.task_id, (output.session_id for output in result.outputs))
         connection.execute("INSERT INTO persistent_task_generator_imports VALUES (?,?,?)", (
             request.task_id, request.source_hash, json.dumps(files, ensure_ascii=False),
         ))

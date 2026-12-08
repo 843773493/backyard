@@ -4,7 +4,10 @@ import asyncio
 import json
 from contextlib import nullcontext
 
-from app.agents.tools.skill_loading import create_skill_load_tool
+import pytest
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+from app.agents.tools.skill_loading import SKILL_LOAD_TOOL, create_skill_load_tool
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
@@ -12,6 +15,7 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
+from app.prompting.validation import parse_root_section
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -21,9 +25,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from tests.integration.backend.sessions.rollout_context.test_context_plan_registry import (
-    registry_db as registry_db,  # noqa: PLC0414 - 使用当前文件的正式隔离工作区
-)
 from tests.integration.backend.sessions.rollout_context.test_skill_catalog_shadow_binding import (
     WORKSPACE_BODY,
     _write_shared_skill,
@@ -31,18 +32,19 @@ from tests.integration.backend.sessions.rollout_context.test_skill_catalog_shado
 from tests.integration.backend.sessions.rollout_context.test_skill_catalog_shadow_binding import (
     skill_catalog_owner as skill_catalog_owner,  # noqa: PLC0414 - 真实来源 owner
 )
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
+)
 
 
-async def test_real_skill_refresh_and_modes_share_sealed_body(
-    skill_catalog_owner, frozen_provider_wire, frozen_provider_activation,
-):
-    saver, session, thread, accepted, registry, files, manager = skill_catalog_owner
-    owner = ContextSourceOwnerKey(session, thread)
+@pytest.fixture
+def seal_skill_context(skill_catalog_owner, frozen_provider_wire, frozen_provider_activation):
+    saver, session, thread, accepted, registry, _files, _manager = skill_catalog_owner
     admission = saver.execution_admission(session, thread_id=thread, execution_id=accepted["initial_execution_id"])
     policy = ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={"skill": "model_call"})
-    tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
 
-    def seal(key):
+    def seal(key, manager, *, tools=()):
+        tool_set = ToolSetSnapshot(selection_revision=sha256_jcs(tools), tools=tools)
         with (
             session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
             execution_admission_scope(admission, langgraph_thread_id=thread),
@@ -50,10 +52,56 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(
             return saver.prepare_context_for_provider(
                 session, thread, turn_id=admission.turn_id, execution_id=admission.execution_id,
                 plan_creation_idempotency_key=key, seal_idempotency_key="seal:" + key,
-                context_source_manager=manager, tool_set_supplier=lambda: tools,
+                context_source_manager=manager, tool_set_supplier=lambda: tool_set,
                 **frozen_provider_wire("skill-refresh", "chat_completions"),
                 **frozen_provider_activation(saver, plan_creation_idempotency_key=key, registry=registry, policy=policy),
             )["snapshot"]
+
+    return seal
+
+
+async def test_skill_body_edit_refreshes_frozen_binding_without_resending_catalog(
+    skill_catalog_owner, seal_skill_context,
+):
+    _saver, _session, _thread, _accepted, registry, files, manager = skill_catalog_owner
+    skill_root = files.workspace_root / ".boxteam" / "skills"
+    catalog_id = "skill-entry:workspace:catalog:catalog"
+    tools = (convert_to_openai_tool(SKILL_LOAD_TOOL),)
+
+    async def publish(description: str, body: str) -> None:
+        previous = registry.snapshot(catalog_id).revision
+        _write_shared_skill(skill_root, description, body)
+        async with asyncio.timeout(5):
+            while registry.snapshot(catalog_id).revision == previous:
+                await asyncio.sleep(0.01)
+
+    await publish("目录保持不变", WORKSPACE_BODY)
+    first = seal_skill_context("skill-prompt-before-body-edit", manager, tools=tools)
+    frames = first.seal_binding.prefix.state.frames
+    assert "目录保持不变" in frames[0].content
+    original_catalog = manager.frozen_skill_catalog()
+
+    await publish("目录保持不变", "只有正文更新\n")
+    refreshed = seal_skill_context("skill-prompt-after-body-edit", manager, tools=tools)
+    assert refreshed.seal_binding.prefix.state.frames == frames
+    catalog = manager.frozen_skill_catalog()
+    assert catalog.catalog_revision != original_catalog.catalog_revision
+    assert catalog.entries["shared"].body == "只有正文更新\n"
+
+    await publish("技能目录新描述", "只有正文更新\n")
+    changed = seal_skill_context("skill-prompt-after-description-edit", manager, tools=tools)
+    assert changed.seal_binding.prefix.state.frames[:-1] == frames
+    update, = parse_source_blocks(changed.seal_binding.prefix.state.frames[-1].content)
+    assert update.source_identity == "instruction:skill-catalog"
+    assert update.operation == "update" and "技能目录新描述" in update.body
+
+
+async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owner, seal_skill_context):
+    saver, session, thread, _accepted, registry, files, manager = skill_catalog_owner
+    owner = ContextSourceOwnerKey(session, thread)
+
+    def seal(key):
+        return seal_skill_context(key, manager)
 
     seal("initial-catalog")
     frozen = manager.frozen_skill_catalog()
@@ -90,7 +138,7 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(
         for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)
         if ref.source_identity == new_source]
     assert new_block.body == WORKSPACE_BODY
-    switched, = [block for block in json.loads(new_frame.content)["sources"] if block["source_identity"] == new_source]
+    switched, = [block for block in parse_root_section(new_frame.content, tag="context_sources")["sources"] if block["source_identity"] == new_source]
     assert (switched["source_identity"], switched["revision"], switched["operation"]) == (
         new_source, refreshed["revision"], "replace",
     )
@@ -126,7 +174,7 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(
     # 接受后丢弃驻留 CSM；下一次 preparation 必须从原 owner 控制行和冻结版本恢复。
     manager = ContextSourceManager(owner=owner, control_state_port=saver)
     returned = seal("gateway-body-again")
-    returned_block = json.loads(returned.seal_binding.prefix.state.frames[-1].content)["sources"][0]
+    returned_block = parse_root_section(returned.seal_binding.prefix.state.frames[-1].content, tag="context_sources")["sources"][0]
     assert (returned_block["source_identity"], returned_block["revision"], returned_block["operation"]) == (
         gateway_source, first["revision"], "replace",
     )
@@ -149,5 +197,5 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(
             if sealed is updated:
                 content = projected.messages[-1].content
                 assert isinstance(content, str)
-                assert json.loads(content)["sources"][0]["replaces"] == switched["replaces"]
+                assert parse_root_section(content, tag="context_sources")["sources"][0]["replaces"] == switched["replaces"]
         assert cold.load_context_source_control_states(owner) == saver.load_context_source_control_states(owner)

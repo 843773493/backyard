@@ -105,6 +105,7 @@ ALLOWED_PAYLOADS: dict[str, frozenset[str]] = {
     SemanticKind.USER_INPUT: frozenset(
         {PayloadKind.TEXT, PayloadKind.STRUCTURED_CONTENT}
     ),
+    SemanticKind.TASK_INPUT: frozenset({PayloadKind.STRUCTURED_CONTENT}),
     SemanticKind.ASSISTANT_OUTPUT: frozenset(
         {PayloadKind.TEXT, PayloadKind.STRUCTURED_CONTENT}
     ),
@@ -135,6 +136,7 @@ ALLOWED_PAYLOADS: dict[str, frozenset[str]] = {
 
 ALLOWED_STATUSES: dict[str, frozenset[str]] = {
     SemanticKind.USER_INPUT: frozenset({CanonicalItemStatus.COMPLETED}),
+    SemanticKind.TASK_INPUT: frozenset({CanonicalItemStatus.COMPLETED}),
     SemanticKind.COMPACTION_SUMMARY: frozenset({CanonicalItemStatus.COMPLETED}),
     SemanticKind.RUNTIME_NOTICE: frozenset({CanonicalItemStatus.COMPLETED}),
     SemanticKind.ATTACHMENT: frozenset({CanonicalItemStatus.COMPLETED}),

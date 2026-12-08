@@ -9,22 +9,21 @@ from contextlib import closing
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 
 from app.core.path_utils import workspace_context
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_interrupt_state import SessionInterruptState
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
-    reset_current_request_id,
-    set_current_gateway_id,
-    set_current_request_id,
-)
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import JobStatus
 from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
-from tests.integration.backend.sessions.test_runner_cancellation import _session
 from tests.integration.backend.sessions.test_thread_runtime_runner import RuntimeCase
+from tests.support.rollout.execution import _session
 
 pytest_plugins = ["tests.integration.backend.sessions.test_thread_interrupt_identity"]
 
@@ -84,7 +83,7 @@ async def test_internal_http_interrupt_and_final_commit_have_one_winner(
                 assert response.status_code == 200, response.text
                 assert response.json()["data"]["status"] == "completed"
                 assert case.runner.saver.internal_execution_interrupt(admission) is None
-                assert SessionInterruptState.get(session_id, thread_id=thread_id).interrupt_request_id is None
+                assert job.user_interrupt.request_id is None
             release.set()
             response = await asyncio.wait_for(interrupt_task, 8)
             assert response.status_code == 200, response.text

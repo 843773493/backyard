@@ -41,29 +41,23 @@ class NodeDebugSessionAdmission:
         """在整个 owner 操作期间只持有目标 Session 的写准入 gate。"""
         owner_yielded = False
         try:
-            async with self._session_service.session_write_admission(session_id):
+            resolved_thread_id = thread_id if thread_id is not None else self._path_resolver.main_thread_id(session_id)
+            async with self._session_service.session_write_admission(
+                session_id, new_operation=True, thread_id=resolved_thread_id,
+            ):
                 await self._session_service.get(session_id)
-                try:
-                    resolved_thread_id = (
-                        self._path_resolver.main_thread_id(session_id)
-                        if thread_id is None
-                        else thread_id
-                    )
-                    owner = resolve_node_debug_owner(
-                        self._path_resolver,
-                        session_id=session_id,
-                        thread_id=resolved_thread_id,
-                    )
-                except KeyError as error:
-                    raise FileNotFoundError(
-                        "调试目标 thread 不存在: "
-                        f"session_id={session_id}, thread_id={thread_id}"
-                    ) from error
+                owner = resolve_node_debug_owner(
+                    self._path_resolver, session_id=session_id, thread_id=resolved_thread_id,
+                )
                 owner_yielded = True
                 yield owner
-        except NotFoundError as error:
+        except (KeyError, NotFoundError) as error:
             if owner_yielded:
                 raise
+            if isinstance(error, KeyError) and thread_id is not None:
+                raise FileNotFoundError(
+                    f"调试目标 thread 不存在: session_id={session_id}, thread_id={thread_id}"
+                ) from error
             raise FileNotFoundError(
                 f"调试目标会话不存在或已删除: session_id={session_id}"
             ) from error

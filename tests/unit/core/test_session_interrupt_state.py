@@ -31,16 +31,12 @@ def test_session_interrupt_state_can_clear_explicit_none() -> None:
     assert state.phase == "text"
     assert state.tool_name is None
     assert state.current_text == ""
-    assert state.user_interrupt_reminder_injected is False
-
-    SessionInterruptState.set(session_id, thread_id="thr_state", user_interrupt_reminder_injected=True)
-    assert SessionInterruptState.get(session_id, thread_id="thr_state").user_interrupt_reminder_injected is True
 
     SessionInterruptState.set(session_id, thread_id="thr_state", phase=None)
     assert SessionInterruptState.get(session_id, thread_id="thr_state").phase is None
 
     SessionInterruptState.clear(session_id, thread_id="thr_state")
-    assert SessionInterruptState.get(session_id, thread_id="thr_state").user_interrupt_reminder_injected is False
+    assert SessionInterruptState.get(session_id, thread_id="thr_state").is_default()
 
 
 def test_parallel_tool_state_keeps_remaining_tool_active() -> None:
@@ -175,9 +171,9 @@ def test_non_default_state_is_retained_until_clear() -> None:
     """非默认态是合法状态：不得被默认态重置逻辑误清空，须由 clear 回收。"""
     SessionInterruptState._states.clear()
     try:
-        SessionInterruptState.set("ses_keep", thread_id="thr_state", interrupt_request_id="intr_keep")
+        SessionInterruptState.set("ses_keep", thread_id="thr_state", current_text="保留诊断正文")
         assert (get_workspace_id(), "ses_keep", "thr_state") in SessionInterruptState._states
-        assert SessionInterruptState.get("ses_keep", thread_id="thr_state").interrupt_request_id == "intr_keep"
+        assert SessionInterruptState.get("ses_keep", thread_id="thr_state").current_text == "保留诊断正文"
         SessionInterruptState.clear("ses_keep", thread_id="thr_state")
         assert (get_workspace_id(), "ses_keep", "thr_state") not in SessionInterruptState._states
     finally:
@@ -212,16 +208,11 @@ def test_interrupt_state_requires_explicit_workspace_scope() -> None:
         Context().run(SessionInterruptState.get, "ses_missing_workspace", thread_id="thr_state")
 
 
-def test_sibling_tools_and_cancellation_remain_isolated() -> None:
+def test_sibling_tools_remain_isolated() -> None:
     session_id = "ses_parallel_threads"
     SessionInterruptState.start_tool(session_id, thread_id="main", run_id="same_run", tool_name="read_file")
     SessionInterruptState.start_tool(session_id, thread_id="child", run_id="same_run", tool_name="terminal")
     try:
-        SessionInterruptState.set(session_id, thread_id="main", interrupt_request_id="intr_main", cancellation_reason="user_requested")
-        child = SessionInterruptState.get(session_id, thread_id="child")
-        assert child.active_tool_names == ("terminal",)
-        assert child.interrupt_request_id is None
-        assert child.cancellation_reason is None
         SessionInterruptState.end_tool(session_id, thread_id="main", run_id="same_run")
         SessionInterruptState.clear(session_id, thread_id="main")
         assert SessionInterruptState.get(session_id, thread_id="child").active_tool_names == ("terminal",)

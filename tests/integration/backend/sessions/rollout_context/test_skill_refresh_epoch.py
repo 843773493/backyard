@@ -1,12 +1,11 @@
 """显式 snapshot 在真实 rewind/compaction transition 期间仍须由同一 seal 接受。"""
 
-import json
 
 import pytest
-from langchain_core.messages import AIMessage
 
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.hashing import canonical_json_bytes
+from app.prompting.validation import parse_root_section
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
@@ -20,14 +19,15 @@ from tests.integration.backend.sessions.rollout_context.test_context_epoch_trans
 
 
 @pytest.mark.parametrize("boundary", ["rewind", "compaction"])
-def test_explicit_snapshot_after_pending_transition_is_sealed_once(epoch_case, boundary):
+@pytest.mark.asyncio
+async def test_explicit_snapshot_after_pending_transition_is_sealed_once(
+    epoch_case, boundary, compaction_summary_model,
+):
     case = epoch_case
     if boundary == "rewind":
         case.rewind("checkpoint-first")
     else:
-        case.checkpoint("refresh-compaction", compaction=True, messages=[
-            case.user, AIMessage(content="摘要", id="refresh-summary"),
-        ])
+        await case.compact("refresh-compaction", compaction_summary_model)
     transition = case.pending_rows()[-1]
     assert transition[3:] == ("pending", None)
     binding = case.load_snapshot()
@@ -52,7 +52,10 @@ def test_explicit_snapshot_after_pending_transition_is_sealed_once(epoch_case, b
 
 
 @pytest.mark.parametrize("boundary", ["rewind", "compaction"])
-def test_named_selection_follows_checkpoint_and_does_not_revive_old_source(epoch_case, boundary):
+@pytest.mark.asyncio
+async def test_named_selection_follows_checkpoint_and_does_not_revive_old_source(
+    epoch_case, boundary, compaction_summary_model,
+):
     case = epoch_case
     a = SkillCatalogBinding("switch", "a:activation", "a", "boxteam://workspace/test/resources/skills/a/SKILL.md", "a:1", "选择A\n")
     b = SkillCatalogBinding("switch", "b:activation", "b", "boxteam://workspace/test/resources/skills/b/SKILL.md", "b:1", "选择B\n")
@@ -74,7 +77,7 @@ def test_named_selection_follows_checkpoint_and_does_not_revive_old_source(epoch
         expected, excluded = b, a
         expected_state = selected_states[1]
     else:
-        case.checkpoint("choice-compaction", compaction=True, messages=[case.user, AIMessage(content="摘要", id="choice-summary")])
+        await case.compact("choice-compaction", compaction_summary_model)
         expected, excluded = a, b
         expected_state = selected_states[2]
     case.restart()
@@ -86,7 +89,7 @@ def test_named_selection_follows_checkpoint_and_does_not_revive_old_source(epoch
                if state.source_id == expected_state.source_id)
     assert sealed.durable_fields() == expected_state.durable_fields()
     blocks = [block for frame in rebuilt.seal_binding.prefix.state.frames if frame.source_protocol is not None
-              for block in json.loads(frame.content)["sources"] if block["name"] == "switch"]
+              for block in parse_root_section(frame.content, tag="context_sources")["sources"] if block["name"] == "switch"]
     assert [(block["source_identity"], block["body"]) for block in blocks] == [("skill:" + expected.entry_identity, expected.body)]
     assert "skill:" + excluded.entry_identity in case.manager.deselected_skill_source_ids()
     assert tuple(canonical_json_bytes(case.snapshot({"assembly_id": snapshot.assembly_id}).to_dict()) for snapshot in snapshots) == before

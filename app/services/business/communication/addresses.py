@@ -45,6 +45,15 @@ class GlobalThreadAddress:
 
 
 @dataclass(frozen=True, slots=True)
+class TeamCommunicationScope:
+    team_id: str
+    source_revision: int
+    target_revision: int
+    task_id: str | None = None
+    assigned_turn_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedMainTargetBinding:
     """send/read/wait 目标的 canonical main binding。
 

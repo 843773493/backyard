@@ -5,12 +5,12 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
-from app.gateway.federation.grants import ContextGrantTarget
 from app.schemas.canonical_params import CanonicalGatewayId
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticLogQueryResultDTO,
     GatewayDiagnosticLogQueryScopeDTO,
 )
+from app.schemas.gateway.federation_targets import ContextGrantTarget
 from app.schemas.gateway.search import (
     GatewaySearchScopeRequest,
     GatewaySearchScopeResolutionDTO,
@@ -18,6 +18,7 @@ from app.schemas.gateway.search import (
 )
 from app.schemas.internal_v2.resource_navigation import NavigationResourceURI
 from app.schemas.internal_v2.search import (
+    SearchDiagnosticDTO,
     WorkspaceContextSearchOptionsDTO,
     WorkspaceFileSearchTargetDTO,
     WorkspaceSearchResultDTO,
@@ -43,6 +44,7 @@ class FederatedDiagnosticLogTargetDTO(BaseModel):
 
     gateway_id: CanonicalGatewayId
     scope: GatewayDiagnosticLogQueryScopeDTO
+    gateway_connection_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class FederatedSearchQueryDTO(BaseModel):
@@ -144,6 +146,7 @@ class FederatedSearchBranchDTO(BaseModel):
     error_owner: str | None = None
     reason: str | None = None
     http_status: int | None = Field(default=None, ge=100, le=599)
+    diagnostics: tuple[SearchDiagnosticDTO, ...] = ()
 
 
 class FederatedSearchSummaryDTO(BaseModel):

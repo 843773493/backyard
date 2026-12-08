@@ -5,11 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
-import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,89 +19,26 @@ from app.abstractions.workspace_resources import (
     ResourceTransportGrantRejected,
     RetentionScope,
 )
-from app.container import WorkspaceContainerRegistry
-from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
-from app.core.path_utils import catalog_provider_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    terminal_plugin_gateway_for_workspace,
+from tests.support.processes.resource_recovery import (
+    _assert_force_terminated,
+    _publish_barrier,
+    _spawn,
+    _startup_mount,
 )
-from tests.support.ports import integration_port_block_for_file
-from tests.support.processes.scope import register_test_process
-from tests.support.processes.workspace import terminate_process
+from tests.support.processes.resource_recovery import (
+    resource_processes as resource_processes,  # noqa: PLC0414
+)
+from tests.support.resource_owners.cold_runtime import cold_resource_workspace
+from tests.support.resource_owners.lease_storage import read_lease_snapshot
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 ResourceKind = Literal["terminal", "browser"]
-
-
-def _startup_mount(workspace: Path) -> MountedWorkspace:
-    """子进程只使用当前 Gateway；资源服务不暴露本机直连地址。"""
-    return MountedWorkspace(load_or_create_workspace_id(workspace), workspace)
-
-
-def _publish_barrier(path: Path, identity: dict[str, object]) -> None:
-    pending = path.with_suffix(".pending")
-    pending.write_text(json.dumps(identity), encoding="utf-8")
-    pending.replace(path)
-
-
-def _spawn(
-    stack: ExitStack, command: list[str], *, cwd: Path, logs: Path,
-) -> subprocess.Popen[str]:
-    logs.parent.mkdir(parents=True, exist_ok=True)
-    stdout = stack.enter_context(logs.with_suffix(".stdout.log").open("w"))
-    stderr = stack.enter_context(logs.with_suffix(".stderr.log").open("w"))
-    process = subprocess.Popen(command, cwd=cwd, stdout=stdout, stderr=stderr, text=True)
-    cleanup = lambda: terminate_process(process)
-    stack.callback(cleanup)
-    register_test_process(process, cleanup)
-    return process
-
-
-def _assert_force_terminated(process: subprocess.Popen[str]) -> None:
-    exit_code = process.wait(timeout=10)
-    if os.name == "nt":
-        # Windows 的 Popen.kill() 使用 TerminateProcess，退出码不编码 POSIX signal。
-        assert exit_code != 0
-    else:
-        assert exit_code == -signal.SIGKILL
-
-
-@pytest.fixture
-async def resource_processes(
-    request: pytest.FixtureRequest, integration_workspace_root_path: str,
-    monkeypatch: pytest.MonkeyPatch,
-    prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[Path, Path, TerminalPluginGateway]]:
-    project = Path.cwd().resolve()
-    workspace = Path(integration_workspace_root_path)
-    runtime = TestRunContext.from_test_file(Path(request.node.path)).runtime_root_for_node(request.node.nodeid)
-    runtime.mkdir(parents=True, exist_ok=True)
-    temporary = runtime / "tmp"
-    temporary.mkdir(exist_ok=True)
-    for name in ("TMPDIR", "TMP", "TEMP"):
-        monkeypatch.setenv(name, str(temporary))
-    ports = integration_port_block_for_file(Path(request.node.path))
-    monkeypatch.setenv("PYTHONPATH", str(project))
-    monkeypatch.setenv("BOXTEAM_PROJECT_ROOT", str(project))
-    home = TestRunContext.from_test_file(Path(request.node.path)).boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    async with terminal_plugin_gateway_for_workspace(
-        workspace_root=workspace,
-        artifacts_dir=TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir,
-        gateway_port=ports.port(40), boxteam_home=home,
-        prepared_package_root=prepared_developer_tools_package,
-        plugin_ids=frozenset({"terminal", "browser"}),
-    ) as plugin:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin.gateway_url)
-        yield workspace, runtime, plugin
 
 
 async def _crash_worker(
@@ -152,15 +86,7 @@ async def _crash_worker(
 async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: ResourceKind) -> None:
     identity = json.loads(barrier.read_text(encoding="utf-8"))
     rid = identity["rid"]
-    workspace_id = load_or_create_workspace_id(workspace)
-    with (
-        WorkspaceContainerRegistry(
-            mounted_workspaces=MountedWorkspaceRegistry([_startup_mount(workspace)]),
-            project_root=Path.cwd(),
-        ) as registry,
-        catalog_provider_scope(registry),
-    ):
-        container = registry.get(workspace_id)
+    async with cold_resource_workspace(_startup_mount(workspace)) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         original_stop = owner._transport.stop_resource
         original_delete = owner._transport.delete_resource
@@ -288,15 +214,7 @@ async def _recover_orphan_worker(workspace: Path, barrier: Path, output: Path, k
     rid = identity["rid"]
     start = datetime.fromisoformat(identity["unattached_since"])
     moment = [start + timedelta(minutes=29, seconds=59)]
-    workspace_id = load_or_create_workspace_id(workspace)
-    with (
-        WorkspaceContainerRegistry(
-            mounted_workspaces=MountedWorkspaceRegistry([_startup_mount(workspace)]),
-            project_root=Path.cwd(),
-        ) as registry,
-        catalog_provider_scope(registry),
-    ):
-        container = registry.get(workspace_id)
+    async with cold_resource_workspace(_startup_mount(workspace)) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         try:
             with pytest.MonkeyPatch.context() as patch:
@@ -350,7 +268,7 @@ async def test_force_termination_unknown_stop_new_process_preserves_owner_and_do
     happened: bool,
     retention_scope: RetentionScope,
 ) -> None:
-    workspace, runtime, _plugin = resource_processes
+    workspace, runtime = resource_processes
     barrier = runtime / "stop-receipt-paused.json"
     result = runtime / "recovered.json"
     test_file = str(Path(request.node.path).resolve())
@@ -372,14 +290,14 @@ async def test_force_termination_unknown_stop_new_process_preserves_owner_and_do
         record = next(item for item in json.loads((workspace / ".boxteam" / f"{kind}-resources.json").read_text())["records"] if item["resource_id"] == identity["rid"])
         assert record["status"] == "stopping"
         assert record["retention_scope"] == retention_scope
-        ledger = json.loads((workspace / ".boxteam" / "resources.json").read_text())
+        ledger = read_lease_snapshot(workspace / ".boxteam" / "resources.sqlite")
         assert next(item for item in ledger["leases"] if item["lease_id"] == identity["lease_id"])["status"] == "dispatching"
         child.kill()
         await asyncio.to_thread(_assert_force_terminated, child)
         # 恢复进程尚未启动：活实例已经有持久权威记录，不能靠重扫外部实例补造。
         killed_record = next(item for item in json.loads((workspace / ".boxteam" / f"{kind}-resources.json").read_text())["records"] if item["resource_id"] == identity["rid"])
         assert killed_record == record
-        assert json.loads((workspace / ".boxteam" / "resources.json").read_text()) == ledger
+        assert read_lease_snapshot(workspace / ".boxteam" / "resources.sqlite") == ledger
         if kind == "terminal":
             terminal = TerminalManagerClient(
                 workspace_id=load_or_create_workspace_id(workspace),
@@ -435,7 +353,7 @@ async def test_force_termination_restart_keeps_original_orphan_deadline_and_exac
     kind: ResourceKind,
     reattach: bool,
 ) -> None:
-    workspace, runtime, _plugin = resource_processes
+    workspace, runtime = resource_processes
     barrier = runtime / "detached-orphan.json"
     output = runtime / "recovered-orphan.json"
     test_file = str(Path(request.node.path).resolve())
@@ -469,7 +387,7 @@ async def test_force_termination_restart_keeps_original_orphan_deadline_and_exac
 async def test_real_browser_target_rejection_keeps_owner_verified_and_grant_unissued(
     resource_processes: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, race: str,
 ) -> None:
-    workspace, runtime, _plugin = resource_processes
+    workspace, runtime = resource_processes
     async with workspace_tool_runtime(workspace, startup_mount=_startup_mount(workspace)) as (container, session_id, context):
         owner = container.browser_resource_owner
         browser = await owner.create_browser(

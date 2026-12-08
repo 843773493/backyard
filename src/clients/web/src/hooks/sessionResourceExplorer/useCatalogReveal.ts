@@ -1,3 +1,4 @@
+import { t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { useCallback, useEffect, useState } from 'react';
 import { getSessionCatalogBreadcrumb } from '../../api/session/sessionCatalog';
@@ -9,6 +10,7 @@ export interface CatalogRevealRequest {
   target: GatewayWorkspaceRequestTarget;
   nodeId: string;
   focus: boolean;
+  minimumCatalogRevision?: number;
   signal: AbortSignal;
   complete: () => void;
   fail: (error: unknown) => void;
@@ -22,17 +24,17 @@ export function useCatalogReveal(apiPort: number, request: CatalogRevealRequest 
   const ready = navigation !== null && navigation !== undefined;
   useEffect(() => {
     if (!request || request.signal.aborted) return;
-    if (navigationError) { request.fail(new Error(navigationError)); return; }
+    if (navigationError) { request.fail(navigationError); return; }
     if (!ready) return;
     let active = true;
-    void getSessionCatalogBreadcrumb(apiPort, request.target, request.nodeId, { signal: request.signal })
+    void getSessionCatalogBreadcrumb(apiPort, request.target, request.nodeId, { signal: request.signal, minimumCatalogRevision: request.minimumCatalogRevision })
       .then(async breadcrumb => {
         if (!active) return;
         request.signal.throwIfAborted();
         if (breadcrumb.items.at(-1)?.node_id !== request.nodeId || breadcrumb.items.at(-1)?.kind !== 'folder') {
-          throw new Error(`文件夹命中已失效：${request.nodeId}`);
+          throw new Error(t('navigation.catalog.folderHitExpired', request.nodeId));
         }
-        await revealSearchResult(gatewayWorkspaceKey(request.target), breadcrumb.items.map(item => item.node_id), 'folder');
+        await revealSearchResult(gatewayWorkspaceKey(request.target), breadcrumb.items.map(item => item.node_id), 'folder', request.minimumCatalogRevision, request.signal);
         if (active && !request.signal.aborted) setMountedRequest(request);
       })
       .catch(error => { if (active) request.fail(error); });
@@ -41,7 +43,7 @@ export function useCatalogReveal(apiPort: number, request: CatalogRevealRequest 
 
   const reveal = useCallback((element: HTMLButtonElement | null) => {
     if (!element || !request || mountedRequest !== request || request.signal.aborted) return;
-    if (element.disabled) { request.fail(new Error(`文件夹正在删除：${request.nodeId}`)); return; }
+    if (element.disabled) { request.fail(new Error(t('navigation.catalog.folderDeleting', request.nodeId))); return; }
     element.scrollIntoView({ block: 'nearest' });
     if (request.focus) element.focus({ preventScroll: true });
     request.complete();

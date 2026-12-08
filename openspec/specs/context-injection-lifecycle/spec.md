@@ -10,7 +10,9 @@
 
 ### Requirement: 已提交上下文前缀必须保持字节级稳定
 
-系统 SHALL 把 Provider profile 下按 plan ordinal 排序并序列化的 wire context item frames 作为稳定前缀边界。在同一 prefix epoch 内，新 sealed assembly 必须完整保留父 assembly 的 context bytes，并且只能在其后追加新 item；不得修改旧 item 的 role、正文、content block、空白、编码、顺序或序列化。同一 epoch还必须绑定完全相同的 Provider projection profile、ToolSetRef和影响 root/tool visibility的 policy hash。首次组装、实际发生的上下文压缩重建、rewind重建和 ToolSet hard rebase可以建立重建前缀的新 epoch；此外，模型路由明确选择不同 Provider profile（包括真实失败后的 fallback）时，MUST 以 `provider_changed` 建立仅重投影的 epoch，复用上一 sealed assembly 的正文、角色、来源身份及顺序，不重新观察来源、编译 root、刷新 view 或伪造 ToolSet change。
+系统 SHALL 把 Provider profile 下按 plan ordinal 排序并序列化的 wire context item frames 作为稳定前缀边界。在同一 prefix epoch 内，新 sealed assembly 必须完整保留父 assembly 的 context bytes，并且只能在其后追加新 item；不得修改旧 item 的 role、正文、content block、空白、编码、顺序或序列化。同一 epoch还必须绑定完全相同的 Provider projection profile、ToolSetRef和影响 root/tool visibility的 policy hash。首次组装、实际发生的上下文压缩重建、rewind重建和 ToolSet hard rebase可以建立重建前缀的新 epoch；此外，模型路由明确选择不同 Provider profile（包括真实失败后的 fallback）且没有实际compaction时，MUST 以 `provider_changed` 建立仅重投影的 epoch，复用上一 sealed assembly 的正文、角色、来源身份及顺序，不重新观察来源、编译 root、刷新 view 或伪造 ToolSet change。
+
+实际模型选择后的容量准备 MUST 先区分重投影与正文替换。纯provider_changed保留上述冻结内容合同；若较小窗口必须改变active history，系统 SHALL 显式经原compaction owner应用适用候选或完成阻断生成，登记compaction原因并生成新view／plan／assembly和request hash。两类原因可由原epoch owner在同seal记录，但不得以provider_changed名义偷偷替换正文或重新观察来源。候选ready本身不改变view、epoch或已封存请求。
 
 #### Scenario: 普通 source 更新只追加后缀
 
@@ -27,6 +29,16 @@
 - **WHEN** 同一 sealed assembly 因 Provider transport 或进程恢复而重试
 - **THEN** 系统复用已封存的 item 顺序和 Provider serialization，不重新投影、合并或格式化上下文
 
+#### Scenario: 回退保留目标检查点的有效请求前缀
+
+- **WHEN** 回退开启新 prefix epoch，且目标检查点引用的封存 assembly 与本次请求使用相同 Provider profile 和 ToolSet 兼容键
+- **THEN** 系统沿目标 assembly 的发送顺序复用仍有效的连续前缀，从第一条不再有效的帧开始重建。仍在回退边界内且来源版本、正文、角色、追踪和替换关系均相同的帧保持原字节与消息分组，包括由已冻结资源派生的 MCP 指引。等价的完整 root 保留原封装，内部 epoch 原因不触发 `activate` 到 `restore` 的改写。已移除或确实变化的来源仍按原生命周期规则处理，旧 assembly 保持不可变。
+
+#### Scenario: 采用压缩摘要时保持未变的 system
+
+- **WHEN** 采用摘要后重建前缀，新 system 的来源协议、完整来源顺序、身份、版本、正文、追踪和替换关系均与前驱一致
+- **THEN** 新 epoch SHALL 沿用前驱 system 的模型可见封装字节，不因 `activate`／`restore` 重编码；新 epoch 和来源 provenance 仍如实封存，不修改旧 assembly。来源有实际变化时仍编译当前有效 system。
+
 #### Scenario: 稳定前缀校验失败
 
 - **WHEN** 新 assembly 的父前缀长度、hash 或逐字节内容与已提交父 assembly 不一致
@@ -39,7 +51,7 @@
 
 #### Scenario: 跨 Provider fallback 保留冻结上下文
 
-- **WHEN** 实际路由选中的 Provider 在请求或流迭代阶段失败，随后选择不同协议或 profile 的候选
+- **WHEN** 实际路由选中的 Provider 在请求或流迭代阶段失败，随后选择不同协议或 profile 的候选，且本次不需要实际compaction
 - **THEN** owner 在同一封存事务发布 `provider_changed` epoch 和新 profile 请求，旧 assembly 保持不可变；root 正文及 provenance、已有 canonical/source frame 的正文、角色和顺序完整保留，只转换投影并按原合同追加新 item。失败和成功请求均保留各自可重建的 request hash；工具循环后再次选择候选以及进程重启恢复仍能读取全部历史，不因上次失败的 profile 锁死
 
 #### Scenario: 合法边界应用 pending Provider profile
@@ -56,6 +68,16 @@
 
 - **WHEN** 下一次模型请求的 ToolSetRef或工具 policy hash不同于当前 applied binding
 - **THEN** 系统不得在旧 prefix epoch继续 seal或只追加工具切换文本，必须先执行 ToolSet hard rebase
+
+#### Scenario: 小窗口fallback需要真实压缩
+
+- **WHEN** 实际fallback模型的容量不足以容纳旧冻结输入，而可用候选能够适配
+- **THEN** 原owner先显式应用compaction并按新预算封存该候选模型请求，保留compaction与provider_changed真实原因；旧失败请求和assembly保持不变，新正文拥有新的请求身份
+
+#### Scenario: 仅后台候选完成
+
+- **WHEN** 当前请求仍在运行，后台摘要候选ready
+- **THEN** 不替换当前请求正文、不推进source applied revision或prefix epoch，只在下一合法请求准备边界按真实预算决定应用
 
 ### Requirement: 所有上下文 mutation 必须经唯一 owner 并保持 domain 分工
 
@@ -102,7 +124,7 @@ CSM/source producer MUST以 typed `SourceObservation`、`ApplySourceLifecycleDec
 
 系统 SHALL 将 ToolSetSnapshot/ToolSetRef保持为独立于 canonical message和 CSM source的Provider可见权威事实。Provider `tools` SHALL仅包含按capability profile选出的少量直接工具和始终存在、名称/schema/description固定的`invoke_extension_tool(tool_name, arguments)`；其描述不得枚举内部target。直接工具或信封自身的Provider可见名称、schema、description、visibility、确认policy发生有效变化 SHALL产生 desired ToolSet revision；owner MUST在安全边界通过hard rebase生效。内层ExtensionToolCatalog的MCP/内置/自定义target增删改、schema、目录revision或执行时权限变化不属于ToolSetRef，不得仅因此创建prefix epoch。hard rebase MUST封存新的 ToolSetSnapshot/Ref、创建 `epoch_reason=toolset_changed`的新 prefix epoch并重编译 root context、active canonical/source projection和 tools；不得向旧 context追加“工具已切换”之类的软通知，也不得修改 in-flight sealed assembly。
 
-ToolSelectionStore/ToolService SHALL只拥有 workspace/agent级 desired selection及其控制面 revision；直接工具选择影响Provider ToolSet，扩展目标选择只影响ExtensionToolCatalog。每次新 preparation 的完整 desired ToolSetSnapshot MUST由该 SessionThread ContextStore owner冻结，并与当前合法执行链的 sealed assembly binding 比较。该 binding MUST是 applied ToolSetRef/revision 的唯一权威；工具正文、policy 和 wire tool order MUST共同参与 revision/compatibility 校验。ToolSetSnapshot 作为 typed prepare/seal 输入，不另建 SwitchToolSetIntent 或独立 SessionControl observed/applied 字段。applied 与 ExtensionCatalogBindingRef及其原始model-call binding MUST在同一成功 seal 边界保存；失败 preparation/seal 不得提前推进 applied。恢复或重放历史 assembly MUST使用两种已封存binding，不得用当前 desired selection反推历史工具集或扩展目标。
+ToolSelectionStore/AgentToolSettingsService SHALL只拥有 workspace/agent级 desired selection及其控制面 revision；直接工具选择影响Provider ToolSet，扩展目标选择只影响ExtensionToolCatalog。每次新 preparation 的完整 desired ToolSetSnapshot MUST由该 SessionThread ContextStore owner冻结，并与当前合法执行链的 sealed assembly binding 比较。该 binding MUST是 applied ToolSetRef/revision 的唯一权威；工具正文、policy 和 wire tool order MUST共同参与 revision/compatibility 校验。ToolSetSnapshot 作为 typed prepare/seal 输入，不另建 SwitchToolSetIntent 或独立 SessionControl observed/applied 字段。applied 与 ExtensionCatalogBindingRef及其原始model-call binding MUST在同一成功 seal 边界保存；失败 preparation/seal 不得提前推进 applied。恢复或重放历史 assembly MUST使用两种已封存binding，不得用当前 desired selection反推历史工具集或扩展目标。
 
 #### Scenario: model call 期间修改工具选择
 
@@ -249,7 +271,12 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 ### Requirement: Root system 与 post-user source role 必须按位置确定
 
-每个source owner SHALL用typed `root_placement=root_eligible|tail_only`声明根指令资格，CSM不得从路径、文本或`extensions`推断。每个合法prefix epoch的最顶层root context SHALL至多投影为一个`wire_role=system` source item。首次assembly及实际compaction、rewind、Provider ToolSet hard rebase或fork目标首次assembly时，compiler MAY把仍在active view且被owner声明`root_eligible`的受信来源当前完整状态按确定顺序合并成该新root；`tail_only`来源，包括默认外部MCP工具指引，只能作为user-role数据。除此之外，第一条真实用户消息之后任何source完整内容、delta或恢复 SHALL作为独立逻辑item追加，按本spec的来源消息分组合同投影为`wire_role=user`消息，不得改写、合并或前插旧前缀。新epoch物化必须记录base/delta lineage并避免重复选择，旧canonical item和sealed assembly保持字节不变。wire role不能改变canonical source identity、scope或Turn归属；多个逻辑source item允许共享一条新wire消息，不改变其独立生命周期。
+每个source owner SHALL用typed `root_placement=root_eligible|tail_only`声明根指令资格，CSM不得从路径、文本或`extensions`推断。每个合法prefix epoch的最顶层root context SHALL至多投影为一个`wire_role=system` source item。首次assembly及实际compaction、rewind、Provider ToolSet hard rebase或fork目标首次assembly时，compiler MAY把仍在active view且被owner声明`root_eligible`的受信来源当前完整状态按确定顺序合并成该新root；`tail_only`来源，包括扩展工具指引，只能作为user-role数据。除下述扩展工具指引基线外，第一条真实用户消息之后任何source完整内容、delta或恢复 SHALL作为独立逻辑item追加，按本spec的来源消息分组合同投影为`wire_role=user`消息，不得改写、合并或前插旧前缀。新epoch物化必须记录base/delta lineage并避免重复选择，旧canonical item和sealed assembly保持字节不变。wire role不能改变canonical source identity、scope或Turn归属；多个逻辑source item允许共享一条新wire消息，不改变其独立生命周期。
+
+#### Scenario: 扩展工具指引基线先于可变历史
+
+- **WHEN** 首次组装或实际重建前缀（包括采用压缩摘要），且本次冻结扩展目录有非空指引
+- **THEN** 系统 SHALL 将完整指引作为独立的 `user` 来源帧，紧跟 system root（若有），位于摘要及会话消息之前，不与其它动态来源合并；相同指引在相同投影位置使用相同的完整基线编码，不因先前已应用而改写正文。只重投影的 Provider 切换和 rewind 保留原有行为，不为此移动已封存帧。已封存 epoch 内的目录更新、隐藏及清空仍按原安全边界在尾部追加，不通过前插或原地替换破坏稳定前缀。
 
 #### Scenario: 首次组装 root context
 
@@ -274,7 +301,7 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 #### Scenario: ToolSet hard rebase 重编译条件化 root
 
 - **WHEN** ToolSet变化使一个仅在特定工具 policy下启用的初始 instruction source改变 included状态
-- **THEN** assembly compiler只在新的 `toolset_changed` epoch按owner的`root_placement`重编译最顶层root system item；`tail_only`和真实用户/工具协议事实仍保留其原有顺序与role，旧sealed assembly不变
+- **THEN** assembly compiler只在新的 `toolset_changed` epoch按owner的`root_placement`重编译最顶层root system item；除按上述规则重新物化扩展工具指引基线外，`tail_only`和真实用户/工具协议事实仍保留其原有顺序与role，旧sealed assembly不变
 
 ### Requirement: CSM 来源内容必须统一封装并向模型解释更新语义
 
@@ -282,7 +309,15 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 系统 SHALL 提供集中且版本化的CSM模型使用提示，说明这些消息来自应用上下文管理器、与真实用户任务的区别、来源与版本的对应关系，以及unified diff上下文行、删除行和新增行的含义。提示 MUST说明新版替代同来源旧版、删除行对应的旧规则不再生效、完整替换的适用范围，以及untrack只停止未来更新而不撤销正文。跨来源显式切换 MUST说明旧、新来源的替代关系，不能把它解释为对其它来源的普遍撤销。包装、提示和wire role MUST NOT提升来源的信任资格或改变既有指令优先级。该提示自身 MUST经过已登记instruction来源和同一seal链路，不得由Provider adapter临时拼入。
 
-新来源协议 SHALL使用显式`boxteam-context-sources:v2`及frame标记`source_protocol=2`，以`replaces`列出被替代的`source_identity`与`revision`。同来源更新 MUST列出精确基准；跨来源替代仅允许显式切换同名Skill。软件 MUST按有序封存内容核对可见目标的名称与类型，不能替代canonical用户或工具事实。历史v1来源块 MUST按原协议解析、重编码和重放，不能补写替代字段或改变原sealed bytes；新旧帧可在同一继承前缀中共存。
+新来源协议 SHALL使用显式`boxteam-context-sources:v3`及frame标记`source_protocol=3`，由已有结构化提示注册表、Factory和校验入口统一生成与检查`<context_sources encoding="json" trust="source_defined">…</context_sources>`，不得另建一套标签拼装规则。标签内的JSON以`replaces`列出被替代的`source_identity`与`revision`；`source_defined`沿用各来源的原有信任资格，不将正文提升为控制指令。同来源更新 MUST列出精确基准；跨来源替代仅允许显式切换同名Skill。软件 MUST按有序封存内容核对可见目标的名称与类型，不能替代canonical用户或工具事实。历史v1/v2来源块 MUST按原协议解析、重编码和重放，不能补写字段、标签或改变原sealed bytes；新旧帧可在同一继承前缀中共存。本项不改变数据库schema。
+
+从未发布过且正文为空的来源 SHALL不产生模型可见激活消息；已发布来源后来清空时 MUST保留相应更新或撤销，不能因空正文丢掉已生效规则的删除。来源标签是背景上下文边界，集中提示 MUST说明模型应继续处理真实用户任务，无需确认收到或复述元数据。普通用户正文出现同名标签 MUST NOT据此被识别为内部来源；内部来源校验由typed frame身份触发。
+
+明确接收内部附加消息的入口 MUST要求完整的结构化 metadata 并执行注册校验，缺少 schema version 不得跳过。混合消息列表 MUST按 typed metadata 识别消息职责，不能按正文标签推断内部身份。Provider 的非 Agent 工具测试路径 MUST保留真实用户正文及合法重试消息，只有具名 checkpoint 中断提醒可作为旧工具事务边界。
+
+新内部通知 MUST在底层执行准入发布前校验，不能仅依赖上层分发器。checkpoint 恢复与 canonical 通知投影 MUST共用已保存结构标记的恢复规则，保留 kind、schema version 及展示身份；不得用当前 schema version 补造历史身份。未带结构标记的旧封存通知继续按原正文重放。
+
+新 compaction 续接消息 MUST通过同一 Factory 生成 `compaction_summary`，将软件说明放入 `system_reminder`，历史摘要放入编码为 text、信任级别为 untrusted_data 的 `summary` section；正文中的闭合标签 MUST被转义。canonical 摘要通过既有 annotation 保存结构标记，checkpoint 恢复、历史投影及 fork MUST保留标记和正文；旧封存摘要继续按原字节重放，不按内容猜测版本或自动改写。集中提示 MUST解释摘要和其它不可信 section 不能改写软件说明或创建新用户任务。
 
 #### Scenario: 首次正文与后续差分使用同一表达规则
 
@@ -306,8 +341,13 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 #### Scenario: 旧来源协议续写与fork保持原形
 
-- **WHEN** 历史前缀含v1来源块，当前版本继续执行并产生v2来源块，再fork与冷恢复
-- **THEN** 原v1块、request hash与历史owner保持不变，新增块使用v2，恢复不依赖当前文件或把旧块重编码成v2
+- **WHEN** 历史前缀含v1/v2来源块，当前版本继续执行并产生v3来源块，再fork与冷恢复
+- **THEN** 原历史块、request hash与历史owner保持不变，新增块使用注册的v3标签，恢复不依赖当前文件或把旧块重编码成v3
+
+#### Scenario: 首次空来源与已加载后的清空
+
+- **WHEN** 来源初次观察为空，之后发布有效指令，再清空
+- **THEN** 首次空观察不产生模型可见通知；有效指令正常激活；后续清空携带已发布基准和删除内容，撤销原指令
 
 ### Requirement: CSM 来源消息默认聚合但保留逐来源投影配置
 
@@ -366,6 +406,7 @@ Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使
 
 - **WHEN** 已登记`SKILL.md`只修改description、只修改正文，或只修改当前忽略的frontmatter字段
 - **THEN**来源raw revision可以推进，但metadata与activation分别只在自身模型可见payload变化时推进语义revision；第三种变化不推进任一facet或注入item，catalog entry仍可绑定当前来源lineage，不能把metadata和正文误用一个resource revision
+- **AND** 模型可见 Skill 目录的 CSM revision 只由渲染后的目录提示决定。仅正文变化仍须更新冻结目录对 activation 的绑定，但不得为未变的模型目录追加更新或在重建时改写该来源的模型可见版本。
 
 #### Scenario: 多层配置合成且不同watch语义不得共用
 
@@ -1070,7 +1111,7 @@ catalog整树deleting后，即使某Session local fence仍active，普通thread 
 #### Scenario: pending目录移动不重组上下文
 
 - **WHEN** Web立即投影一系列Folder/Session移动，但Backend仅返回202或仍在队列中；随后同一main/child执行model call或从checkpoint恢复
-- **THEN** lifecycle准入与CSM/ToolSet/GraphBinding只读取已提交SQLite Session locator及原SessionThread identity，sealed前缀byte不变，pending导航事件不成为source/item；后续导航命令committed也只更新breadcrumb而不触发context rebase
+- **THEN** lifecycle准入与CSM/ToolSet读取已提交SQLite Session locator及原SessionThread identity，Graph 按 itemized 定义的新执行或固定检查点续跑规则选择。sealed前缀byte不变，pending导航事件不成为source/item；后续导航命令committed也只更新breadcrumb而不触发context rebase
 
 #### Scenario: 排队删除与已提交删除采用不同准入边界
 
@@ -1095,7 +1136,7 @@ tracked source 变化 MUST 继续由 Resource Observation Platform 异步观察�
 
 ### Requirement: 生命周期场景必须进入统一 Web Integration 验收模块
 
-本轮非协作的 main/child capability、CSM/Skill、resident runtime、fork／冻结来源／pinned retention 与附件释放重建 SHALL 由 itemized 原 test_conversation_lifecycle.py 的 Python owner 编排，复用真实 Gateway／Workbench 和既有隔离 fixture，不创建重复 E2E。测试 MUST 保留基础两轮 item／顺序／时长／刷新断言，并比较 cold/restart 的 GraphBinding、factory revision、sealed bytes 和 request_hash；DOM、API／history／SSE、trace 与持久事实须共同证明行为，不能只验证 helper。
+本轮非协作的 main/child capability、CSM/Skill、resident runtime、fork／冻结来源／pinned retention 与附件释放重建 SHALL 由 itemized 原 test_conversation_lifecycle.py 的 Python owner 编排，复用真实 Gateway／Workbench 和既有隔离 fixture，不创建重复 E2E。测试 MUST 保留基础两轮 item／顺序／时长／刷新断言，核对冷读前后创建记录与已封存的 bytes、request_hash 保持一致，并核对新执行采用当前 Graph。仅固定检查点续跑需要匹配原执行的 factory revision 与调度证明。DOM、API／history／SSE、trace 与持久事实须共同证明行为，不能只验证 helper。
 
 本轮验收 SHALL 按已授权场景提供合取证据，使用原 model_stream 按 Thread／model-call identity 匹配和进程外超时／内存保护。外置 harness 只能控制时间或暂停，不写业务状态；工作区／BOXTEAM_HOME／端口隔离，teardown 仅关闭自身进程。已有准确原件 MAY 按源码依赖复用；包含延期 team／跨 Session 通信的完整 default MUST NOT 成为本轮前置，也不能将未跑场景算通过。
 
@@ -1108,3 +1149,24 @@ tracked source 变化 MUST 继续由 Resource Observation Platform 异步观察�
 
 - **WHEN** 某本轮必做场景只有 helper、健康接口、文档校验或未经核对的历史收据
 - **THEN** 该场景保持未完成，补与行为及风险对应的产品验证；不以延期拆分放宽身份、顺序、授权、事务或恢复断言
+
+### Requirement: 可重排队列按首次领取冻结消费上下文
+
+用户输入 acceptance SHALL 先冻结稳定身份及正文；调度队列的首次领取 SHALL 在同一 rollout 写事务分配消费顺序、发布该用户 Turn 的活动上下文位置并冻结 runtime notice 消费选集。重排不修改准入提交，恢复同一 claim 不重新选取 notice。上下文因果边界 SHALL 排除尚未领取或后领取执行的输入和私有结果，包含已先执行的用户消息。未领取持久任务提示不提前消费。未执行就撤回的消息仍有可读的取消历史，但不因历史展示而被当作已领取执行。
+
+#### Scenario: 后接受消息先领取
+
+- **WHEN** B 后于 A 接受，但用户将 B 排在 A 前且 B 首先领取
+- **THEN** B 的 sealed request 不含未领取 A；之后 A 的 request 使用 B、A 的实际消费顺序，原 acceptance 身份、封存历史与已消费 notice 不被改写
+
+### Requirement: 派生摘要封存不能推进主上下文消费
+
+后台摘要请求 SHALL 独立封存其冻结输入，沿原派生请求选择合同保持与主请求隔离。其封存／完成不得推进主上下文latest assembly、prefix epoch、source applied checkpoint、待注入通知消费或ToolSet绑定。后继普通请求只从真实主assembly续接，不能以“最后封存的任意请求”判断主前缀。派生输入只读取冻结来源，不安装当前Skill目录、观察新文件或修改主live CSM。候选范围的资源保留由原owner显式持有。
+
+#### Scenario: 摘要是最近封存的请求
+- **WHEN** 前台请求P后，后台摘要S完成封存，随后普通请求Q开始
+- **THEN** Q仍沿P的主prefix及真实追加内容继续，S追加的任务指令、拒绝结果与输出不进入Q；S保持可复用来源root／tools但其执行权限收窄不改变主ToolSet，主来源applied状态未被S提前确认
+
+#### Scenario: 摘要期间Skill发生变化
+- **WHEN** 摘要只读取冻结Skill revision A，主运行当前发布revision B
+- **THEN** 摘要只使用其已保存A引用，不刷新主CSM或把B标记已消费；候选采用按实际依赖判定，下一主请求正常处理B

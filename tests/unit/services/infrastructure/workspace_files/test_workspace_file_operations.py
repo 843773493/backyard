@@ -3,31 +3,57 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import json
+import sqlite3
+from contextlib import aclosing
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 
 from app.api import workspace as workspace_api
-from app.api.deps import get_request_id, get_workspace_service, verify_local_token
+from app.api.deps import get_workspace_service, verify_local_token
+from app.api.workspace_file_transfers import (
+    file_transfer_events,
+    get_file_transfer_details,
+)
+from app.core.identifier import create_prefixed_id
+from app.core.workspace_upload_paths import upload_staging_root
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,
 )
+from app.schemas.internal_v2.workspace_file_transfers import (
+    AttachmentUploadStart,
+    WorkspaceUploadStart,
+)
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.file_transfers.up2k import (
+    Up2kEndpoint,
+    wire_chunk_hash,
+)
+from app.services.infrastructure.workspace_file_watch_service import (
+    WorkspaceFileWatchService,
+)
 from app.services.infrastructure.workspace_files import operations as operations_module
+from app.services.infrastructure.workspace_files.attachment_transfers import (
+    AttachmentUploadOwner,
+)
+from app.services.infrastructure.workspace_files.events import file_events
 from app.services.infrastructure.workspace_files.filesystem import (
     FileEffectUnverifiedError,
 )
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,
+    WorkspaceTransferPublicationDeniedError,
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
+from tests.harness.python.run_context import TestRunContext
+from tests.support.workspace_file_transfers import deliver_upload
 
 
 @pytest.fixture
@@ -65,6 +91,311 @@ async def terminal(case, receipt):
     raise AssertionError("文件操作未在有界时间收口")
 
 
+async def test_transfer_observers_share_sql_reads_and_idle_wait(file_case):
+    case = file_case
+    reads = []
+    database = case.owner.store._db
+    database.set_trace_callback(lambda sql: reads.append(sql) if "json_type(payload,'$.transfer')" in sql else None)
+    subscriptions = [(await file_transfer_events(case.service, "local")).body_iterator for _ in range(2)]
+    async with asyncio.timeout(2):
+        for frame in await asyncio.gather(*(anext(source) for source in subscriptions)):
+            assert '"event":"snapshot_begin"' in frame
+        for frame in await asyncio.gather(*(anext(source) for source in subscriptions)):
+            assert '"event":"snapshot_end"' in frame
+    consumers = [asyncio.create_task(anext(source)) for source in subscriptions]
+    try:
+        await asyncio.sleep(0.1)
+        assert len(reads) == 1 and all(not consumer.done() for consumer in consumers)
+        command = await intent(case)
+        start = WorkspaceUploadStart(intent=command, client_id=uuid4().hex,
+                                     files=[{"path": "shared.txt", "size": 3, "hashes": [wire_chunk_hash(b"abc")]}])
+        accepted = await case.owner.upload_receiver.begin("target", "workspace", start, "local")
+        async with asyncio.timeout(2):
+            left, right = await asyncio.gather(*consumers)
+        assert left == right and accepted.operation_id in left
+        assert len(reads) == 2
+    finally:
+        database.set_trace_callback(None)
+        for consumer in consumers:
+            consumer.cancel()
+        await asyncio.gather(*consumers, return_exceptions=True)
+        for source in subscriptions:
+            await source.aclose()
+    assert case.owner.upload_receiver._observed_records is None
+
+
+async def test_slow_transfer_observer_recovers_during_real_owner_progress(file_case, monkeypatch, request):
+    owner = file_case.owner
+    receiver = owner.upload_receiver
+    command = await intent(file_case)
+    pieces = [(f"buffer-{index}.txt", bytes([65 + index])) for index in range(7)]
+    manifest = WorkspaceUploadStart(intent=command, client_id=uuid4().hex,
+        files=[{"path": name, "size": len(data), "hashes": [wire_chunk_hash(data)]} for name, data in pieces])
+    accepted = await receiver.begin("target", "workspace", manifest, "local")
+    operation_id = accepted.operation_id
+    receiver.claim(receiver.get(operation_id, "local"), manifest.files, "local")
+    endpoint = Mock(spec=Up2kEndpoint)
+
+    async def handshake(part, *, recover_conflict):
+        assert recover_conflict
+        return "temporary-transfer-handle", part.hashes
+
+    async def write_part(part, handle, chunk_hash, length, body):
+        data = b"".join([piece async for piece in body])
+        assert handle == "temporary-transfer-handle" and len(data) == length and wire_chunk_hash(data) == chunk_hash
+        part.directory.mkdir(parents=True)
+        part.path.write_bytes(data)
+
+    async def body(data):
+        yield data
+
+    endpoint.handshake = AsyncMock(side_effect=handshake)
+    endpoint.chunk = AsyncMock(side_effect=write_part)
+    changes = owner.transfer_changes
+    pending = [(await receiver.handshake(receiver.get(operation_id, "local"), index, endpoint))[0]
+               for index in range(len(pieces))]
+    async with asyncio.timeout(2):
+        while changes._scheduled:
+            await asyncio.sleep(0.01)
+    channel = changes._channel
+    publish = channel.publish
+    actual_sizes = []
+    overflows = []
+
+    def measure(event):
+        receipts = publish(event)
+        actual_sizes.append(max(item.queue.qsize() for item in channel._subscribers.values()))
+        overflows.extend(receipt.subscription_id for receipt in receipts if receipt.overflow)
+        return receipts
+
+    wakeups = Mock(wraps=changes._arm)
+    reads = Mock(wraps=owner.store.transfer_changes)
+    fast, slow = [(await file_transfer_events(file_case.service, "local")).body_iterator for _ in range(2)]
+    async with aclosing(fast), aclosing(slow), asyncio.timeout(8):
+        for expected in ("snapshot_begin", "snapshot_item", "snapshot_end"):
+            frames = await asyncio.gather(anext(fast), anext(slow))
+            assert frames[0] == frames[1] and json.loads(frames[0])["event"] == expected
+        with monkeypatch.context() as patch:
+            patch.setattr(changes, "_arm", wakeups)
+            patch.setattr(channel, "publish", measure)
+            patch.setattr(owner.store, "transfer_changes", reads)
+            for index, (_, data) in enumerate(pieces):
+                async with receiver.lock(operation_id):
+                    current = receiver.get(operation_id, "local")
+                    await receiver.chunk(current, index, pending[index], len(data), body(data), endpoint)
+                frame = json.loads(await anext(fast))
+                assert frame["event"] == "transfer"
+                view = frame["data"]
+                assert view["receipt"]["operation_id"] == operation_id
+                assert sum(part["confirmed"] for part in view["files"]) == index + 1
+            assert overflows and max(actual_sizes) == 4 and channel._history is None
+            assert wakeups.call_count == reads.call_count == len(pieces)
+        assert json.loads(await anext(slow))["event"] == "snapshot_begin"
+        recovered = json.loads(await anext(slow))
+        assert recovered["event"] == "snapshot_item" and recovered["data"] == view
+        assert json.loads(await anext(slow))["event"] == "snapshot_end"
+        await slow.aclose()
+        async with receiver.lock(operation_id):
+            queued = await receiver.ready(receiver.get(operation_id, "local"), "local", "file-pressure-product")
+        committed = await terminal(file_case, queued)
+        assert committed.state == "committed"
+        async for frame in fast:
+            event = json.loads(frame)
+            if event["event"] == "transfer" and event["data"]["receipt"]["state"] == "committed":
+                assert event["data"]["receipt"]["receipt_revision"] == committed.receipt_revision
+                break
+        assert all((file_case.workspace / "target" / name).read_bytes() == data for name, data in pieces)
+    with owner.store.transaction() as db:
+        assert db.execute("SELECT count(*) FROM operations").fetchone()[0] == 1
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name = 'events'").fetchone() is None
+    artifacts = TestRunContext.from_test_file(request.node.path).artifacts_dir
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / "transfer-pressure.json").write_text(json.dumps({
+        "confirmed_parts": endpoint.chunk.await_count, "operations": 1, "retained_observation_rows": 0,
+        "queue_depths": actual_sizes, "overflow_count": len(overflows),
+        "wakeups": wakeups.call_count, "projection_reads": reads.call_count,
+        "final_revision": committed.receipt_revision,
+    }) + "\n", encoding="utf-8")
+
+
+async def test_transfer_commit_handoff_failure_refreshes_without_another_commit(file_case, monkeypatch):
+    case = file_case
+    owner = case.owner
+    command = await intent(case)
+    start = WorkspaceUploadStart(intent=command, client_id=uuid4().hex,
+                                 files=[{"path": "handoff.txt", "size": 0, "hashes": []}])
+    source = (await file_transfer_events(case.service, "local")).body_iterator
+    async with aclosing(source), asyncio.timeout(6):
+        assert json.loads(await anext(source))["event"] == "snapshot_begin"
+        assert json.loads(await anext(source))["event"] == "snapshot_end"
+        with owner.store.transaction() as db:
+            db.execute("CREATE TEMP TRIGGER test_abort_transfer BEFORE UPDATE OF receipt ON operations "
+                       "BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="test rollback"):
+            await owner.upload_receiver.begin("target", "workspace", start, "local")
+        assert owner.store.transfer_snapshot("local")["items"] == []
+        assert owner.transfer_changes.generation == (0, 0)
+        with owner.store.transaction() as db:
+            db.execute("DROP TRIGGER test_abort_transfer")
+
+        loop = asyncio.get_running_loop()
+        original = loop.call_soon_threadsafe
+
+        def broken_handoff(callback, *args, **kwargs):
+            if callback == owner.transfer_changes._arm:
+                raise RuntimeError("test handoff lost")
+            return original(callback, *args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", broken_handoff)
+        next_frame = asyncio.create_task(anext(source))
+        await asyncio.sleep(0)
+        accepted = await owner.upload_receiver.begin("target", "workspace", start, "local")
+        assert accepted.operation_id == command.client_operation_id
+        assert json.loads(await next_frame)["event"] == "snapshot_begin"
+        recovered = json.loads(await anext(source))
+        assert recovered["event"] == "snapshot_item"
+        assert recovered["data"]["receipt"]["operation_id"] == accepted.operation_id
+        assert recovered["data"]["receipt"]["receipt_revision"] == accepted.receipt_revision
+        assert json.loads(await anext(source))["event"] == "snapshot_end"
+
+
+async def test_directory_observation_invalidates_original_scope_when_publication_fails(file_case, monkeypatch):
+    case = file_case
+    owner = case.owner
+    root = case.workspace / "target"
+    before = await case.service.list_files(path="target")
+    command = await intent(case)
+    watcher = WorkspaceFileWatchService(workspace_root=case.workspace)
+    stream = file_events(owner, watcher, (case.workspace,), {root: before.path})
+    try:
+        async with aclosing(stream), asyncio.timeout(8):
+            ready = await anext(stream)
+            assert ready.ready and ready.invalidated_roots == (before.path,)
+            with monkeypatch.context() as patch:
+                failed_publish = Mock(side_effect=RuntimeError("测试目录通知投递失败"))
+                patch.setattr(owner.directory_changes._channel, "publish", failed_publish)
+                accepted = await owner.enqueue(kind="create", directory_path="target", scope="workspace",
+                    intent=command, actor="local", data={"name": "committed.txt", "kind": "file"})
+                committed = await terminal(case, accepted)
+                assert committed.state == "committed"
+                async for batch in stream:
+                    assert batch.error is None
+                    if batch.overflow:
+                        assert batch.invalidated_roots == (before.path,)
+                        break
+                else:
+                    pytest.fail("目录通知失败后原订阅提前结束")
+                failed_publish.assert_called_once()
+            after = await case.service.list_files(path="target")
+            assert after.directory_key == before.directory_key
+            assert after.directory_revision > before.directory_revision
+            assert [item.name for item in after.items] == ["committed.txt"]
+    finally:
+        await watcher.shutdown()
+
+
+async def test_recent_transfers_read_low_hit_actor_without_scanning_history(file_case):
+    receiver = file_case.owner.upload_receiver
+    owner = file_case.owner
+    actor = "federation:observed"
+    start = WorkspaceUploadStart(intent=await intent(file_case), client_id=uuid4().hex,
+                                 files=[{"path": "visible.txt", "size": 0, "hashes": []}])
+    receipt = await receiver.begin("target", "workspace", start, actor)
+    # 用无权查看的最小行制造低命中历史。可见记录通过原受理入口写入。
+    with owner.store.transaction() as db:
+        db.execute("""
+            WITH RECURSIVE history(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<20000
+            )
+            INSERT INTO operations(operation_id, actor, request_hash, payload, payload_hash, state, steps, steps_hash, receipt)
+            SELECT printf('op_%032x', n), 'federation:other', '', '{"transfer":{}}', '', 'committed', '[]', '', '{}'
+            FROM history
+        """)
+    steps = []
+    owner.store._db.set_progress_handler(lambda: steps.append(1) or 0, 50)
+    try:
+        snapshot = owner.store.transfer_snapshot(actor)
+        before = owner.store.transfer_snapshot(actor, receipt.queue_seq)
+    finally:
+        owner.store._db.set_progress_handler(None, 0)
+    assert [item["receipt"]["operation_id"] for item in snapshot["items"]] == [receipt.operation_id]
+    assert before == {"items": [], "before": None}
+    assert len(steps) < 10
+
+
+async def test_transfer_outside_recent_page_keeps_terminal_delivery_and_original_receipt(file_case):
+    case = file_case
+    receiver = case.owner.upload_receiver
+    actor = "federation:observed"
+    initial = await intent(case)
+    for index in range(101):
+        command = initial if index == 0 else initial.model_copy(update={"client_operation_id": create_prefixed_id("op")})
+        await receiver.begin("target", "workspace", WorkspaceUploadStart(
+            intent=command, client_id="recent-transfer-page",
+            files=[{"path": f"file-{index}.txt", "size": 0, "hashes": []}],
+        ), actor)
+
+    operation_id = initial.client_operation_id
+    first = receiver.get(operation_id, actor).receipt
+    async with asyncio.timeout(6):
+        # 先等批量受理的唤醒交接完成，下一条变化只来自页外任务的取消。
+        async with aclosing(case.owner.transfer_changes.subscribe()) as updates:
+            await anext(updates)
+            if case.owner.transfer_changes._scheduled:
+                await anext(updates)
+        stream = (await file_transfer_events(case.service, actor)).body_iterator
+        async with aclosing(stream):
+            assert json.loads(await anext(stream))["event"] == "snapshot_begin"
+            for _ in range(100):
+                item = json.loads(await anext(stream))
+                assert item["event"] == "snapshot_item" and item["data"]["receipt"]["operation_id"] != operation_id
+            end = json.loads(await anext(stream))
+            assert end["event"] == "snapshot_end" and end["data"]["before"] > first.queue_seq
+            async with receiver.lock(operation_id):
+                terminal = await receiver.cancel(receiver.get(operation_id, actor), None)
+            event = json.loads(await anext(stream))
+            assert event["event"] == "transfer" and event["data"]["receipt"]["operation_id"] == operation_id
+            assert event["data"]["receipt"]["state"] == "cancelled"
+            assert event["data"]["receipt"]["receipt_revision"] == terminal.receipt_revision > first.receipt_revision
+
+    recovered = await get_file_transfer_details(operation_id, case.service, actor, "transfer-page-recovery")
+    assert recovered.data["receipt"]["operation_id"] == operation_id
+    assert recovered.data["receipt"]["receipt_revision"] == terminal.receipt_revision
+
+
+@pytest.mark.parametrize(("outcome", "state"), [("absent", "rejected"), ("published", "committed")])
+async def test_attachment_recovery_honors_revocation_before_new_ingest(file_case, monkeypatch, outcome, state):
+    case = file_case
+    receiver = case.owner.upload_receiver
+    uploads = receiver.attachment_transfers
+    attachments = Mock(spec=AttachmentUploadOwner)
+    attachments.verified_draft_outcome.return_value = (outcome, None)
+    attachments.accept_verified_draft = AsyncMock()
+    monkeypatch.setattr(uploads, "_attachments", attachments)
+    publication = Mock(side_effect=WorkspaceTransferPublicationDeniedError("发布权限已撤销"))
+    monkeypatch.setattr(receiver, "authorize_publication", publication)
+    operation = "op_" + uuid4().hex
+    actor = "federation:test-origin"
+    upload = AttachmentUploadStart(operation_id=operation, client_id=uuid4().hex, result_key=uuid4().hex,
+        session_id=create_prefixed_id("ses"), thread_id=create_prefixed_id("thr"), content_type="text/plain",
+        file={"path": "draft.txt", "size": 0, "hashes": []})
+    await uploads.begin(upload, actor)
+    receiver.claim(receiver.get(operation, actor), [upload.file], actor)
+    record = receiver.get(operation, actor)
+    incoming = upload_staging_root(case.workspace) / operation
+    assert incoming.exists()
+    receiver._update_receiving(record, state="processing", payload=record.payload)
+
+    await uploads.recover()
+
+    receipt = case.owner.store.get_attachment_transfer(operation, actor).receipt
+    assert receipt.state == state
+    assert publication.call_count == int(outcome == "absent")
+    attachments.accept_verified_draft.assert_not_awaited()
+    assert not incoming.exists()
+    assert not case.owner.store.attachment_transfer_cleanup_pending()
+
+
 async def test_durable_202_original_id_replay_and_terminal_directory_version(file_case, monkeypatch):
     case = file_case
     entered, release = Event(), Event()
@@ -99,7 +430,7 @@ async def test_durable_202_original_id_replay_and_terminal_directory_version(fil
         listing = await case.service.list_files(path="target")
         assert [item.name for item in listing.items] == ["中文 空格.txt"]
         assert listing.directory_revision == next(value.directory_revision for value in result.directories if value.directory_key.path == listing.path)
-        assert case.owner.store.events(0)[-1]["directories"]
+        assert result.snapshots and result.directories
     finally:
         release.set()
 
@@ -122,13 +453,11 @@ async def test_four_entries_worker_only_and_upload_body_is_durable(file_case):
         assert accepted.state == "queued"
         assert (await terminal(case, accepted)).state == "committed"
     command = await intent(case)
-    stream = io.BytesIO(b"durable bytes")
-    receipt = await case.service.upload_file_entries(directory_path="target", scope="workspace", intent=command, actor="local",
-                                                    entries=[("子文件夹/上传.txt", stream), ("独立.bin", io.BytesIO(b"\x00\x01"))])
+    receipt = await deliver_upload(case.service, directory_path="target", intent=command,
+                                   entries=[("子文件夹/上传.txt", b"durable bytes"), ("独立.bin", b"\x00\x01")])
     frozen = case.owner.store.get(receipt.operation_id, "local")
     incoming = case.owner._incoming_path(frozen)
     assert (incoming / "body/子文件夹/上传.txt").read_bytes() == b"durable bytes"
-    stream.close()
     result = await terminal(case, receipt)
     assert result.state == "committed"
     assert (case.workspace / "target/子文件夹/上传.txt").read_bytes() == b"durable bytes"
@@ -149,18 +478,14 @@ async def test_four_entries_worker_only_and_upload_body_is_durable(file_case):
     "private-upload-marker/./file.txt", "private-upload-marker/../file.txt",
     "private-upload-marker\x00.txt", "", ".",
 ])
-async def test_upload_names_are_relative_and_fail_before_reading_any_body(file_case, invalid_path):
+async def test_upload_names_are_relative_and_fail_before_acceptance(file_case, invalid_path):
     case = file_case
     command = await intent(case)
-    first, invalid = io.BytesIO(b"first"), io.BytesIO(b"invalid")
-    with pytest.raises(ValueError, match="上传文件相对路径无效") as failure:
-        await case.service.upload_file_entries(
-            directory_path="target", scope="workspace", intent=command, actor="local",
-            entries=[("first.txt", first), (invalid_path, invalid)],
-        )
+    with pytest.raises(ValueError, match="上传文件必须使用目标目录下的非空相对路径") as failure:
+        await deliver_upload(case.service, directory_path="target", intent=command,
+                             entries=[("first.txt", b"first"), (invalid_path, b"invalid")])
     assert "private-upload-marker" not in str(failure.value)
-    assert first.tell() == invalid.tell() == 0
-    assert not case.owner._incoming.exists()
+    assert not upload_staging_root(case.workspace).exists()
     assert case.owner.store.pending() == ()
     with pytest.raises(KeyError):
         case.owner.store.get(command.client_operation_id, "local")
@@ -169,14 +494,10 @@ async def test_upload_names_are_relative_and_fail_before_reading_any_body(file_c
 
 async def test_duplicate_upload_paths_are_rejected_before_body_or_staging(file_case):
     case = file_case
-    first, duplicate = io.BytesIO(b"first"), io.BytesIO(b"duplicate")
-    with pytest.raises(FileExistsError, match="上传内容包含重复相对路径"):
-        await case.service.upload_file_entries(
-            directory_path="target", scope="workspace", intent=await intent(case), actor="local",
-            entries=[("目录/文件.txt", first), (r"目录\文件.txt", duplicate)],
-        )
-    assert first.tell() == duplicate.tell() == 0
-    assert not case.owner._incoming.exists()
+    with pytest.raises(FileExistsError, match="上传清单包含重复路径"):
+        await deliver_upload(case.service, directory_path="target", intent=await intent(case),
+                             entries=[("目录/文件.txt", b"first"), (r"目录\文件.txt", b"duplicate")])
+    assert not upload_staging_root(case.workspace).exists()
     assert list((case.workspace / "target").iterdir()) == []
 
 
@@ -254,8 +575,8 @@ async def test_partial_publish_retains_each_effect_and_independent_intent_progre
             target.write_text("外部新增", encoding="utf-8")
         original(stage, target, kind)
     monkeypatch.setattr(operations_module, "publish_step", conflict_after_first)
-    receipt = await case.service.upload_file_entries(directory_path="target", scope="workspace", intent=await intent(case), actor="local",
-                                                    entries=[("a.txt", io.BytesIO(b"a")), ("b.txt", io.BytesIO(b"b"))])
+    receipt = await deliver_upload(case.service, directory_path="target", intent=await intent(case),
+                                   entries=[("a.txt", b"a"), ("b.txt", b"b")])
     result = await terminal(case, receipt)
     assert result.state == "rejected" and result.effect == "partial"
     assert [item.state for item in result.items] == ["published", "conflict"]
@@ -397,11 +718,10 @@ async def test_copy_and_upload_directory_output_owns_nested_successor(file_case,
             source_path="other/copy-tree", source_scope="workspace", intent=await intent(case), actor="local")
         path, relative = "target/copy-tree/nested", "nested"
     else:
-        entries = [("one/nested/seed.bin", io.BytesIO(b"upload"))]
+        entries = [("one/nested/seed.bin", b"upload")]
         if creator_kind == "upload_many":
-            entries.append(("two/seed.bin", io.BytesIO(b"second")))
-        creator = await case.service.upload_file_entries(directory_path="target", scope="workspace",
-            intent=await intent(case), actor="local", entries=entries)
+            entries.append(("two/seed.bin", b"second"))
+        creator = await deliver_upload(case.service, directory_path="target", intent=await intent(case), entries=entries)
         path, relative = "target/one/nested", "one/nested" if creator_kind == "upload_many" else "nested"
     creator_result = await terminal(case, creator)
     key = next(value.directory_key for value in creator_result.directories if value.directory_key.path == case.service.file_paths.reference(case.workspace / path))
@@ -525,8 +845,8 @@ async def test_unverified_effect_stops_worker_without_cleanup_or_successor_execu
 
     monkeypatch.setattr(operations_module, "publish_step", lost_proof)
     monkeypatch.setattr(case.owner, "_execute", blocked)
-    accepted = await case.service.upload_file_entries(directory_path="target", scope="workspace",
-        intent=await intent(case), actor="local", entries=[("unknown.bin", io.BytesIO(b"original"))])
+    accepted = await deliver_upload(case.service, directory_path="target",
+        intent=await intent(case), entries=[("unknown.bin", b"original")])
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         successor = await case.service.create_file_entry(directory_path="other", scope="workspace",
@@ -542,7 +862,6 @@ async def test_unverified_effect_stops_worker_without_cleanup_or_successor_execu
         assert frozen.token > 0 and case.owner._incoming_path(frozen).is_dir()
         assert all(case.owner._stage_root(frozen, index).is_dir() for index in range(len(frozen.steps)))
         assert case.owner.store.cleanup_pending() == ()
-        assert not any(value.get("operation_id") == accepted.operation_id for value in case.owner.store.events(0))
         assert case.owner.store.get(successor.operation_id, "local").state == "queued"
         assert not (case.workspace / "other/never.txt").exists()
         assert (case.workspace / "target/unknown.bin").read_bytes() == b"external replacement"

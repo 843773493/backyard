@@ -38,6 +38,14 @@ NavigationResourceURI = Annotated[
 ]
 
 
+class ResourceNavigationReadRule(BaseModel):
+    """调用者已有读取规则的有序投影，只收窄目标 owner 的访问能力。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    paths: tuple[str, ...] = Field(max_length=256)
+    mode: Literal["allow", "deny"]
+
+
 class ResourceNavigationSearchOptions(BaseModel):
     """原文件搜索的显式选项；省略时保留原导航和工具行为。"""
 
@@ -54,6 +62,7 @@ class ResourceNavigationSearchOptions(BaseModel):
     exclude_globs: tuple[str, ...] = Field(default=(), max_length=64)
     ignore_mode: Literal["default", "none", "respect"] = "default"
     context_lines: int = Field(default=0, ge=0, le=100)
+    content_output: Literal["content", "files_with_matches", "count"] = "content"
     excluded_resource_uris: tuple[NavigationResourceURI, ...] = Field(default=(), max_length=10000)
     excluded_subtree_uris: tuple[NavigationResourceURI, ...] = Field(default=(), max_length=256)
 
@@ -93,6 +102,9 @@ class ResourceNavigationRequest(ResourceNavigationBudget):
     file_glob: str | None = Field(default=None, min_length=1)
     max_snippet_bytes: int = Field(default=2048, ge=16, le=8192)
     search_options: ResourceNavigationSearchOptions | None = None
+    response_envelope_bytes: int = Field(default=0, ge=0, le=8192)
+    response_uri_prefix_bytes: int = Field(default=0, ge=0, le=128)
+    read_rules: tuple[ResourceNavigationReadRule, ...] = Field(default=(), max_length=256)
 
     @model_validator(mode="after")
     def require_search_query(self) -> ResourceNavigationRequest:
@@ -118,8 +130,11 @@ class ResourceNavigationRequest(ResourceNavigationBudget):
                 self.search_options.is_multiline, self.search_options.all_matches,
                 self.search_options.context_lines,
                 self.search_options.excluded_resource_uris,
+                self.search_options.content_output != "content",
             )):
                 raise ValueError("只有内容搜索接受文本匹配选项")
+            if self.search_options.content_output != "content" and self.search_options.context_lines:
+                raise ValueError("只有 content 输出接受 context_lines")
         return self
 
 
@@ -171,6 +186,12 @@ class ResourceNavigationContextDTO(BaseModel):
     truncated: bool = False
 
 
+class ResourceNavigationCountDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    uri: NavigationResourceURI
+    matching_lines: int = Field(ge=0)
+
+
 class ResourceNavigationResultDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -179,12 +200,16 @@ class ResourceNavigationResultDTO(BaseModel):
     content: str | None = None
     truncated: bool = False
     next_cursor: str | None = None
-    truncation_reason: Literal["entry_limit", "response_byte_limit", "file_byte_limit", "line_limit"] | None = None
+    truncation_reason: Literal["entry_limit", "response_byte_limit", "file_byte_limit", "line_limit", "scan_limit", "work_budget", "raw_output_limit", "skipped_files"] | None = None
+    coverage: Literal["complete", "partial"] = "complete"
+    counts: tuple[ResourceNavigationCountDTO, ...] = ()
+    skip_counts: dict[str, int] = Field(default_factory=dict)
+    skip_examples: tuple[NavigationResourceURI, ...] = Field(default=(), max_length=8)
+    effective_depth: Literal[1] | None = None
     view: Literal["live"] = "live"
     content_encoding: Literal["utf-8", "base64"] | None = None
     media_type: Literal["text", "image", "audio", "video", "file"] | None = None
     mime_type: str | None = None
     line_offset: int | None = None
     matches: tuple[ResourceNavigationMatchDTO, ...] = ()
-    content_hash: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     contexts: tuple[ResourceNavigationContextDTO, ...] = ()

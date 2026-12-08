@@ -56,12 +56,41 @@ class SshConnectionOptionDTO(BaseModel):
     connection_id: str
     source: Literal["boxteam", "ssh_config"]
     label: str
-    host: str
-    port: int
-    username: str
+    host: str | None = None
+    port: int | None = None
+    username: str | None = None
     ssh_config_host: str | None = None
     initial_path: str | None = None
 
 
 class SshConnectionOptionListDTO(BaseModel):
     items: list[SshConnectionOptionDTO] = Field(default_factory=list)
+    config_path: str
+
+
+class UpdateRemoteGatewayRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    expected_revision: str
+    name: str = Field(min_length=1)
+    connection: AddRemoteGatewayRequest | None = None
+    enabled: bool | None = None
+
+
+class RemoteGatewayTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection: AddRemoteGatewayRequest
+    gateway_connection_id: str | None = None
+
+
+class RemoteGatewayTestStageDTO(BaseModel):
+    stage: Literal["ssh", "gateway", "authorization"]
+    status: Literal["passed", "failed", "not_tested"]
+    elapsed_ms: int
+    detail: str
+
+
+class RemoteGatewayTestResultDTO(BaseModel):
+    stages: list[RemoteGatewayTestStageDTO]
+    elapsed_ms: int

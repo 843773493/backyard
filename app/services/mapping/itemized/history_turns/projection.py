@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from typing import Protocol
+from dataclasses import dataclass, field
 
 from app.schemas.internal_v2.trace import TraceEventDTO
 from app.schemas.internal_v2.turn import (
     TurnDetailDTO,
+    TurnResponseItemDTO,
     TurnSummaryDTO,
     TurnThinkingBlockDTO,
     TurnUserMessageDTO,
@@ -15,24 +16,55 @@ from app.schemas.internal_v2.turn import (
 )
 
 
-class BudgetLimits(Protocol):
-    @property
-    def item_chars(self) -> int: ...
+@dataclass(frozen=True, slots=True)
+class HistoryProjectionLimits:
+    fragments: int = 512
+    bytes: int = 4 * 1024 * 1024
+    chars: int = 256 * 1024
+    item_chars: int = 64 * 1024
+
+    def __post_init__(self) -> None:
+        if any(
+            value < 1
+            for value in (
+                self.fragments,
+                self.bytes,
+                self.chars,
+                self.item_chars,
+            )
+        ):
+            raise ValueError("历史读取 limits 必须全部为正整数")
 
 
-class DetailBudget(Protocol):
-    """调用方拥有的单次请求预算，不访问 storage 或全局状态。"""
+@dataclass(slots=True)
+class HistoryProjectionBudget:
+    """单页展示投影的预算；每次加入文本或 JSON 片段时记账。"""
 
-    @property
-    def limits(self) -> BudgetLimits: ...
-    def can_add(self, *, byte_count: int, char_count: int) -> bool: ...
-    def add(self, *, byte_count: int, char_count: int) -> None: ...
+    limits: HistoryProjectionLimits = field(default_factory=HistoryProjectionLimits)
+    fragments_used: int = 0
+    bytes_used: int = 0
+    chars_used: int = 0
+
+    def can_add(self, *, byte_count: int, char_count: int) -> bool:
+        return (
+            self.fragments_used < self.limits.fragments
+            and char_count <= self.limits.item_chars
+            and self.bytes_used + byte_count <= self.limits.bytes
+            and self.chars_used + char_count <= self.limits.chars
+        )
+
+    def add(self, *, byte_count: int, char_count: int) -> None:
+        if not self.can_add(byte_count=byte_count, char_count=char_count):
+            raise ValueError("详情读取预算已耗尽")
+        self.fragments_used += 1
+        self.bytes_used += byte_count
+        self.chars_used += char_count
 
 
 def project_detail(
     detail: TurnDetailDTO,
     include: tuple[str, ...],
-    budget: DetailBudget,
+    budget: HistoryProjectionBudget,
 ) -> TurnDetailDTO:
     fields = set(include)
     user_messages = detail.user_messages if "user" in fields else []
@@ -124,23 +156,15 @@ def project_detail(
             bounded, content_truncated = bounded_text(block.text, budget)
             thinking_blocks.append(block.model_copy(update={"text": bounded}))
             output_truncated = output_truncated or content_truncated
-    response_parts = []
-    for part in detail.response_parts:
-        # 非 completed 终态 Turn 没有 final pointer，已生成的 assistant 正文
-        # 是该 Turn 唯一可展示的答复记录；与用户中断的 partial 正文一样按
-        # final_response 语义进入默认摘要投影，避免正文在历史中丢失。
-        terminal_without_final = part.kind == "text" and detail.status in {
-            "failed",
-            "cancelled",
-            "timed_out",
-        }
+    response_items = []
+    for part in detail.response_items:
         requested = (
-            "final_response"
-            if part.kind == "final_text"
-            or (part.partial is True and part.completion_reason == "user_interrupt")
-            or terminal_without_final
+            "metadata"
+            if part.kind == "context_notice"
+            else "final_response"
+            if part.final or part.kind == "final_text"
             else "text"
-            if part.kind == "text"
+            if part.kind in {"text", "content"}
             else "reasoning_detail"
             if part.kind == "reasoning"
             else "reasoning_summary"
@@ -166,18 +190,20 @@ def project_detail(
             )
         )
         if (
-            requested not in fields
+            "activity_outline" not in fields
+            and requested not in fields
             and not (requested == "final_response" and "assistant" in fields)
             and not reasoning_requested
+            and not (requested == "text" and fields & {"assistant_text", "assistant", "final_response"})
             and not (
                 requested in {"tool_call", "tool_result"}
                 and "tool_summary" in fields
             )
         ):
             continue
-        text, content_truncated = bounded_text(part.text, budget)
-        response_parts.append(part.model_copy(update={"text": text}))
-        output_truncated = output_truncated or content_truncated
+        bounded = bounded_response_item(part, budget)
+        response_items.append(bounded)
+        output_truncated = output_truncated or bounded.truncated
     return detail.model_copy(
         update={
             "user_messages": projected_user_messages,
@@ -197,7 +223,7 @@ def project_detail(
                 final_response_truncated or len(final_response) > 1000
             ),
             "items": items,
-            "response_parts": response_parts,
+            "response_items": response_items,
             "detail_truncated": output_truncated
             or detail.detail_truncated
             or (tool_detail_requested and len(items) < expected_items),
@@ -205,9 +231,34 @@ def project_detail(
     )
 
 
+def bounded_response_item(part: TurnResponseItemDTO, budget: HistoryProjectionBudget) -> TurnResponseItemDTO:
+    """Turn 与独立执行的全部正文共用一份页面预算，保留成员身份和截断事实。"""
+    changes: dict[str, object] = {}
+    truncated = part.truncated
+    for name in ("text", "arguments", "result"):
+        value = getattr(part, name)
+        if value is not None:
+            changes[name], limited = bounded_text(value, budget)
+            truncated = truncated or limited
+    changes["content"], limited = bounded_content(part.content, budget)
+    return part.model_copy(update={**changes, "truncated": truncated or limited})
+
+
+def bounded_content(value: dict[str, object] | None, budget: HistoryProjectionBudget) -> tuple[dict[str, object] | None, bool]:
+    """结构化单块原样交付或明确受限，不能切断JSON或媒体引用。"""
+    if value is None:
+        return None, False
+    encoded = json.dumps(value, ensure_ascii=False)
+    size = len(encoded.encode("utf-8"))
+    if not budget.can_add(byte_count=size, char_count=len(encoded)):
+        return None, True
+    budget.add(byte_count=size, char_count=len(encoded))
+    return value, False
+
+
 def bounded_text(
     value: str,
-    budget: DetailBudget,
+    budget: HistoryProjectionBudget,
 ) -> tuple[str, bool]:
     if not value:
         return "", False
@@ -216,19 +267,19 @@ def bounded_text(
     encoded = json.dumps(candidate, ensure_ascii=False)
     while candidate and not budget.can_add(
         byte_count=len(encoded.encode("utf-8")),
-        char_count=len(encoded),
+        char_count=len(candidate),
     ):
         limit //= 2
         candidate = value[:limit]
         encoded = json.dumps(candidate, ensure_ascii=False)
     if not budget.can_add(
         byte_count=len(encoded.encode("utf-8")),
-        char_count=len(encoded),
+        char_count=len(candidate),
     ):
         return "", True
     budget.add(
         byte_count=len(encoded.encode("utf-8")),
-        char_count=len(encoded),
+        char_count=len(candidate),
     )
     return candidate, len(candidate) < len(value)
 
@@ -240,6 +291,11 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
             include={
                 "turn_id",
                 "job_id",
+                "execution_id",
+                "root_input_item_id",
+                "started_at",
+                "task_trigger",
+                "last_model_request",
                 "session_id",
                 "ordinal",
                 "root_logical_item_ordinal",
@@ -247,6 +303,7 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                 "source_view_revision",
                 "revision",
                 "status",
+                "failure",
                 "created_at",
                 "updated_at",
                 "completed_at",
@@ -257,6 +314,9 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
         user_messages=[
             TurnUserMessageSummaryDTO(
                 message_id=item.message_id,
+                steer=item.steer,
+                supplement_item_id=item.supplement_item_id,
+                logical_item_ordinal=item.logical_item_ordinal,
                 preview=item.content[:500],
                 content_truncated=len(item.content) > 500,
                 attachment_count=len(item.attachments),
@@ -271,7 +331,7 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
         thinking_blocks=detail.thinking_blocks,
         tool_summary=detail.tool_summary,
         tool_summary_truncated=detail.tool_summary_truncated,
-        response_parts=[
+        response_items=[
             part.model_copy(
                 update={
                     "projection": "summary",
@@ -283,9 +343,12 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                     "text": ""
                     if part.kind in {"tool_call", "tool_result"}
                     else part.text,
+                    "content": None,
                 }
             )
-            for part in detail.response_parts[:128]
+            # 空正文的来源标记不挤占普通内容预算，也不能因附在详情末尾而被截掉。
+            for index, part in enumerate(detail.response_items)
+            if index < 128 or part.kind == "context_notice"
         ],
         activity_stats=detail.activity_stats,
     )

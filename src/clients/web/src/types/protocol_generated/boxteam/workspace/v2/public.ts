@@ -5,6 +5,9 @@
 // source: boxteam/workspace/v2/public.proto
 
 /* eslint-disable */
+import { ConfigNodeInspectionDTO } from "../../common/v1/config.js";
+import { Error } from "../../common/v1/error.js";
+import { ActivityTiming, ToolUi } from "../../common/v1/tool_ui.js";
 import { PluginServiceReference } from "../../gateway/v2/service_plugin.js";
 import { AttachmentRef } from "./message.js";
 
@@ -21,20 +24,39 @@ export interface AgentDTO {
   agent_id: string;
   name: string;
   description?: string | undefined;
-  model: string;
   tools: string[];
   capabilities: string[];
-  providers: AgentProviderDTO[];
   workspace_default?: boolean | undefined;
+  default_model_plan_id: string;
+  workspace_default_model_plan_id?: string | undefined;
+  workspace_default_override?: boolean | undefined;
 }
 
-export interface AgentProviderDTO {
+export interface ModelReferenceDTO {
   provider_id: string;
+  model_id: string;
+}
+
+export interface ConfiguredModelDTO {
+  model_ref: ModelReferenceDTO | undefined;
   model: string;
-  custom_llm_provider: string;
-  workspace_default?: boolean | undefined;
-  available: boolean;
-  configuration_error?: string | undefined;
+  name?: string | undefined;
+  provider_name?: string | undefined;
+}
+
+export interface ModelPlanDTO {
+  model_plan_id: string;
+  name: string;
+  primary: ConfiguredModelDTO | undefined;
+  fallbacks: ConfiguredModelDTO[];
+}
+
+export interface ModelPlansDTO {
+  workspace_id: string;
+  active_revision: number;
+  active_digest: string;
+  plans: ModelPlanDTO[];
+  configured_models: ConfiguredModelDTO[];
 }
 
 export interface AgentStateMessagesDTO {
@@ -60,6 +82,75 @@ export interface ConfigDTO {
   ignored_paths: string[];
   auto_summarize?: boolean | undefined;
   metadata?: { [key: string]: any } | undefined;
+}
+
+export interface CompactionCatalogStateDTO {
+  generation: number;
+  source: string;
+  source_id: string;
+  revision: string;
+  content_hash: string;
+  match_hash?: string | undefined;
+  adopted_at?: string | undefined;
+}
+
+export interface CompactionCatalogStatusDTO {
+  state: CompactionCatalogStateDTO | undefined;
+  trusted_source_ids: string[];
+  remote_available: boolean;
+  explicit_apply_fraction?: number | undefined;
+  verifiable_endpoint_count: number;
+}
+
+export interface CompactionCatalogFetchRequest {
+  source_id: string;
+}
+
+export interface CompactionCatalogFetchDTO {
+  preview_id: string;
+  source_id: string;
+  revision: string;
+  content_hash: string;
+  fetched_at: string | undefined;
+}
+
+export interface CompactionCatalogPreviewRequest {
+  preview_id: string;
+}
+
+export interface CompactionCatalogMatchDTO {
+  provider_id: string;
+  model_id: string;
+  protocol: string;
+  deployment_id?: string | undefined;
+  entry_id: string;
+  prepare_fraction: number;
+  catalog_apply_fraction: number;
+  effective_apply_fraction: number;
+  output_reservation_tokens: number;
+}
+
+export interface CompactionCatalogPreviewDTO {
+  preview_id: string;
+  source_id: string;
+  revision: string;
+  content_hash: string;
+  match_hash: string;
+  explicit_apply_fraction?: number | undefined;
+  matches: CompactionCatalogMatchDTO[];
+  fetched_at: string | undefined;
+}
+
+export interface CompactionCatalogAdoptRequest {
+  preview_id: string;
+  expected_revision: string;
+  expected_content_hash: string;
+  expected_match_hash: string;
+}
+
+export interface CompactionCatalogMutationDTO {
+  status: CompactionCatalogStatusDTO | undefined;
+  changed: boolean;
 }
 
 export interface ConfigReloadStatusDTO {
@@ -111,6 +202,17 @@ export interface ConfigSourceLayerViewDTO {
   payload: { [key: string]: any } | undefined;
 }
 
+/** 文件事实也参与临时探测准入，不能仅依赖尚未追赶磁盘变化的物化层。 */
+export interface ConfigSourceBaselineDTO {
+  uri: any | undefined;
+  presence: string;
+  layer_revision: any | undefined;
+  layer_digest: any | undefined;
+  source_generation: any | undefined;
+  file_presence: any | undefined;
+  file_digest: any | undefined;
+}
+
 export interface ConfigSourceOriginDTO {
   path: string;
   source_key: string;
@@ -124,6 +226,23 @@ export interface ConfigSourceEditDTO {
   file_digest: string;
   source_saved: boolean;
   layer_imported: boolean;
+}
+
+export interface ConfigSourceFanoutWorkspaceDTO {
+  workspace_id: string;
+  status: string;
+  layer_revision: any | undefined;
+  layer_digest: any | undefined;
+  result: any | undefined;
+  error: any | undefined;
+}
+
+export interface ConfigSourceFanoutDTO {
+  source_generation: number;
+  fanout_id: string;
+  result: string;
+  workspaces: ConfigSourceFanoutWorkspaceDTO[];
+  coverage: string;
 }
 
 export interface ConfigSourceDocumentDTO {
@@ -147,6 +266,186 @@ export interface ConfigSourceDocumentDTO {
   origins: ConfigSourceOriginDTO[];
   status: ConfigReloadStatusDTO | undefined;
   edit?: ConfigSourceEditDTO | undefined;
+  fanout?: ConfigSourceFanoutDTO | undefined;
+  source_baseline: { [key: string]: ConfigSourceBaselineDTO };
+  active_origins: ConfigSourceOriginDTO[];
+  source_inherited: { [key: string]: any } | undefined;
+  nodes: ConfigNodeInspectionDTO[];
+  /** 选定来源实际父节点中的实体定义归属；不根据文件层级重算。 */
+  source_inherited_origins: ConfigSourceOriginDTO[];
+}
+
+export interface ConfigSourceDocumentDTO_SourceBaselineEntry {
+  key: string;
+  value: ConfigSourceBaselineDTO | undefined;
+}
+
+export interface LlmCredentialInput {
+  scope: string;
+  provider_id: string;
+  model_id?: string | undefined;
+  value: string;
+}
+
+/** active 与 draft 是互斥输入，业务校验拒绝混用。 */
+export interface LlmDiscoverRequest {
+  gateway_id: string;
+  workspace_id: string;
+  mode: string;
+  provider_id: string;
+  edit_version: number;
+  source_key?: string | undefined;
+  jsonc?: string | undefined;
+  expected_source_baseline: { [key: string]: ConfigSourceBaselineDTO };
+  expected_active_revision?: number | undefined;
+  expected_active_digest?: string | undefined;
+  credential_input?: LlmCredentialInput | undefined;
+}
+
+export interface LlmDiscoverRequest_ExpectedSourceBaselineEntry {
+  key: string;
+  value: ConfigSourceBaselineDTO | undefined;
+}
+
+export interface LlmCredentialObservationDTO {
+  source: string;
+  secret_id?: string | undefined;
+  revision?: number | undefined;
+  scope?: string | undefined;
+}
+
+export interface LlmProbeObservationDTO {
+  gateway_id: string;
+  workspace_id: string;
+  mode: string;
+  provider_id: string;
+  edit_version: number;
+  source_key?: string | undefined;
+  source_baseline: { [key: string]: ConfigSourceBaselineDTO };
+  active_revision?: number | undefined;
+  active_digest?: string | undefined;
+  credential: LlmCredentialObservationDTO | undefined;
+  protocol: string;
+  endpoint: string;
+  observed_at: string;
+  /** 显式模型测试按 SDK 规则解析的请求地址；目录发现不提供。 */
+  request_url?: string | undefined;
+}
+
+export interface LlmProbeObservationDTO_SourceBaselineEntry {
+  key: string;
+  value: ConfigSourceBaselineDTO | undefined;
+}
+
+export interface LlmModelMetadataDTO {
+  max_input_tokens?: number | undefined;
+  supports_vision?: boolean | undefined;
+  supports_video_input?: boolean | undefined;
+  supports_audio_input?: boolean | undefined;
+  supports_audio_output?: boolean | undefined;
+  supports_function_calling?: boolean | undefined;
+  supports_reasoning?:
+    | boolean
+    | undefined;
+  /** 逐字段标记 provider／upstream／litellm；目录声明均不代表实测通过。 */
+  sources: { [key: string]: string };
+  catalog_provider?:
+    | string
+    | undefined;
+  /** 输入与输出合计的总上下文窗口；不代表请求输出上限。 */
+  context_window?: number | undefined;
+}
+
+export interface LlmModelMetadataDTO_SourcesEntry {
+  key: string;
+  value: string;
+}
+
+export interface LlmModelCatalogDTO {
+  provider: string;
+  models: LlmDiscoveredModelDTO[];
+}
+
+export interface LlmProviderDTO {
+  provider: string;
+  model_count: number;
+  chat_model_count: number;
+  default_endpoint?: string | undefined;
+  protocol?: string | undefined;
+  upstream_discovery: boolean;
+}
+
+export interface LlmProvidersDTO {
+  providers: LlmProviderDTO[];
+}
+
+export interface LlmDiscoveredModelDTO {
+  model: string;
+  name?: string | undefined;
+  metadata?: LlmModelMetadataDTO | undefined;
+}
+
+export interface LlmProbeErrorDTO {
+  category: string;
+  message: string;
+  status_code?: number | undefined;
+  field?: string | undefined;
+}
+
+export interface LlmDiscoverResultDTO {
+  observation: LlmProbeObservationDTO | undefined;
+  source: string;
+  models: LlmDiscoveredModelDTO[];
+  complete: boolean;
+  error?: LlmProbeErrorDTO | undefined;
+}
+
+export interface LlmTestRequest {
+  gateway_id: string;
+  workspace_id: string;
+  mode: string;
+  provider_id: string;
+  edit_version: number;
+  source_key?: string | undefined;
+  jsonc?: string | undefined;
+  expected_source_baseline: { [key: string]: ConfigSourceBaselineDTO };
+  expected_active_revision?: number | undefined;
+  expected_active_digest?: string | undefined;
+  credential_input?: LlmCredentialInput | undefined;
+  model_id: string;
+  streaming?: boolean | undefined;
+  timeout_seconds: number;
+}
+
+export interface LlmTestRequest_ExpectedSourceBaselineEntry {
+  key: string;
+  value: ConfigSourceBaselineDTO | undefined;
+}
+
+export interface LlmTestStartDTO {
+  request_id: string;
+  observation: LlmProbeObservationDTO | undefined;
+  model_ref: ModelReferenceDTO | undefined;
+  streaming: boolean;
+}
+
+export interface LlmTestDeltaDTO {
+  request_id: string;
+  text: string;
+}
+
+export interface LlmTestResultDTO {
+  request_id: string;
+  observation: LlmProbeObservationDTO | undefined;
+  model_ref: ModelReferenceDTO | undefined;
+  streaming: boolean;
+  status: string;
+  first_content_ms?: number | undefined;
+  elapsed_ms: number;
+  preview: string;
+  preview_truncated: boolean;
+  usage?: { [key: string]: any } | undefined;
+  error?: LlmProbeErrorDTO | undefined;
 }
 
 export interface ConfigSourcePreflightDTO {
@@ -154,6 +453,62 @@ export interface ConfigSourcePreflightDTO {
   candidate: { [key: string]: any } | undefined;
   candidate_digest: string;
   changed_paths: string[];
+  model_options?: ConfigModelInspectionDTO | undefined;
+  active_model_options?: ConfigModelInspectionDTO | undefined;
+  provider_options?: ConfigProviderInspectionDTO | undefined;
+  active_provider_options?: ConfigProviderInspectionDTO | undefined;
+}
+
+export interface ConfigActiveOptionsInspectionDTO {
+  gateway_id: string;
+  workspace_id: string;
+  active_revision: number;
+  active_digest: string;
+  source_baseline: { [key: string]: ConfigSourceBaselineDTO };
+  provider_options?: ConfigProviderInspectionDTO | undefined;
+  model_options?: ConfigModelInspectionDTO | undefined;
+}
+
+export interface ConfigActiveOptionsInspectionDTO_SourceBaselineEntry {
+  key: string;
+  value: ConfigSourceBaselineDTO | undefined;
+}
+
+export interface ConfigModelOptionOriginDTO {
+  path: string;
+  source_key: string;
+  definition: string;
+  definition_path: string;
+  node_id?: string | undefined;
+}
+
+export interface ConfigModelInspectionDTO {
+  model_ref: ModelReferenceDTO | undefined;
+  model: string;
+  options: { [key: string]: any } | undefined;
+  origins: ConfigModelOptionOriginDTO[];
+  catalog_url?: string | undefined;
+  config_ref: string;
+  node_id: string;
+  chain: ConfigNodeInspectionDTO[];
+  local_settings: { [key: string]: any } | undefined;
+  inherited_settings: { [key: string]: any } | undefined;
+  network: { [key: string]: any } | undefined;
+  shared: boolean;
+}
+
+export interface ConfigProviderInspectionDTO {
+  provider_id: string;
+  options: { [key: string]: any } | undefined;
+  origins: ConfigModelOptionOriginDTO[];
+  catalog_url?: string | undefined;
+  config_ref: string;
+  node_id: string;
+  chain: ConfigNodeInspectionDTO[];
+  local_settings: { [key: string]: any } | undefined;
+  inherited_settings: { [key: string]: any } | undefined;
+  network: { [key: string]: any } | undefined;
+  shared: boolean;
 }
 
 export interface ConfigEventDTO {
@@ -225,7 +580,41 @@ export interface ChildThreadListDTO {
   parent_session_id: string;
   items: ChildThreadSummaryDTO[];
   total: number;
-  teams: TeamBoardDTO[];
+  teams: TeamBoardSummaryDTO[];
+}
+
+export interface TeamMemberSummaryDTO {
+  thread_id: string;
+  role: string;
+  work_mode: string;
+}
+
+export interface TeamTaskSummaryDTO {
+  task_id: string;
+  title: string;
+  status: string;
+  assignee_thread_id: string;
+  phase: string;
+  cycle: number;
+  summary?: string | undefined;
+  error?: string | undefined;
+  plan_reference?: string | undefined;
+  assigned_turn_id?: string | undefined;
+  execution_id?: string | undefined;
+  execution_state?: string | undefined;
+}
+
+export interface TeamBoardSummaryDTO {
+  team_id: string;
+  name: string;
+  session_id: string;
+  coordinator_thread_id: string;
+  version: number;
+  members: TeamMemberSummaryDTO[];
+  tasks: TeamTaskSummaryDTO[];
+  running_count: number;
+  queued_count: number;
+  paused_count: number;
 }
 
 /** 有界名称查询；不加载执行运行态，cursor 显式续查尚未覆盖的目录。 */
@@ -242,6 +631,8 @@ export interface SessionCatalogNodeDTO {
   created_at: string | undefined;
   updated_at: string | undefined;
   session: SessionDTO | undefined;
+  archived_at: string | undefined;
+  archive_parent_path?: string | undefined;
 }
 
 export interface SessionCatalogPageDTO {
@@ -252,12 +643,15 @@ export interface SessionCatalogPageDTO {
   cursor?: string | undefined;
   total: number;
   consistency_warning?: string | undefined;
+  sync: SessionCatalogSyncDTO | undefined;
 }
 
 export interface SessionCatalogBreadcrumbDTO {
   revision: string;
   catalog_revision: number;
   items: SessionCatalogNodeDTO[];
+  node_id: string;
+  sync: SessionCatalogSyncDTO | undefined;
 }
 
 export interface SessionCatalogSearchResultDTO {
@@ -278,6 +672,32 @@ export interface SessionCatalogExportDTO {
   revision: string;
   catalog_revision: number;
   items: SessionCatalogNodeDTO[];
+  node_ids: string[];
+  complete: boolean;
+  sync: SessionCatalogSyncDTO | undefined;
+}
+
+export interface SessionCatalogSyncDTO {
+  gateway_id: string;
+  workspace_id: string;
+  source: string;
+  stale: boolean;
+  authoritative_confirmed_at?: string | undefined;
+  error?: string | undefined;
+}
+
+export interface SessionCatalogVersionDTO {
+  workspace_id: string;
+  catalog_revision: number;
+  projection_revision: string;
+}
+
+export interface NavigationSnapshotDTO {
+  workspace_id: string;
+  catalog_revision: number;
+  event_seq_watermark: number;
+  generation: number;
+  projection_revision?: string | undefined;
 }
 
 /** 工作区搜索的能力与生命周期；领域分页仍由原 owner 解释。 */
@@ -327,6 +747,14 @@ export interface WorkspaceSearchRequest {
   context?: WorkspaceContextSearchOptionsDTO | undefined;
 }
 
+/** 普通信息和警告不改变查询完成状态；文本不授予链接或命令执行权限。 */
+export interface SearchDiagnosticDTO {
+  severity: string;
+  code: string;
+  owner: string;
+  message: string;
+}
+
 export interface WorkspaceSearchResultDTO {
   provider_id: string;
   workspace_id: string;
@@ -342,6 +770,7 @@ export interface WorkspaceSearchResultDTO {
   files: ResourceNavigationResultDTO | undefined;
   context?: SessionContextSearchResultDTO | undefined;
   traces: WorkspaceTraceSearchResultsDTO | undefined;
+  diagnostics: SearchDiagnosticDTO[];
 }
 
 export interface SessionThreadSearchResultDTO {
@@ -353,6 +782,16 @@ export interface SessionThreadSearchResultDTO {
   title: string;
   session_title: string;
   created_at: string | undefined;
+  archived_at: string | undefined;
+}
+
+export interface SessionThreadDirectoryDTO {
+  session_node_revision: number;
+  thread_catalog_revision: number;
+  session_archived_at: string | undefined;
+  items: SessionThreadSearchResultDTO[];
+  recent: SessionThreadSearchResultDTO[];
+  cursor?: string | undefined;
 }
 
 export interface SessionThreadSearchResultsDTO {
@@ -381,6 +820,8 @@ export interface ChildThreadSummaryDTO {
   runtime?: ChildThreadRuntimeDTO | undefined;
   report_execution_id?: string | undefined;
   report_status?: string | undefined;
+  report_turn_id?: string | undefined;
+  archive_operation: ArchiveOperationDTO | undefined;
 }
 
 export interface ChildThreadBlockerDTO {
@@ -447,6 +888,26 @@ export interface JobControlResponseDTO {
   thread_id: string;
 }
 
+export interface ThreadExecutionControlRequest {
+  action: string;
+  expected_execution_id?: string | undefined;
+}
+
+export interface ThreadExecutionControlDTO {
+  session_id: string;
+  thread_id: string;
+  job_id?: string | undefined;
+  execution_id?: string | undefined;
+  state: string;
+  advancement_paused: boolean;
+  can_resume: boolean;
+  can_steer?: boolean | undefined;
+  steer_unavailable_reason?: string | undefined;
+  steer_revision?: number | undefined;
+  pending_steers: ExecutionSteerReceiptDTO[];
+  turn_id?: string | undefined;
+}
+
 export interface JobDTO {
   created_at: string | undefined;
   updated_at: string | undefined;
@@ -473,51 +934,10 @@ export interface JobDispatchSnapshotDTO {
   queued_jobs_ahead: number;
   queued_job_count: number;
   pending_job_count: number;
-  delivery_policy?: string | undefined;
+  queue_dispatch_policy?: string | undefined;
   enqueue_sequence?: number | undefined;
   queue_snapshot_version?: number | undefined;
   thread_id: string;
-}
-
-export interface JobProgressDTO {
-  job_id: string;
-  status: string;
-  current_step_id?: string | undefined;
-  progress?: number | undefined;
-  message?: string | undefined;
-}
-
-export interface JobStatusChangedExecutionEventDTO {
-  event_id: string;
-  session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
-  type: string;
-  payload: JobProgressDTO | undefined;
-}
-
-export interface JobStepProgressDTO {
-  agent_id?: string | undefined;
-  message?: string | undefined;
-  phase?: string | undefined;
-}
-
-export interface JobStepUpdatedExecutionEventDTO {
-  event_id: string;
-  session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
-  type: string;
-  payload: JobStepProgressDTO | undefined;
-}
-
-export interface JobUpdatedExecutionEventDTO {
-  event_id: string;
-  session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
-  type: string;
-  payload: JobProgressDTO | undefined;
 }
 
 export interface LLMRequestLogRecordDTO {
@@ -662,6 +1082,7 @@ export interface McpConnectionOperationDTO {
   deadline: number;
   updated_at: number;
   error_code?: string | undefined;
+  error_message?: string | undefined;
 }
 
 export interface McpConnectionRequestDTO {
@@ -755,11 +1176,22 @@ export interface McpAuthorizationResponseDTO {
   protocol_version: number;
 }
 
+export interface MessageSkillSelection {
+  skill_refs: string[];
+}
+
+export interface ComposerSkillDTO {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export interface MessageCreateRequest {
   role?: string | undefined;
   content: string;
   attachments: AttachmentRef[];
   metadata?: { [key: string]: any } | undefined;
+  skill_selection: MessageSkillSelection | undefined;
 }
 
 export interface MessageDTO {
@@ -783,17 +1215,29 @@ export interface MessageReplayAccepted {
   session_id: string;
   action: string;
   replaced_message_id: string;
-  removed_message_count: number;
   workspace_changes_reverted?: boolean | undefined;
   notice: string;
   thread_id: string;
   turn_id?: string | undefined;
 }
 
+export interface MessageReplayAttachmentSelection {
+  attachments: AttachmentRef[];
+}
+
 export interface MessageReplayRequest {
   action: string;
   content?: string | undefined;
   acknowledge_context_only?: boolean | undefined;
+  selection_revision?:
+    | number
+    | undefined;
+  /** 省略时沿用原附件；显式空对象表示移除全部附件。 */
+  attachment_selection:
+    | MessageReplayAttachmentSelection
+    | undefined;
+  /** 省略时沿用已冻结的技能；显式空对象表示移除全部。 */
+  skill_selection: MessageSkillSelection | undefined;
 }
 
 export interface MessageRunAccepted {
@@ -803,11 +1247,65 @@ export interface MessageRunAccepted {
   dispatch: JobDispatchSnapshotDTO | undefined;
   thread_id: string;
   turn_id?: string | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface MessageRunRequest {
   message: MessageCreateRequest | undefined;
   run: RunOptions | undefined;
+  operation_id: string;
+  selection_revision?: number | undefined;
+}
+
+/** 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。 */
+export interface ComposerInputAccepted {
+  operation_id: string;
+  session_id: string;
+  thread_id: string;
+  message_id: string;
+  delivery: string;
+  disposition: string;
+  received_commit_id: number;
+  revision: number;
+  job_id?: string | undefined;
+  execution_id?: string | undefined;
+  turn_id?: string | undefined;
+  assembly_id?: string | undefined;
+}
+
+export interface MessageSubmissionResultDTO {
+  session_id: string;
+  thread_id: string;
+  operation_id: string;
+  status: string;
+  accepted?: ComposerInputAccepted | undefined;
+}
+
+export interface ExecutionSteerRequest {
+  operation_id: string;
+  message: MessageCreateRequest | undefined;
+}
+
+/** applied 表示首次成功封存，不表示 Provider 已经接收或回答。 */
+export interface ExecutionSteerReceiptDTO {
+  operation_id: string;
+  session_id: string;
+  thread_id: string;
+  execution_id: string;
+  job_id: string;
+  turn_id: string;
+  message_id: string;
+  item_id: string;
+  status: string;
+  revision: number;
+  created_at: string;
+  reason?: string | undefined;
+  assembly_id?: string | undefined;
+  model_call_id?:
+    | string
+    | undefined;
+  /** 接收时已经登记的最后一次调用，区别于首次采用该补充输入的调用。 */
+  after_model_call_id?: string | undefined;
 }
 
 export interface ExtensionCatalogBindingAuditDTO {
@@ -844,6 +1342,7 @@ export interface NodeDebugSetBreakpointParams {
   condition?: string | undefined;
   hit_condition?: number | undefined;
   log_message?: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugUpdateBreakpointParams {
@@ -854,6 +1353,15 @@ export interface NodeDebugUpdateBreakpointParams {
   condition?: string | undefined;
   hit_condition?: number | undefined;
   log_message?: string | undefined;
+  enabled?: boolean | undefined;
+}
+
+export interface NodeDebugBreakpointPatchRequest {
+  expected_revision: number;
+  source_digest?: string | undefined;
+  add: NodeDebugSetBreakpointParams[];
+  update: NodeDebugUpdateBreakpointParams[];
+  remove: string[];
 }
 
 export interface NodeDebugClearBreakpointParams {
@@ -900,6 +1408,7 @@ export interface NodeDebugBreakpointDTO {
   relocation_status?: string | undefined;
   relocation_message?: string | undefined;
   created_at: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugBreakpointRequest {
@@ -909,6 +1418,7 @@ export interface NodeDebugBreakpointRequest {
   condition?: string | undefined;
   hit_condition?: number | undefined;
   log_message?: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugCapabilitiesDTO {
@@ -980,6 +1490,7 @@ export interface NodeDebugConfigurationBreakpointDTO {
   relocation_status?: string | undefined;
   relocation_message?: string | undefined;
   created_at: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugConfigurationCopyRequest {
@@ -1015,6 +1526,15 @@ export interface NodeDebugConfigurationDTO {
   breakpoints: NodeDebugConfigurationBreakpointDTO[];
   created_at: string | undefined;
   updated_at: string | undefined;
+}
+
+export interface NodeDebugConfigurationDraftRequest {
+  name: string;
+  script_path?: string | undefined;
+  working_directory?: string | undefined;
+  launch_profile_name?: string | undefined;
+  args: string[];
+  breakpoints: NodeDebugBreakpointRequest[];
 }
 
 export interface NodeDebugConfigurationImportRequest {
@@ -1095,7 +1615,30 @@ export interface NodeDebugStartRequest {
   breakpoints: NodeDebugBreakpointRequest[];
   thread_id: string;
   debugger_registration_id?: string | undefined;
-  defer_configuration_done: boolean;
+}
+
+export interface NodeDebugThreadSummaryDTO {
+  session_id: string;
+  thread_id: string;
+  status: string;
+  configuration_name?: string | undefined;
+  script_path?: string | undefined;
+  paused_path?: string | undefined;
+  paused_line?: number | undefined;
+  run_id?: string | undefined;
+  error_message?: string | undefined;
+}
+
+export interface NodeDebugRunReferenceDTO {
+  run_id: string;
+  configuration_id: string;
+  session_id?: string | undefined;
+  thread_id?: string | undefined;
+  debugger_binding: NodeDebugBindingSnapshotDTO | undefined;
+  script_path: string;
+  status: string;
+  pause_generation?: number | undefined;
+  error_message?: string | undefined;
 }
 
 export interface NodeDebugStateDTO {
@@ -1135,17 +1678,17 @@ export interface NodeDebugVariableDTO {
 }
 
 export interface PendingRequestDTO {
-  job_id: string;
+  job_id?: string | undefined;
   message_id: string;
   session_id: string;
   content: string;
   attachments: AttachmentRef[];
-  delivery_policy: string;
+  queue_dispatch_policy: string;
   enqueue_sequence: number;
   position: number;
   status?: string | undefined;
   waiting_reason?: string | undefined;
-  last_boundary?: string | undefined;
+  last_dispatch_boundary?: string | undefined;
   agent_id: string;
   message_created_at: string;
   message_metadata?: { [key: string]: any } | undefined;
@@ -1155,7 +1698,12 @@ export interface PendingRequestDTO {
   gateway_id?: string | undefined;
   thread_id: string;
   turn_id?: string | undefined;
-  execution_binding: { [key: string]: any } | undefined;
+  execution_binding?: { [key: string]: any } | undefined;
+  reorderable: boolean;
+  request_id?: string | undefined;
+  execution_id?: string | undefined;
+  task_trigger?: string | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface PendingRequestListDTO {
@@ -1167,18 +1715,49 @@ export interface PendingRequestListDTO {
     | undefined;
   /** 精确 thread 读取的范围；Session 聚合快照不设置。 */
   thread_id?: string | undefined;
+  thread_revision?: number | undefined;
+}
+
+export interface PendingRequestReorderRequest {
+  message_ids: string[];
+  expected_thread_revision: number;
+}
+
+export interface UserQuestionDTO {
+  question_id: string;
+  sequence: number;
+  markdown: string;
+  turn_id?: string | undefined;
+  created_at: string;
+}
+
+export interface UserQuestionSummaryDTO {
+  session_id: string;
+  thread_id: string;
+  count: number;
+  revision: number;
+}
+
+export interface UserQuestionPageDTO {
+  session_id: string;
+  thread_id: string;
+  count: number;
+  revision: number;
+  items: UserQuestionDTO[];
+  next_before?: number | undefined;
 }
 
 export interface PendingRequestPolicyUpdateRequest {
-  delivery_policy: string;
-  expected_snapshot_version?: number | undefined;
+  queue_dispatch_policy: string;
+  thread_id: string;
+  expected_thread_revision: number;
 }
 
 export interface PendingRequestSummaryDTO {
-  job_id: string;
+  job_id?: string | undefined;
   message_id: string;
   enqueue_sequence: number;
-  delivery_policy: string;
+  queue_dispatch_policy: string;
   status: string;
   updated_at: string | undefined;
   thread_id: string;
@@ -1238,7 +1817,7 @@ export interface RunOptions {
   max_steps?: number | undefined;
   timeout_seconds?: number | undefined;
   context?: { [key: string]: any } | undefined;
-  delivery_policy?: string | undefined;
+  queue_dispatch_policy?: string | undefined;
 }
 
 export interface RuntimeDrainBlockerDTO {
@@ -1334,15 +1913,16 @@ export interface SessionCompactResultDTO {
   summary?: string | undefined;
   strategy?: string | undefined;
   compacted_at?: string | undefined;
+  thread_id: string;
+  task_id?: string | undefined;
 }
 
-export interface SessionCompletedExecutionEventDTO {
-  event_id: string;
+export interface ThreadCompactionStatusDTO {
   session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
-  type: string;
-  payload: JobProgressDTO | undefined;
+  thread_id: string;
+  status: string;
+  task_id?: string | undefined;
+  error?: string | undefined;
 }
 
 /** 仅标识封存来源，不是当前资源定位器或访问凭据。 */
@@ -1479,6 +2059,7 @@ export interface SessionCreateRequest {
   title?: string | undefined;
   agent_id?: string | undefined;
   folder_id?: string | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface SessionDTO {
@@ -1486,14 +2067,12 @@ export interface SessionDTO {
   created_at:
     | string
     | undefined;
-  /** catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。 */
+  /** catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。 */
   updated_at: string | undefined;
   session_id: string;
   workspace_id: string;
   title: string;
-  title_source?: string | undefined;
-  current_agent_id: string;
-  current_provider_id?:
+  title_source?:
     | string
     | undefined;
   /** catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。 */
@@ -1508,26 +2087,38 @@ export interface SessionDTO {
   uri: string;
   scope: string;
   thread_id?: string | undefined;
+  node_revision?: number | undefined;
+  archived_at: string | undefined;
 }
 
-export interface SessionErrorExecutionEventDTO {
-  event_id: string;
+export interface SessionCreatedDTO {
+  /** Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。 */
+  created_at:
+    | string
+    | undefined;
+  /** catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。 */
+  updated_at: string | undefined;
   session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
-  type: string;
-  payload: SessionErrorPayloadDTO | undefined;
-}
-
-export interface SessionErrorPayloadDTO {
-  error: string;
-}
-
-export interface SessionExecutionEventBaseDTO {
-  event_id: string;
-  session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
+  workspace_id: string;
+  title: string;
+  title_source?:
+    | string
+    | undefined;
+  /** catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。 */
+  parent_session_id?:
+    | string
+    | undefined;
+  /** 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。 */
+  context_source_session_id?: string | undefined;
+  kind?: string | undefined;
+  generation_origin?: SessionGenerationOriginDTO | undefined;
+  resource_identity: string;
+  uri: string;
+  scope: string;
+  thread_id?: string | undefined;
+  initial_thread_selection: ThreadSelectionDTO | undefined;
+  node_revision?: number | undefined;
+  archived_at: string | undefined;
 }
 
 export interface SessionExecutionSnapshotDTO {
@@ -1540,12 +2131,6 @@ export interface SessionExecutionSnapshotDTO {
   status?: string | undefined;
   active_step_status?: string | undefined;
   last_event_id?: string | undefined;
-}
-
-export interface SessionExecutionSseDTO {
-  event: { [key: string]: any } | undefined;
-  raw_type: string;
-  raw_payload?: { [key: string]: any } | undefined;
 }
 
 export interface SessionFileChangeDTO {
@@ -1612,6 +2197,15 @@ export interface SessionForkRequest {
   relationship?: string | undefined;
   resources: SessionForkResourceChoice[];
   goal?: SessionForkGoalSelection | undefined;
+  target_agent_id?: string | undefined;
+  persistent_task_ids: string[];
+  /** 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。 */
+  branch_context?: SessionForkBranchContext | undefined;
+  reset_fork_number?: boolean | undefined;
+}
+
+export interface SessionForkBranchContext {
+  instructions?: string | undefined;
 }
 
 export interface SessionForkGoalSelection {
@@ -1674,6 +2268,13 @@ export interface SessionForkResultDTO {
     | undefined;
   /** 由实际发布 owner 冻结的 Gateway 身份，客户端不拆解 URI 推导路由。 */
   target_gateway_id: string;
+  pending_persistent_tasks: { [key: string]: string };
+  title: string;
+}
+
+export interface SessionForkResultDTO_PendingPersistentTasksEntry {
+  key: string;
+  value: string;
 }
 
 export interface SessionForkResourceSourceDTO {
@@ -1695,7 +2296,7 @@ export interface SessionForkSourcePointDTO {
   anchor_item_id?: string | undefined;
   child_container_uri: string;
   main_container_uri: string;
-  /** 新目标名称的可编辑预填值。 */
+  /** 下一分支名称的预览，提交时才分配编号。 */
   title: string;
   /** 来源是否有可选 Goal，不表示目标已继承。 */
   goal_available: boolean;
@@ -1704,6 +2305,19 @@ export interface SessionForkSourcePointDTO {
   resource_anchor_mode: string;
   /** 当前工作区领域 owner 的实时投影，不属于冻结历史快照。 */
   live_resources: WorkspaceResourceDTO[];
+  source_agent_id: string;
+  anchor_kind?: string | undefined;
+  anchor_preview?: string | undefined;
+  source_title: string;
+}
+
+export interface SessionForkOriginDTO {
+  source_uri: string;
+  source_title?: string | undefined;
+  anchor_preview?: string | undefined;
+  mode: string;
+  anchor_mode: string;
+  pending_persistent_tasks: string[];
 }
 
 export interface SessionGenerationOriginDTO {
@@ -1714,10 +2328,27 @@ export interface SessionGenerationOriginDTO {
   generator_type_version: string;
 }
 
-export interface SessionGoalClearResultDTO {
+export interface SessionGoalClearRequest {
+  operation_id: string;
+  expected_control_revision: number;
+}
+
+export interface SessionGoalSnapshotDTO {
   session_id: string;
-  cleared: boolean;
   thread_id: string;
+  goal?: SessionGoalDTO | undefined;
+  control_revision: number;
+  sync_version: number;
+}
+
+export interface SessionGoalOperationResultDTO {
+  session_id: string;
+  thread_id: string;
+  operation_id: string;
+  status: string;
+  control_revision: number;
+  sync_version: number;
+  goal?: SessionGoalDTO | undefined;
 }
 
 export interface SessionSkillUntrackRequest {
@@ -1770,14 +2401,13 @@ export interface SessionGoalDTO {
    * 当前 Goal 记录最近一次写入时刻，含设置、用量记账和续跑标记写入或失败回滚；fork 初值取目标 Session 冻结创建时刻。
    * 与 revision 不同：revision 仅随普通设置更新递增。
    */
-  updated_at: string | undefined;
-  last_accounted_job_id?: string | undefined;
-  last_continued_job_id?: string | undefined;
-  accounted_jobs?:
-    | { [key: string]: any }
+  updated_at:
+    | string
     | undefined;
   /** 由权威 catalog 解析的 main Thread；不作为 goal.json 中的第二指针。 */
   thread_id: string;
+  control_revision: number;
+  sync_version: number;
 }
 
 export interface SessionGoalSetRequest {
@@ -1785,6 +2415,8 @@ export interface SessionGoalSetRequest {
   status?: string | undefined;
   token_budget?: number | undefined;
   replace?: boolean | undefined;
+  operation_id: string;
+  expected_control_revision: number;
 }
 
 export interface SessionInformationErrorDTO {
@@ -1819,10 +2451,6 @@ export interface SessionInformationSessionDTO {
   session_id: string;
   workspace_id: string;
   title: string;
-  current_agent_id: string;
-  current_provider_id?:
-    | string
-    | undefined;
   /** catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。 */
   parent_session_id?:
     | string
@@ -1834,7 +2462,7 @@ export interface SessionInformationSessionDTO {
   created_at:
     | string
     | undefined;
-  /** catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。 */
+  /** catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。 */
   updated_at: string | undefined;
   title_truncated?: boolean | undefined;
 }
@@ -1896,6 +2524,7 @@ export interface SessionInterruptResultDTO {
   interrupted_at?: string | undefined;
   interrupt_request_id: string;
   thread_id: string;
+  execution_id: string;
 }
 
 export interface SessionListResultDTO {
@@ -1916,7 +2545,7 @@ export interface CommunicationPayload {
   content: string;
   kind: string;
   reply_to_communication_id?: string | undefined;
-  delivery_policy: string;
+  queue_dispatch_policy: string;
 }
 
 export interface CommunicationDiscoveryRequest {
@@ -2071,13 +2700,6 @@ export interface SessionNetworkWaitDTO {
   restored_at?: string | undefined;
 }
 
-export interface SessionObservationStateDTO {
-  session_id: string;
-  active_job_id?: string | undefined;
-  is_streaming?: boolean | undefined;
-  is_idle?: boolean | undefined;
-}
-
 export interface SessionResourceControlRequest {
   action: string;
   params?: { [key: string]: any } | undefined;
@@ -2143,6 +2765,15 @@ export interface ResourceNavigationRequest {
   file_glob?: string | undefined;
   max_snippet_bytes: number;
   search_options?: ResourceNavigationSearchOptions | undefined;
+  read_rules: ResourceNavigationReadRule[];
+  response_envelope_bytes: number;
+  /** 来源端读取规则的 URI 基准；只保留匹配身份，不改变目标或授予能力。 */
+  response_uri_prefix_bytes: number;
+}
+
+export interface ResourceNavigationReadRule {
+  paths: string[];
+  mode: string;
 }
 
 export interface ResourceNavigationSearchOptions {
@@ -2168,6 +2799,7 @@ export interface ResourceNavigationSearchOptions {
     | undefined;
   /** 交由独立目录分支查询的严格子树；遍历前剪枝，不读取其正文或 ignore 规则。 */
   excluded_subtree_uris: string[];
+  content_output: string;
 }
 
 export interface ResourceNavigationNodeDTO {
@@ -2207,12 +2839,23 @@ export interface ResourceNavigationResultDTO {
   mime_type?: string | undefined;
   line_offset?: number | undefined;
   matches: ResourceNavigationMatchDTO[];
-  /** 完整原始文件字节的 sha256；字节窗口未读全时缺省，不是展示片段的版本。 */
-  content_hash?:
-    | string
-    | undefined;
   /** 与命中来自同一次读取；每页按资源及行号去重，不计入匹配条数。 */
   contexts: ResourceNavigationContextDTO[];
+  coverage: string;
+  counts: ResourceNavigationCountDTO[];
+  skip_counts: { [key: string]: number };
+  skip_examples: string[];
+  effective_depth?: number | undefined;
+}
+
+export interface ResourceNavigationResultDTO_SkipCountsEntry {
+  key: string;
+  value: number;
+}
+
+export interface ResourceNavigationCountDTO {
+  uri: string;
+  matching_lines: number;
 }
 
 export interface ResourceNavigationContextDTO {
@@ -2307,15 +2950,6 @@ export interface BrowserResourceOperationRequest {
   payload: { [key: string]: any } | undefined;
 }
 
-export interface SessionStatusChangedExecutionEventDTO {
-  event_id: string;
-  session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
-  type: string;
-  payload: { [key: string]: any } | undefined;
-}
-
 export interface SessionStatusDTO {
   session_id: string;
   status: string;
@@ -2336,11 +2970,48 @@ export interface SessionTurnBootstrapDTO {
   event_cursor?: string | undefined;
   projection_epoch: number;
   thread_id: string;
+  thread_selection: ThreadSelectionDTO | undefined;
 }
 
-export interface SessionUpdateRequest {
+export interface ArchiveOperationDTO {
+  operation_id: string;
+  sequence: number;
+  state: string;
+  receipt_revision: number;
+  error_detail?: string | undefined;
+}
+
+export interface ThreadSelectionDTO {
+  session_id: string;
+  thread_id: string;
+  agent_id: string;
+  model_plan_id: string;
+  revision: number;
+  session_node_revision?: number | undefined;
+  thread_catalog_revision?: number | undefined;
+  session_archived_at: string | undefined;
+  archived_at: string | undefined;
+  session_archive_operation: ArchiveOperationDTO | undefined;
+  thread_archive_operation: ArchiveOperationDTO | undefined;
+}
+
+export interface ThreadArchiveRequest {
+  archived: boolean;
+  expected_session_node_revision: number;
+  expected_thread_catalog_revision: number;
+  operation_id: string;
+}
+
+export interface ThreadArchiveResultDTO {
+  selection: ThreadSelectionDTO | undefined;
+  operation: ArchiveOperationDTO | undefined;
+}
+
+export interface ThreadSelectionUpdateRequest {
+  expected_revision: number;
   agent_id?: string | undefined;
-  provider_id?: string | undefined;
+  model_plan_id?: string | undefined;
+  use_agent_default?: boolean | undefined;
 }
 
 export interface StaleTurnCursorErrorDTO {
@@ -2444,6 +3115,8 @@ export interface TeamTaskDTO {
   summary?: string | undefined;
   error?: string | undefined;
   updated_by_thread_id: string;
+  assigned_turn_id?: string | undefined;
+  plan_reference?: string | undefined;
 }
 
 export interface TeamTaskOperationDTO {
@@ -2470,6 +3143,11 @@ export interface ToolDTO {
   execution_enabled: boolean;
   model_visible: boolean;
   test_supported?: boolean | undefined;
+  execution_locked?: boolean | undefined;
+  model_visibility_locked?: boolean | undefined;
+  availability?: string | undefined;
+  availability_detail?: string | undefined;
+  ui?: ToolUi | undefined;
 }
 
 export interface ToolSelectionChange {
@@ -2486,7 +3164,7 @@ export interface ToolSelectionPatchRequest {
 export interface ToolTestAttemptDTO {
   attempt_id: string;
   case_id: string;
-  provider_id: string;
+  model_ref: ModelReferenceDTO | undefined;
   model: string;
   status: string;
   passed: boolean;
@@ -2500,8 +3178,8 @@ export interface ToolTestAttemptDTO {
   error?: string | undefined;
 }
 
-export interface ToolTestProviderResultDTO {
-  provider_id: string;
+export interface ToolTestModelResultDTO {
+  model_ref: ModelReferenceDTO | undefined;
   model: string;
   status: string;
   completed?: number | undefined;
@@ -2522,7 +3200,7 @@ export interface ToolTestRunDTO {
   created_at: string | undefined;
   updated_at: string | undefined;
   repetitions: number;
-  providers: ToolTestProviderResultDTO[];
+  models: ToolTestModelResultDTO[];
   attempts: ToolTestAttemptDTO[];
   error?: string | undefined;
 }
@@ -2533,8 +3211,8 @@ export interface ToolTestRunListDTO {
 
 export interface ToolTestStartRequest {
   agent_id?: string | undefined;
-  provider_ids: string[];
   repetitions?: number | undefined;
+  model_refs: ModelReferenceDTO[];
 }
 
 export interface TraceEventDTO {
@@ -2562,21 +3240,8 @@ export interface TraceEventDTO {
   thread_id: string;
 }
 
-export interface TraceObservedExecutionEventDTO {
-  event_id: string;
-  session_id: string;
-  job_id?: string | undefined;
-  time: string | undefined;
-  type: string;
-  payload: TraceObservedPayloadDTO | undefined;
-}
-
-export interface TraceObservedPayloadDTO {
-  raw_type: string;
-}
-
 export interface TurnActivityStatsDTO {
-  /** 历史值取 Turn projection.created_at 到 updated_at 的整数毫秒差；已有投影的起止时刻必须合法、带时区且不倒退；无统计投影时为空。 */
+  /** 由历史 owner 按 Turn acceptance 到 terminal 计算整数毫秒；进行中或无统计投影时为空。不使用消息投影时间或累计工具耗时，生命周期时刻必须合法、带时区且不倒退。 */
   duration_ms?: number | undefined;
   item_count?:
     | number
@@ -2691,17 +3356,23 @@ export interface TurnDetailDTO {
   assistant_text: string[];
   thinking_blocks: TurnThinkingBlockDTO[];
   tool_summary: TurnToolSummaryDTO[];
-  response_parts: TurnResponsePartDTO[];
+  response_items: TurnResponseItemDTO[];
   final_response?: string | undefined;
   items: TraceEventDTO[];
   detail_truncated?: boolean | undefined;
   detail_next_cursor?: string | undefined;
   activity_stats?: TurnActivityStatsDTO | undefined;
-  root_logical_item_ordinal: number;
+  root_logical_item_ordinal?: number | undefined;
   source_view_id: string;
   source_view_revision: number;
   /** 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。 */
   tool_summary_truncated?: boolean | undefined;
+  failure?: Error | undefined;
+  execution_id?: string | undefined;
+  root_input_item_id?: string | undefined;
+  started_at?: string | undefined;
+  task_trigger?: string | undefined;
+  last_model_request: TurnModelRequestDTO | undefined;
 }
 
 /** 原历史视图的工具结果元数据；发现不读 canonical 正文。 */
@@ -2793,6 +3464,11 @@ export interface WorkspaceMessageSearchResultsDTO {
   scanned_bytes: number;
 }
 
+export interface ContextNoticeAnchorDTO {
+  model_call_id: string;
+  anchor: string;
+}
+
 export interface TurnHistoryLoadRequest {
   direction?: string | undefined;
   cursor?: string | undefined;
@@ -2806,6 +3482,24 @@ export interface TurnHistoryLoadRequest {
   tool_call_ids: string[];
   anchor_message?: TurnMessageReferenceDTO | undefined;
   anchor_tool_result?: string | undefined;
+  context_cursor?:
+    | string
+    | undefined;
+  /** 同一 Turn 或 execution 内最多四个 canonical Item 的正文回补；不推进历史游标。 */
+  item_ids: string[];
+  anchor_item_id?: string | undefined;
+  source_view_id?: string | undefined;
+  source_view_revision?:
+    | number
+    | undefined;
+  /** 在原过程窗口内定点读取上下文标记元数据，不扫描 context_cursor。 */
+  anchor_context?: ContextNoticeAnchorDTO | undefined;
+}
+
+export interface ContextNoticeBatchDTO {
+  owner_id: string;
+  owner_kind: string;
+  items: TurnResponseItemDTO[];
 }
 
 export interface TurnHistoryPageDTO {
@@ -2824,6 +3518,8 @@ export interface TurnHistoryPageDTO {
   source_view_revision?: number | undefined;
   located_message?: TurnMessageLocationDTO | undefined;
   located_tool_result?: TurnToolResultDTO | undefined;
+  context_notices: ContextNoticeBatchDTO[];
+  located_item?: ThreadItemLocationDTO | undefined;
 }
 
 export interface InternalExecutionHistoryDTO {
@@ -2833,17 +3529,22 @@ export interface InternalExecutionHistoryDTO {
   status: string;
   /** 对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。 */
   created_at: string | undefined;
-  display_parts: InternalExecutionDisplayPartDTO[];
-  response_parts: TurnResponsePartDTO[];
+  display_items: InternalExecutionDisplayItemDTO[];
+  response_items: TurnResponseItemDTO[];
   /** 持久 execution/admission 的历史 Session scope；fork 保留原值，可不同于请求目标，仅由目标本地冻结 namespace binding 校验，不用于重新寻址来源。 */
   session_id: string;
   /** 持久 execution/admission 的历史 thread scope；fork 保留原值，可不同于本页请求 thread，仅由目标本地冻结 namespace binding 校验，不用于重新寻址来源。 */
   thread_id: string;
   /** 对应 executions.updated_at 的来源更新时刻，接口按 ISO8601 表达；fork 保留全部历史行的原始时间，不用目标安装、发布或取消时间覆盖。 */
   updated_at: string | undefined;
+  failure?:
+    | Error
+    | undefined;
+  /** 原 terminal convergence 的提交；未提交时不根据 Job 或 outcome 推断终态。 */
+  terminal_commit_id?: number | undefined;
 }
 
-export interface InternalExecutionDisplayPartDTO {
+export interface InternalExecutionDisplayItemDTO {
   kind: string;
   text: string;
   item_id: string;
@@ -2859,6 +3560,7 @@ export interface InternalDisplayProvenanceDTO {
   delegation_id?: string | undefined;
   source_execution_id?: string | undefined;
   source_item_id?: string | undefined;
+  source_turn_id?: string | undefined;
 }
 
 export interface TurnJobSummaryDTO {
@@ -2881,9 +3583,24 @@ export interface TurnProjectionCorruptedErrorDTO {
   message: string;
 }
 
-export interface TurnResponsePartDTO {
-  /** 历史部件由 canonical item_id 与 part_ordinal 生成唯一引用；streaming 为临时部件 ID，不代表 canonical item 身份。 */
-  part_id: string;
+/** 单个真实 attempt 的安全摘要，不包含工具参数、结果或原始事件。 */
+export interface ToolExecutionSummaryDTO {
+  session_id: string;
+  thread_id: string;
+  turn_stream_id: string;
+  tool_invocation_id: string;
+  tool_attempt_id: string;
+  tool_execution_id: string;
+  started_seq: number;
+  started_at?: string | undefined;
+  execution_completed_at: string | undefined;
+  status: string;
+  outcome?: string | undefined;
+}
+
+export interface TurnResponseItemDTO {
+  /** 已提交内容等于 source.item_id；未提交和上下文标记沿原来源使用临时／标记 ID。 */
+  id: string;
   kind: string;
   projection: string;
   /** 响应部件的归一化状态；历史值由 canonical/消息投影映射，streaming 值随部件更新。completed 仅表示该部件完成，可与工具拒绝、Job 或 Execution 失败并存，不证明工具执行成功。 */
@@ -2893,7 +3610,7 @@ export interface TurnResponsePartDTO {
   carrier_type?:
     | string
     | undefined;
-  /** 保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 part_id。 */
+  /** 保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 Item ID。 */
   tool_call_id?: string | undefined;
   tool_name?: string | undefined;
   arguments?: string | undefined;
@@ -2905,7 +3622,40 @@ export interface TurnResponsePartDTO {
   /** 历史 terminal Turn 的本次 mapper 输入缺少同一 ModelCall 与 Provider call ID 的匹配结果；不证明底层工具未执行或执行失败。 */
   outcome_unknown?: boolean | undefined;
   completion_reason?: string | undefined;
-  partial?: boolean | undefined;
+  partial?:
+    | boolean
+    | undefined;
+  /** 内部上下文标记只携带来源；正文沿 Item inspect 按需读取。 */
+  context_kind?: string | undefined;
+  context_source_id?: string | undefined;
+  context_model_call_id?: string | undefined;
+  context_before_item_id?: string | undefined;
+  context_content_ref?: ContextContentReferenceDTO | undefined;
+  context_source_revision?: string | undefined;
+  context_content_length?: number | undefined;
+  context_availability?: string | undefined;
+  context_anchor?: string | undefined;
+  context_anchor_ordinal?: number | undefined;
+  context_plan_ordinal?: number | undefined;
+  context_cursor?: string | undefined;
+  tool_execution:
+    | ToolExecutionSummaryDTO
+    | undefined;
+  /** 原回执的结果 marker；与声明完成和执行起止分开，缺失不表示成功。 */
+  tool_outcome?:
+    | string
+    | undefined;
+  /** 单个非文本输出块的按需正文；摘要只交付 carrier_type，不携带媒体数据。 */
+  content?: { [key: string]: any } | undefined;
+  ui?: ToolUi | undefined;
+  activity_timing?: ActivityTiming | undefined;
+  started_at?: string | undefined;
+}
+
+export interface TurnMessageGroupSourceDTO {
+  message_group_id: string;
+  ordinal: number;
+  size: number;
 }
 
 export interface TurnResponseSourceDTO {
@@ -2916,8 +3666,7 @@ export interface TurnResponseSourceDTO {
   call_index?: number | undefined;
   result_message_sequence?: number | undefined;
   item_id?: string | undefined;
-  item_sequence?: number | undefined;
-  part_ordinal?:
+  item_sequence?:
     | number
     | undefined;
   /** 历史 activity 沿 canonical item 创建时刻；final 沿 final_item_created_at；standalone internal 沿原 item 创建时刻。streaming 可缺省。 */
@@ -2927,6 +3676,15 @@ export interface TurnResponseSourceDTO {
   /** 历史 activity 首项从 Turn projection.created_at 起算，后续按逻辑 activity 顺序计算相邻 item 的整数毫秒差；final 固定为零；standalone internal 首项从 execution.created_at 起算，后续沿同 view、同 execution 的前一 visible/display_only 逻辑成员计算，runtime notice 自身固定为零。历史时间缺少时区或倒退时明确拒绝；streaming 可缺省。 */
   elapsed_ms?: number | undefined;
   logical_item_ordinal?: number | undefined;
+  model_call_id?: string | undefined;
+  activity_group_item_id?: string | undefined;
+  turn_id?: string | undefined;
+  execution_id?: string | undefined;
+  process_segment_item_id?:
+    | string
+    | undefined;
+  /** 原消息的全部语义成员位置；size不是工具总数，也不是活动组大小。 */
+  message_group?: TurnMessageGroupSourceDTO | undefined;
 }
 
 export interface TurnSummaryDTO {
@@ -2961,13 +3719,34 @@ export interface TurnSummaryDTO {
   item_count?: number | undefined;
   thinking_blocks: TurnThinkingBlockDTO[];
   tool_summary: TurnToolSummaryDTO[];
-  response_parts: TurnResponsePartDTO[];
+  response_items: TurnResponseItemDTO[];
   activity_stats?: TurnActivityStatsDTO | undefined;
-  root_logical_item_ordinal: number;
+  root_logical_item_ordinal?: number | undefined;
   source_view_id: string;
   source_view_revision: number;
   /** 工具摘要超出展示预算时为 true；沿用历史投影的截断结果。 */
   tool_summary_truncated?: boolean | undefined;
+  failure?: Error | undefined;
+  execution_id?: string | undefined;
+  root_input_item_id?: string | undefined;
+  started_at?: string | undefined;
+  task_trigger?: string | undefined;
+  last_model_request: TurnModelRequestDTO | undefined;
+}
+
+/** 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。 */
+export interface TurnModelRequestDTO {
+  model?: string | undefined;
+  usage: TurnModelTokenUsageDTO | undefined;
+}
+
+export interface TurnModelTokenUsageDTO {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_read_input_tokens?: number | undefined;
+  model_calls: number;
+  reported_model_calls: number;
 }
 
 export interface TurnThinkingBlockDTO {
@@ -2991,7 +3770,16 @@ export interface TurnUserMessageDTO {
     | { [key: string]: any }
     | undefined;
   /** canonical 用户消息的不可变创建时刻，接口为带时区 ISO8601；沿消息 response_metadata.created_at，保留显式时区偏移，无时区时按 UTC 解释，缺失时报错。复制保留源消息时间事实。 */
-  created_at: string | undefined;
+  created_at:
+    | string
+    | undefined;
+  /** 精确协作控制的回执；Composer 补充不是该控制操作。 */
+  steer?: ExecutionSteerReceiptDTO | undefined;
+  logical_item_ordinal?:
+    | number
+    | undefined;
+  /** 非根用户输入的 canonical Item 坐标；根输入不填。 */
+  supplement_item_id?: string | undefined;
 }
 
 export interface TurnUserMessageSummaryDTO {
@@ -3003,6 +3791,9 @@ export interface TurnUserMessageSummaryDTO {
     | undefined;
   /** 对应用户消息详情的 created_at，接口为带时区 ISO8601；摘要直接复用详情时间，保留显式时区偏移，详情对无时区值按 UTC 解释，复制保留源消息时间事实。 */
   created_at: string | undefined;
+  steer?: ExecutionSteerReceiptDTO | undefined;
+  logical_item_ordinal?: number | undefined;
+  supplement_item_id?: string | undefined;
 }
 
 export interface UiSnapshotResultDTO {
@@ -3027,24 +3818,27 @@ export interface WorkspaceDTO {
   name: string;
   project_type?: string | undefined;
   git?: { [key: string]: any } | undefined;
-  runtime?: { [key: string]: any } | undefined;
+  runtime?:
+    | { [key: string]: any }
+    | undefined;
+  /** 由工作区 owner 提供的目标机器展示位置，不承担资源寻址职责。 */
+  data_directory?: string | undefined;
 }
 
 export interface WorkspaceDefaultAgentUpdateRequest {
   agent_id: string;
 }
 
-export interface WorkspaceDefaultProviderUpdateRequest {
-  provider_id: string;
+export interface WorkspaceDefaultModelPlanUpdateRequest {
+  model_plan_id: string;
 }
 
 export interface WorkspaceFileChangeBatchDTO {
   changes: WorkspaceFileChangeDTO[];
   overflow: boolean;
   directories: WorkspaceDirectoryRevisionDTO[];
-  event_id: number;
   invalidated_roots: string[];
-  snapshots: WorkspaceFileListDTO[];
+  operation_ids: string[];
 }
 
 export interface WorkspaceFileChangeDTO {
@@ -3179,42 +3973,8 @@ export interface WorkspaceFileUpdateRequest {
 
 export interface WorkspaceFileWatchRequest {
   paths: string[];
-  after_event_id?: number | undefined;
-}
-
-/** 每个逻辑观察者保留独立的 source、恢复游标和生命周期。 */
-export interface WorkspaceObservationSubscription {
-  subscription_id: string;
-  kind: string;
-  session_id?: string | undefined;
-  activity_after?: number | undefined;
-  trace_after?: string | undefined;
-  paths: string[];
-  files_after?:
-    | number
-    | undefined;
-  /** 仅 Trace 观察者使用；省略时保留 Session 聚合视图。 */
-  thread_id?: string | undefined;
-}
-
-export interface WorkspaceObservationRequest {
-  subscriptions: WorkspaceObservationSubscription[];
-}
-
-/** frame 携带领域 owner 的完整原 SSE 帧；物理聚合不重编码领域事件。 */
-export interface WorkspaceObservationFrameDTO {
-  subscription_id: string;
-  state: string;
-  frame?: string | undefined;
-  status?: number | undefined;
-  detail_json?:
-    | string
-    | undefined;
-  /**
-   * connected 时逻辑 reader 的续读水位；files 是事件序号的十进制字符串，
-   * Trace/activity 当前不设置。它不是历史分页 cursor 或路由 revision。
-   */
-  cursor?: string | undefined;
+  operation_ids: string[];
+  expected_workspace_id: string;
 }
 
 export interface WorkspaceIndexRebuildDTO {
@@ -3238,27 +3998,19 @@ export interface TextMutationGrantTarget {
 export interface CreateText {
   target: string;
   content: string;
-  expected_version: string;
 }
 
 export interface EditText {
   target: string;
   old_string: string;
   new_string: string;
-  expected_version: string;
   replace_all: boolean;
 }
 
 export interface PatchText {
   target: string;
   input: string;
-  expected_versions: { [key: string]: string };
   explanation: string;
-}
-
-export interface PatchText_ExpectedVersionsEntry {
-  key: string;
-  value: string;
 }
 
 export interface TextMutationRequest {
@@ -3281,7 +4033,6 @@ export interface TextMutationFileDTO {
   path: string;
   operation?: string | undefined;
   state: string;
-  expected_version: string;
   intended_version?: string | undefined;
   exists?: boolean | undefined;
   content_hash?: string | undefined;
@@ -3367,7 +4118,7 @@ export interface TaskActionDTO {
   type_id: string;
   target_uri?: string | undefined;
   delivery_mode?: string | undefined;
-  delivery_policy?: string | undefined;
+  queue_dispatch_policy?: string | undefined;
   generation?: SessionGenerationActionConfigDTO | undefined;
 }
 
@@ -3383,7 +4134,11 @@ export interface PersistentTaskConfigurationDTO {
   condition: TaskConditionDTO | undefined;
   context: TaskContextDTO | undefined;
   action: TaskActionDTO | undefined;
-  policies: TaskPoliciesDTO | undefined;
+  policies:
+    | TaskPoliciesDTO
+    | undefined;
+  /** 累计执行预算，缺省不限制；不覆盖模型单次输出参数。 */
+  token_budget?: number | undefined;
 }
 
 export interface PersistentTaskDTO {
@@ -3405,6 +4160,9 @@ export interface PersistentTaskDTO {
   application_type: string;
   application_version: string;
   goal?: SessionGoalDTO | undefined;
+  tokens_used: number;
+  time_used_seconds: number;
+  sync_version: number;
 }
 
 export interface TaskDecisionDTO {
@@ -3424,9 +4182,10 @@ export interface TaskDeliveryDTO {
 
 export interface TaskEvaluationDTO {
   thread_uri: string;
-  source_item_id: string;
-  job_id: string;
-  execution_id: string;
+  source_item_id?: string | undefined;
+  job_id?: string | undefined;
+  execution_id?: string | undefined;
+  derived_task_id?: string | undefined;
 }
 
 export interface PersistentTaskRunDTO {
@@ -3510,10 +4269,47 @@ export interface TaskRuntimeStatusDTO {
 export interface PersistentTaskListDTO {
   items: PersistentTaskDTO[];
   runtime: TaskRuntimeStatusDTO | undefined;
+  active_runs: PersistentTaskRunSummaryDTO[];
+  /** 会话范围包含空槽位版本；清空后也不能让迟到响应复活旧 Goal。 */
+  session_goal?:
+    | SessionGoalSnapshotDTO
+    | undefined;
+  /** 首次连接和事件缺口需补读历史；单纯 Goal 状态通知不使运行历史失效。 */
+  history_invalidated?: boolean | undefined;
 }
 
 export interface PersistentTaskRunListDTO {
-  items: PersistentTaskRunDTO[];
+  items: PersistentTaskRunSummaryDTO[];
+  next_before?: string | undefined;
+}
+
+export interface TaskDecisionSummaryDTO {
+  decision: string;
+  reason: string;
+}
+
+export interface PersistentTaskRunSummaryDTO {
+  run_id: string;
+  task_id: string;
+  run_sequence: number;
+  definition_revision: number;
+  check_only: boolean;
+  phase: string;
+  trigger_type: string;
+  scheduled_for?: string | undefined;
+  created_at: string | undefined;
+  updated_at: string | undefined;
+  decision?: TaskDecisionSummaryDTO | undefined;
+  delivery?: TaskDeliveryDTO | undefined;
+  evaluation?: TaskEvaluationDTO | undefined;
+  generation?: SessionGenerationExecuteResultDTO | undefined;
+  error?: string | undefined;
+}
+
+export interface PersistentTaskChangedDTO {
+  task_id: string;
+  task?: PersistentTaskDTO | undefined;
+  run?: PersistentTaskRunSummaryDTO | undefined;
 }
 
 /** 生成器预览由目标工作区计算，只返回 catalog 导航与分配状态。 */
@@ -3664,6 +4460,80 @@ export interface SessionGeneratorImportRequest_WorkspaceIdsEntry {
   value: string;
 }
 
+/** 仅描述文件目录项；不读取或校验尚未展开的正文。 */
+export interface LLMRequestLogSummaryDTO {
+  session_id: string;
+  file_name: string;
+  /** 文件名记录的 epoch 纳秒换算为毫秒，与正文的 handler timestamp 分开。 */
+  recorded_at: number;
+  size_bytes: number;
+}
+
+/** 卡片操作只在用户接受后读取；execution_output 精确绑定完整执行的最终结果。 */
+export interface ContextContentReferenceDTO {
+  /** item、sealed_contribution 或 execution_output；引用分支由运行时业务模型校验。 */
+  kind: string;
+  item_id?:
+    | string
+    | undefined;
+  /** 历史 owner 保留原身份，物理存储使用 inspection 路由的目标 Thread。 */
+  session_id?: string | undefined;
+  thread_id?: string | undefined;
+  assembly_id?: string | undefined;
+  contribution_id?: string | undefined;
+  execution_id?: string | undefined;
+  content_hash?: string | undefined;
+}
+
+export interface ThreadItemInspectionRequest {
+  item_id?: string | undefined;
+  message_id?:
+    | string
+    | undefined;
+  /** content_metadata 返回格式／资源引用；content 供编辑器打开；raw_content 保留 canonical Item 文本原文。 */
+  operation: string;
+  content_ref?: ContextContentReferenceDTO | undefined;
+}
+
+export interface ThreadItemLocationDTO {
+  item_id: string;
+  turn_id?: string | undefined;
+  execution_id?: string | undefined;
+  job_id?: string | undefined;
+  model_call_id?: string | undefined;
+  message_id?: string | undefined;
+  semantic_kind: string;
+  content_hash: string;
+  byte_length: number;
+  turn_scope?: string | undefined;
+}
+
+export interface ThreadItemContentDTO {
+  name: string;
+  language: string;
+  content?: string | undefined;
+  uri?: string | undefined;
+  mime_type?: string | undefined;
+  encoding?: string | undefined;
+}
+
+export interface ThreadItemInspectionDTO {
+  location: ThreadItemLocationDTO | undefined;
+  contents: ThreadItemContentDTO[];
+  request_log?: LLMRequestLogMatchDTO | undefined;
+  trace?: TraceMatchDTO | undefined;
+  content_ref?: ContextContentReferenceDTO | undefined;
+}
+
+/** 工作区终端资源失效通知；null 表示重新取得完整列表。 */
+export interface WorkspaceResourceChangesDTO {
+  resource_ids: Array<any> | undefined;
+}
+
+export interface TeamCreateRequest {
+  name: string;
+}
+
 function createBaseAPIResponse(): APIResponse {
   return { code: undefined, message: undefined, data: undefined, request_id: "" };
 }
@@ -3713,11 +4583,12 @@ function createBaseAgentDTO(): AgentDTO {
     agent_id: "",
     name: "",
     description: undefined,
-    model: "",
     tools: [],
     capabilities: [],
-    providers: [],
     workspace_default: undefined,
+    default_model_plan_id: "",
+    workspace_default_model_plan_id: undefined,
+    workspace_default_override: undefined,
   };
 }
 
@@ -3727,15 +4598,18 @@ export const AgentDTO: MessageFns<AgentDTO> = {
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : "",
       name: isSet(object.name) ? globalThis.String(object.name) : "",
       description: isSet(object.description) ? globalThis.String(object.description) : undefined,
-      model: isSet(object.model) ? globalThis.String(object.model) : "",
       tools: globalThis.Array.isArray(object?.tools) ? object.tools.map((e: any) => globalThis.String(e)) : [],
       capabilities: globalThis.Array.isArray(object?.capabilities)
         ? object.capabilities.map((e: any) => globalThis.String(e))
         : [],
-      providers: globalThis.Array.isArray(object?.providers)
-        ? object.providers.map((e: any) => AgentProviderDTO.fromJSON(e))
-        : [],
       workspace_default: isSet(object.workspace_default) ? globalThis.Boolean(object.workspace_default) : undefined,
+      default_model_plan_id: isSet(object.default_model_plan_id) ? globalThis.String(object.default_model_plan_id) : "",
+      workspace_default_model_plan_id: isSet(object.workspace_default_model_plan_id)
+        ? globalThis.String(object.workspace_default_model_plan_id)
+        : undefined,
+      workspace_default_override: isSet(object.workspace_default_override)
+        ? globalThis.Boolean(object.workspace_default_override)
+        : undefined,
     };
   },
 
@@ -3750,20 +4624,23 @@ export const AgentDTO: MessageFns<AgentDTO> = {
     if (message.description !== undefined) {
       obj.description = message.description;
     }
-    if (message.model !== "") {
-      obj.model = message.model;
-    }
     if (message.tools?.length) {
       obj.tools = message.tools;
     }
     if (message.capabilities?.length) {
       obj.capabilities = message.capabilities;
     }
-    if (message.providers?.length) {
-      obj.providers = message.providers.map((e) => AgentProviderDTO.toJSON(e));
-    }
     if (message.workspace_default !== undefined) {
       obj.workspace_default = message.workspace_default;
+    }
+    if (message.default_model_plan_id !== "") {
+      obj.default_model_plan_id = message.default_model_plan_id;
+    }
+    if (message.workspace_default_model_plan_id !== undefined) {
+      obj.workspace_default_model_plan_id = message.workspace_default_model_plan_id;
+    }
+    if (message.workspace_default_override !== undefined) {
+      obj.workspace_default_override = message.workspace_default_override;
     }
     return obj;
   },
@@ -3776,74 +4653,191 @@ export const AgentDTO: MessageFns<AgentDTO> = {
     message.agent_id = object.agent_id ?? "";
     message.name = object.name ?? "";
     message.description = object.description ?? undefined;
-    message.model = object.model ?? "";
     message.tools = object.tools?.map((e) => e) || [];
     message.capabilities = object.capabilities?.map((e) => e) || [];
-    message.providers = object.providers?.map((e) => AgentProviderDTO.fromPartial(e)) || [];
     message.workspace_default = object.workspace_default ?? undefined;
+    message.default_model_plan_id = object.default_model_plan_id ?? "";
+    message.workspace_default_model_plan_id = object.workspace_default_model_plan_id ?? undefined;
+    message.workspace_default_override = object.workspace_default_override ?? undefined;
     return message;
   },
 };
 
-function createBaseAgentProviderDTO(): AgentProviderDTO {
-  return {
-    provider_id: "",
-    model: "",
-    custom_llm_provider: "",
-    workspace_default: undefined,
-    available: false,
-    configuration_error: undefined,
-  };
+function createBaseModelReferenceDTO(): ModelReferenceDTO {
+  return { provider_id: "", model_id: "" };
 }
 
-export const AgentProviderDTO: MessageFns<AgentProviderDTO> = {
-  fromJSON(object: any): AgentProviderDTO {
+export const ModelReferenceDTO: MessageFns<ModelReferenceDTO> = {
+  fromJSON(object: any): ModelReferenceDTO {
     return {
       provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
-      model: isSet(object.model) ? globalThis.String(object.model) : "",
-      custom_llm_provider: isSet(object.custom_llm_provider) ? globalThis.String(object.custom_llm_provider) : "",
-      workspace_default: isSet(object.workspace_default) ? globalThis.Boolean(object.workspace_default) : undefined,
-      available: isSet(object.available) ? globalThis.Boolean(object.available) : false,
-      configuration_error: isSet(object.configuration_error)
-        ? globalThis.String(object.configuration_error)
-        : undefined,
+      model_id: isSet(object.model_id) ? globalThis.String(object.model_id) : "",
     };
   },
 
-  toJSON(message: AgentProviderDTO): unknown {
+  toJSON(message: ModelReferenceDTO): unknown {
     const obj: any = {};
     if (message.provider_id !== "") {
       obj.provider_id = message.provider_id;
     }
-    if (message.model !== "") {
-      obj.model = message.model;
-    }
-    if (message.custom_llm_provider !== "") {
-      obj.custom_llm_provider = message.custom_llm_provider;
-    }
-    if (message.workspace_default !== undefined) {
-      obj.workspace_default = message.workspace_default;
-    }
-    if (message.available !== false) {
-      obj.available = message.available;
-    }
-    if (message.configuration_error !== undefined) {
-      obj.configuration_error = message.configuration_error;
+    if (message.model_id !== "") {
+      obj.model_id = message.model_id;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<AgentProviderDTO>, I>>(base?: I): AgentProviderDTO {
-    return AgentProviderDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<ModelReferenceDTO>, I>>(base?: I): ModelReferenceDTO {
+    return ModelReferenceDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<AgentProviderDTO>, I>>(object: I): AgentProviderDTO {
-    const message = createBaseAgentProviderDTO();
+  fromPartial<I extends Exact<DeepPartial<ModelReferenceDTO>, I>>(object: I): ModelReferenceDTO {
+    const message = createBaseModelReferenceDTO();
     message.provider_id = object.provider_id ?? "";
+    message.model_id = object.model_id ?? "";
+    return message;
+  },
+};
+
+function createBaseConfiguredModelDTO(): ConfiguredModelDTO {
+  return { model_ref: undefined, model: "", name: undefined, provider_name: undefined };
+}
+
+export const ConfiguredModelDTO: MessageFns<ConfiguredModelDTO> = {
+  fromJSON(object: any): ConfiguredModelDTO {
+    return {
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
+      model: isSet(object.model) ? globalThis.String(object.model) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : undefined,
+      provider_name: isSet(object.provider_name) ? globalThis.String(object.provider_name) : undefined,
+    };
+  },
+
+  toJSON(message: ConfiguredModelDTO): unknown {
+    const obj: any = {};
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
+    }
+    if (message.model !== "") {
+      obj.model = message.model;
+    }
+    if (message.name !== undefined) {
+      obj.name = message.name;
+    }
+    if (message.provider_name !== undefined) {
+      obj.provider_name = message.provider_name;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfiguredModelDTO>, I>>(base?: I): ConfiguredModelDTO {
+    return ConfiguredModelDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfiguredModelDTO>, I>>(object: I): ConfiguredModelDTO {
+    const message = createBaseConfiguredModelDTO();
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
     message.model = object.model ?? "";
-    message.custom_llm_provider = object.custom_llm_provider ?? "";
-    message.workspace_default = object.workspace_default ?? undefined;
-    message.available = object.available ?? false;
-    message.configuration_error = object.configuration_error ?? undefined;
+    message.name = object.name ?? undefined;
+    message.provider_name = object.provider_name ?? undefined;
+    return message;
+  },
+};
+
+function createBaseModelPlanDTO(): ModelPlanDTO {
+  return { model_plan_id: "", name: "", primary: undefined, fallbacks: [] };
+}
+
+export const ModelPlanDTO: MessageFns<ModelPlanDTO> = {
+  fromJSON(object: any): ModelPlanDTO {
+    return {
+      model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      primary: isSet(object.primary) ? ConfiguredModelDTO.fromJSON(object.primary) : undefined,
+      fallbacks: globalThis.Array.isArray(object?.fallbacks)
+        ? object.fallbacks.map((e: any) => ConfiguredModelDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ModelPlanDTO): unknown {
+    const obj: any = {};
+    if (message.model_plan_id !== "") {
+      obj.model_plan_id = message.model_plan_id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.primary !== undefined) {
+      obj.primary = ConfiguredModelDTO.toJSON(message.primary);
+    }
+    if (message.fallbacks?.length) {
+      obj.fallbacks = message.fallbacks.map((e) => ConfiguredModelDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ModelPlanDTO>, I>>(base?: I): ModelPlanDTO {
+    return ModelPlanDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ModelPlanDTO>, I>>(object: I): ModelPlanDTO {
+    const message = createBaseModelPlanDTO();
+    message.model_plan_id = object.model_plan_id ?? "";
+    message.name = object.name ?? "";
+    message.primary = (object.primary !== undefined && object.primary !== null)
+      ? ConfiguredModelDTO.fromPartial(object.primary)
+      : undefined;
+    message.fallbacks = object.fallbacks?.map((e) => ConfiguredModelDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseModelPlansDTO(): ModelPlansDTO {
+  return { workspace_id: "", active_revision: 0, active_digest: "", plans: [], configured_models: [] };
+}
+
+export const ModelPlansDTO: MessageFns<ModelPlansDTO> = {
+  fromJSON(object: any): ModelPlansDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      active_revision: isSet(object.active_revision) ? globalThis.Number(object.active_revision) : 0,
+      active_digest: isSet(object.active_digest) ? globalThis.String(object.active_digest) : "",
+      plans: globalThis.Array.isArray(object?.plans) ? object.plans.map((e: any) => ModelPlanDTO.fromJSON(e)) : [],
+      configured_models: globalThis.Array.isArray(object?.configured_models)
+        ? object.configured_models.map((e: any) => ConfiguredModelDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ModelPlansDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.active_revision !== 0) {
+      obj.active_revision = Math.round(message.active_revision);
+    }
+    if (message.active_digest !== "") {
+      obj.active_digest = message.active_digest;
+    }
+    if (message.plans?.length) {
+      obj.plans = message.plans.map((e) => ModelPlanDTO.toJSON(e));
+    }
+    if (message.configured_models?.length) {
+      obj.configured_models = message.configured_models.map((e) => ConfiguredModelDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ModelPlansDTO>, I>>(base?: I): ModelPlansDTO {
+    return ModelPlansDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ModelPlansDTO>, I>>(object: I): ModelPlansDTO {
+    const message = createBaseModelPlansDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.active_revision = object.active_revision ?? 0;
+    message.active_digest = object.active_digest ?? "";
+    message.plans = object.plans?.map((e) => ModelPlanDTO.fromPartial(e)) || [];
+    message.configured_models = object.configured_models?.map((e) => ConfiguredModelDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -4008,6 +5002,487 @@ export const ConfigDTO: MessageFns<ConfigDTO> = {
     message.ignored_paths = object.ignored_paths?.map((e) => e) || [];
     message.auto_summarize = object.auto_summarize ?? undefined;
     message.metadata = object.metadata ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogStateDTO(): CompactionCatalogStateDTO {
+  return {
+    generation: 0,
+    source: "",
+    source_id: "",
+    revision: "",
+    content_hash: "",
+    match_hash: undefined,
+    adopted_at: undefined,
+  };
+}
+
+export const CompactionCatalogStateDTO: MessageFns<CompactionCatalogStateDTO> = {
+  fromJSON(object: any): CompactionCatalogStateDTO {
+    return {
+      generation: isSet(object.generation) ? globalThis.Number(object.generation) : 0,
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      match_hash: isSet(object.match_hash) ? globalThis.String(object.match_hash) : undefined,
+      adopted_at: isSet(object.adopted_at) ? globalThis.String(object.adopted_at) : undefined,
+    };
+  },
+
+  toJSON(message: CompactionCatalogStateDTO): unknown {
+    const obj: any = {};
+    if (message.generation !== 0) {
+      obj.generation = Math.round(message.generation);
+    }
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.content_hash !== "") {
+      obj.content_hash = message.content_hash;
+    }
+    if (message.match_hash !== undefined) {
+      obj.match_hash = message.match_hash;
+    }
+    if (message.adopted_at !== undefined) {
+      obj.adopted_at = message.adopted_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogStateDTO>, I>>(base?: I): CompactionCatalogStateDTO {
+    return CompactionCatalogStateDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogStateDTO>, I>>(object: I): CompactionCatalogStateDTO {
+    const message = createBaseCompactionCatalogStateDTO();
+    message.generation = object.generation ?? 0;
+    message.source = object.source ?? "";
+    message.source_id = object.source_id ?? "";
+    message.revision = object.revision ?? "";
+    message.content_hash = object.content_hash ?? "";
+    message.match_hash = object.match_hash ?? undefined;
+    message.adopted_at = object.adopted_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogStatusDTO(): CompactionCatalogStatusDTO {
+  return {
+    state: undefined,
+    trusted_source_ids: [],
+    remote_available: false,
+    explicit_apply_fraction: undefined,
+    verifiable_endpoint_count: 0,
+  };
+}
+
+export const CompactionCatalogStatusDTO: MessageFns<CompactionCatalogStatusDTO> = {
+  fromJSON(object: any): CompactionCatalogStatusDTO {
+    return {
+      state: isSet(object.state) ? CompactionCatalogStateDTO.fromJSON(object.state) : undefined,
+      trusted_source_ids: globalThis.Array.isArray(object?.trusted_source_ids)
+        ? object.trusted_source_ids.map((e: any) => globalThis.String(e))
+        : [],
+      remote_available: isSet(object.remote_available) ? globalThis.Boolean(object.remote_available) : false,
+      explicit_apply_fraction: isSet(object.explicit_apply_fraction)
+        ? globalThis.Number(object.explicit_apply_fraction)
+        : undefined,
+      verifiable_endpoint_count: isSet(object.verifiable_endpoint_count)
+        ? globalThis.Number(object.verifiable_endpoint_count)
+        : 0,
+    };
+  },
+
+  toJSON(message: CompactionCatalogStatusDTO): unknown {
+    const obj: any = {};
+    if (message.state !== undefined) {
+      obj.state = CompactionCatalogStateDTO.toJSON(message.state);
+    }
+    if (message.trusted_source_ids?.length) {
+      obj.trusted_source_ids = message.trusted_source_ids;
+    }
+    if (message.remote_available !== false) {
+      obj.remote_available = message.remote_available;
+    }
+    if (message.explicit_apply_fraction !== undefined) {
+      obj.explicit_apply_fraction = message.explicit_apply_fraction;
+    }
+    if (message.verifiable_endpoint_count !== 0) {
+      obj.verifiable_endpoint_count = Math.round(message.verifiable_endpoint_count);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogStatusDTO>, I>>(base?: I): CompactionCatalogStatusDTO {
+    return CompactionCatalogStatusDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogStatusDTO>, I>>(object: I): CompactionCatalogStatusDTO {
+    const message = createBaseCompactionCatalogStatusDTO();
+    message.state = (object.state !== undefined && object.state !== null)
+      ? CompactionCatalogStateDTO.fromPartial(object.state)
+      : undefined;
+    message.trusted_source_ids = object.trusted_source_ids?.map((e) => e) || [];
+    message.remote_available = object.remote_available ?? false;
+    message.explicit_apply_fraction = object.explicit_apply_fraction ?? undefined;
+    message.verifiable_endpoint_count = object.verifiable_endpoint_count ?? 0;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogFetchRequest(): CompactionCatalogFetchRequest {
+  return { source_id: "" };
+}
+
+export const CompactionCatalogFetchRequest: MessageFns<CompactionCatalogFetchRequest> = {
+  fromJSON(object: any): CompactionCatalogFetchRequest {
+    return { source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "" };
+  },
+
+  toJSON(message: CompactionCatalogFetchRequest): unknown {
+    const obj: any = {};
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogFetchRequest>, I>>(base?: I): CompactionCatalogFetchRequest {
+    return CompactionCatalogFetchRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogFetchRequest>, I>>(
+    object: I,
+  ): CompactionCatalogFetchRequest {
+    const message = createBaseCompactionCatalogFetchRequest();
+    message.source_id = object.source_id ?? "";
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogFetchDTO(): CompactionCatalogFetchDTO {
+  return { preview_id: "", source_id: "", revision: "", content_hash: "", fetched_at: undefined };
+}
+
+export const CompactionCatalogFetchDTO: MessageFns<CompactionCatalogFetchDTO> = {
+  fromJSON(object: any): CompactionCatalogFetchDTO {
+    return {
+      preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "",
+      source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      fetched_at: isSet(object.fetched_at) ? globalThis.String(object.fetched_at) : undefined,
+    };
+  },
+
+  toJSON(message: CompactionCatalogFetchDTO): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.content_hash !== "") {
+      obj.content_hash = message.content_hash;
+    }
+    if (message.fetched_at !== undefined) {
+      obj.fetched_at = message.fetched_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogFetchDTO>, I>>(base?: I): CompactionCatalogFetchDTO {
+    return CompactionCatalogFetchDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogFetchDTO>, I>>(object: I): CompactionCatalogFetchDTO {
+    const message = createBaseCompactionCatalogFetchDTO();
+    message.preview_id = object.preview_id ?? "";
+    message.source_id = object.source_id ?? "";
+    message.revision = object.revision ?? "";
+    message.content_hash = object.content_hash ?? "";
+    message.fetched_at = object.fetched_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogPreviewRequest(): CompactionCatalogPreviewRequest {
+  return { preview_id: "" };
+}
+
+export const CompactionCatalogPreviewRequest: MessageFns<CompactionCatalogPreviewRequest> = {
+  fromJSON(object: any): CompactionCatalogPreviewRequest {
+    return { preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "" };
+  },
+
+  toJSON(message: CompactionCatalogPreviewRequest): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogPreviewRequest>, I>>(base?: I): CompactionCatalogPreviewRequest {
+    return CompactionCatalogPreviewRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogPreviewRequest>, I>>(
+    object: I,
+  ): CompactionCatalogPreviewRequest {
+    const message = createBaseCompactionCatalogPreviewRequest();
+    message.preview_id = object.preview_id ?? "";
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogMatchDTO(): CompactionCatalogMatchDTO {
+  return {
+    provider_id: "",
+    model_id: "",
+    protocol: "",
+    deployment_id: undefined,
+    entry_id: "",
+    prepare_fraction: 0,
+    catalog_apply_fraction: 0,
+    effective_apply_fraction: 0,
+    output_reservation_tokens: 0,
+  };
+}
+
+export const CompactionCatalogMatchDTO: MessageFns<CompactionCatalogMatchDTO> = {
+  fromJSON(object: any): CompactionCatalogMatchDTO {
+    return {
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      model_id: isSet(object.model_id) ? globalThis.String(object.model_id) : "",
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      deployment_id: isSet(object.deployment_id) ? globalThis.String(object.deployment_id) : undefined,
+      entry_id: isSet(object.entry_id) ? globalThis.String(object.entry_id) : "",
+      prepare_fraction: isSet(object.prepare_fraction) ? globalThis.Number(object.prepare_fraction) : 0,
+      catalog_apply_fraction: isSet(object.catalog_apply_fraction)
+        ? globalThis.Number(object.catalog_apply_fraction)
+        : 0,
+      effective_apply_fraction: isSet(object.effective_apply_fraction)
+        ? globalThis.Number(object.effective_apply_fraction)
+        : 0,
+      output_reservation_tokens: isSet(object.output_reservation_tokens)
+        ? globalThis.Number(object.output_reservation_tokens)
+        : 0,
+    };
+  },
+
+  toJSON(message: CompactionCatalogMatchDTO): unknown {
+    const obj: any = {};
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.model_id !== "") {
+      obj.model_id = message.model_id;
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    if (message.deployment_id !== undefined) {
+      obj.deployment_id = message.deployment_id;
+    }
+    if (message.entry_id !== "") {
+      obj.entry_id = message.entry_id;
+    }
+    if (message.prepare_fraction !== 0) {
+      obj.prepare_fraction = message.prepare_fraction;
+    }
+    if (message.catalog_apply_fraction !== 0) {
+      obj.catalog_apply_fraction = message.catalog_apply_fraction;
+    }
+    if (message.effective_apply_fraction !== 0) {
+      obj.effective_apply_fraction = message.effective_apply_fraction;
+    }
+    if (message.output_reservation_tokens !== 0) {
+      obj.output_reservation_tokens = Math.round(message.output_reservation_tokens);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogMatchDTO>, I>>(base?: I): CompactionCatalogMatchDTO {
+    return CompactionCatalogMatchDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogMatchDTO>, I>>(object: I): CompactionCatalogMatchDTO {
+    const message = createBaseCompactionCatalogMatchDTO();
+    message.provider_id = object.provider_id ?? "";
+    message.model_id = object.model_id ?? "";
+    message.protocol = object.protocol ?? "";
+    message.deployment_id = object.deployment_id ?? undefined;
+    message.entry_id = object.entry_id ?? "";
+    message.prepare_fraction = object.prepare_fraction ?? 0;
+    message.catalog_apply_fraction = object.catalog_apply_fraction ?? 0;
+    message.effective_apply_fraction = object.effective_apply_fraction ?? 0;
+    message.output_reservation_tokens = object.output_reservation_tokens ?? 0;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogPreviewDTO(): CompactionCatalogPreviewDTO {
+  return {
+    preview_id: "",
+    source_id: "",
+    revision: "",
+    content_hash: "",
+    match_hash: "",
+    explicit_apply_fraction: undefined,
+    matches: [],
+    fetched_at: undefined,
+  };
+}
+
+export const CompactionCatalogPreviewDTO: MessageFns<CompactionCatalogPreviewDTO> = {
+  fromJSON(object: any): CompactionCatalogPreviewDTO {
+    return {
+      preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "",
+      source_id: isSet(object.source_id) ? globalThis.String(object.source_id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      match_hash: isSet(object.match_hash) ? globalThis.String(object.match_hash) : "",
+      explicit_apply_fraction: isSet(object.explicit_apply_fraction)
+        ? globalThis.Number(object.explicit_apply_fraction)
+        : undefined,
+      matches: globalThis.Array.isArray(object?.matches)
+        ? object.matches.map((e: any) => CompactionCatalogMatchDTO.fromJSON(e))
+        : [],
+      fetched_at: isSet(object.fetched_at) ? globalThis.String(object.fetched_at) : undefined,
+    };
+  },
+
+  toJSON(message: CompactionCatalogPreviewDTO): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    if (message.source_id !== "") {
+      obj.source_id = message.source_id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.content_hash !== "") {
+      obj.content_hash = message.content_hash;
+    }
+    if (message.match_hash !== "") {
+      obj.match_hash = message.match_hash;
+    }
+    if (message.explicit_apply_fraction !== undefined) {
+      obj.explicit_apply_fraction = message.explicit_apply_fraction;
+    }
+    if (message.matches?.length) {
+      obj.matches = message.matches.map((e) => CompactionCatalogMatchDTO.toJSON(e));
+    }
+    if (message.fetched_at !== undefined) {
+      obj.fetched_at = message.fetched_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogPreviewDTO>, I>>(base?: I): CompactionCatalogPreviewDTO {
+    return CompactionCatalogPreviewDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogPreviewDTO>, I>>(object: I): CompactionCatalogPreviewDTO {
+    const message = createBaseCompactionCatalogPreviewDTO();
+    message.preview_id = object.preview_id ?? "";
+    message.source_id = object.source_id ?? "";
+    message.revision = object.revision ?? "";
+    message.content_hash = object.content_hash ?? "";
+    message.match_hash = object.match_hash ?? "";
+    message.explicit_apply_fraction = object.explicit_apply_fraction ?? undefined;
+    message.matches = object.matches?.map((e) => CompactionCatalogMatchDTO.fromPartial(e)) || [];
+    message.fetched_at = object.fetched_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogAdoptRequest(): CompactionCatalogAdoptRequest {
+  return { preview_id: "", expected_revision: "", expected_content_hash: "", expected_match_hash: "" };
+}
+
+export const CompactionCatalogAdoptRequest: MessageFns<CompactionCatalogAdoptRequest> = {
+  fromJSON(object: any): CompactionCatalogAdoptRequest {
+    return {
+      preview_id: isSet(object.preview_id) ? globalThis.String(object.preview_id) : "",
+      expected_revision: isSet(object.expected_revision) ? globalThis.String(object.expected_revision) : "",
+      expected_content_hash: isSet(object.expected_content_hash) ? globalThis.String(object.expected_content_hash) : "",
+      expected_match_hash: isSet(object.expected_match_hash) ? globalThis.String(object.expected_match_hash) : "",
+    };
+  },
+
+  toJSON(message: CompactionCatalogAdoptRequest): unknown {
+    const obj: any = {};
+    if (message.preview_id !== "") {
+      obj.preview_id = message.preview_id;
+    }
+    if (message.expected_revision !== "") {
+      obj.expected_revision = message.expected_revision;
+    }
+    if (message.expected_content_hash !== "") {
+      obj.expected_content_hash = message.expected_content_hash;
+    }
+    if (message.expected_match_hash !== "") {
+      obj.expected_match_hash = message.expected_match_hash;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogAdoptRequest>, I>>(base?: I): CompactionCatalogAdoptRequest {
+    return CompactionCatalogAdoptRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogAdoptRequest>, I>>(
+    object: I,
+  ): CompactionCatalogAdoptRequest {
+    const message = createBaseCompactionCatalogAdoptRequest();
+    message.preview_id = object.preview_id ?? "";
+    message.expected_revision = object.expected_revision ?? "";
+    message.expected_content_hash = object.expected_content_hash ?? "";
+    message.expected_match_hash = object.expected_match_hash ?? "";
+    return message;
+  },
+};
+
+function createBaseCompactionCatalogMutationDTO(): CompactionCatalogMutationDTO {
+  return { status: undefined, changed: false };
+}
+
+export const CompactionCatalogMutationDTO: MessageFns<CompactionCatalogMutationDTO> = {
+  fromJSON(object: any): CompactionCatalogMutationDTO {
+    return {
+      status: isSet(object.status) ? CompactionCatalogStatusDTO.fromJSON(object.status) : undefined,
+      changed: isSet(object.changed) ? globalThis.Boolean(object.changed) : false,
+    };
+  },
+
+  toJSON(message: CompactionCatalogMutationDTO): unknown {
+    const obj: any = {};
+    if (message.status !== undefined) {
+      obj.status = CompactionCatalogStatusDTO.toJSON(message.status);
+    }
+    if (message.changed !== false) {
+      obj.changed = message.changed;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CompactionCatalogMutationDTO>, I>>(base?: I): CompactionCatalogMutationDTO {
+    return CompactionCatalogMutationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CompactionCatalogMutationDTO>, I>>(object: I): CompactionCatalogMutationDTO {
+    const message = createBaseCompactionCatalogMutationDTO();
+    message.status = (object.status !== undefined && object.status !== null)
+      ? CompactionCatalogStatusDTO.fromPartial(object.status)
+      : undefined;
+    message.changed = object.changed ?? false;
     return message;
   },
 };
@@ -4356,6 +5831,73 @@ export const ConfigSourceLayerViewDTO: MessageFns<ConfigSourceLayerViewDTO> = {
   },
 };
 
+function createBaseConfigSourceBaselineDTO(): ConfigSourceBaselineDTO {
+  return {
+    uri: undefined,
+    presence: "",
+    layer_revision: undefined,
+    layer_digest: undefined,
+    source_generation: undefined,
+    file_presence: undefined,
+    file_digest: undefined,
+  };
+}
+
+export const ConfigSourceBaselineDTO: MessageFns<ConfigSourceBaselineDTO> = {
+  fromJSON(object: any): ConfigSourceBaselineDTO {
+    return {
+      uri: isSet(object?.uri) ? object.uri : undefined,
+      presence: isSet(object.presence) ? globalThis.String(object.presence) : "",
+      layer_revision: isSet(object?.layer_revision) ? object.layer_revision : undefined,
+      layer_digest: isSet(object?.layer_digest) ? object.layer_digest : undefined,
+      source_generation: isSet(object?.source_generation) ? object.source_generation : undefined,
+      file_presence: isSet(object?.file_presence) ? object.file_presence : undefined,
+      file_digest: isSet(object?.file_digest) ? object.file_digest : undefined,
+    };
+  },
+
+  toJSON(message: ConfigSourceBaselineDTO): unknown {
+    const obj: any = {};
+    if (message.uri !== undefined) {
+      obj.uri = message.uri;
+    }
+    if (message.presence !== "") {
+      obj.presence = message.presence;
+    }
+    if (message.layer_revision !== undefined) {
+      obj.layer_revision = message.layer_revision;
+    }
+    if (message.layer_digest !== undefined) {
+      obj.layer_digest = message.layer_digest;
+    }
+    if (message.source_generation !== undefined) {
+      obj.source_generation = message.source_generation;
+    }
+    if (message.file_presence !== undefined) {
+      obj.file_presence = message.file_presence;
+    }
+    if (message.file_digest !== undefined) {
+      obj.file_digest = message.file_digest;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigSourceBaselineDTO>, I>>(base?: I): ConfigSourceBaselineDTO {
+    return ConfigSourceBaselineDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigSourceBaselineDTO>, I>>(object: I): ConfigSourceBaselineDTO {
+    const message = createBaseConfigSourceBaselineDTO();
+    message.uri = object.uri ?? undefined;
+    message.presence = object.presence ?? "";
+    message.layer_revision = object.layer_revision ?? undefined;
+    message.layer_digest = object.layer_digest ?? undefined;
+    message.source_generation = object.source_generation ?? undefined;
+    message.file_presence = object.file_presence ?? undefined;
+    message.file_digest = object.file_digest ?? undefined;
+    return message;
+  },
+};
+
 function createBaseConfigSourceOriginDTO(): ConfigSourceOriginDTO {
   return { path: "", source_key: "", shadowed_sources: [] };
 }
@@ -4458,6 +6000,120 @@ export const ConfigSourceEditDTO: MessageFns<ConfigSourceEditDTO> = {
   },
 };
 
+function createBaseConfigSourceFanoutWorkspaceDTO(): ConfigSourceFanoutWorkspaceDTO {
+  return {
+    workspace_id: "",
+    status: "",
+    layer_revision: undefined,
+    layer_digest: undefined,
+    result: undefined,
+    error: undefined,
+  };
+}
+
+export const ConfigSourceFanoutWorkspaceDTO: MessageFns<ConfigSourceFanoutWorkspaceDTO> = {
+  fromJSON(object: any): ConfigSourceFanoutWorkspaceDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      layer_revision: isSet(object?.layer_revision) ? object.layer_revision : undefined,
+      layer_digest: isSet(object?.layer_digest) ? object.layer_digest : undefined,
+      result: isSet(object?.result) ? object.result : undefined,
+      error: isSet(object?.error) ? object.error : undefined,
+    };
+  },
+
+  toJSON(message: ConfigSourceFanoutWorkspaceDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.layer_revision !== undefined) {
+      obj.layer_revision = message.layer_revision;
+    }
+    if (message.layer_digest !== undefined) {
+      obj.layer_digest = message.layer_digest;
+    }
+    if (message.result !== undefined) {
+      obj.result = message.result;
+    }
+    if (message.error !== undefined) {
+      obj.error = message.error;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigSourceFanoutWorkspaceDTO>, I>>(base?: I): ConfigSourceFanoutWorkspaceDTO {
+    return ConfigSourceFanoutWorkspaceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigSourceFanoutWorkspaceDTO>, I>>(
+    object: I,
+  ): ConfigSourceFanoutWorkspaceDTO {
+    const message = createBaseConfigSourceFanoutWorkspaceDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.status = object.status ?? "";
+    message.layer_revision = object.layer_revision ?? undefined;
+    message.layer_digest = object.layer_digest ?? undefined;
+    message.result = object.result ?? undefined;
+    message.error = object.error ?? undefined;
+    return message;
+  },
+};
+
+function createBaseConfigSourceFanoutDTO(): ConfigSourceFanoutDTO {
+  return { source_generation: 0, fanout_id: "", result: "", workspaces: [], coverage: "" };
+}
+
+export const ConfigSourceFanoutDTO: MessageFns<ConfigSourceFanoutDTO> = {
+  fromJSON(object: any): ConfigSourceFanoutDTO {
+    return {
+      source_generation: isSet(object.source_generation) ? globalThis.Number(object.source_generation) : 0,
+      fanout_id: isSet(object.fanout_id) ? globalThis.String(object.fanout_id) : "",
+      result: isSet(object.result) ? globalThis.String(object.result) : "",
+      workspaces: globalThis.Array.isArray(object?.workspaces)
+        ? object.workspaces.map((e: any) => ConfigSourceFanoutWorkspaceDTO.fromJSON(e))
+        : [],
+      coverage: isSet(object.coverage) ? globalThis.String(object.coverage) : "",
+    };
+  },
+
+  toJSON(message: ConfigSourceFanoutDTO): unknown {
+    const obj: any = {};
+    if (message.source_generation !== 0) {
+      obj.source_generation = Math.round(message.source_generation);
+    }
+    if (message.fanout_id !== "") {
+      obj.fanout_id = message.fanout_id;
+    }
+    if (message.result !== "") {
+      obj.result = message.result;
+    }
+    if (message.workspaces?.length) {
+      obj.workspaces = message.workspaces.map((e) => ConfigSourceFanoutWorkspaceDTO.toJSON(e));
+    }
+    if (message.coverage !== "") {
+      obj.coverage = message.coverage;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigSourceFanoutDTO>, I>>(base?: I): ConfigSourceFanoutDTO {
+    return ConfigSourceFanoutDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigSourceFanoutDTO>, I>>(object: I): ConfigSourceFanoutDTO {
+    const message = createBaseConfigSourceFanoutDTO();
+    message.source_generation = object.source_generation ?? 0;
+    message.fanout_id = object.fanout_id ?? "";
+    message.result = object.result ?? "";
+    message.workspaces = object.workspaces?.map((e) => ConfigSourceFanoutWorkspaceDTO.fromPartial(e)) || [];
+    message.coverage = object.coverage ?? "";
+    return message;
+  },
+};
+
 function createBaseConfigSourceDocumentDTO(): ConfigSourceDocumentDTO {
   return {
     gateway_id: "",
@@ -4480,6 +6136,12 @@ function createBaseConfigSourceDocumentDTO(): ConfigSourceDocumentDTO {
     origins: [],
     status: undefined,
     edit: undefined,
+    fanout: undefined,
+    source_baseline: {},
+    active_origins: [],
+    source_inherited: undefined,
+    nodes: [],
+    source_inherited_origins: [],
   };
 }
 
@@ -4510,6 +6172,31 @@ export const ConfigSourceDocumentDTO: MessageFns<ConfigSourceDocumentDTO> = {
         : [],
       status: isSet(object.status) ? ConfigReloadStatusDTO.fromJSON(object.status) : undefined,
       edit: isSet(object.edit) ? ConfigSourceEditDTO.fromJSON(object.edit) : undefined,
+      fanout: isSet(object.fanout) ? ConfigSourceFanoutDTO.fromJSON(object.fanout) : undefined,
+      source_baseline: isObject(object.source_baseline)
+        ? (globalThis.Object.entries(object.source_baseline) as [string, any][]).reduce(
+          (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: ConfigSourceBaselineDTO.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      active_origins: globalThis.Array.isArray(object?.active_origins)
+        ? object.active_origins.map((e: any) => ConfigSourceOriginDTO.fromJSON(e))
+        : [],
+      source_inherited: isObject(object.source_inherited) ? object.source_inherited : undefined,
+      nodes: globalThis.Array.isArray(object?.nodes)
+        ? object.nodes.map((e: any) => ConfigNodeInspectionDTO.fromJSON(e))
+        : [],
+      source_inherited_origins: globalThis.Array.isArray(object?.source_inherited_origins)
+        ? object.source_inherited_origins.map((e: any) => ConfigSourceOriginDTO.fromJSON(e))
+        : [],
     };
   },
 
@@ -4575,6 +6262,30 @@ export const ConfigSourceDocumentDTO: MessageFns<ConfigSourceDocumentDTO> = {
     if (message.edit !== undefined) {
       obj.edit = ConfigSourceEditDTO.toJSON(message.edit);
     }
+    if (message.fanout !== undefined) {
+      obj.fanout = ConfigSourceFanoutDTO.toJSON(message.fanout);
+    }
+    if (message.source_baseline) {
+      const entries = globalThis.Object.entries(message.source_baseline) as [string, ConfigSourceBaselineDTO][];
+      if (entries.length > 0) {
+        obj.source_baseline = {};
+        entries.forEach(([k, v]) => {
+          obj.source_baseline[k] = ConfigSourceBaselineDTO.toJSON(v);
+        });
+      }
+    }
+    if (message.active_origins?.length) {
+      obj.active_origins = message.active_origins.map((e) => ConfigSourceOriginDTO.toJSON(e));
+    }
+    if (message.source_inherited !== undefined) {
+      obj.source_inherited = message.source_inherited;
+    }
+    if (message.nodes?.length) {
+      obj.nodes = message.nodes.map((e) => ConfigNodeInspectionDTO.toJSON(e));
+    }
+    if (message.source_inherited_origins?.length) {
+      obj.source_inherited_origins = message.source_inherited_origins.map((e) => ConfigSourceOriginDTO.toJSON(e));
+    }
     return obj;
   },
 
@@ -4607,12 +6318,1311 @@ export const ConfigSourceDocumentDTO: MessageFns<ConfigSourceDocumentDTO> = {
     message.edit = (object.edit !== undefined && object.edit !== null)
       ? ConfigSourceEditDTO.fromPartial(object.edit)
       : undefined;
+    message.fanout = (object.fanout !== undefined && object.fanout !== null)
+      ? ConfigSourceFanoutDTO.fromPartial(object.fanout)
+      : undefined;
+    message.source_baseline =
+      (globalThis.Object.entries(object.source_baseline ?? {}) as [string, ConfigSourceBaselineDTO][]).reduce(
+        (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, ConfigSourceBaselineDTO]) => {
+          if (value !== undefined) {
+            acc[key] = ConfigSourceBaselineDTO.fromPartial(value);
+          }
+          return acc;
+        },
+        {},
+      );
+    message.active_origins = object.active_origins?.map((e) => ConfigSourceOriginDTO.fromPartial(e)) || [];
+    message.source_inherited = object.source_inherited ?? undefined;
+    message.nodes = object.nodes?.map((e) => ConfigNodeInspectionDTO.fromPartial(e)) || [];
+    message.source_inherited_origins =
+      object.source_inherited_origins?.map((e) => ConfigSourceOriginDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseConfigSourceDocumentDTO_SourceBaselineEntry(): ConfigSourceDocumentDTO_SourceBaselineEntry {
+  return { key: "", value: undefined };
+}
+
+export const ConfigSourceDocumentDTO_SourceBaselineEntry: MessageFns<ConfigSourceDocumentDTO_SourceBaselineEntry> = {
+  fromJSON(object: any): ConfigSourceDocumentDTO_SourceBaselineEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? ConfigSourceBaselineDTO.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: ConfigSourceDocumentDTO_SourceBaselineEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = ConfigSourceBaselineDTO.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigSourceDocumentDTO_SourceBaselineEntry>, I>>(
+    base?: I,
+  ): ConfigSourceDocumentDTO_SourceBaselineEntry {
+    return ConfigSourceDocumentDTO_SourceBaselineEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigSourceDocumentDTO_SourceBaselineEntry>, I>>(
+    object: I,
+  ): ConfigSourceDocumentDTO_SourceBaselineEntry {
+    const message = createBaseConfigSourceDocumentDTO_SourceBaselineEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? ConfigSourceBaselineDTO.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseLlmCredentialInput(): LlmCredentialInput {
+  return { scope: "", provider_id: "", model_id: undefined, value: "" };
+}
+
+export const LlmCredentialInput: MessageFns<LlmCredentialInput> = {
+  fromJSON(object: any): LlmCredentialInput {
+    return {
+      scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      model_id: isSet(object.model_id) ? globalThis.String(object.model_id) : undefined,
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: LlmCredentialInput): unknown {
+    const obj: any = {};
+    if (message.scope !== "") {
+      obj.scope = message.scope;
+    }
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.model_id !== undefined) {
+      obj.model_id = message.model_id;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmCredentialInput>, I>>(base?: I): LlmCredentialInput {
+    return LlmCredentialInput.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmCredentialInput>, I>>(object: I): LlmCredentialInput {
+    const message = createBaseLlmCredentialInput();
+    message.scope = object.scope ?? "";
+    message.provider_id = object.provider_id ?? "";
+    message.model_id = object.model_id ?? undefined;
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBaseLlmDiscoverRequest(): LlmDiscoverRequest {
+  return {
+    gateway_id: "",
+    workspace_id: "",
+    mode: "",
+    provider_id: "",
+    edit_version: 0,
+    source_key: undefined,
+    jsonc: undefined,
+    expected_source_baseline: {},
+    expected_active_revision: undefined,
+    expected_active_digest: undefined,
+    credential_input: undefined,
+  };
+}
+
+export const LlmDiscoverRequest: MessageFns<LlmDiscoverRequest> = {
+  fromJSON(object: any): LlmDiscoverRequest {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      edit_version: isSet(object.edit_version) ? globalThis.Number(object.edit_version) : 0,
+      source_key: isSet(object.source_key) ? globalThis.String(object.source_key) : undefined,
+      jsonc: isSet(object.jsonc) ? globalThis.String(object.jsonc) : undefined,
+      expected_source_baseline: isObject(object.expected_source_baseline)
+        ? (globalThis.Object.entries(object.expected_source_baseline) as [string, any][]).reduce(
+          (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: ConfigSourceBaselineDTO.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      expected_active_revision: isSet(object.expected_active_revision)
+        ? globalThis.Number(object.expected_active_revision)
+        : undefined,
+      expected_active_digest: isSet(object.expected_active_digest)
+        ? globalThis.String(object.expected_active_digest)
+        : undefined,
+      credential_input: isSet(object.credential_input)
+        ? LlmCredentialInput.fromJSON(object.credential_input)
+        : undefined,
+    };
+  },
+
+  toJSON(message: LlmDiscoverRequest): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.edit_version !== 0) {
+      obj.edit_version = Math.round(message.edit_version);
+    }
+    if (message.source_key !== undefined) {
+      obj.source_key = message.source_key;
+    }
+    if (message.jsonc !== undefined) {
+      obj.jsonc = message.jsonc;
+    }
+    if (message.expected_source_baseline) {
+      const entries = globalThis.Object.entries(message.expected_source_baseline) as [
+        string,
+        ConfigSourceBaselineDTO,
+      ][];
+      if (entries.length > 0) {
+        obj.expected_source_baseline = {};
+        entries.forEach(([k, v]) => {
+          obj.expected_source_baseline[k] = ConfigSourceBaselineDTO.toJSON(v);
+        });
+      }
+    }
+    if (message.expected_active_revision !== undefined) {
+      obj.expected_active_revision = Math.round(message.expected_active_revision);
+    }
+    if (message.expected_active_digest !== undefined) {
+      obj.expected_active_digest = message.expected_active_digest;
+    }
+    if (message.credential_input !== undefined) {
+      obj.credential_input = LlmCredentialInput.toJSON(message.credential_input);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmDiscoverRequest>, I>>(base?: I): LlmDiscoverRequest {
+    return LlmDiscoverRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmDiscoverRequest>, I>>(object: I): LlmDiscoverRequest {
+    const message = createBaseLlmDiscoverRequest();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.mode = object.mode ?? "";
+    message.provider_id = object.provider_id ?? "";
+    message.edit_version = object.edit_version ?? 0;
+    message.source_key = object.source_key ?? undefined;
+    message.jsonc = object.jsonc ?? undefined;
+    message.expected_source_baseline =
+      (globalThis.Object.entries(object.expected_source_baseline ?? {}) as [string, ConfigSourceBaselineDTO][]).reduce(
+        (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, ConfigSourceBaselineDTO]) => {
+          if (value !== undefined) {
+            acc[key] = ConfigSourceBaselineDTO.fromPartial(value);
+          }
+          return acc;
+        },
+        {},
+      );
+    message.expected_active_revision = object.expected_active_revision ?? undefined;
+    message.expected_active_digest = object.expected_active_digest ?? undefined;
+    message.credential_input = (object.credential_input !== undefined && object.credential_input !== null)
+      ? LlmCredentialInput.fromPartial(object.credential_input)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseLlmDiscoverRequest_ExpectedSourceBaselineEntry(): LlmDiscoverRequest_ExpectedSourceBaselineEntry {
+  return { key: "", value: undefined };
+}
+
+export const LlmDiscoverRequest_ExpectedSourceBaselineEntry: MessageFns<
+  LlmDiscoverRequest_ExpectedSourceBaselineEntry
+> = {
+  fromJSON(object: any): LlmDiscoverRequest_ExpectedSourceBaselineEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? ConfigSourceBaselineDTO.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: LlmDiscoverRequest_ExpectedSourceBaselineEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = ConfigSourceBaselineDTO.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmDiscoverRequest_ExpectedSourceBaselineEntry>, I>>(
+    base?: I,
+  ): LlmDiscoverRequest_ExpectedSourceBaselineEntry {
+    return LlmDiscoverRequest_ExpectedSourceBaselineEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmDiscoverRequest_ExpectedSourceBaselineEntry>, I>>(
+    object: I,
+  ): LlmDiscoverRequest_ExpectedSourceBaselineEntry {
+    const message = createBaseLlmDiscoverRequest_ExpectedSourceBaselineEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? ConfigSourceBaselineDTO.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseLlmCredentialObservationDTO(): LlmCredentialObservationDTO {
+  return { source: "", secret_id: undefined, revision: undefined, scope: undefined };
+}
+
+export const LlmCredentialObservationDTO: MessageFns<LlmCredentialObservationDTO> = {
+  fromJSON(object: any): LlmCredentialObservationDTO {
+    return {
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      secret_id: isSet(object.secret_id) ? globalThis.String(object.secret_id) : undefined,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : undefined,
+      scope: isSet(object.scope) ? globalThis.String(object.scope) : undefined,
+    };
+  },
+
+  toJSON(message: LlmCredentialObservationDTO): unknown {
+    const obj: any = {};
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.secret_id !== undefined) {
+      obj.secret_id = message.secret_id;
+    }
+    if (message.revision !== undefined) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.scope !== undefined) {
+      obj.scope = message.scope;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmCredentialObservationDTO>, I>>(base?: I): LlmCredentialObservationDTO {
+    return LlmCredentialObservationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmCredentialObservationDTO>, I>>(object: I): LlmCredentialObservationDTO {
+    const message = createBaseLlmCredentialObservationDTO();
+    message.source = object.source ?? "";
+    message.secret_id = object.secret_id ?? undefined;
+    message.revision = object.revision ?? undefined;
+    message.scope = object.scope ?? undefined;
+    return message;
+  },
+};
+
+function createBaseLlmProbeObservationDTO(): LlmProbeObservationDTO {
+  return {
+    gateway_id: "",
+    workspace_id: "",
+    mode: "",
+    provider_id: "",
+    edit_version: 0,
+    source_key: undefined,
+    source_baseline: {},
+    active_revision: undefined,
+    active_digest: undefined,
+    credential: undefined,
+    protocol: "",
+    endpoint: "",
+    observed_at: "",
+    request_url: undefined,
+  };
+}
+
+export const LlmProbeObservationDTO: MessageFns<LlmProbeObservationDTO> = {
+  fromJSON(object: any): LlmProbeObservationDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      edit_version: isSet(object.edit_version) ? globalThis.Number(object.edit_version) : 0,
+      source_key: isSet(object.source_key) ? globalThis.String(object.source_key) : undefined,
+      source_baseline: isObject(object.source_baseline)
+        ? (globalThis.Object.entries(object.source_baseline) as [string, any][]).reduce(
+          (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: ConfigSourceBaselineDTO.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      active_revision: isSet(object.active_revision) ? globalThis.Number(object.active_revision) : undefined,
+      active_digest: isSet(object.active_digest) ? globalThis.String(object.active_digest) : undefined,
+      credential: isSet(object.credential) ? LlmCredentialObservationDTO.fromJSON(object.credential) : undefined,
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      endpoint: isSet(object.endpoint) ? globalThis.String(object.endpoint) : "",
+      observed_at: isSet(object.observed_at) ? globalThis.String(object.observed_at) : "",
+      request_url: isSet(object.request_url) ? globalThis.String(object.request_url) : undefined,
+    };
+  },
+
+  toJSON(message: LlmProbeObservationDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.edit_version !== 0) {
+      obj.edit_version = Math.round(message.edit_version);
+    }
+    if (message.source_key !== undefined) {
+      obj.source_key = message.source_key;
+    }
+    if (message.source_baseline) {
+      const entries = globalThis.Object.entries(message.source_baseline) as [string, ConfigSourceBaselineDTO][];
+      if (entries.length > 0) {
+        obj.source_baseline = {};
+        entries.forEach(([k, v]) => {
+          obj.source_baseline[k] = ConfigSourceBaselineDTO.toJSON(v);
+        });
+      }
+    }
+    if (message.active_revision !== undefined) {
+      obj.active_revision = Math.round(message.active_revision);
+    }
+    if (message.active_digest !== undefined) {
+      obj.active_digest = message.active_digest;
+    }
+    if (message.credential !== undefined) {
+      obj.credential = LlmCredentialObservationDTO.toJSON(message.credential);
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    if (message.endpoint !== "") {
+      obj.endpoint = message.endpoint;
+    }
+    if (message.observed_at !== "") {
+      obj.observed_at = message.observed_at;
+    }
+    if (message.request_url !== undefined) {
+      obj.request_url = message.request_url;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmProbeObservationDTO>, I>>(base?: I): LlmProbeObservationDTO {
+    return LlmProbeObservationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmProbeObservationDTO>, I>>(object: I): LlmProbeObservationDTO {
+    const message = createBaseLlmProbeObservationDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.mode = object.mode ?? "";
+    message.provider_id = object.provider_id ?? "";
+    message.edit_version = object.edit_version ?? 0;
+    message.source_key = object.source_key ?? undefined;
+    message.source_baseline =
+      (globalThis.Object.entries(object.source_baseline ?? {}) as [string, ConfigSourceBaselineDTO][]).reduce(
+        (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, ConfigSourceBaselineDTO]) => {
+          if (value !== undefined) {
+            acc[key] = ConfigSourceBaselineDTO.fromPartial(value);
+          }
+          return acc;
+        },
+        {},
+      );
+    message.active_revision = object.active_revision ?? undefined;
+    message.active_digest = object.active_digest ?? undefined;
+    message.credential = (object.credential !== undefined && object.credential !== null)
+      ? LlmCredentialObservationDTO.fromPartial(object.credential)
+      : undefined;
+    message.protocol = object.protocol ?? "";
+    message.endpoint = object.endpoint ?? "";
+    message.observed_at = object.observed_at ?? "";
+    message.request_url = object.request_url ?? undefined;
+    return message;
+  },
+};
+
+function createBaseLlmProbeObservationDTO_SourceBaselineEntry(): LlmProbeObservationDTO_SourceBaselineEntry {
+  return { key: "", value: undefined };
+}
+
+export const LlmProbeObservationDTO_SourceBaselineEntry: MessageFns<LlmProbeObservationDTO_SourceBaselineEntry> = {
+  fromJSON(object: any): LlmProbeObservationDTO_SourceBaselineEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? ConfigSourceBaselineDTO.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: LlmProbeObservationDTO_SourceBaselineEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = ConfigSourceBaselineDTO.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmProbeObservationDTO_SourceBaselineEntry>, I>>(
+    base?: I,
+  ): LlmProbeObservationDTO_SourceBaselineEntry {
+    return LlmProbeObservationDTO_SourceBaselineEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmProbeObservationDTO_SourceBaselineEntry>, I>>(
+    object: I,
+  ): LlmProbeObservationDTO_SourceBaselineEntry {
+    const message = createBaseLlmProbeObservationDTO_SourceBaselineEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? ConfigSourceBaselineDTO.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseLlmModelMetadataDTO(): LlmModelMetadataDTO {
+  return {
+    max_input_tokens: undefined,
+    supports_vision: undefined,
+    supports_video_input: undefined,
+    supports_audio_input: undefined,
+    supports_audio_output: undefined,
+    supports_function_calling: undefined,
+    supports_reasoning: undefined,
+    sources: {},
+    catalog_provider: undefined,
+    context_window: undefined,
+  };
+}
+
+export const LlmModelMetadataDTO: MessageFns<LlmModelMetadataDTO> = {
+  fromJSON(object: any): LlmModelMetadataDTO {
+    return {
+      max_input_tokens: isSet(object.max_input_tokens) ? globalThis.Number(object.max_input_tokens) : undefined,
+      supports_vision: isSet(object.supports_vision) ? globalThis.Boolean(object.supports_vision) : undefined,
+      supports_video_input: isSet(object.supports_video_input)
+        ? globalThis.Boolean(object.supports_video_input)
+        : undefined,
+      supports_audio_input: isSet(object.supports_audio_input)
+        ? globalThis.Boolean(object.supports_audio_input)
+        : undefined,
+      supports_audio_output: isSet(object.supports_audio_output)
+        ? globalThis.Boolean(object.supports_audio_output)
+        : undefined,
+      supports_function_calling: isSet(object.supports_function_calling)
+        ? globalThis.Boolean(object.supports_function_calling)
+        : undefined,
+      supports_reasoning: isSet(object.supports_reasoning) ? globalThis.Boolean(object.supports_reasoning) : undefined,
+      sources: isObject(object.sources)
+        ? (globalThis.Object.entries(object.sources) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      catalog_provider: isSet(object.catalog_provider) ? globalThis.String(object.catalog_provider) : undefined,
+      context_window: isSet(object.context_window) ? globalThis.Number(object.context_window) : undefined,
+    };
+  },
+
+  toJSON(message: LlmModelMetadataDTO): unknown {
+    const obj: any = {};
+    if (message.max_input_tokens !== undefined) {
+      obj.max_input_tokens = Math.round(message.max_input_tokens);
+    }
+    if (message.supports_vision !== undefined) {
+      obj.supports_vision = message.supports_vision;
+    }
+    if (message.supports_video_input !== undefined) {
+      obj.supports_video_input = message.supports_video_input;
+    }
+    if (message.supports_audio_input !== undefined) {
+      obj.supports_audio_input = message.supports_audio_input;
+    }
+    if (message.supports_audio_output !== undefined) {
+      obj.supports_audio_output = message.supports_audio_output;
+    }
+    if (message.supports_function_calling !== undefined) {
+      obj.supports_function_calling = message.supports_function_calling;
+    }
+    if (message.supports_reasoning !== undefined) {
+      obj.supports_reasoning = message.supports_reasoning;
+    }
+    if (message.sources) {
+      const entries = globalThis.Object.entries(message.sources) as [string, string][];
+      if (entries.length > 0) {
+        obj.sources = {};
+        entries.forEach(([k, v]) => {
+          obj.sources[k] = v;
+        });
+      }
+    }
+    if (message.catalog_provider !== undefined) {
+      obj.catalog_provider = message.catalog_provider;
+    }
+    if (message.context_window !== undefined) {
+      obj.context_window = Math.round(message.context_window);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmModelMetadataDTO>, I>>(base?: I): LlmModelMetadataDTO {
+    return LlmModelMetadataDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmModelMetadataDTO>, I>>(object: I): LlmModelMetadataDTO {
+    const message = createBaseLlmModelMetadataDTO();
+    message.max_input_tokens = object.max_input_tokens ?? undefined;
+    message.supports_vision = object.supports_vision ?? undefined;
+    message.supports_video_input = object.supports_video_input ?? undefined;
+    message.supports_audio_input = object.supports_audio_input ?? undefined;
+    message.supports_audio_output = object.supports_audio_output ?? undefined;
+    message.supports_function_calling = object.supports_function_calling ?? undefined;
+    message.supports_reasoning = object.supports_reasoning ?? undefined;
+    message.sources = (globalThis.Object.entries(object.sources ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.catalog_provider = object.catalog_provider ?? undefined;
+    message.context_window = object.context_window ?? undefined;
+    return message;
+  },
+};
+
+function createBaseLlmModelMetadataDTO_SourcesEntry(): LlmModelMetadataDTO_SourcesEntry {
+  return { key: "", value: "" };
+}
+
+export const LlmModelMetadataDTO_SourcesEntry: MessageFns<LlmModelMetadataDTO_SourcesEntry> = {
+  fromJSON(object: any): LlmModelMetadataDTO_SourcesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: LlmModelMetadataDTO_SourcesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmModelMetadataDTO_SourcesEntry>, I>>(
+    base?: I,
+  ): LlmModelMetadataDTO_SourcesEntry {
+    return LlmModelMetadataDTO_SourcesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmModelMetadataDTO_SourcesEntry>, I>>(
+    object: I,
+  ): LlmModelMetadataDTO_SourcesEntry {
+    const message = createBaseLlmModelMetadataDTO_SourcesEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBaseLlmModelCatalogDTO(): LlmModelCatalogDTO {
+  return { provider: "", models: [] };
+}
+
+export const LlmModelCatalogDTO: MessageFns<LlmModelCatalogDTO> = {
+  fromJSON(object: any): LlmModelCatalogDTO {
+    return {
+      provider: isSet(object.provider) ? globalThis.String(object.provider) : "",
+      models: globalThis.Array.isArray(object?.models)
+        ? object.models.map((e: any) => LlmDiscoveredModelDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: LlmModelCatalogDTO): unknown {
+    const obj: any = {};
+    if (message.provider !== "") {
+      obj.provider = message.provider;
+    }
+    if (message.models?.length) {
+      obj.models = message.models.map((e) => LlmDiscoveredModelDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmModelCatalogDTO>, I>>(base?: I): LlmModelCatalogDTO {
+    return LlmModelCatalogDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmModelCatalogDTO>, I>>(object: I): LlmModelCatalogDTO {
+    const message = createBaseLlmModelCatalogDTO();
+    message.provider = object.provider ?? "";
+    message.models = object.models?.map((e) => LlmDiscoveredModelDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseLlmProviderDTO(): LlmProviderDTO {
+  return {
+    provider: "",
+    model_count: 0,
+    chat_model_count: 0,
+    default_endpoint: undefined,
+    protocol: undefined,
+    upstream_discovery: false,
+  };
+}
+
+export const LlmProviderDTO: MessageFns<LlmProviderDTO> = {
+  fromJSON(object: any): LlmProviderDTO {
+    return {
+      provider: isSet(object.provider) ? globalThis.String(object.provider) : "",
+      model_count: isSet(object.model_count) ? globalThis.Number(object.model_count) : 0,
+      chat_model_count: isSet(object.chat_model_count) ? globalThis.Number(object.chat_model_count) : 0,
+      default_endpoint: isSet(object.default_endpoint) ? globalThis.String(object.default_endpoint) : undefined,
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : undefined,
+      upstream_discovery: isSet(object.upstream_discovery) ? globalThis.Boolean(object.upstream_discovery) : false,
+    };
+  },
+
+  toJSON(message: LlmProviderDTO): unknown {
+    const obj: any = {};
+    if (message.provider !== "") {
+      obj.provider = message.provider;
+    }
+    if (message.model_count !== 0) {
+      obj.model_count = Math.round(message.model_count);
+    }
+    if (message.chat_model_count !== 0) {
+      obj.chat_model_count = Math.round(message.chat_model_count);
+    }
+    if (message.default_endpoint !== undefined) {
+      obj.default_endpoint = message.default_endpoint;
+    }
+    if (message.protocol !== undefined) {
+      obj.protocol = message.protocol;
+    }
+    if (message.upstream_discovery !== false) {
+      obj.upstream_discovery = message.upstream_discovery;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmProviderDTO>, I>>(base?: I): LlmProviderDTO {
+    return LlmProviderDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmProviderDTO>, I>>(object: I): LlmProviderDTO {
+    const message = createBaseLlmProviderDTO();
+    message.provider = object.provider ?? "";
+    message.model_count = object.model_count ?? 0;
+    message.chat_model_count = object.chat_model_count ?? 0;
+    message.default_endpoint = object.default_endpoint ?? undefined;
+    message.protocol = object.protocol ?? undefined;
+    message.upstream_discovery = object.upstream_discovery ?? false;
+    return message;
+  },
+};
+
+function createBaseLlmProvidersDTO(): LlmProvidersDTO {
+  return { providers: [] };
+}
+
+export const LlmProvidersDTO: MessageFns<LlmProvidersDTO> = {
+  fromJSON(object: any): LlmProvidersDTO {
+    return {
+      providers: globalThis.Array.isArray(object?.providers)
+        ? object.providers.map((e: any) => LlmProviderDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: LlmProvidersDTO): unknown {
+    const obj: any = {};
+    if (message.providers?.length) {
+      obj.providers = message.providers.map((e) => LlmProviderDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmProvidersDTO>, I>>(base?: I): LlmProvidersDTO {
+    return LlmProvidersDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmProvidersDTO>, I>>(object: I): LlmProvidersDTO {
+    const message = createBaseLlmProvidersDTO();
+    message.providers = object.providers?.map((e) => LlmProviderDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseLlmDiscoveredModelDTO(): LlmDiscoveredModelDTO {
+  return { model: "", name: undefined, metadata: undefined };
+}
+
+export const LlmDiscoveredModelDTO: MessageFns<LlmDiscoveredModelDTO> = {
+  fromJSON(object: any): LlmDiscoveredModelDTO {
+    return {
+      model: isSet(object.model) ? globalThis.String(object.model) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : undefined,
+      metadata: isSet(object.metadata) ? LlmModelMetadataDTO.fromJSON(object.metadata) : undefined,
+    };
+  },
+
+  toJSON(message: LlmDiscoveredModelDTO): unknown {
+    const obj: any = {};
+    if (message.model !== "") {
+      obj.model = message.model;
+    }
+    if (message.name !== undefined) {
+      obj.name = message.name;
+    }
+    if (message.metadata !== undefined) {
+      obj.metadata = LlmModelMetadataDTO.toJSON(message.metadata);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmDiscoveredModelDTO>, I>>(base?: I): LlmDiscoveredModelDTO {
+    return LlmDiscoveredModelDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmDiscoveredModelDTO>, I>>(object: I): LlmDiscoveredModelDTO {
+    const message = createBaseLlmDiscoveredModelDTO();
+    message.model = object.model ?? "";
+    message.name = object.name ?? undefined;
+    message.metadata = (object.metadata !== undefined && object.metadata !== null)
+      ? LlmModelMetadataDTO.fromPartial(object.metadata)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseLlmProbeErrorDTO(): LlmProbeErrorDTO {
+  return { category: "", message: "", status_code: undefined, field: undefined };
+}
+
+export const LlmProbeErrorDTO: MessageFns<LlmProbeErrorDTO> = {
+  fromJSON(object: any): LlmProbeErrorDTO {
+    return {
+      category: isSet(object.category) ? globalThis.String(object.category) : "",
+      message: isSet(object.message) ? globalThis.String(object.message) : "",
+      status_code: isSet(object.status_code) ? globalThis.Number(object.status_code) : undefined,
+      field: isSet(object.field) ? globalThis.String(object.field) : undefined,
+    };
+  },
+
+  toJSON(message: LlmProbeErrorDTO): unknown {
+    const obj: any = {};
+    if (message.category !== "") {
+      obj.category = message.category;
+    }
+    if (message.message !== "") {
+      obj.message = message.message;
+    }
+    if (message.status_code !== undefined) {
+      obj.status_code = Math.round(message.status_code);
+    }
+    if (message.field !== undefined) {
+      obj.field = message.field;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmProbeErrorDTO>, I>>(base?: I): LlmProbeErrorDTO {
+    return LlmProbeErrorDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmProbeErrorDTO>, I>>(object: I): LlmProbeErrorDTO {
+    const message = createBaseLlmProbeErrorDTO();
+    message.category = object.category ?? "";
+    message.message = object.message ?? "";
+    message.status_code = object.status_code ?? undefined;
+    message.field = object.field ?? undefined;
+    return message;
+  },
+};
+
+function createBaseLlmDiscoverResultDTO(): LlmDiscoverResultDTO {
+  return { observation: undefined, source: "", models: [], complete: false, error: undefined };
+}
+
+export const LlmDiscoverResultDTO: MessageFns<LlmDiscoverResultDTO> = {
+  fromJSON(object: any): LlmDiscoverResultDTO {
+    return {
+      observation: isSet(object.observation) ? LlmProbeObservationDTO.fromJSON(object.observation) : undefined,
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      models: globalThis.Array.isArray(object?.models)
+        ? object.models.map((e: any) => LlmDiscoveredModelDTO.fromJSON(e))
+        : [],
+      complete: isSet(object.complete) ? globalThis.Boolean(object.complete) : false,
+      error: isSet(object.error) ? LlmProbeErrorDTO.fromJSON(object.error) : undefined,
+    };
+  },
+
+  toJSON(message: LlmDiscoverResultDTO): unknown {
+    const obj: any = {};
+    if (message.observation !== undefined) {
+      obj.observation = LlmProbeObservationDTO.toJSON(message.observation);
+    }
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.models?.length) {
+      obj.models = message.models.map((e) => LlmDiscoveredModelDTO.toJSON(e));
+    }
+    if (message.complete !== false) {
+      obj.complete = message.complete;
+    }
+    if (message.error !== undefined) {
+      obj.error = LlmProbeErrorDTO.toJSON(message.error);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmDiscoverResultDTO>, I>>(base?: I): LlmDiscoverResultDTO {
+    return LlmDiscoverResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmDiscoverResultDTO>, I>>(object: I): LlmDiscoverResultDTO {
+    const message = createBaseLlmDiscoverResultDTO();
+    message.observation = (object.observation !== undefined && object.observation !== null)
+      ? LlmProbeObservationDTO.fromPartial(object.observation)
+      : undefined;
+    message.source = object.source ?? "";
+    message.models = object.models?.map((e) => LlmDiscoveredModelDTO.fromPartial(e)) || [];
+    message.complete = object.complete ?? false;
+    message.error = (object.error !== undefined && object.error !== null)
+      ? LlmProbeErrorDTO.fromPartial(object.error)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseLlmTestRequest(): LlmTestRequest {
+  return {
+    gateway_id: "",
+    workspace_id: "",
+    mode: "",
+    provider_id: "",
+    edit_version: 0,
+    source_key: undefined,
+    jsonc: undefined,
+    expected_source_baseline: {},
+    expected_active_revision: undefined,
+    expected_active_digest: undefined,
+    credential_input: undefined,
+    model_id: "",
+    streaming: undefined,
+    timeout_seconds: 0,
+  };
+}
+
+export const LlmTestRequest: MessageFns<LlmTestRequest> = {
+  fromJSON(object: any): LlmTestRequest {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      edit_version: isSet(object.edit_version) ? globalThis.Number(object.edit_version) : 0,
+      source_key: isSet(object.source_key) ? globalThis.String(object.source_key) : undefined,
+      jsonc: isSet(object.jsonc) ? globalThis.String(object.jsonc) : undefined,
+      expected_source_baseline: isObject(object.expected_source_baseline)
+        ? (globalThis.Object.entries(object.expected_source_baseline) as [string, any][]).reduce(
+          (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: ConfigSourceBaselineDTO.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      expected_active_revision: isSet(object.expected_active_revision)
+        ? globalThis.Number(object.expected_active_revision)
+        : undefined,
+      expected_active_digest: isSet(object.expected_active_digest)
+        ? globalThis.String(object.expected_active_digest)
+        : undefined,
+      credential_input: isSet(object.credential_input)
+        ? LlmCredentialInput.fromJSON(object.credential_input)
+        : undefined,
+      model_id: isSet(object.model_id) ? globalThis.String(object.model_id) : "",
+      streaming: isSet(object.streaming) ? globalThis.Boolean(object.streaming) : undefined,
+      timeout_seconds: isSet(object.timeout_seconds) ? globalThis.Number(object.timeout_seconds) : 0,
+    };
+  },
+
+  toJSON(message: LlmTestRequest): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.edit_version !== 0) {
+      obj.edit_version = Math.round(message.edit_version);
+    }
+    if (message.source_key !== undefined) {
+      obj.source_key = message.source_key;
+    }
+    if (message.jsonc !== undefined) {
+      obj.jsonc = message.jsonc;
+    }
+    if (message.expected_source_baseline) {
+      const entries = globalThis.Object.entries(message.expected_source_baseline) as [
+        string,
+        ConfigSourceBaselineDTO,
+      ][];
+      if (entries.length > 0) {
+        obj.expected_source_baseline = {};
+        entries.forEach(([k, v]) => {
+          obj.expected_source_baseline[k] = ConfigSourceBaselineDTO.toJSON(v);
+        });
+      }
+    }
+    if (message.expected_active_revision !== undefined) {
+      obj.expected_active_revision = Math.round(message.expected_active_revision);
+    }
+    if (message.expected_active_digest !== undefined) {
+      obj.expected_active_digest = message.expected_active_digest;
+    }
+    if (message.credential_input !== undefined) {
+      obj.credential_input = LlmCredentialInput.toJSON(message.credential_input);
+    }
+    if (message.model_id !== "") {
+      obj.model_id = message.model_id;
+    }
+    if (message.streaming !== undefined) {
+      obj.streaming = message.streaming;
+    }
+    if (message.timeout_seconds !== 0) {
+      obj.timeout_seconds = message.timeout_seconds;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmTestRequest>, I>>(base?: I): LlmTestRequest {
+    return LlmTestRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmTestRequest>, I>>(object: I): LlmTestRequest {
+    const message = createBaseLlmTestRequest();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.mode = object.mode ?? "";
+    message.provider_id = object.provider_id ?? "";
+    message.edit_version = object.edit_version ?? 0;
+    message.source_key = object.source_key ?? undefined;
+    message.jsonc = object.jsonc ?? undefined;
+    message.expected_source_baseline =
+      (globalThis.Object.entries(object.expected_source_baseline ?? {}) as [string, ConfigSourceBaselineDTO][]).reduce(
+        (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, ConfigSourceBaselineDTO]) => {
+          if (value !== undefined) {
+            acc[key] = ConfigSourceBaselineDTO.fromPartial(value);
+          }
+          return acc;
+        },
+        {},
+      );
+    message.expected_active_revision = object.expected_active_revision ?? undefined;
+    message.expected_active_digest = object.expected_active_digest ?? undefined;
+    message.credential_input = (object.credential_input !== undefined && object.credential_input !== null)
+      ? LlmCredentialInput.fromPartial(object.credential_input)
+      : undefined;
+    message.model_id = object.model_id ?? "";
+    message.streaming = object.streaming ?? undefined;
+    message.timeout_seconds = object.timeout_seconds ?? 0;
+    return message;
+  },
+};
+
+function createBaseLlmTestRequest_ExpectedSourceBaselineEntry(): LlmTestRequest_ExpectedSourceBaselineEntry {
+  return { key: "", value: undefined };
+}
+
+export const LlmTestRequest_ExpectedSourceBaselineEntry: MessageFns<LlmTestRequest_ExpectedSourceBaselineEntry> = {
+  fromJSON(object: any): LlmTestRequest_ExpectedSourceBaselineEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? ConfigSourceBaselineDTO.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: LlmTestRequest_ExpectedSourceBaselineEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = ConfigSourceBaselineDTO.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmTestRequest_ExpectedSourceBaselineEntry>, I>>(
+    base?: I,
+  ): LlmTestRequest_ExpectedSourceBaselineEntry {
+    return LlmTestRequest_ExpectedSourceBaselineEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmTestRequest_ExpectedSourceBaselineEntry>, I>>(
+    object: I,
+  ): LlmTestRequest_ExpectedSourceBaselineEntry {
+    const message = createBaseLlmTestRequest_ExpectedSourceBaselineEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? ConfigSourceBaselineDTO.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseLlmTestStartDTO(): LlmTestStartDTO {
+  return { request_id: "", observation: undefined, model_ref: undefined, streaming: false };
+}
+
+export const LlmTestStartDTO: MessageFns<LlmTestStartDTO> = {
+  fromJSON(object: any): LlmTestStartDTO {
+    return {
+      request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : "",
+      observation: isSet(object.observation) ? LlmProbeObservationDTO.fromJSON(object.observation) : undefined,
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
+      streaming: isSet(object.streaming) ? globalThis.Boolean(object.streaming) : false,
+    };
+  },
+
+  toJSON(message: LlmTestStartDTO): unknown {
+    const obj: any = {};
+    if (message.request_id !== "") {
+      obj.request_id = message.request_id;
+    }
+    if (message.observation !== undefined) {
+      obj.observation = LlmProbeObservationDTO.toJSON(message.observation);
+    }
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
+    }
+    if (message.streaming !== false) {
+      obj.streaming = message.streaming;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmTestStartDTO>, I>>(base?: I): LlmTestStartDTO {
+    return LlmTestStartDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmTestStartDTO>, I>>(object: I): LlmTestStartDTO {
+    const message = createBaseLlmTestStartDTO();
+    message.request_id = object.request_id ?? "";
+    message.observation = (object.observation !== undefined && object.observation !== null)
+      ? LlmProbeObservationDTO.fromPartial(object.observation)
+      : undefined;
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
+    message.streaming = object.streaming ?? false;
+    return message;
+  },
+};
+
+function createBaseLlmTestDeltaDTO(): LlmTestDeltaDTO {
+  return { request_id: "", text: "" };
+}
+
+export const LlmTestDeltaDTO: MessageFns<LlmTestDeltaDTO> = {
+  fromJSON(object: any): LlmTestDeltaDTO {
+    return {
+      request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : "",
+      text: isSet(object.text) ? globalThis.String(object.text) : "",
+    };
+  },
+
+  toJSON(message: LlmTestDeltaDTO): unknown {
+    const obj: any = {};
+    if (message.request_id !== "") {
+      obj.request_id = message.request_id;
+    }
+    if (message.text !== "") {
+      obj.text = message.text;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmTestDeltaDTO>, I>>(base?: I): LlmTestDeltaDTO {
+    return LlmTestDeltaDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmTestDeltaDTO>, I>>(object: I): LlmTestDeltaDTO {
+    const message = createBaseLlmTestDeltaDTO();
+    message.request_id = object.request_id ?? "";
+    message.text = object.text ?? "";
+    return message;
+  },
+};
+
+function createBaseLlmTestResultDTO(): LlmTestResultDTO {
+  return {
+    request_id: "",
+    observation: undefined,
+    model_ref: undefined,
+    streaming: false,
+    status: "",
+    first_content_ms: undefined,
+    elapsed_ms: 0,
+    preview: "",
+    preview_truncated: false,
+    usage: undefined,
+    error: undefined,
+  };
+}
+
+export const LlmTestResultDTO: MessageFns<LlmTestResultDTO> = {
+  fromJSON(object: any): LlmTestResultDTO {
+    return {
+      request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : "",
+      observation: isSet(object.observation) ? LlmProbeObservationDTO.fromJSON(object.observation) : undefined,
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
+      streaming: isSet(object.streaming) ? globalThis.Boolean(object.streaming) : false,
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      first_content_ms: isSet(object.first_content_ms) ? globalThis.Number(object.first_content_ms) : undefined,
+      elapsed_ms: isSet(object.elapsed_ms) ? globalThis.Number(object.elapsed_ms) : 0,
+      preview: isSet(object.preview) ? globalThis.String(object.preview) : "",
+      preview_truncated: isSet(object.preview_truncated) ? globalThis.Boolean(object.preview_truncated) : false,
+      usage: isObject(object.usage) ? object.usage : undefined,
+      error: isSet(object.error) ? LlmProbeErrorDTO.fromJSON(object.error) : undefined,
+    };
+  },
+
+  toJSON(message: LlmTestResultDTO): unknown {
+    const obj: any = {};
+    if (message.request_id !== "") {
+      obj.request_id = message.request_id;
+    }
+    if (message.observation !== undefined) {
+      obj.observation = LlmProbeObservationDTO.toJSON(message.observation);
+    }
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
+    }
+    if (message.streaming !== false) {
+      obj.streaming = message.streaming;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.first_content_ms !== undefined) {
+      obj.first_content_ms = message.first_content_ms;
+    }
+    if (message.elapsed_ms !== 0) {
+      obj.elapsed_ms = message.elapsed_ms;
+    }
+    if (message.preview !== "") {
+      obj.preview = message.preview;
+    }
+    if (message.preview_truncated !== false) {
+      obj.preview_truncated = message.preview_truncated;
+    }
+    if (message.usage !== undefined) {
+      obj.usage = message.usage;
+    }
+    if (message.error !== undefined) {
+      obj.error = LlmProbeErrorDTO.toJSON(message.error);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LlmTestResultDTO>, I>>(base?: I): LlmTestResultDTO {
+    return LlmTestResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LlmTestResultDTO>, I>>(object: I): LlmTestResultDTO {
+    const message = createBaseLlmTestResultDTO();
+    message.request_id = object.request_id ?? "";
+    message.observation = (object.observation !== undefined && object.observation !== null)
+      ? LlmProbeObservationDTO.fromPartial(object.observation)
+      : undefined;
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
+    message.streaming = object.streaming ?? false;
+    message.status = object.status ?? "";
+    message.first_content_ms = object.first_content_ms ?? undefined;
+    message.elapsed_ms = object.elapsed_ms ?? 0;
+    message.preview = object.preview ?? "";
+    message.preview_truncated = object.preview_truncated ?? false;
+    message.usage = object.usage ?? undefined;
+    message.error = (object.error !== undefined && object.error !== null)
+      ? LlmProbeErrorDTO.fromPartial(object.error)
+      : undefined;
     return message;
   },
 };
 
 function createBaseConfigSourcePreflightDTO(): ConfigSourcePreflightDTO {
-  return { document: undefined, candidate: undefined, candidate_digest: "", changed_paths: [] };
+  return {
+    document: undefined,
+    candidate: undefined,
+    candidate_digest: "",
+    changed_paths: [],
+    model_options: undefined,
+    active_model_options: undefined,
+    provider_options: undefined,
+    active_provider_options: undefined,
+  };
 }
 
 export const ConfigSourcePreflightDTO: MessageFns<ConfigSourcePreflightDTO> = {
@@ -4624,6 +7634,16 @@ export const ConfigSourcePreflightDTO: MessageFns<ConfigSourcePreflightDTO> = {
       changed_paths: globalThis.Array.isArray(object?.changed_paths)
         ? object.changed_paths.map((e: any) => globalThis.String(e))
         : [],
+      model_options: isSet(object.model_options) ? ConfigModelInspectionDTO.fromJSON(object.model_options) : undefined,
+      active_model_options: isSet(object.active_model_options)
+        ? ConfigModelInspectionDTO.fromJSON(object.active_model_options)
+        : undefined,
+      provider_options: isSet(object.provider_options)
+        ? ConfigProviderInspectionDTO.fromJSON(object.provider_options)
+        : undefined,
+      active_provider_options: isSet(object.active_provider_options)
+        ? ConfigProviderInspectionDTO.fromJSON(object.active_provider_options)
+        : undefined,
     };
   },
 
@@ -4641,6 +7661,18 @@ export const ConfigSourcePreflightDTO: MessageFns<ConfigSourcePreflightDTO> = {
     if (message.changed_paths?.length) {
       obj.changed_paths = message.changed_paths;
     }
+    if (message.model_options !== undefined) {
+      obj.model_options = ConfigModelInspectionDTO.toJSON(message.model_options);
+    }
+    if (message.active_model_options !== undefined) {
+      obj.active_model_options = ConfigModelInspectionDTO.toJSON(message.active_model_options);
+    }
+    if (message.provider_options !== undefined) {
+      obj.provider_options = ConfigProviderInspectionDTO.toJSON(message.provider_options);
+    }
+    if (message.active_provider_options !== undefined) {
+      obj.active_provider_options = ConfigProviderInspectionDTO.toJSON(message.active_provider_options);
+    }
     return obj;
   },
 
@@ -4655,6 +7687,413 @@ export const ConfigSourcePreflightDTO: MessageFns<ConfigSourcePreflightDTO> = {
     message.candidate = object.candidate ?? undefined;
     message.candidate_digest = object.candidate_digest ?? "";
     message.changed_paths = object.changed_paths?.map((e) => e) || [];
+    message.model_options = (object.model_options !== undefined && object.model_options !== null)
+      ? ConfigModelInspectionDTO.fromPartial(object.model_options)
+      : undefined;
+    message.active_model_options = (object.active_model_options !== undefined && object.active_model_options !== null)
+      ? ConfigModelInspectionDTO.fromPartial(object.active_model_options)
+      : undefined;
+    message.provider_options = (object.provider_options !== undefined && object.provider_options !== null)
+      ? ConfigProviderInspectionDTO.fromPartial(object.provider_options)
+      : undefined;
+    message.active_provider_options =
+      (object.active_provider_options !== undefined && object.active_provider_options !== null)
+        ? ConfigProviderInspectionDTO.fromPartial(object.active_provider_options)
+        : undefined;
+    return message;
+  },
+};
+
+function createBaseConfigActiveOptionsInspectionDTO(): ConfigActiveOptionsInspectionDTO {
+  return {
+    gateway_id: "",
+    workspace_id: "",
+    active_revision: 0,
+    active_digest: "",
+    source_baseline: {},
+    provider_options: undefined,
+    model_options: undefined,
+  };
+}
+
+export const ConfigActiveOptionsInspectionDTO: MessageFns<ConfigActiveOptionsInspectionDTO> = {
+  fromJSON(object: any): ConfigActiveOptionsInspectionDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      active_revision: isSet(object.active_revision) ? globalThis.Number(object.active_revision) : 0,
+      active_digest: isSet(object.active_digest) ? globalThis.String(object.active_digest) : "",
+      source_baseline: isObject(object.source_baseline)
+        ? (globalThis.Object.entries(object.source_baseline) as [string, any][]).reduce(
+          (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: ConfigSourceBaselineDTO.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      provider_options: isSet(object.provider_options)
+        ? ConfigProviderInspectionDTO.fromJSON(object.provider_options)
+        : undefined,
+      model_options: isSet(object.model_options) ? ConfigModelInspectionDTO.fromJSON(object.model_options) : undefined,
+    };
+  },
+
+  toJSON(message: ConfigActiveOptionsInspectionDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.active_revision !== 0) {
+      obj.active_revision = Math.round(message.active_revision);
+    }
+    if (message.active_digest !== "") {
+      obj.active_digest = message.active_digest;
+    }
+    if (message.source_baseline) {
+      const entries = globalThis.Object.entries(message.source_baseline) as [string, ConfigSourceBaselineDTO][];
+      if (entries.length > 0) {
+        obj.source_baseline = {};
+        entries.forEach(([k, v]) => {
+          obj.source_baseline[k] = ConfigSourceBaselineDTO.toJSON(v);
+        });
+      }
+    }
+    if (message.provider_options !== undefined) {
+      obj.provider_options = ConfigProviderInspectionDTO.toJSON(message.provider_options);
+    }
+    if (message.model_options !== undefined) {
+      obj.model_options = ConfigModelInspectionDTO.toJSON(message.model_options);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigActiveOptionsInspectionDTO>, I>>(
+    base?: I,
+  ): ConfigActiveOptionsInspectionDTO {
+    return ConfigActiveOptionsInspectionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigActiveOptionsInspectionDTO>, I>>(
+    object: I,
+  ): ConfigActiveOptionsInspectionDTO {
+    const message = createBaseConfigActiveOptionsInspectionDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.active_revision = object.active_revision ?? 0;
+    message.active_digest = object.active_digest ?? "";
+    message.source_baseline =
+      (globalThis.Object.entries(object.source_baseline ?? {}) as [string, ConfigSourceBaselineDTO][]).reduce(
+        (acc: { [key: string]: ConfigSourceBaselineDTO }, [key, value]: [string, ConfigSourceBaselineDTO]) => {
+          if (value !== undefined) {
+            acc[key] = ConfigSourceBaselineDTO.fromPartial(value);
+          }
+          return acc;
+        },
+        {},
+      );
+    message.provider_options = (object.provider_options !== undefined && object.provider_options !== null)
+      ? ConfigProviderInspectionDTO.fromPartial(object.provider_options)
+      : undefined;
+    message.model_options = (object.model_options !== undefined && object.model_options !== null)
+      ? ConfigModelInspectionDTO.fromPartial(object.model_options)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseConfigActiveOptionsInspectionDTO_SourceBaselineEntry(): ConfigActiveOptionsInspectionDTO_SourceBaselineEntry {
+  return { key: "", value: undefined };
+}
+
+export const ConfigActiveOptionsInspectionDTO_SourceBaselineEntry: MessageFns<
+  ConfigActiveOptionsInspectionDTO_SourceBaselineEntry
+> = {
+  fromJSON(object: any): ConfigActiveOptionsInspectionDTO_SourceBaselineEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? ConfigSourceBaselineDTO.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: ConfigActiveOptionsInspectionDTO_SourceBaselineEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = ConfigSourceBaselineDTO.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigActiveOptionsInspectionDTO_SourceBaselineEntry>, I>>(
+    base?: I,
+  ): ConfigActiveOptionsInspectionDTO_SourceBaselineEntry {
+    return ConfigActiveOptionsInspectionDTO_SourceBaselineEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigActiveOptionsInspectionDTO_SourceBaselineEntry>, I>>(
+    object: I,
+  ): ConfigActiveOptionsInspectionDTO_SourceBaselineEntry {
+    const message = createBaseConfigActiveOptionsInspectionDTO_SourceBaselineEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? ConfigSourceBaselineDTO.fromPartial(object.value)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseConfigModelOptionOriginDTO(): ConfigModelOptionOriginDTO {
+  return { path: "", source_key: "", definition: "", definition_path: "", node_id: undefined };
+}
+
+export const ConfigModelOptionOriginDTO: MessageFns<ConfigModelOptionOriginDTO> = {
+  fromJSON(object: any): ConfigModelOptionOriginDTO {
+    return {
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      source_key: isSet(object.source_key) ? globalThis.String(object.source_key) : "",
+      definition: isSet(object.definition) ? globalThis.String(object.definition) : "",
+      definition_path: isSet(object.definition_path) ? globalThis.String(object.definition_path) : "",
+      node_id: isSet(object.node_id) ? globalThis.String(object.node_id) : undefined,
+    };
+  },
+
+  toJSON(message: ConfigModelOptionOriginDTO): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.source_key !== "") {
+      obj.source_key = message.source_key;
+    }
+    if (message.definition !== "") {
+      obj.definition = message.definition;
+    }
+    if (message.definition_path !== "") {
+      obj.definition_path = message.definition_path;
+    }
+    if (message.node_id !== undefined) {
+      obj.node_id = message.node_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigModelOptionOriginDTO>, I>>(base?: I): ConfigModelOptionOriginDTO {
+    return ConfigModelOptionOriginDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigModelOptionOriginDTO>, I>>(object: I): ConfigModelOptionOriginDTO {
+    const message = createBaseConfigModelOptionOriginDTO();
+    message.path = object.path ?? "";
+    message.source_key = object.source_key ?? "";
+    message.definition = object.definition ?? "";
+    message.definition_path = object.definition_path ?? "";
+    message.node_id = object.node_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseConfigModelInspectionDTO(): ConfigModelInspectionDTO {
+  return {
+    model_ref: undefined,
+    model: "",
+    options: undefined,
+    origins: [],
+    catalog_url: undefined,
+    config_ref: "",
+    node_id: "",
+    chain: [],
+    local_settings: undefined,
+    inherited_settings: undefined,
+    network: undefined,
+    shared: false,
+  };
+}
+
+export const ConfigModelInspectionDTO: MessageFns<ConfigModelInspectionDTO> = {
+  fromJSON(object: any): ConfigModelInspectionDTO {
+    return {
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
+      model: isSet(object.model) ? globalThis.String(object.model) : "",
+      options: isObject(object.options) ? object.options : undefined,
+      origins: globalThis.Array.isArray(object?.origins)
+        ? object.origins.map((e: any) => ConfigModelOptionOriginDTO.fromJSON(e))
+        : [],
+      catalog_url: isSet(object.catalog_url) ? globalThis.String(object.catalog_url) : undefined,
+      config_ref: isSet(object.config_ref) ? globalThis.String(object.config_ref) : "",
+      node_id: isSet(object.node_id) ? globalThis.String(object.node_id) : "",
+      chain: globalThis.Array.isArray(object?.chain)
+        ? object.chain.map((e: any) => ConfigNodeInspectionDTO.fromJSON(e))
+        : [],
+      local_settings: isObject(object.local_settings) ? object.local_settings : undefined,
+      inherited_settings: isObject(object.inherited_settings) ? object.inherited_settings : undefined,
+      network: isObject(object.network) ? object.network : undefined,
+      shared: isSet(object.shared) ? globalThis.Boolean(object.shared) : false,
+    };
+  },
+
+  toJSON(message: ConfigModelInspectionDTO): unknown {
+    const obj: any = {};
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
+    }
+    if (message.model !== "") {
+      obj.model = message.model;
+    }
+    if (message.options !== undefined) {
+      obj.options = message.options;
+    }
+    if (message.origins?.length) {
+      obj.origins = message.origins.map((e) => ConfigModelOptionOriginDTO.toJSON(e));
+    }
+    if (message.catalog_url !== undefined) {
+      obj.catalog_url = message.catalog_url;
+    }
+    if (message.config_ref !== "") {
+      obj.config_ref = message.config_ref;
+    }
+    if (message.node_id !== "") {
+      obj.node_id = message.node_id;
+    }
+    if (message.chain?.length) {
+      obj.chain = message.chain.map((e) => ConfigNodeInspectionDTO.toJSON(e));
+    }
+    if (message.local_settings !== undefined) {
+      obj.local_settings = message.local_settings;
+    }
+    if (message.inherited_settings !== undefined) {
+      obj.inherited_settings = message.inherited_settings;
+    }
+    if (message.network !== undefined) {
+      obj.network = message.network;
+    }
+    if (message.shared !== false) {
+      obj.shared = message.shared;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigModelInspectionDTO>, I>>(base?: I): ConfigModelInspectionDTO {
+    return ConfigModelInspectionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigModelInspectionDTO>, I>>(object: I): ConfigModelInspectionDTO {
+    const message = createBaseConfigModelInspectionDTO();
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
+    message.model = object.model ?? "";
+    message.options = object.options ?? undefined;
+    message.origins = object.origins?.map((e) => ConfigModelOptionOriginDTO.fromPartial(e)) || [];
+    message.catalog_url = object.catalog_url ?? undefined;
+    message.config_ref = object.config_ref ?? "";
+    message.node_id = object.node_id ?? "";
+    message.chain = object.chain?.map((e) => ConfigNodeInspectionDTO.fromPartial(e)) || [];
+    message.local_settings = object.local_settings ?? undefined;
+    message.inherited_settings = object.inherited_settings ?? undefined;
+    message.network = object.network ?? undefined;
+    message.shared = object.shared ?? false;
+    return message;
+  },
+};
+
+function createBaseConfigProviderInspectionDTO(): ConfigProviderInspectionDTO {
+  return {
+    provider_id: "",
+    options: undefined,
+    origins: [],
+    catalog_url: undefined,
+    config_ref: "",
+    node_id: "",
+    chain: [],
+    local_settings: undefined,
+    inherited_settings: undefined,
+    network: undefined,
+    shared: false,
+  };
+}
+
+export const ConfigProviderInspectionDTO: MessageFns<ConfigProviderInspectionDTO> = {
+  fromJSON(object: any): ConfigProviderInspectionDTO {
+    return {
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      options: isObject(object.options) ? object.options : undefined,
+      origins: globalThis.Array.isArray(object?.origins)
+        ? object.origins.map((e: any) => ConfigModelOptionOriginDTO.fromJSON(e))
+        : [],
+      catalog_url: isSet(object.catalog_url) ? globalThis.String(object.catalog_url) : undefined,
+      config_ref: isSet(object.config_ref) ? globalThis.String(object.config_ref) : "",
+      node_id: isSet(object.node_id) ? globalThis.String(object.node_id) : "",
+      chain: globalThis.Array.isArray(object?.chain)
+        ? object.chain.map((e: any) => ConfigNodeInspectionDTO.fromJSON(e))
+        : [],
+      local_settings: isObject(object.local_settings) ? object.local_settings : undefined,
+      inherited_settings: isObject(object.inherited_settings) ? object.inherited_settings : undefined,
+      network: isObject(object.network) ? object.network : undefined,
+      shared: isSet(object.shared) ? globalThis.Boolean(object.shared) : false,
+    };
+  },
+
+  toJSON(message: ConfigProviderInspectionDTO): unknown {
+    const obj: any = {};
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.options !== undefined) {
+      obj.options = message.options;
+    }
+    if (message.origins?.length) {
+      obj.origins = message.origins.map((e) => ConfigModelOptionOriginDTO.toJSON(e));
+    }
+    if (message.catalog_url !== undefined) {
+      obj.catalog_url = message.catalog_url;
+    }
+    if (message.config_ref !== "") {
+      obj.config_ref = message.config_ref;
+    }
+    if (message.node_id !== "") {
+      obj.node_id = message.node_id;
+    }
+    if (message.chain?.length) {
+      obj.chain = message.chain.map((e) => ConfigNodeInspectionDTO.toJSON(e));
+    }
+    if (message.local_settings !== undefined) {
+      obj.local_settings = message.local_settings;
+    }
+    if (message.inherited_settings !== undefined) {
+      obj.inherited_settings = message.inherited_settings;
+    }
+    if (message.network !== undefined) {
+      obj.network = message.network;
+    }
+    if (message.shared !== false) {
+      obj.shared = message.shared;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigProviderInspectionDTO>, I>>(base?: I): ConfigProviderInspectionDTO {
+    return ConfigProviderInspectionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigProviderInspectionDTO>, I>>(object: I): ConfigProviderInspectionDTO {
+    const message = createBaseConfigProviderInspectionDTO();
+    message.provider_id = object.provider_id ?? "";
+    message.options = object.options ?? undefined;
+    message.origins = object.origins?.map((e) => ConfigModelOptionOriginDTO.fromPartial(e)) || [];
+    message.catalog_url = object.catalog_url ?? undefined;
+    message.config_ref = object.config_ref ?? "";
+    message.node_id = object.node_id ?? "";
+    message.chain = object.chain?.map((e) => ConfigNodeInspectionDTO.fromPartial(e)) || [];
+    message.local_settings = object.local_settings ?? undefined;
+    message.inherited_settings = object.inherited_settings ?? undefined;
+    message.network = object.network ?? undefined;
+    message.shared = object.shared ?? false;
     return message;
   },
 };
@@ -5054,7 +8493,7 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
         : [],
       total: isSet(object.total) ? globalThis.Number(object.total) : 0,
       teams: globalThis.Array.isArray(object?.teams)
-        ? object.teams.map((e: any) => TeamBoardDTO.fromJSON(e))
+        ? object.teams.map((e: any) => TeamBoardSummaryDTO.fromJSON(e))
         : [],
     };
   },
@@ -5071,7 +8510,7 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
       obj.total = Math.round(message.total);
     }
     if (message.teams?.length) {
-      obj.teams = message.teams.map((e) => TeamBoardDTO.toJSON(e));
+      obj.teams = message.teams.map((e) => TeamBoardSummaryDTO.toJSON(e));
     }
     return obj;
   },
@@ -5084,7 +8523,232 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
     message.parent_session_id = object.parent_session_id ?? "";
     message.items = object.items?.map((e) => ChildThreadSummaryDTO.fromPartial(e)) || [];
     message.total = object.total ?? 0;
-    message.teams = object.teams?.map((e) => TeamBoardDTO.fromPartial(e)) || [];
+    message.teams = object.teams?.map((e) => TeamBoardSummaryDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseTeamMemberSummaryDTO(): TeamMemberSummaryDTO {
+  return { thread_id: "", role: "", work_mode: "" };
+}
+
+export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
+  fromJSON(object: any): TeamMemberSummaryDTO {
+    return {
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      role: isSet(object.role) ? globalThis.String(object.role) : "",
+      work_mode: isSet(object.work_mode) ? globalThis.String(object.work_mode) : "",
+    };
+  },
+
+  toJSON(message: TeamMemberSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.role !== "") {
+      obj.role = message.role;
+    }
+    if (message.work_mode !== "") {
+      obj.work_mode = message.work_mode;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TeamMemberSummaryDTO>, I>>(base?: I): TeamMemberSummaryDTO {
+    return TeamMemberSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TeamMemberSummaryDTO>, I>>(object: I): TeamMemberSummaryDTO {
+    const message = createBaseTeamMemberSummaryDTO();
+    message.thread_id = object.thread_id ?? "";
+    message.role = object.role ?? "";
+    message.work_mode = object.work_mode ?? "";
+    return message;
+  },
+};
+
+function createBaseTeamTaskSummaryDTO(): TeamTaskSummaryDTO {
+  return {
+    task_id: "",
+    title: "",
+    status: "",
+    assignee_thread_id: "",
+    phase: "",
+    cycle: 0,
+    summary: undefined,
+    error: undefined,
+    plan_reference: undefined,
+    assigned_turn_id: undefined,
+    execution_id: undefined,
+    execution_state: undefined,
+  };
+}
+
+export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
+  fromJSON(object: any): TeamTaskSummaryDTO {
+    return {
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : "",
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      assignee_thread_id: isSet(object.assignee_thread_id) ? globalThis.String(object.assignee_thread_id) : "",
+      phase: isSet(object.phase) ? globalThis.String(object.phase) : "",
+      cycle: isSet(object.cycle) ? globalThis.Number(object.cycle) : 0,
+      summary: isSet(object.summary) ? globalThis.String(object.summary) : undefined,
+      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      plan_reference: isSet(object.plan_reference) ? globalThis.String(object.plan_reference) : undefined,
+      assigned_turn_id: isSet(object.assigned_turn_id) ? globalThis.String(object.assigned_turn_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      execution_state: isSet(object.execution_state) ? globalThis.String(object.execution_state) : undefined,
+    };
+  },
+
+  toJSON(message: TeamTaskSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.task_id !== "") {
+      obj.task_id = message.task_id;
+    }
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.assignee_thread_id !== "") {
+      obj.assignee_thread_id = message.assignee_thread_id;
+    }
+    if (message.phase !== "") {
+      obj.phase = message.phase;
+    }
+    if (message.cycle !== 0) {
+      obj.cycle = Math.round(message.cycle);
+    }
+    if (message.summary !== undefined) {
+      obj.summary = message.summary;
+    }
+    if (message.error !== undefined) {
+      obj.error = message.error;
+    }
+    if (message.plan_reference !== undefined) {
+      obj.plan_reference = message.plan_reference;
+    }
+    if (message.assigned_turn_id !== undefined) {
+      obj.assigned_turn_id = message.assigned_turn_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.execution_state !== undefined) {
+      obj.execution_state = message.execution_state;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TeamTaskSummaryDTO>, I>>(base?: I): TeamTaskSummaryDTO {
+    return TeamTaskSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TeamTaskSummaryDTO>, I>>(object: I): TeamTaskSummaryDTO {
+    const message = createBaseTeamTaskSummaryDTO();
+    message.task_id = object.task_id ?? "";
+    message.title = object.title ?? "";
+    message.status = object.status ?? "";
+    message.assignee_thread_id = object.assignee_thread_id ?? "";
+    message.phase = object.phase ?? "";
+    message.cycle = object.cycle ?? 0;
+    message.summary = object.summary ?? undefined;
+    message.error = object.error ?? undefined;
+    message.plan_reference = object.plan_reference ?? undefined;
+    message.assigned_turn_id = object.assigned_turn_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.execution_state = object.execution_state ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTeamBoardSummaryDTO(): TeamBoardSummaryDTO {
+  return {
+    team_id: "",
+    name: "",
+    session_id: "",
+    coordinator_thread_id: "",
+    version: 0,
+    members: [],
+    tasks: [],
+    running_count: 0,
+    queued_count: 0,
+    paused_count: 0,
+  };
+}
+
+export const TeamBoardSummaryDTO: MessageFns<TeamBoardSummaryDTO> = {
+  fromJSON(object: any): TeamBoardSummaryDTO {
+    return {
+      team_id: isSet(object.team_id) ? globalThis.String(object.team_id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      coordinator_thread_id: isSet(object.coordinator_thread_id) ? globalThis.String(object.coordinator_thread_id) : "",
+      version: isSet(object.version) ? globalThis.Number(object.version) : 0,
+      members: globalThis.Array.isArray(object?.members)
+        ? object.members.map((e: any) => TeamMemberSummaryDTO.fromJSON(e))
+        : [],
+      tasks: globalThis.Array.isArray(object?.tasks)
+        ? object.tasks.map((e: any) => TeamTaskSummaryDTO.fromJSON(e))
+        : [],
+      running_count: isSet(object.running_count) ? globalThis.Number(object.running_count) : 0,
+      queued_count: isSet(object.queued_count) ? globalThis.Number(object.queued_count) : 0,
+      paused_count: isSet(object.paused_count) ? globalThis.Number(object.paused_count) : 0,
+    };
+  },
+
+  toJSON(message: TeamBoardSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.team_id !== "") {
+      obj.team_id = message.team_id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.coordinator_thread_id !== "") {
+      obj.coordinator_thread_id = message.coordinator_thread_id;
+    }
+    if (message.version !== 0) {
+      obj.version = Math.round(message.version);
+    }
+    if (message.members?.length) {
+      obj.members = message.members.map((e) => TeamMemberSummaryDTO.toJSON(e));
+    }
+    if (message.tasks?.length) {
+      obj.tasks = message.tasks.map((e) => TeamTaskSummaryDTO.toJSON(e));
+    }
+    if (message.running_count !== 0) {
+      obj.running_count = Math.round(message.running_count);
+    }
+    if (message.queued_count !== 0) {
+      obj.queued_count = Math.round(message.queued_count);
+    }
+    if (message.paused_count !== 0) {
+      obj.paused_count = Math.round(message.paused_count);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TeamBoardSummaryDTO>, I>>(base?: I): TeamBoardSummaryDTO {
+    return TeamBoardSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TeamBoardSummaryDTO>, I>>(object: I): TeamBoardSummaryDTO {
+    const message = createBaseTeamBoardSummaryDTO();
+    message.team_id = object.team_id ?? "";
+    message.name = object.name ?? "";
+    message.session_id = object.session_id ?? "";
+    message.coordinator_thread_id = object.coordinator_thread_id ?? "";
+    message.version = object.version ?? 0;
+    message.members = object.members?.map((e) => TeamMemberSummaryDTO.fromPartial(e)) || [];
+    message.tasks = object.tasks?.map((e) => TeamTaskSummaryDTO.fromPartial(e)) || [];
+    message.running_count = object.running_count ?? 0;
+    message.queued_count = object.queued_count ?? 0;
+    message.paused_count = object.paused_count ?? 0;
     return message;
   },
 };
@@ -5103,6 +8767,8 @@ function createBaseSessionCatalogNodeDTO(): SessionCatalogNodeDTO {
     created_at: undefined,
     updated_at: undefined,
     session: undefined,
+    archived_at: undefined,
+    archive_parent_path: undefined,
   };
 }
 
@@ -5121,6 +8787,10 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       session: isSet(object.session) ? SessionDTO.fromJSON(object.session) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
+      archive_parent_path: isSet(object.archive_parent_path)
+        ? globalThis.String(object.archive_parent_path)
+        : undefined,
     };
   },
 
@@ -5162,6 +8832,12 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
     if (message.session !== undefined) {
       obj.session = SessionDTO.toJSON(message.session);
     }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
+    if (message.archive_parent_path !== undefined) {
+      obj.archive_parent_path = message.archive_parent_path;
+    }
     return obj;
   },
 
@@ -5184,6 +8860,8 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
     message.session = (object.session !== undefined && object.session !== null)
       ? SessionDTO.fromPartial(object.session)
       : undefined;
+    message.archived_at = object.archived_at ?? undefined;
+    message.archive_parent_path = object.archive_parent_path ?? undefined;
     return message;
   },
 };
@@ -5197,6 +8875,7 @@ function createBaseSessionCatalogPageDTO(): SessionCatalogPageDTO {
     cursor: undefined,
     total: 0,
     consistency_warning: undefined,
+    sync: undefined,
   };
 }
 
@@ -5214,6 +8893,7 @@ export const SessionCatalogPageDTO: MessageFns<SessionCatalogPageDTO> = {
       consistency_warning: isSet(object.consistency_warning)
         ? globalThis.String(object.consistency_warning)
         : undefined,
+      sync: isSet(object.sync) ? SessionCatalogSyncDTO.fromJSON(object.sync) : undefined,
     };
   },
 
@@ -5240,6 +8920,9 @@ export const SessionCatalogPageDTO: MessageFns<SessionCatalogPageDTO> = {
     if (message.consistency_warning !== undefined) {
       obj.consistency_warning = message.consistency_warning;
     }
+    if (message.sync !== undefined) {
+      obj.sync = SessionCatalogSyncDTO.toJSON(message.sync);
+    }
     return obj;
   },
 
@@ -5255,12 +8938,15 @@ export const SessionCatalogPageDTO: MessageFns<SessionCatalogPageDTO> = {
     message.cursor = object.cursor ?? undefined;
     message.total = object.total ?? 0;
     message.consistency_warning = object.consistency_warning ?? undefined;
+    message.sync = (object.sync !== undefined && object.sync !== null)
+      ? SessionCatalogSyncDTO.fromPartial(object.sync)
+      : undefined;
     return message;
   },
 };
 
 function createBaseSessionCatalogBreadcrumbDTO(): SessionCatalogBreadcrumbDTO {
-  return { revision: "", catalog_revision: 0, items: [] };
+  return { revision: "", catalog_revision: 0, items: [], node_id: "", sync: undefined };
 }
 
 export const SessionCatalogBreadcrumbDTO: MessageFns<SessionCatalogBreadcrumbDTO> = {
@@ -5271,6 +8957,8 @@ export const SessionCatalogBreadcrumbDTO: MessageFns<SessionCatalogBreadcrumbDTO
       items: globalThis.Array.isArray(object?.items)
         ? object.items.map((e: any) => SessionCatalogNodeDTO.fromJSON(e))
         : [],
+      node_id: isSet(object.node_id) ? globalThis.String(object.node_id) : "",
+      sync: isSet(object.sync) ? SessionCatalogSyncDTO.fromJSON(object.sync) : undefined,
     };
   },
 
@@ -5285,6 +8973,12 @@ export const SessionCatalogBreadcrumbDTO: MessageFns<SessionCatalogBreadcrumbDTO
     if (message.items?.length) {
       obj.items = message.items.map((e) => SessionCatalogNodeDTO.toJSON(e));
     }
+    if (message.node_id !== "") {
+      obj.node_id = message.node_id;
+    }
+    if (message.sync !== undefined) {
+      obj.sync = SessionCatalogSyncDTO.toJSON(message.sync);
+    }
     return obj;
   },
 
@@ -5296,6 +8990,10 @@ export const SessionCatalogBreadcrumbDTO: MessageFns<SessionCatalogBreadcrumbDTO
     message.revision = object.revision ?? "";
     message.catalog_revision = object.catalog_revision ?? 0;
     message.items = object.items?.map((e) => SessionCatalogNodeDTO.fromPartial(e)) || [];
+    message.node_id = object.node_id ?? "";
+    message.sync = (object.sync !== undefined && object.sync !== null)
+      ? SessionCatalogSyncDTO.fromPartial(object.sync)
+      : undefined;
     return message;
   },
 };
@@ -5399,7 +9097,7 @@ export const SessionCatalogSearchResultsDTO: MessageFns<SessionCatalogSearchResu
 };
 
 function createBaseSessionCatalogExportDTO(): SessionCatalogExportDTO {
-  return { revision: "", catalog_revision: 0, items: [] };
+  return { revision: "", catalog_revision: 0, items: [], node_ids: [], complete: false, sync: undefined };
 }
 
 export const SessionCatalogExportDTO: MessageFns<SessionCatalogExportDTO> = {
@@ -5410,6 +9108,11 @@ export const SessionCatalogExportDTO: MessageFns<SessionCatalogExportDTO> = {
       items: globalThis.Array.isArray(object?.items)
         ? object.items.map((e: any) => SessionCatalogNodeDTO.fromJSON(e))
         : [],
+      node_ids: globalThis.Array.isArray(object?.node_ids)
+        ? object.node_ids.map((e: any) => globalThis.String(e))
+        : [],
+      complete: isSet(object.complete) ? globalThis.Boolean(object.complete) : false,
+      sync: isSet(object.sync) ? SessionCatalogSyncDTO.fromJSON(object.sync) : undefined,
     };
   },
 
@@ -5424,6 +9127,15 @@ export const SessionCatalogExportDTO: MessageFns<SessionCatalogExportDTO> = {
     if (message.items?.length) {
       obj.items = message.items.map((e) => SessionCatalogNodeDTO.toJSON(e));
     }
+    if (message.node_ids?.length) {
+      obj.node_ids = message.node_ids;
+    }
+    if (message.complete !== false) {
+      obj.complete = message.complete;
+    }
+    if (message.sync !== undefined) {
+      obj.sync = SessionCatalogSyncDTO.toJSON(message.sync);
+    }
     return obj;
   },
 
@@ -5435,6 +9147,170 @@ export const SessionCatalogExportDTO: MessageFns<SessionCatalogExportDTO> = {
     message.revision = object.revision ?? "";
     message.catalog_revision = object.catalog_revision ?? 0;
     message.items = object.items?.map((e) => SessionCatalogNodeDTO.fromPartial(e)) || [];
+    message.node_ids = object.node_ids?.map((e) => e) || [];
+    message.complete = object.complete ?? false;
+    message.sync = (object.sync !== undefined && object.sync !== null)
+      ? SessionCatalogSyncDTO.fromPartial(object.sync)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseSessionCatalogSyncDTO(): SessionCatalogSyncDTO {
+  return {
+    gateway_id: "",
+    workspace_id: "",
+    source: "",
+    stale: false,
+    authoritative_confirmed_at: undefined,
+    error: undefined,
+  };
+}
+
+export const SessionCatalogSyncDTO: MessageFns<SessionCatalogSyncDTO> = {
+  fromJSON(object: any): SessionCatalogSyncDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      stale: isSet(object.stale) ? globalThis.Boolean(object.stale) : false,
+      authoritative_confirmed_at: isSet(object.authoritative_confirmed_at)
+        ? globalThis.String(object.authoritative_confirmed_at)
+        : undefined,
+      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+    };
+  },
+
+  toJSON(message: SessionCatalogSyncDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.stale !== false) {
+      obj.stale = message.stale;
+    }
+    if (message.authoritative_confirmed_at !== undefined) {
+      obj.authoritative_confirmed_at = message.authoritative_confirmed_at;
+    }
+    if (message.error !== undefined) {
+      obj.error = message.error;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionCatalogSyncDTO>, I>>(base?: I): SessionCatalogSyncDTO {
+    return SessionCatalogSyncDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionCatalogSyncDTO>, I>>(object: I): SessionCatalogSyncDTO {
+    const message = createBaseSessionCatalogSyncDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.source = object.source ?? "";
+    message.stale = object.stale ?? false;
+    message.authoritative_confirmed_at = object.authoritative_confirmed_at ?? undefined;
+    message.error = object.error ?? undefined;
+    return message;
+  },
+};
+
+function createBaseSessionCatalogVersionDTO(): SessionCatalogVersionDTO {
+  return { workspace_id: "", catalog_revision: 0, projection_revision: "" };
+}
+
+export const SessionCatalogVersionDTO: MessageFns<SessionCatalogVersionDTO> = {
+  fromJSON(object: any): SessionCatalogVersionDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      catalog_revision: isSet(object.catalog_revision) ? globalThis.Number(object.catalog_revision) : 0,
+      projection_revision: isSet(object.projection_revision) ? globalThis.String(object.projection_revision) : "",
+    };
+  },
+
+  toJSON(message: SessionCatalogVersionDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.catalog_revision !== 0) {
+      obj.catalog_revision = Math.round(message.catalog_revision);
+    }
+    if (message.projection_revision !== "") {
+      obj.projection_revision = message.projection_revision;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionCatalogVersionDTO>, I>>(base?: I): SessionCatalogVersionDTO {
+    return SessionCatalogVersionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionCatalogVersionDTO>, I>>(object: I): SessionCatalogVersionDTO {
+    const message = createBaseSessionCatalogVersionDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.catalog_revision = object.catalog_revision ?? 0;
+    message.projection_revision = object.projection_revision ?? "";
+    return message;
+  },
+};
+
+function createBaseNavigationSnapshotDTO(): NavigationSnapshotDTO {
+  return {
+    workspace_id: "",
+    catalog_revision: 0,
+    event_seq_watermark: 0,
+    generation: 0,
+    projection_revision: undefined,
+  };
+}
+
+export const NavigationSnapshotDTO: MessageFns<NavigationSnapshotDTO> = {
+  fromJSON(object: any): NavigationSnapshotDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      catalog_revision: isSet(object.catalog_revision) ? globalThis.Number(object.catalog_revision) : 0,
+      event_seq_watermark: isSet(object.event_seq_watermark) ? globalThis.Number(object.event_seq_watermark) : 0,
+      generation: isSet(object.generation) ? globalThis.Number(object.generation) : 0,
+      projection_revision: isSet(object.projection_revision)
+        ? globalThis.String(object.projection_revision)
+        : undefined,
+    };
+  },
+
+  toJSON(message: NavigationSnapshotDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.catalog_revision !== 0) {
+      obj.catalog_revision = Math.round(message.catalog_revision);
+    }
+    if (message.event_seq_watermark !== 0) {
+      obj.event_seq_watermark = Math.round(message.event_seq_watermark);
+    }
+    if (message.generation !== 0) {
+      obj.generation = Math.round(message.generation);
+    }
+    if (message.projection_revision !== undefined) {
+      obj.projection_revision = message.projection_revision;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NavigationSnapshotDTO>, I>>(base?: I): NavigationSnapshotDTO {
+    return NavigationSnapshotDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NavigationSnapshotDTO>, I>>(object: I): NavigationSnapshotDTO {
+    const message = createBaseNavigationSnapshotDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.catalog_revision = object.catalog_revision ?? 0;
+    message.event_seq_watermark = object.event_seq_watermark ?? 0;
+    message.generation = object.generation ?? 0;
+    message.projection_revision = object.projection_revision ?? undefined;
     return message;
   },
 };
@@ -5750,6 +9626,50 @@ export const WorkspaceSearchRequest: MessageFns<WorkspaceSearchRequest> = {
   },
 };
 
+function createBaseSearchDiagnosticDTO(): SearchDiagnosticDTO {
+  return { severity: "", code: "", owner: "", message: "" };
+}
+
+export const SearchDiagnosticDTO: MessageFns<SearchDiagnosticDTO> = {
+  fromJSON(object: any): SearchDiagnosticDTO {
+    return {
+      severity: isSet(object.severity) ? globalThis.String(object.severity) : "",
+      code: isSet(object.code) ? globalThis.String(object.code) : "",
+      owner: isSet(object.owner) ? globalThis.String(object.owner) : "",
+      message: isSet(object.message) ? globalThis.String(object.message) : "",
+    };
+  },
+
+  toJSON(message: SearchDiagnosticDTO): unknown {
+    const obj: any = {};
+    if (message.severity !== "") {
+      obj.severity = message.severity;
+    }
+    if (message.code !== "") {
+      obj.code = message.code;
+    }
+    if (message.owner !== "") {
+      obj.owner = message.owner;
+    }
+    if (message.message !== "") {
+      obj.message = message.message;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SearchDiagnosticDTO>, I>>(base?: I): SearchDiagnosticDTO {
+    return SearchDiagnosticDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SearchDiagnosticDTO>, I>>(object: I): SearchDiagnosticDTO {
+    const message = createBaseSearchDiagnosticDTO();
+    message.severity = object.severity ?? "";
+    message.code = object.code ?? "";
+    message.owner = object.owner ?? "";
+    message.message = object.message ?? "";
+    return message;
+  },
+};
+
 function createBaseWorkspaceSearchResultDTO(): WorkspaceSearchResultDTO {
   return {
     provider_id: "",
@@ -5766,6 +9686,7 @@ function createBaseWorkspaceSearchResultDTO(): WorkspaceSearchResultDTO {
     files: undefined,
     context: undefined,
     traces: undefined,
+    diagnostics: [],
   };
 }
 
@@ -5788,6 +9709,9 @@ export const WorkspaceSearchResultDTO: MessageFns<WorkspaceSearchResultDTO> = {
       files: isSet(object.files) ? ResourceNavigationResultDTO.fromJSON(object.files) : undefined,
       context: isSet(object.context) ? SessionContextSearchResultDTO.fromJSON(object.context) : undefined,
       traces: isSet(object.traces) ? WorkspaceTraceSearchResultsDTO.fromJSON(object.traces) : undefined,
+      diagnostics: globalThis.Array.isArray(object?.diagnostics)
+        ? object.diagnostics.map((e: any) => SearchDiagnosticDTO.fromJSON(e))
+        : [],
     };
   },
 
@@ -5835,6 +9759,9 @@ export const WorkspaceSearchResultDTO: MessageFns<WorkspaceSearchResultDTO> = {
     if (message.traces !== undefined) {
       obj.traces = WorkspaceTraceSearchResultsDTO.toJSON(message.traces);
     }
+    if (message.diagnostics?.length) {
+      obj.diagnostics = message.diagnostics.map((e) => SearchDiagnosticDTO.toJSON(e));
+    }
     return obj;
   },
 
@@ -5871,6 +9798,7 @@ export const WorkspaceSearchResultDTO: MessageFns<WorkspaceSearchResultDTO> = {
     message.traces = (object.traces !== undefined && object.traces !== null)
       ? WorkspaceTraceSearchResultsDTO.fromPartial(object.traces)
       : undefined;
+    message.diagnostics = object.diagnostics?.map((e) => SearchDiagnosticDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -5885,6 +9813,7 @@ function createBaseSessionThreadSearchResultDTO(): SessionThreadSearchResultDTO 
     title: "",
     session_title: "",
     created_at: undefined,
+    archived_at: undefined,
   };
 }
 
@@ -5899,6 +9828,7 @@ export const SessionThreadSearchResultDTO: MessageFns<SessionThreadSearchResultD
       title: isSet(object.title) ? globalThis.String(object.title) : "",
       session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : "",
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
     };
   },
 
@@ -5928,6 +9858,9 @@ export const SessionThreadSearchResultDTO: MessageFns<SessionThreadSearchResultD
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
     return obj;
   },
 
@@ -5944,6 +9877,76 @@ export const SessionThreadSearchResultDTO: MessageFns<SessionThreadSearchResultD
     message.title = object.title ?? "";
     message.session_title = object.session_title ?? "";
     message.created_at = object.created_at ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseSessionThreadDirectoryDTO(): SessionThreadDirectoryDTO {
+  return {
+    session_node_revision: 0,
+    thread_catalog_revision: 0,
+    session_archived_at: undefined,
+    items: [],
+    recent: [],
+    cursor: undefined,
+  };
+}
+
+export const SessionThreadDirectoryDTO: MessageFns<SessionThreadDirectoryDTO> = {
+  fromJSON(object: any): SessionThreadDirectoryDTO {
+    return {
+      session_node_revision: isSet(object.session_node_revision) ? globalThis.Number(object.session_node_revision) : 0,
+      thread_catalog_revision: isSet(object.thread_catalog_revision)
+        ? globalThis.Number(object.thread_catalog_revision)
+        : 0,
+      session_archived_at: isSet(object.session_archived_at)
+        ? globalThis.String(object.session_archived_at)
+        : undefined,
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => SessionThreadSearchResultDTO.fromJSON(e))
+        : [],
+      recent: globalThis.Array.isArray(object?.recent)
+        ? object.recent.map((e: any) => SessionThreadSearchResultDTO.fromJSON(e))
+        : [],
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
+    };
+  },
+
+  toJSON(message: SessionThreadDirectoryDTO): unknown {
+    const obj: any = {};
+    if (message.session_node_revision !== 0) {
+      obj.session_node_revision = Math.round(message.session_node_revision);
+    }
+    if (message.thread_catalog_revision !== 0) {
+      obj.thread_catalog_revision = Math.round(message.thread_catalog_revision);
+    }
+    if (message.session_archived_at !== undefined) {
+      obj.session_archived_at = message.session_archived_at;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => SessionThreadSearchResultDTO.toJSON(e));
+    }
+    if (message.recent?.length) {
+      obj.recent = message.recent.map((e) => SessionThreadSearchResultDTO.toJSON(e));
+    }
+    if (message.cursor !== undefined) {
+      obj.cursor = message.cursor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionThreadDirectoryDTO>, I>>(base?: I): SessionThreadDirectoryDTO {
+    return SessionThreadDirectoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionThreadDirectoryDTO>, I>>(object: I): SessionThreadDirectoryDTO {
+    const message = createBaseSessionThreadDirectoryDTO();
+    message.session_node_revision = object.session_node_revision ?? 0;
+    message.thread_catalog_revision = object.thread_catalog_revision ?? 0;
+    message.session_archived_at = object.session_archived_at ?? undefined;
+    message.items = object.items?.map((e) => SessionThreadSearchResultDTO.fromPartial(e)) || [];
+    message.recent = object.recent?.map((e) => SessionThreadSearchResultDTO.fromPartial(e)) || [];
+    message.cursor = object.cursor ?? undefined;
     return message;
   },
 };
@@ -6033,6 +10036,8 @@ function createBaseChildThreadSummaryDTO(): ChildThreadSummaryDTO {
     runtime: undefined,
     report_execution_id: undefined,
     report_status: undefined,
+    report_turn_id: undefined,
+    archive_operation: undefined,
   };
 }
 
@@ -6055,6 +10060,10 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
         ? globalThis.String(object.report_execution_id)
         : undefined,
       report_status: isSet(object.report_status) ? globalThis.String(object.report_status) : undefined,
+      report_turn_id: isSet(object.report_turn_id) ? globalThis.String(object.report_turn_id) : undefined,
+      archive_operation: isSet(object.archive_operation)
+        ? ArchiveOperationDTO.fromJSON(object.archive_operation)
+        : undefined,
     };
   },
 
@@ -6096,6 +10105,12 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     if (message.report_status !== undefined) {
       obj.report_status = message.report_status;
     }
+    if (message.report_turn_id !== undefined) {
+      obj.report_turn_id = message.report_turn_id;
+    }
+    if (message.archive_operation !== undefined) {
+      obj.archive_operation = ArchiveOperationDTO.toJSON(message.archive_operation);
+    }
     return obj;
   },
 
@@ -6118,6 +10133,10 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
       : undefined;
     message.report_execution_id = object.report_execution_id ?? undefined;
     message.report_status = object.report_status ?? undefined;
+    message.report_turn_id = object.report_turn_id ?? undefined;
+    message.archive_operation = (object.archive_operation !== undefined && object.archive_operation !== null)
+      ? ArchiveOperationDTO.fromPartial(object.archive_operation)
+      : undefined;
     return message;
   },
 };
@@ -6548,6 +10567,145 @@ export const JobControlResponseDTO: MessageFns<JobControlResponseDTO> = {
   },
 };
 
+function createBaseThreadExecutionControlRequest(): ThreadExecutionControlRequest {
+  return { action: "", expected_execution_id: undefined };
+}
+
+export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlRequest> = {
+  fromJSON(object: any): ThreadExecutionControlRequest {
+    return {
+      action: isSet(object.action) ? globalThis.String(object.action) : "",
+      expected_execution_id: isSet(object.expected_execution_id)
+        ? globalThis.String(object.expected_execution_id)
+        : undefined,
+    };
+  },
+
+  toJSON(message: ThreadExecutionControlRequest): unknown {
+    const obj: any = {};
+    if (message.action !== "") {
+      obj.action = message.action;
+    }
+    if (message.expected_execution_id !== undefined) {
+      obj.expected_execution_id = message.expected_execution_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadExecutionControlRequest>, I>>(base?: I): ThreadExecutionControlRequest {
+    return ThreadExecutionControlRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadExecutionControlRequest>, I>>(
+    object: I,
+  ): ThreadExecutionControlRequest {
+    const message = createBaseThreadExecutionControlRequest();
+    message.action = object.action ?? "";
+    message.expected_execution_id = object.expected_execution_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
+  return {
+    session_id: "",
+    thread_id: "",
+    job_id: undefined,
+    execution_id: undefined,
+    state: "",
+    advancement_paused: false,
+    can_resume: false,
+    can_steer: undefined,
+    steer_unavailable_reason: undefined,
+    steer_revision: undefined,
+    pending_steers: [],
+    turn_id: undefined,
+  };
+}
+
+export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = {
+  fromJSON(object: any): ThreadExecutionControlDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      advancement_paused: isSet(object.advancement_paused) ? globalThis.Boolean(object.advancement_paused) : false,
+      can_resume: isSet(object.can_resume) ? globalThis.Boolean(object.can_resume) : false,
+      can_steer: isSet(object.can_steer) ? globalThis.Boolean(object.can_steer) : undefined,
+      steer_unavailable_reason: isSet(object.steer_unavailable_reason)
+        ? globalThis.String(object.steer_unavailable_reason)
+        : undefined,
+      steer_revision: isSet(object.steer_revision) ? globalThis.Number(object.steer_revision) : undefined,
+      pending_steers: globalThis.Array.isArray(object?.pending_steers)
+        ? object.pending_steers.map((e: any) => ExecutionSteerReceiptDTO.fromJSON(e))
+        : [],
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadExecutionControlDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.job_id !== undefined) {
+      obj.job_id = message.job_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.advancement_paused !== false) {
+      obj.advancement_paused = message.advancement_paused;
+    }
+    if (message.can_resume !== false) {
+      obj.can_resume = message.can_resume;
+    }
+    if (message.can_steer !== undefined) {
+      obj.can_steer = message.can_steer;
+    }
+    if (message.steer_unavailable_reason !== undefined) {
+      obj.steer_unavailable_reason = message.steer_unavailable_reason;
+    }
+    if (message.steer_revision !== undefined) {
+      obj.steer_revision = Math.round(message.steer_revision);
+    }
+    if (message.pending_steers?.length) {
+      obj.pending_steers = message.pending_steers.map((e) => ExecutionSteerReceiptDTO.toJSON(e));
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadExecutionControlDTO>, I>>(base?: I): ThreadExecutionControlDTO {
+    return ThreadExecutionControlDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadExecutionControlDTO>, I>>(object: I): ThreadExecutionControlDTO {
+    const message = createBaseThreadExecutionControlDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.job_id = object.job_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.state = object.state ?? "";
+    message.advancement_paused = object.advancement_paused ?? false;
+    message.can_resume = object.can_resume ?? false;
+    message.can_steer = object.can_steer ?? undefined;
+    message.steer_unavailable_reason = object.steer_unavailable_reason ?? undefined;
+    message.steer_revision = object.steer_revision ?? undefined;
+    message.pending_steers = object.pending_steers?.map((e) => ExecutionSteerReceiptDTO.fromPartial(e)) || [];
+    message.turn_id = object.turn_id ?? undefined;
+    return message;
+  },
+};
+
 function createBaseJobDTO(): JobDTO {
   return {
     created_at: undefined,
@@ -6667,7 +10825,7 @@ function createBaseJobDispatchSnapshotDTO(): JobDispatchSnapshotDTO {
     queued_jobs_ahead: 0,
     queued_job_count: 0,
     pending_job_count: 0,
-    delivery_policy: undefined,
+    queue_dispatch_policy: undefined,
     enqueue_sequence: undefined,
     queue_snapshot_version: undefined,
     thread_id: "",
@@ -6685,7 +10843,9 @@ export const JobDispatchSnapshotDTO: MessageFns<JobDispatchSnapshotDTO> = {
       queued_jobs_ahead: isSet(object.queued_jobs_ahead) ? globalThis.Number(object.queued_jobs_ahead) : 0,
       queued_job_count: isSet(object.queued_job_count) ? globalThis.Number(object.queued_job_count) : 0,
       pending_job_count: isSet(object.pending_job_count) ? globalThis.Number(object.pending_job_count) : 0,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
+        ? globalThis.String(object.queue_dispatch_policy)
+        : undefined,
       enqueue_sequence: isSet(object.enqueue_sequence) ? globalThis.Number(object.enqueue_sequence) : undefined,
       queue_snapshot_version: isSet(object.queue_snapshot_version)
         ? globalThis.Number(object.queue_snapshot_version)
@@ -6720,8 +10880,8 @@ export const JobDispatchSnapshotDTO: MessageFns<JobDispatchSnapshotDTO> = {
     if (message.pending_job_count !== 0) {
       obj.pending_job_count = Math.round(message.pending_job_count);
     }
-    if (message.delivery_policy !== undefined) {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== undefined) {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.enqueue_sequence !== undefined) {
       obj.enqueue_sequence = Math.round(message.enqueue_sequence);
@@ -6748,272 +10908,10 @@ export const JobDispatchSnapshotDTO: MessageFns<JobDispatchSnapshotDTO> = {
     message.queued_jobs_ahead = object.queued_jobs_ahead ?? 0;
     message.queued_job_count = object.queued_job_count ?? 0;
     message.pending_job_count = object.pending_job_count ?? 0;
-    message.delivery_policy = object.delivery_policy ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     message.enqueue_sequence = object.enqueue_sequence ?? undefined;
     message.queue_snapshot_version = object.queue_snapshot_version ?? undefined;
     message.thread_id = object.thread_id ?? "";
-    return message;
-  },
-};
-
-function createBaseJobProgressDTO(): JobProgressDTO {
-  return { job_id: "", status: "", current_step_id: undefined, progress: undefined, message: undefined };
-}
-
-export const JobProgressDTO: MessageFns<JobProgressDTO> = {
-  fromJSON(object: any): JobProgressDTO {
-    return {
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
-      status: isSet(object.status) ? globalThis.String(object.status) : "",
-      current_step_id: isSet(object.current_step_id) ? globalThis.String(object.current_step_id) : undefined,
-      progress: isSet(object.progress) ? globalThis.Number(object.progress) : undefined,
-      message: isSet(object.message) ? globalThis.String(object.message) : undefined,
-    };
-  },
-
-  toJSON(message: JobProgressDTO): unknown {
-    const obj: any = {};
-    if (message.job_id !== "") {
-      obj.job_id = message.job_id;
-    }
-    if (message.status !== "") {
-      obj.status = message.status;
-    }
-    if (message.current_step_id !== undefined) {
-      obj.current_step_id = message.current_step_id;
-    }
-    if (message.progress !== undefined) {
-      obj.progress = Math.round(message.progress);
-    }
-    if (message.message !== undefined) {
-      obj.message = message.message;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<JobProgressDTO>, I>>(base?: I): JobProgressDTO {
-    return JobProgressDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<JobProgressDTO>, I>>(object: I): JobProgressDTO {
-    const message = createBaseJobProgressDTO();
-    message.job_id = object.job_id ?? "";
-    message.status = object.status ?? "";
-    message.current_step_id = object.current_step_id ?? undefined;
-    message.progress = object.progress ?? undefined;
-    message.message = object.message ?? undefined;
-    return message;
-  },
-};
-
-function createBaseJobStatusChangedExecutionEventDTO(): JobStatusChangedExecutionEventDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined, type: "", payload: undefined };
-}
-
-export const JobStatusChangedExecutionEventDTO: MessageFns<JobStatusChangedExecutionEventDTO> = {
-  fromJSON(object: any): JobStatusChangedExecutionEventDTO {
-    return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-      type: isSet(object.type) ? globalThis.String(object.type) : "",
-      payload: isSet(object.payload) ? JobProgressDTO.fromJSON(object.payload) : undefined,
-    };
-  },
-
-  toJSON(message: JobStatusChangedExecutionEventDTO): unknown {
-    const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.time !== undefined) {
-      obj.time = message.time;
-    }
-    if (message.type !== "") {
-      obj.type = message.type;
-    }
-    if (message.payload !== undefined) {
-      obj.payload = JobProgressDTO.toJSON(message.payload);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<JobStatusChangedExecutionEventDTO>, I>>(
-    base?: I,
-  ): JobStatusChangedExecutionEventDTO {
-    return JobStatusChangedExecutionEventDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<JobStatusChangedExecutionEventDTO>, I>>(
-    object: I,
-  ): JobStatusChangedExecutionEventDTO {
-    const message = createBaseJobStatusChangedExecutionEventDTO();
-    message.event_id = object.event_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
-    message.type = object.type ?? "";
-    message.payload = (object.payload !== undefined && object.payload !== null)
-      ? JobProgressDTO.fromPartial(object.payload)
-      : undefined;
-    return message;
-  },
-};
-
-function createBaseJobStepProgressDTO(): JobStepProgressDTO {
-  return { agent_id: undefined, message: undefined, phase: undefined };
-}
-
-export const JobStepProgressDTO: MessageFns<JobStepProgressDTO> = {
-  fromJSON(object: any): JobStepProgressDTO {
-    return {
-      agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
-      message: isSet(object.message) ? globalThis.String(object.message) : undefined,
-      phase: isSet(object.phase) ? globalThis.String(object.phase) : undefined,
-    };
-  },
-
-  toJSON(message: JobStepProgressDTO): unknown {
-    const obj: any = {};
-    if (message.agent_id !== undefined) {
-      obj.agent_id = message.agent_id;
-    }
-    if (message.message !== undefined) {
-      obj.message = message.message;
-    }
-    if (message.phase !== undefined) {
-      obj.phase = message.phase;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<JobStepProgressDTO>, I>>(base?: I): JobStepProgressDTO {
-    return JobStepProgressDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<JobStepProgressDTO>, I>>(object: I): JobStepProgressDTO {
-    const message = createBaseJobStepProgressDTO();
-    message.agent_id = object.agent_id ?? undefined;
-    message.message = object.message ?? undefined;
-    message.phase = object.phase ?? undefined;
-    return message;
-  },
-};
-
-function createBaseJobStepUpdatedExecutionEventDTO(): JobStepUpdatedExecutionEventDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined, type: "", payload: undefined };
-}
-
-export const JobStepUpdatedExecutionEventDTO: MessageFns<JobStepUpdatedExecutionEventDTO> = {
-  fromJSON(object: any): JobStepUpdatedExecutionEventDTO {
-    return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-      type: isSet(object.type) ? globalThis.String(object.type) : "",
-      payload: isSet(object.payload) ? JobStepProgressDTO.fromJSON(object.payload) : undefined,
-    };
-  },
-
-  toJSON(message: JobStepUpdatedExecutionEventDTO): unknown {
-    const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.time !== undefined) {
-      obj.time = message.time;
-    }
-    if (message.type !== "") {
-      obj.type = message.type;
-    }
-    if (message.payload !== undefined) {
-      obj.payload = JobStepProgressDTO.toJSON(message.payload);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<JobStepUpdatedExecutionEventDTO>, I>>(base?: I): JobStepUpdatedExecutionEventDTO {
-    return JobStepUpdatedExecutionEventDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<JobStepUpdatedExecutionEventDTO>, I>>(
-    object: I,
-  ): JobStepUpdatedExecutionEventDTO {
-    const message = createBaseJobStepUpdatedExecutionEventDTO();
-    message.event_id = object.event_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
-    message.type = object.type ?? "";
-    message.payload = (object.payload !== undefined && object.payload !== null)
-      ? JobStepProgressDTO.fromPartial(object.payload)
-      : undefined;
-    return message;
-  },
-};
-
-function createBaseJobUpdatedExecutionEventDTO(): JobUpdatedExecutionEventDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined, type: "", payload: undefined };
-}
-
-export const JobUpdatedExecutionEventDTO: MessageFns<JobUpdatedExecutionEventDTO> = {
-  fromJSON(object: any): JobUpdatedExecutionEventDTO {
-    return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-      type: isSet(object.type) ? globalThis.String(object.type) : "",
-      payload: isSet(object.payload) ? JobProgressDTO.fromJSON(object.payload) : undefined,
-    };
-  },
-
-  toJSON(message: JobUpdatedExecutionEventDTO): unknown {
-    const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.time !== undefined) {
-      obj.time = message.time;
-    }
-    if (message.type !== "") {
-      obj.type = message.type;
-    }
-    if (message.payload !== undefined) {
-      obj.payload = JobProgressDTO.toJSON(message.payload);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<JobUpdatedExecutionEventDTO>, I>>(base?: I): JobUpdatedExecutionEventDTO {
-    return JobUpdatedExecutionEventDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<JobUpdatedExecutionEventDTO>, I>>(object: I): JobUpdatedExecutionEventDTO {
-    const message = createBaseJobUpdatedExecutionEventDTO();
-    message.event_id = object.event_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
-    message.type = object.type ?? "";
-    message.payload = (object.payload !== undefined && object.payload !== null)
-      ? JobProgressDTO.fromPartial(object.payload)
-      : undefined;
     return message;
   },
 };
@@ -7826,6 +11724,7 @@ function createBaseMcpConnectionOperationDTO(): McpConnectionOperationDTO {
     deadline: 0,
     updated_at: 0,
     error_code: undefined,
+    error_message: undefined,
   };
 }
 
@@ -7842,6 +11741,7 @@ export const McpConnectionOperationDTO: MessageFns<McpConnectionOperationDTO> = 
       deadline: isSet(object.deadline) ? globalThis.Number(object.deadline) : 0,
       updated_at: isSet(object.updated_at) ? globalThis.Number(object.updated_at) : 0,
       error_code: isSet(object.error_code) ? globalThis.String(object.error_code) : undefined,
+      error_message: isSet(object.error_message) ? globalThis.String(object.error_message) : undefined,
     };
   },
 
@@ -7877,6 +11777,9 @@ export const McpConnectionOperationDTO: MessageFns<McpConnectionOperationDTO> = 
     if (message.error_code !== undefined) {
       obj.error_code = message.error_code;
     }
+    if (message.error_message !== undefined) {
+      obj.error_message = message.error_message;
+    }
     return obj;
   },
 
@@ -7895,6 +11798,7 @@ export const McpConnectionOperationDTO: MessageFns<McpConnectionOperationDTO> = 
     message.deadline = object.deadline ?? 0;
     message.updated_at = object.updated_at ?? 0;
     message.error_code = object.error_code ?? undefined;
+    message.error_message = object.error_message ?? undefined;
     return message;
   },
 };
@@ -8466,8 +12370,78 @@ export const McpAuthorizationResponseDTO: MessageFns<McpAuthorizationResponseDTO
   },
 };
 
+function createBaseMessageSkillSelection(): MessageSkillSelection {
+  return { skill_refs: [] };
+}
+
+export const MessageSkillSelection: MessageFns<MessageSkillSelection> = {
+  fromJSON(object: any): MessageSkillSelection {
+    return {
+      skill_refs: globalThis.Array.isArray(object?.skill_refs)
+        ? object.skill_refs.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: MessageSkillSelection): unknown {
+    const obj: any = {};
+    if (message.skill_refs?.length) {
+      obj.skill_refs = message.skill_refs;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MessageSkillSelection>, I>>(base?: I): MessageSkillSelection {
+    return MessageSkillSelection.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MessageSkillSelection>, I>>(object: I): MessageSkillSelection {
+    const message = createBaseMessageSkillSelection();
+    message.skill_refs = object.skill_refs?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseComposerSkillDTO(): ComposerSkillDTO {
+  return { id: "", name: "", description: "" };
+}
+
+export const ComposerSkillDTO: MessageFns<ComposerSkillDTO> = {
+  fromJSON(object: any): ComposerSkillDTO {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      description: isSet(object.description) ? globalThis.String(object.description) : "",
+    };
+  },
+
+  toJSON(message: ComposerSkillDTO): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.description !== "") {
+      obj.description = message.description;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ComposerSkillDTO>, I>>(base?: I): ComposerSkillDTO {
+    return ComposerSkillDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ComposerSkillDTO>, I>>(object: I): ComposerSkillDTO {
+    const message = createBaseComposerSkillDTO();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.description = object.description ?? "";
+    return message;
+  },
+};
+
 function createBaseMessageCreateRequest(): MessageCreateRequest {
-  return { role: undefined, content: "", attachments: [], metadata: undefined };
+  return { role: undefined, content: "", attachments: [], metadata: undefined, skill_selection: undefined };
 }
 
 export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
@@ -8479,6 +12453,9 @@ export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
         ? object.attachments.map((e: any) => AttachmentRef.fromJSON(e))
         : [],
       metadata: isObject(object.metadata) ? object.metadata : undefined,
+      skill_selection: isSet(object.skill_selection)
+        ? MessageSkillSelection.fromJSON(object.skill_selection)
+        : undefined,
     };
   },
 
@@ -8496,6 +12473,9 @@ export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
     if (message.metadata !== undefined) {
       obj.metadata = message.metadata;
     }
+    if (message.skill_selection !== undefined) {
+      obj.skill_selection = MessageSkillSelection.toJSON(message.skill_selection);
+    }
     return obj;
   },
 
@@ -8508,6 +12488,9 @@ export const MessageCreateRequest: MessageFns<MessageCreateRequest> = {
     message.content = object.content ?? "";
     message.attachments = object.attachments?.map((e) => AttachmentRef.fromPartial(e)) || [];
     message.metadata = object.metadata ?? undefined;
+    message.skill_selection = (object.skill_selection !== undefined && object.skill_selection !== null)
+      ? MessageSkillSelection.fromPartial(object.skill_selection)
+      : undefined;
     return message;
   },
 };
@@ -8602,7 +12585,6 @@ function createBaseMessageReplayAccepted(): MessageReplayAccepted {
     session_id: "",
     action: "",
     replaced_message_id: "",
-    removed_message_count: 0,
     workspace_changes_reverted: undefined,
     notice: "",
     thread_id: "",
@@ -8620,7 +12602,6 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       action: isSet(object.action) ? globalThis.String(object.action) : "",
       replaced_message_id: isSet(object.replaced_message_id) ? globalThis.String(object.replaced_message_id) : "",
-      removed_message_count: isSet(object.removed_message_count) ? globalThis.Number(object.removed_message_count) : 0,
       workspace_changes_reverted: isSet(object.workspace_changes_reverted)
         ? globalThis.Boolean(object.workspace_changes_reverted)
         : undefined,
@@ -8653,9 +12634,6 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     if (message.replaced_message_id !== "") {
       obj.replaced_message_id = message.replaced_message_id;
     }
-    if (message.removed_message_count !== 0) {
-      obj.removed_message_count = Math.round(message.removed_message_count);
-    }
     if (message.workspace_changes_reverted !== undefined) {
       obj.workspace_changes_reverted = message.workspace_changes_reverted;
     }
@@ -8685,7 +12663,6 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     message.session_id = object.session_id ?? "";
     message.action = object.action ?? "";
     message.replaced_message_id = object.replaced_message_id ?? "";
-    message.removed_message_count = object.removed_message_count ?? 0;
     message.workspace_changes_reverted = object.workspace_changes_reverted ?? undefined;
     message.notice = object.notice ?? "";
     message.thread_id = object.thread_id ?? "";
@@ -8694,8 +12671,50 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
   },
 };
 
+function createBaseMessageReplayAttachmentSelection(): MessageReplayAttachmentSelection {
+  return { attachments: [] };
+}
+
+export const MessageReplayAttachmentSelection: MessageFns<MessageReplayAttachmentSelection> = {
+  fromJSON(object: any): MessageReplayAttachmentSelection {
+    return {
+      attachments: globalThis.Array.isArray(object?.attachments)
+        ? object.attachments.map((e: any) => AttachmentRef.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: MessageReplayAttachmentSelection): unknown {
+    const obj: any = {};
+    if (message.attachments?.length) {
+      obj.attachments = message.attachments.map((e) => AttachmentRef.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MessageReplayAttachmentSelection>, I>>(
+    base?: I,
+  ): MessageReplayAttachmentSelection {
+    return MessageReplayAttachmentSelection.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MessageReplayAttachmentSelection>, I>>(
+    object: I,
+  ): MessageReplayAttachmentSelection {
+    const message = createBaseMessageReplayAttachmentSelection();
+    message.attachments = object.attachments?.map((e) => AttachmentRef.fromPartial(e)) || [];
+    return message;
+  },
+};
+
 function createBaseMessageReplayRequest(): MessageReplayRequest {
-  return { action: "", content: undefined, acknowledge_context_only: undefined };
+  return {
+    action: "",
+    content: undefined,
+    acknowledge_context_only: undefined,
+    selection_revision: undefined,
+    attachment_selection: undefined,
+    skill_selection: undefined,
+  };
 }
 
 export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
@@ -8705,6 +12724,13 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
       content: isSet(object.content) ? globalThis.String(object.content) : undefined,
       acknowledge_context_only: isSet(object.acknowledge_context_only)
         ? globalThis.Boolean(object.acknowledge_context_only)
+        : undefined,
+      selection_revision: isSet(object.selection_revision) ? globalThis.Number(object.selection_revision) : undefined,
+      attachment_selection: isSet(object.attachment_selection)
+        ? MessageReplayAttachmentSelection.fromJSON(object.attachment_selection)
+        : undefined,
+      skill_selection: isSet(object.skill_selection)
+        ? MessageSkillSelection.fromJSON(object.skill_selection)
         : undefined,
     };
   },
@@ -8720,6 +12746,15 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     if (message.acknowledge_context_only !== undefined) {
       obj.acknowledge_context_only = message.acknowledge_context_only;
     }
+    if (message.selection_revision !== undefined) {
+      obj.selection_revision = Math.round(message.selection_revision);
+    }
+    if (message.attachment_selection !== undefined) {
+      obj.attachment_selection = MessageReplayAttachmentSelection.toJSON(message.attachment_selection);
+    }
+    if (message.skill_selection !== undefined) {
+      obj.skill_selection = MessageSkillSelection.toJSON(message.skill_selection);
+    }
     return obj;
   },
 
@@ -8731,12 +12766,27 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     message.action = object.action ?? "";
     message.content = object.content ?? undefined;
     message.acknowledge_context_only = object.acknowledge_context_only ?? undefined;
+    message.selection_revision = object.selection_revision ?? undefined;
+    message.attachment_selection = (object.attachment_selection !== undefined && object.attachment_selection !== null)
+      ? MessageReplayAttachmentSelection.fromPartial(object.attachment_selection)
+      : undefined;
+    message.skill_selection = (object.skill_selection !== undefined && object.skill_selection !== null)
+      ? MessageSkillSelection.fromPartial(object.skill_selection)
+      : undefined;
     return message;
   },
 };
 
 function createBaseMessageRunAccepted(): MessageRunAccepted {
-  return { message_id: "", job_id: "", status: "", dispatch: undefined, thread_id: "", turn_id: undefined };
+  return {
+    message_id: "",
+    job_id: "",
+    status: "",
+    dispatch: undefined,
+    thread_id: "",
+    turn_id: undefined,
+    operation_id: undefined,
+  };
 }
 
 export const MessageRunAccepted: MessageFns<MessageRunAccepted> = {
@@ -8748,6 +12798,7 @@ export const MessageRunAccepted: MessageFns<MessageRunAccepted> = {
       dispatch: isSet(object.dispatch) ? JobDispatchSnapshotDTO.fromJSON(object.dispatch) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -8771,6 +12822,9 @@ export const MessageRunAccepted: MessageFns<MessageRunAccepted> = {
     if (message.turn_id !== undefined) {
       obj.turn_id = message.turn_id;
     }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -8787,12 +12841,13 @@ export const MessageRunAccepted: MessageFns<MessageRunAccepted> = {
       : undefined;
     message.thread_id = object.thread_id ?? "";
     message.turn_id = object.turn_id ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
 
 function createBaseMessageRunRequest(): MessageRunRequest {
-  return { message: undefined, run: undefined };
+  return { message: undefined, run: undefined, operation_id: "", selection_revision: undefined };
 }
 
 export const MessageRunRequest: MessageFns<MessageRunRequest> = {
@@ -8800,6 +12855,8 @@ export const MessageRunRequest: MessageFns<MessageRunRequest> = {
     return {
       message: isSet(object.message) ? MessageCreateRequest.fromJSON(object.message) : undefined,
       run: isSet(object.run) ? RunOptions.fromJSON(object.run) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      selection_revision: isSet(object.selection_revision) ? globalThis.Number(object.selection_revision) : undefined,
     };
   },
 
@@ -8810,6 +12867,12 @@ export const MessageRunRequest: MessageFns<MessageRunRequest> = {
     }
     if (message.run !== undefined) {
       obj.run = RunOptions.toJSON(message.run);
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.selection_revision !== undefined) {
+      obj.selection_revision = Math.round(message.selection_revision);
     }
     return obj;
   },
@@ -8823,6 +12886,309 @@ export const MessageRunRequest: MessageFns<MessageRunRequest> = {
       ? MessageCreateRequest.fromPartial(object.message)
       : undefined;
     message.run = (object.run !== undefined && object.run !== null) ? RunOptions.fromPartial(object.run) : undefined;
+    message.operation_id = object.operation_id ?? "";
+    message.selection_revision = object.selection_revision ?? undefined;
+    return message;
+  },
+};
+
+function createBaseComposerInputAccepted(): ComposerInputAccepted {
+  return {
+    operation_id: "",
+    session_id: "",
+    thread_id: "",
+    message_id: "",
+    delivery: "",
+    disposition: "",
+    received_commit_id: 0,
+    revision: 0,
+    job_id: undefined,
+    execution_id: undefined,
+    turn_id: undefined,
+    assembly_id: undefined,
+  };
+}
+
+export const ComposerInputAccepted: MessageFns<ComposerInputAccepted> = {
+  fromJSON(object: any): ComposerInputAccepted {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
+      delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : "",
+      disposition: isSet(object.disposition) ? globalThis.String(object.disposition) : "",
+      received_commit_id: isSet(object.received_commit_id) ? globalThis.Number(object.received_commit_id) : 0,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
+    };
+  },
+
+  toJSON(message: ComposerInputAccepted): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.message_id !== "") {
+      obj.message_id = message.message_id;
+    }
+    if (message.delivery !== "") {
+      obj.delivery = message.delivery;
+    }
+    if (message.disposition !== "") {
+      obj.disposition = message.disposition;
+    }
+    if (message.received_commit_id !== 0) {
+      obj.received_commit_id = Math.round(message.received_commit_id);
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.job_id !== undefined) {
+      obj.job_id = message.job_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ComposerInputAccepted>, I>>(base?: I): ComposerInputAccepted {
+    return ComposerInputAccepted.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ComposerInputAccepted>, I>>(object: I): ComposerInputAccepted {
+    const message = createBaseComposerInputAccepted();
+    message.operation_id = object.operation_id ?? "";
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.message_id = object.message_id ?? "";
+    message.delivery = object.delivery ?? "";
+    message.disposition = object.disposition ?? "";
+    message.received_commit_id = object.received_commit_id ?? 0;
+    message.revision = object.revision ?? 0;
+    message.job_id = object.job_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.turn_id = object.turn_id ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseMessageSubmissionResultDTO(): MessageSubmissionResultDTO {
+  return { session_id: "", thread_id: "", operation_id: "", status: "", accepted: undefined };
+}
+
+export const MessageSubmissionResultDTO: MessageFns<MessageSubmissionResultDTO> = {
+  fromJSON(object: any): MessageSubmissionResultDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      accepted: isSet(object.accepted) ? ComposerInputAccepted.fromJSON(object.accepted) : undefined,
+    };
+  },
+
+  toJSON(message: MessageSubmissionResultDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.accepted !== undefined) {
+      obj.accepted = ComposerInputAccepted.toJSON(message.accepted);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<MessageSubmissionResultDTO>, I>>(base?: I): MessageSubmissionResultDTO {
+    return MessageSubmissionResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<MessageSubmissionResultDTO>, I>>(object: I): MessageSubmissionResultDTO {
+    const message = createBaseMessageSubmissionResultDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.status = object.status ?? "";
+    message.accepted = (object.accepted !== undefined && object.accepted !== null)
+      ? ComposerInputAccepted.fromPartial(object.accepted)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseExecutionSteerRequest(): ExecutionSteerRequest {
+  return { operation_id: "", message: undefined };
+}
+
+export const ExecutionSteerRequest: MessageFns<ExecutionSteerRequest> = {
+  fromJSON(object: any): ExecutionSteerRequest {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      message: isSet(object.message) ? MessageCreateRequest.fromJSON(object.message) : undefined,
+    };
+  },
+
+  toJSON(message: ExecutionSteerRequest): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.message !== undefined) {
+      obj.message = MessageCreateRequest.toJSON(message.message);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ExecutionSteerRequest>, I>>(base?: I): ExecutionSteerRequest {
+    return ExecutionSteerRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ExecutionSteerRequest>, I>>(object: I): ExecutionSteerRequest {
+    const message = createBaseExecutionSteerRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.message = (object.message !== undefined && object.message !== null)
+      ? MessageCreateRequest.fromPartial(object.message)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseExecutionSteerReceiptDTO(): ExecutionSteerReceiptDTO {
+  return {
+    operation_id: "",
+    session_id: "",
+    thread_id: "",
+    execution_id: "",
+    job_id: "",
+    turn_id: "",
+    message_id: "",
+    item_id: "",
+    status: "",
+    revision: 0,
+    created_at: "",
+    reason: undefined,
+    assembly_id: undefined,
+    model_call_id: undefined,
+    after_model_call_id: undefined,
+  };
+}
+
+export const ExecutionSteerReceiptDTO: MessageFns<ExecutionSteerReceiptDTO> = {
+  fromJSON(object: any): ExecutionSteerReceiptDTO {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : "",
+      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      after_model_call_id: isSet(object.after_model_call_id)
+        ? globalThis.String(object.after_model_call_id)
+        : undefined,
+    };
+  },
+
+  toJSON(message: ExecutionSteerReceiptDTO): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.execution_id !== "") {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.job_id !== "") {
+      obj.job_id = message.job_id;
+    }
+    if (message.turn_id !== "") {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.message_id !== "") {
+      obj.message_id = message.message_id;
+    }
+    if (message.item_id !== "") {
+      obj.item_id = message.item_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.created_at !== "") {
+      obj.created_at = message.created_at;
+    }
+    if (message.reason !== undefined) {
+      obj.reason = message.reason;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.after_model_call_id !== undefined) {
+      obj.after_model_call_id = message.after_model_call_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ExecutionSteerReceiptDTO>, I>>(base?: I): ExecutionSteerReceiptDTO {
+    return ExecutionSteerReceiptDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ExecutionSteerReceiptDTO>, I>>(object: I): ExecutionSteerReceiptDTO {
+    const message = createBaseExecutionSteerReceiptDTO();
+    message.operation_id = object.operation_id ?? "";
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.execution_id = object.execution_id ?? "";
+    message.job_id = object.job_id ?? "";
+    message.turn_id = object.turn_id ?? "";
+    message.message_id = object.message_id ?? "";
+    message.item_id = object.item_id ?? "";
+    message.status = object.status ?? "";
+    message.revision = object.revision ?? 0;
+    message.created_at = object.created_at ?? "";
+    message.reason = object.reason ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.after_model_call_id = object.after_model_call_id ?? undefined;
     return message;
   },
 };
@@ -9025,6 +13391,7 @@ function createBaseNodeDebugSetBreakpointParams(): NodeDebugSetBreakpointParams 
     condition: undefined,
     hit_condition: undefined,
     log_message: undefined,
+    enabled: undefined,
   };
 }
 
@@ -9037,6 +13404,7 @@ export const NodeDebugSetBreakpointParams: MessageFns<NodeDebugSetBreakpointPara
       condition: isSet(object.condition) ? globalThis.String(object.condition) : undefined,
       hit_condition: isSet(object.hit_condition) ? globalThis.Number(object.hit_condition) : undefined,
       log_message: isSet(object.log_message) ? globalThis.String(object.log_message) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -9060,6 +13428,9 @@ export const NodeDebugSetBreakpointParams: MessageFns<NodeDebugSetBreakpointPara
     if (message.log_message !== undefined) {
       obj.log_message = message.log_message;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -9074,6 +13445,7 @@ export const NodeDebugSetBreakpointParams: MessageFns<NodeDebugSetBreakpointPara
     message.condition = object.condition ?? undefined;
     message.hit_condition = object.hit_condition ?? undefined;
     message.log_message = object.log_message ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -9087,6 +13459,7 @@ function createBaseNodeDebugUpdateBreakpointParams(): NodeDebugUpdateBreakpointP
     condition: undefined,
     hit_condition: undefined,
     log_message: undefined,
+    enabled: undefined,
   };
 }
 
@@ -9100,6 +13473,7 @@ export const NodeDebugUpdateBreakpointParams: MessageFns<NodeDebugUpdateBreakpoi
       condition: isSet(object.condition) ? globalThis.String(object.condition) : undefined,
       hit_condition: isSet(object.hit_condition) ? globalThis.Number(object.hit_condition) : undefined,
       log_message: isSet(object.log_message) ? globalThis.String(object.log_message) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -9126,6 +13500,9 @@ export const NodeDebugUpdateBreakpointParams: MessageFns<NodeDebugUpdateBreakpoi
     if (message.log_message !== undefined) {
       obj.log_message = message.log_message;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -9143,6 +13520,64 @@ export const NodeDebugUpdateBreakpointParams: MessageFns<NodeDebugUpdateBreakpoi
     message.condition = object.condition ?? undefined;
     message.hit_condition = object.hit_condition ?? undefined;
     message.log_message = object.log_message ?? undefined;
+    message.enabled = object.enabled ?? undefined;
+    return message;
+  },
+};
+
+function createBaseNodeDebugBreakpointPatchRequest(): NodeDebugBreakpointPatchRequest {
+  return { expected_revision: 0, source_digest: undefined, add: [], update: [], remove: [] };
+}
+
+export const NodeDebugBreakpointPatchRequest: MessageFns<NodeDebugBreakpointPatchRequest> = {
+  fromJSON(object: any): NodeDebugBreakpointPatchRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+      source_digest: isSet(object.source_digest) ? globalThis.String(object.source_digest) : undefined,
+      add: globalThis.Array.isArray(object?.add)
+        ? object.add.map((e: any) => NodeDebugSetBreakpointParams.fromJSON(e))
+        : [],
+      update: globalThis.Array.isArray(object?.update)
+        ? object.update.map((e: any) => NodeDebugUpdateBreakpointParams.fromJSON(e))
+        : [],
+      remove: globalThis.Array.isArray(object?.remove)
+        ? object.remove.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: NodeDebugBreakpointPatchRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    if (message.source_digest !== undefined) {
+      obj.source_digest = message.source_digest;
+    }
+    if (message.add?.length) {
+      obj.add = message.add.map((e) => NodeDebugSetBreakpointParams.toJSON(e));
+    }
+    if (message.update?.length) {
+      obj.update = message.update.map((e) => NodeDebugUpdateBreakpointParams.toJSON(e));
+    }
+    if (message.remove?.length) {
+      obj.remove = message.remove;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugBreakpointPatchRequest>, I>>(base?: I): NodeDebugBreakpointPatchRequest {
+    return NodeDebugBreakpointPatchRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugBreakpointPatchRequest>, I>>(
+    object: I,
+  ): NodeDebugBreakpointPatchRequest {
+    const message = createBaseNodeDebugBreakpointPatchRequest();
+    message.expected_revision = object.expected_revision ?? 0;
+    message.source_digest = object.source_digest ?? undefined;
+    message.add = object.add?.map((e) => NodeDebugSetBreakpointParams.fromPartial(e)) || [];
+    message.update = object.update?.map((e) => NodeDebugUpdateBreakpointParams.fromPartial(e)) || [];
+    message.remove = object.remove?.map((e) => e) || [];
     return message;
   },
 };
@@ -9388,6 +13823,7 @@ function createBaseNodeDebugBreakpointDTO(): NodeDebugBreakpointDTO {
     relocation_status: undefined,
     relocation_message: undefined,
     created_at: undefined,
+    enabled: undefined,
   };
 }
 
@@ -9411,6 +13847,7 @@ export const NodeDebugBreakpointDTO: MessageFns<NodeDebugBreakpointDTO> = {
       relocation_status: isSet(object.relocation_status) ? globalThis.String(object.relocation_status) : undefined,
       relocation_message: isSet(object.relocation_message) ? globalThis.String(object.relocation_message) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -9467,6 +13904,9 @@ export const NodeDebugBreakpointDTO: MessageFns<NodeDebugBreakpointDTO> = {
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -9492,6 +13932,7 @@ export const NodeDebugBreakpointDTO: MessageFns<NodeDebugBreakpointDTO> = {
     message.relocation_status = object.relocation_status ?? undefined;
     message.relocation_message = object.relocation_message ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -9504,6 +13945,7 @@ function createBaseNodeDebugBreakpointRequest(): NodeDebugBreakpointRequest {
     condition: undefined,
     hit_condition: undefined,
     log_message: undefined,
+    enabled: undefined,
   };
 }
 
@@ -9516,6 +13958,7 @@ export const NodeDebugBreakpointRequest: MessageFns<NodeDebugBreakpointRequest> 
       condition: isSet(object.condition) ? globalThis.String(object.condition) : undefined,
       hit_condition: isSet(object.hit_condition) ? globalThis.Number(object.hit_condition) : undefined,
       log_message: isSet(object.log_message) ? globalThis.String(object.log_message) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -9539,6 +13982,9 @@ export const NodeDebugBreakpointRequest: MessageFns<NodeDebugBreakpointRequest> 
     if (message.log_message !== undefined) {
       obj.log_message = message.log_message;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -9553,6 +13999,7 @@ export const NodeDebugBreakpointRequest: MessageFns<NodeDebugBreakpointRequest> 
     message.condition = object.condition ?? undefined;
     message.hit_condition = object.hit_condition ?? undefined;
     message.log_message = object.log_message ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -9935,6 +14382,7 @@ function createBaseNodeDebugConfigurationBreakpointDTO(): NodeDebugConfiguration
     relocation_status: undefined,
     relocation_message: undefined,
     created_at: undefined,
+    enabled: undefined,
   };
 }
 
@@ -9956,6 +14404,7 @@ export const NodeDebugConfigurationBreakpointDTO: MessageFns<NodeDebugConfigurat
       relocation_status: isSet(object.relocation_status) ? globalThis.String(object.relocation_status) : undefined,
       relocation_message: isSet(object.relocation_message) ? globalThis.String(object.relocation_message) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -10006,6 +14455,9 @@ export const NodeDebugConfigurationBreakpointDTO: MessageFns<NodeDebugConfigurat
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -10033,6 +14485,7 @@ export const NodeDebugConfigurationBreakpointDTO: MessageFns<NodeDebugConfigurat
     message.relocation_status = object.relocation_status ?? undefined;
     message.relocation_message = object.relocation_message ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -10280,6 +14733,75 @@ export const NodeDebugConfigurationDTO: MessageFns<NodeDebugConfigurationDTO> = 
     message.breakpoints = object.breakpoints?.map((e) => NodeDebugConfigurationBreakpointDTO.fromPartial(e)) || [];
     message.created_at = object.created_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseNodeDebugConfigurationDraftRequest(): NodeDebugConfigurationDraftRequest {
+  return {
+    name: "",
+    script_path: undefined,
+    working_directory: undefined,
+    launch_profile_name: undefined,
+    args: [],
+    breakpoints: [],
+  };
+}
+
+export const NodeDebugConfigurationDraftRequest: MessageFns<NodeDebugConfigurationDraftRequest> = {
+  fromJSON(object: any): NodeDebugConfigurationDraftRequest {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : undefined,
+      working_directory: isSet(object.working_directory) ? globalThis.String(object.working_directory) : undefined,
+      launch_profile_name: isSet(object.launch_profile_name)
+        ? globalThis.String(object.launch_profile_name)
+        : undefined,
+      args: globalThis.Array.isArray(object?.args) ? object.args.map((e: any) => globalThis.String(e)) : [],
+      breakpoints: globalThis.Array.isArray(object?.breakpoints)
+        ? object.breakpoints.map((e: any) => NodeDebugBreakpointRequest.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: NodeDebugConfigurationDraftRequest): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.script_path !== undefined) {
+      obj.script_path = message.script_path;
+    }
+    if (message.working_directory !== undefined) {
+      obj.working_directory = message.working_directory;
+    }
+    if (message.launch_profile_name !== undefined) {
+      obj.launch_profile_name = message.launch_profile_name;
+    }
+    if (message.args?.length) {
+      obj.args = message.args;
+    }
+    if (message.breakpoints?.length) {
+      obj.breakpoints = message.breakpoints.map((e) => NodeDebugBreakpointRequest.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugConfigurationDraftRequest>, I>>(
+    base?: I,
+  ): NodeDebugConfigurationDraftRequest {
+    return NodeDebugConfigurationDraftRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationDraftRequest>, I>>(
+    object: I,
+  ): NodeDebugConfigurationDraftRequest {
+    const message = createBaseNodeDebugConfigurationDraftRequest();
+    message.name = object.name ?? "";
+    message.script_path = object.script_path ?? undefined;
+    message.working_directory = object.working_directory ?? undefined;
+    message.launch_profile_name = object.launch_profile_name ?? undefined;
+    message.args = object.args?.map((e) => e) || [];
+    message.breakpoints = object.breakpoints?.map((e) => NodeDebugBreakpointRequest.fromPartial(e)) || [];
     return message;
   },
 };
@@ -10779,7 +15301,6 @@ function createBaseNodeDebugStartRequest(): NodeDebugStartRequest {
     breakpoints: [],
     thread_id: "",
     debugger_registration_id: undefined,
-    defer_configuration_done: false,
   };
 }
 
@@ -10801,9 +15322,6 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
       debugger_registration_id: isSet(object.debugger_registration_id)
         ? globalThis.String(object.debugger_registration_id)
         : undefined,
-      defer_configuration_done: isSet(object.defer_configuration_done)
-        ? globalThis.Boolean(object.defer_configuration_done)
-        : false,
     };
   },
 
@@ -10836,9 +15354,6 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
     if (message.debugger_registration_id !== undefined) {
       obj.debugger_registration_id = message.debugger_registration_id;
     }
-    if (message.defer_configuration_done !== false) {
-      obj.defer_configuration_done = message.defer_configuration_done;
-    }
     return obj;
   },
 
@@ -10856,7 +15371,168 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
     message.breakpoints = object.breakpoints?.map((e) => NodeDebugBreakpointRequest.fromPartial(e)) || [];
     message.thread_id = object.thread_id ?? "";
     message.debugger_registration_id = object.debugger_registration_id ?? undefined;
-    message.defer_configuration_done = object.defer_configuration_done ?? false;
+    return message;
+  },
+};
+
+function createBaseNodeDebugThreadSummaryDTO(): NodeDebugThreadSummaryDTO {
+  return {
+    session_id: "",
+    thread_id: "",
+    status: "",
+    configuration_name: undefined,
+    script_path: undefined,
+    paused_path: undefined,
+    paused_line: undefined,
+    run_id: undefined,
+    error_message: undefined,
+  };
+}
+
+export const NodeDebugThreadSummaryDTO: MessageFns<NodeDebugThreadSummaryDTO> = {
+  fromJSON(object: any): NodeDebugThreadSummaryDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      configuration_name: isSet(object.configuration_name) ? globalThis.String(object.configuration_name) : undefined,
+      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : undefined,
+      paused_path: isSet(object.paused_path) ? globalThis.String(object.paused_path) : undefined,
+      paused_line: isSet(object.paused_line) ? globalThis.Number(object.paused_line) : undefined,
+      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : undefined,
+      error_message: isSet(object.error_message) ? globalThis.String(object.error_message) : undefined,
+    };
+  },
+
+  toJSON(message: NodeDebugThreadSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.configuration_name !== undefined) {
+      obj.configuration_name = message.configuration_name;
+    }
+    if (message.script_path !== undefined) {
+      obj.script_path = message.script_path;
+    }
+    if (message.paused_path !== undefined) {
+      obj.paused_path = message.paused_path;
+    }
+    if (message.paused_line !== undefined) {
+      obj.paused_line = Math.round(message.paused_line);
+    }
+    if (message.run_id !== undefined) {
+      obj.run_id = message.run_id;
+    }
+    if (message.error_message !== undefined) {
+      obj.error_message = message.error_message;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugThreadSummaryDTO>, I>>(base?: I): NodeDebugThreadSummaryDTO {
+    return NodeDebugThreadSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugThreadSummaryDTO>, I>>(object: I): NodeDebugThreadSummaryDTO {
+    const message = createBaseNodeDebugThreadSummaryDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.status = object.status ?? "";
+    message.configuration_name = object.configuration_name ?? undefined;
+    message.script_path = object.script_path ?? undefined;
+    message.paused_path = object.paused_path ?? undefined;
+    message.paused_line = object.paused_line ?? undefined;
+    message.run_id = object.run_id ?? undefined;
+    message.error_message = object.error_message ?? undefined;
+    return message;
+  },
+};
+
+function createBaseNodeDebugRunReferenceDTO(): NodeDebugRunReferenceDTO {
+  return {
+    run_id: "",
+    configuration_id: "",
+    session_id: undefined,
+    thread_id: undefined,
+    debugger_binding: undefined,
+    script_path: "",
+    status: "",
+    pause_generation: undefined,
+    error_message: undefined,
+  };
+}
+
+export const NodeDebugRunReferenceDTO: MessageFns<NodeDebugRunReferenceDTO> = {
+  fromJSON(object: any): NodeDebugRunReferenceDTO {
+    return {
+      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
+      configuration_id: isSet(object.configuration_id) ? globalThis.String(object.configuration_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      debugger_binding: isSet(object.debugger_binding)
+        ? NodeDebugBindingSnapshotDTO.fromJSON(object.debugger_binding)
+        : undefined,
+      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      pause_generation: isSet(object.pause_generation) ? globalThis.Number(object.pause_generation) : undefined,
+      error_message: isSet(object.error_message) ? globalThis.String(object.error_message) : undefined,
+    };
+  },
+
+  toJSON(message: NodeDebugRunReferenceDTO): unknown {
+    const obj: any = {};
+    if (message.run_id !== "") {
+      obj.run_id = message.run_id;
+    }
+    if (message.configuration_id !== "") {
+      obj.configuration_id = message.configuration_id;
+    }
+    if (message.session_id !== undefined) {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== undefined) {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.debugger_binding !== undefined) {
+      obj.debugger_binding = NodeDebugBindingSnapshotDTO.toJSON(message.debugger_binding);
+    }
+    if (message.script_path !== "") {
+      obj.script_path = message.script_path;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.pause_generation !== undefined) {
+      obj.pause_generation = Math.round(message.pause_generation);
+    }
+    if (message.error_message !== undefined) {
+      obj.error_message = message.error_message;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugRunReferenceDTO>, I>>(base?: I): NodeDebugRunReferenceDTO {
+    return NodeDebugRunReferenceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugRunReferenceDTO>, I>>(object: I): NodeDebugRunReferenceDTO {
+    const message = createBaseNodeDebugRunReferenceDTO();
+    message.run_id = object.run_id ?? "";
+    message.configuration_id = object.configuration_id ?? "";
+    message.session_id = object.session_id ?? undefined;
+    message.thread_id = object.thread_id ?? undefined;
+    message.debugger_binding = (object.debugger_binding !== undefined && object.debugger_binding !== null)
+      ? NodeDebugBindingSnapshotDTO.fromPartial(object.debugger_binding)
+      : undefined;
+    message.script_path = object.script_path ?? "";
+    message.status = object.status ?? "";
+    message.pause_generation = object.pause_generation ?? undefined;
+    message.error_message = object.error_message ?? undefined;
     return message;
   },
 };
@@ -11119,17 +15795,17 @@ export const NodeDebugVariableDTO: MessageFns<NodeDebugVariableDTO> = {
 
 function createBasePendingRequestDTO(): PendingRequestDTO {
   return {
-    job_id: "",
+    job_id: undefined,
     message_id: "",
     session_id: "",
     content: "",
     attachments: [],
-    delivery_policy: "",
+    queue_dispatch_policy: "",
     enqueue_sequence: 0,
     position: 0,
     status: undefined,
     waiting_reason: undefined,
-    last_boundary: undefined,
+    last_dispatch_boundary: undefined,
     agent_id: "",
     message_created_at: "",
     message_metadata: undefined,
@@ -11140,25 +15816,32 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     thread_id: "",
     turn_id: undefined,
     execution_binding: undefined,
+    reorderable: false,
+    request_id: undefined,
+    execution_id: undefined,
+    task_trigger: undefined,
+    operation_id: undefined,
   };
 }
 
 export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
   fromJSON(object: any): PendingRequestDTO {
     return {
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       content: isSet(object.content) ? globalThis.String(object.content) : "",
       attachments: globalThis.Array.isArray(object?.attachments)
         ? object.attachments.map((e: any) => AttachmentRef.fromJSON(e))
         : [],
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
       enqueue_sequence: isSet(object.enqueue_sequence) ? globalThis.Number(object.enqueue_sequence) : 0,
       position: isSet(object.position) ? globalThis.Number(object.position) : 0,
       status: isSet(object.status) ? globalThis.String(object.status) : undefined,
       waiting_reason: isSet(object.waiting_reason) ? globalThis.String(object.waiting_reason) : undefined,
-      last_boundary: isSet(object.last_boundary) ? globalThis.String(object.last_boundary) : undefined,
+      last_dispatch_boundary: isSet(object.last_dispatch_boundary)
+        ? globalThis.String(object.last_dispatch_boundary)
+        : undefined,
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : "",
       message_created_at: isSet(object.message_created_at) ? globalThis.String(object.message_created_at) : "",
       message_metadata: isObject(object.message_metadata) ? object.message_metadata : undefined,
@@ -11169,12 +15852,17 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
       execution_binding: isObject(object.execution_binding) ? object.execution_binding : undefined,
+      reorderable: isSet(object.reorderable) ? globalThis.Boolean(object.reorderable) : false,
+      request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
   toJSON(message: PendingRequestDTO): unknown {
     const obj: any = {};
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
     }
     if (message.message_id !== "") {
@@ -11189,8 +15877,8 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.attachments?.length) {
       obj.attachments = message.attachments.map((e) => AttachmentRef.toJSON(e));
     }
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.enqueue_sequence !== 0) {
       obj.enqueue_sequence = Math.round(message.enqueue_sequence);
@@ -11204,8 +15892,8 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.waiting_reason !== undefined) {
       obj.waiting_reason = message.waiting_reason;
     }
-    if (message.last_boundary !== undefined) {
-      obj.last_boundary = message.last_boundary;
+    if (message.last_dispatch_boundary !== undefined) {
+      obj.last_dispatch_boundary = message.last_dispatch_boundary;
     }
     if (message.agent_id !== "") {
       obj.agent_id = message.agent_id;
@@ -11237,6 +15925,21 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.execution_binding !== undefined) {
       obj.execution_binding = message.execution_binding;
     }
+    if (message.reorderable !== false) {
+      obj.reorderable = message.reorderable;
+    }
+    if (message.request_id !== undefined) {
+      obj.request_id = message.request_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.task_trigger !== undefined) {
+      obj.task_trigger = message.task_trigger;
+    }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -11245,17 +15948,17 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<PendingRequestDTO>, I>>(object: I): PendingRequestDTO {
     const message = createBasePendingRequestDTO();
-    message.job_id = object.job_id ?? "";
+    message.job_id = object.job_id ?? undefined;
     message.message_id = object.message_id ?? "";
     message.session_id = object.session_id ?? "";
     message.content = object.content ?? "";
     message.attachments = object.attachments?.map((e) => AttachmentRef.fromPartial(e)) || [];
-    message.delivery_policy = object.delivery_policy ?? "";
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
     message.enqueue_sequence = object.enqueue_sequence ?? 0;
     message.position = object.position ?? 0;
     message.status = object.status ?? undefined;
     message.waiting_reason = object.waiting_reason ?? undefined;
-    message.last_boundary = object.last_boundary ?? undefined;
+    message.last_dispatch_boundary = object.last_dispatch_boundary ?? undefined;
     message.agent_id = object.agent_id ?? "";
     message.message_created_at = object.message_created_at ?? "";
     message.message_metadata = object.message_metadata ?? undefined;
@@ -11266,12 +15969,24 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.thread_id = object.thread_id ?? "";
     message.turn_id = object.turn_id ?? undefined;
     message.execution_binding = object.execution_binding ?? undefined;
+    message.reorderable = object.reorderable ?? false;
+    message.request_id = object.request_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.task_trigger = object.task_trigger ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
 
 function createBasePendingRequestListDTO(): PendingRequestListDTO {
-  return { session_id: "", active_job_id: undefined, requests: [], snapshot_version: undefined, thread_id: undefined };
+  return {
+    session_id: "",
+    active_job_id: undefined,
+    requests: [],
+    snapshot_version: undefined,
+    thread_id: undefined,
+    thread_revision: undefined,
+  };
 }
 
 export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
@@ -11284,6 +15999,7 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
         : [],
       snapshot_version: isSet(object.snapshot_version) ? globalThis.Number(object.snapshot_version) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      thread_revision: isSet(object.thread_revision) ? globalThis.Number(object.thread_revision) : undefined,
     };
   },
 
@@ -11304,6 +16020,9 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
     if (message.thread_id !== undefined) {
       obj.thread_id = message.thread_id;
     }
+    if (message.thread_revision !== undefined) {
+      obj.thread_revision = Math.round(message.thread_revision);
+    }
     return obj;
   },
 
@@ -11317,31 +16036,221 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
     message.requests = object.requests?.map((e) => PendingRequestDTO.fromPartial(e)) || [];
     message.snapshot_version = object.snapshot_version ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
+    message.thread_revision = object.thread_revision ?? undefined;
+    return message;
+  },
+};
+
+function createBasePendingRequestReorderRequest(): PendingRequestReorderRequest {
+  return { message_ids: [], expected_thread_revision: 0 };
+}
+
+export const PendingRequestReorderRequest: MessageFns<PendingRequestReorderRequest> = {
+  fromJSON(object: any): PendingRequestReorderRequest {
+    return {
+      message_ids: globalThis.Array.isArray(object?.message_ids)
+        ? object.message_ids.map((e: any) => globalThis.String(e))
+        : [],
+      expected_thread_revision: isSet(object.expected_thread_revision)
+        ? globalThis.Number(object.expected_thread_revision)
+        : 0,
+    };
+  },
+
+  toJSON(message: PendingRequestReorderRequest): unknown {
+    const obj: any = {};
+    if (message.message_ids?.length) {
+      obj.message_ids = message.message_ids;
+    }
+    if (message.expected_thread_revision !== 0) {
+      obj.expected_thread_revision = Math.round(message.expected_thread_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingRequestReorderRequest>, I>>(base?: I): PendingRequestReorderRequest {
+    return PendingRequestReorderRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingRequestReorderRequest>, I>>(object: I): PendingRequestReorderRequest {
+    const message = createBasePendingRequestReorderRequest();
+    message.message_ids = object.message_ids?.map((e) => e) || [];
+    message.expected_thread_revision = object.expected_thread_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseUserQuestionDTO(): UserQuestionDTO {
+  return { question_id: "", sequence: 0, markdown: "", turn_id: undefined, created_at: "" };
+}
+
+export const UserQuestionDTO: MessageFns<UserQuestionDTO> = {
+  fromJSON(object: any): UserQuestionDTO {
+    return {
+      question_id: isSet(object.question_id) ? globalThis.String(object.question_id) : "",
+      sequence: isSet(object.sequence) ? globalThis.Number(object.sequence) : 0,
+      markdown: isSet(object.markdown) ? globalThis.String(object.markdown) : "",
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : "",
+    };
+  },
+
+  toJSON(message: UserQuestionDTO): unknown {
+    const obj: any = {};
+    if (message.question_id !== "") {
+      obj.question_id = message.question_id;
+    }
+    if (message.sequence !== 0) {
+      obj.sequence = Math.round(message.sequence);
+    }
+    if (message.markdown !== "") {
+      obj.markdown = message.markdown;
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.created_at !== "") {
+      obj.created_at = message.created_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UserQuestionDTO>, I>>(base?: I): UserQuestionDTO {
+    return UserQuestionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UserQuestionDTO>, I>>(object: I): UserQuestionDTO {
+    const message = createBaseUserQuestionDTO();
+    message.question_id = object.question_id ?? "";
+    message.sequence = object.sequence ?? 0;
+    message.markdown = object.markdown ?? "";
+    message.turn_id = object.turn_id ?? undefined;
+    message.created_at = object.created_at ?? "";
+    return message;
+  },
+};
+
+function createBaseUserQuestionSummaryDTO(): UserQuestionSummaryDTO {
+  return { session_id: "", thread_id: "", count: 0, revision: 0 };
+}
+
+export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
+  fromJSON(object: any): UserQuestionSummaryDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      count: isSet(object.count) ? globalThis.Number(object.count) : 0,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+    };
+  },
+
+  toJSON(message: UserQuestionSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.count !== 0) {
+      obj.count = Math.round(message.count);
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UserQuestionSummaryDTO>, I>>(base?: I): UserQuestionSummaryDTO {
+    return UserQuestionSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UserQuestionSummaryDTO>, I>>(object: I): UserQuestionSummaryDTO {
+    const message = createBaseUserQuestionSummaryDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.count = object.count ?? 0;
+    message.revision = object.revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseUserQuestionPageDTO(): UserQuestionPageDTO {
+  return { session_id: "", thread_id: "", count: 0, revision: 0, items: [], next_before: undefined };
+}
+
+export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
+  fromJSON(object: any): UserQuestionPageDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      count: isSet(object.count) ? globalThis.Number(object.count) : 0,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => UserQuestionDTO.fromJSON(e)) : [],
+      next_before: isSet(object.next_before) ? globalThis.Number(object.next_before) : undefined,
+    };
+  },
+
+  toJSON(message: UserQuestionPageDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.count !== 0) {
+      obj.count = Math.round(message.count);
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => UserQuestionDTO.toJSON(e));
+    }
+    if (message.next_before !== undefined) {
+      obj.next_before = Math.round(message.next_before);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UserQuestionPageDTO>, I>>(base?: I): UserQuestionPageDTO {
+    return UserQuestionPageDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UserQuestionPageDTO>, I>>(object: I): UserQuestionPageDTO {
+    const message = createBaseUserQuestionPageDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.count = object.count ?? 0;
+    message.revision = object.revision ?? 0;
+    message.items = object.items?.map((e) => UserQuestionDTO.fromPartial(e)) || [];
+    message.next_before = object.next_before ?? undefined;
     return message;
   },
 };
 
 function createBasePendingRequestPolicyUpdateRequest(): PendingRequestPolicyUpdateRequest {
-  return { delivery_policy: "", expected_snapshot_version: undefined };
+  return { queue_dispatch_policy: "", thread_id: "", expected_thread_revision: 0 };
 }
 
 export const PendingRequestPolicyUpdateRequest: MessageFns<PendingRequestPolicyUpdateRequest> = {
   fromJSON(object: any): PendingRequestPolicyUpdateRequest {
     return {
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
-      expected_snapshot_version: isSet(object.expected_snapshot_version)
-        ? globalThis.Number(object.expected_snapshot_version)
-        : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      expected_thread_revision: isSet(object.expected_thread_revision)
+        ? globalThis.Number(object.expected_thread_revision)
+        : 0,
     };
   },
 
   toJSON(message: PendingRequestPolicyUpdateRequest): unknown {
     const obj: any = {};
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
-    if (message.expected_snapshot_version !== undefined) {
-      obj.expected_snapshot_version = Math.round(message.expected_snapshot_version);
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.expected_thread_revision !== 0) {
+      obj.expected_thread_revision = Math.round(message.expected_thread_revision);
     }
     return obj;
   },
@@ -11355,18 +16264,19 @@ export const PendingRequestPolicyUpdateRequest: MessageFns<PendingRequestPolicyU
     object: I,
   ): PendingRequestPolicyUpdateRequest {
     const message = createBasePendingRequestPolicyUpdateRequest();
-    message.delivery_policy = object.delivery_policy ?? "";
-    message.expected_snapshot_version = object.expected_snapshot_version ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.expected_thread_revision = object.expected_thread_revision ?? 0;
     return message;
   },
 };
 
 function createBasePendingRequestSummaryDTO(): PendingRequestSummaryDTO {
   return {
-    job_id: "",
+    job_id: undefined,
     message_id: "",
     enqueue_sequence: 0,
-    delivery_policy: "",
+    queue_dispatch_policy: "",
     status: "",
     updated_at: undefined,
     thread_id: "",
@@ -11376,10 +16286,10 @@ function createBasePendingRequestSummaryDTO(): PendingRequestSummaryDTO {
 export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
   fromJSON(object: any): PendingRequestSummaryDTO {
     return {
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
       enqueue_sequence: isSet(object.enqueue_sequence) ? globalThis.Number(object.enqueue_sequence) : 0,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
@@ -11388,7 +16298,7 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
 
   toJSON(message: PendingRequestSummaryDTO): unknown {
     const obj: any = {};
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
     }
     if (message.message_id !== "") {
@@ -11397,8 +16307,8 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
     if (message.enqueue_sequence !== 0) {
       obj.enqueue_sequence = Math.round(message.enqueue_sequence);
     }
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.status !== "") {
       obj.status = message.status;
@@ -11417,10 +16327,10 @@ export const PendingRequestSummaryDTO: MessageFns<PendingRequestSummaryDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<PendingRequestSummaryDTO>, I>>(object: I): PendingRequestSummaryDTO {
     const message = createBasePendingRequestSummaryDTO();
-    message.job_id = object.job_id ?? "";
+    message.job_id = object.job_id ?? undefined;
     message.message_id = object.message_id ?? "";
     message.enqueue_sequence = object.enqueue_sequence ?? 0;
-    message.delivery_policy = object.delivery_policy ?? "";
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
     message.status = object.status ?? "";
     message.updated_at = object.updated_at ?? undefined;
     message.thread_id = object.thread_id ?? "";
@@ -11734,7 +16644,7 @@ function createBaseRunOptions(): RunOptions {
     max_steps: undefined,
     timeout_seconds: undefined,
     context: undefined,
-    delivery_policy: undefined,
+    queue_dispatch_policy: undefined,
   };
 }
 
@@ -11748,7 +16658,9 @@ export const RunOptions: MessageFns<RunOptions> = {
       max_steps: isSet(object.max_steps) ? globalThis.Number(object.max_steps) : undefined,
       timeout_seconds: isSet(object.timeout_seconds) ? globalThis.Number(object.timeout_seconds) : undefined,
       context: isObject(object.context) ? object.context : undefined,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
+        ? globalThis.String(object.queue_dispatch_policy)
+        : undefined,
     };
   },
 
@@ -11775,8 +16687,8 @@ export const RunOptions: MessageFns<RunOptions> = {
     if (message.context !== undefined) {
       obj.context = message.context;
     }
-    if (message.delivery_policy !== undefined) {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== undefined) {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     return obj;
   },
@@ -11793,7 +16705,7 @@ export const RunOptions: MessageFns<RunOptions> = {
     message.max_steps = object.max_steps ?? undefined;
     message.timeout_seconds = object.timeout_seconds ?? undefined;
     message.context = object.context ?? undefined;
-    message.delivery_policy = object.delivery_policy ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     return message;
   },
 };
@@ -12363,6 +17275,8 @@ function createBaseSessionCompactResultDTO(): SessionCompactResultDTO {
     summary: undefined,
     strategy: undefined,
     compacted_at: undefined,
+    thread_id: "",
+    task_id: undefined,
   };
 }
 
@@ -12388,6 +17302,8 @@ export const SessionCompactResultDTO: MessageFns<SessionCompactResultDTO> = {
       summary: isSet(object.summary) ? globalThis.String(object.summary) : undefined,
       strategy: isSet(object.strategy) ? globalThis.String(object.strategy) : undefined,
       compacted_at: isSet(object.compacted_at) ? globalThis.String(object.compacted_at) : undefined,
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : undefined,
     };
   },
 
@@ -12426,6 +17342,12 @@ export const SessionCompactResultDTO: MessageFns<SessionCompactResultDTO> = {
     if (message.compacted_at !== undefined) {
       obj.compacted_at = message.compacted_at;
     }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.task_id !== undefined) {
+      obj.task_id = message.task_id;
+    }
     return obj;
   },
 
@@ -12445,66 +17367,57 @@ export const SessionCompactResultDTO: MessageFns<SessionCompactResultDTO> = {
     message.summary = object.summary ?? undefined;
     message.strategy = object.strategy ?? undefined;
     message.compacted_at = object.compacted_at ?? undefined;
+    message.thread_id = object.thread_id ?? "";
+    message.task_id = object.task_id ?? undefined;
     return message;
   },
 };
 
-function createBaseSessionCompletedExecutionEventDTO(): SessionCompletedExecutionEventDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined, type: "", payload: undefined };
+function createBaseThreadCompactionStatusDTO(): ThreadCompactionStatusDTO {
+  return { session_id: "", thread_id: "", status: "", task_id: undefined, error: undefined };
 }
 
-export const SessionCompletedExecutionEventDTO: MessageFns<SessionCompletedExecutionEventDTO> = {
-  fromJSON(object: any): SessionCompletedExecutionEventDTO {
+export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = {
+  fromJSON(object: any): ThreadCompactionStatusDTO {
     return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-      type: isSet(object.type) ? globalThis.String(object.type) : "",
-      payload: isSet(object.payload) ? JobProgressDTO.fromJSON(object.payload) : undefined,
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : undefined,
+      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
     };
   },
 
-  toJSON(message: SessionCompletedExecutionEventDTO): unknown {
+  toJSON(message: ThreadCompactionStatusDTO): unknown {
     const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
-    }
     if (message.session_id !== "") {
       obj.session_id = message.session_id;
     }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
     }
-    if (message.time !== undefined) {
-      obj.time = message.time;
+    if (message.status !== "") {
+      obj.status = message.status;
     }
-    if (message.type !== "") {
-      obj.type = message.type;
+    if (message.task_id !== undefined) {
+      obj.task_id = message.task_id;
     }
-    if (message.payload !== undefined) {
-      obj.payload = JobProgressDTO.toJSON(message.payload);
+    if (message.error !== undefined) {
+      obj.error = message.error;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionCompletedExecutionEventDTO>, I>>(
-    base?: I,
-  ): SessionCompletedExecutionEventDTO {
-    return SessionCompletedExecutionEventDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<ThreadCompactionStatusDTO>, I>>(base?: I): ThreadCompactionStatusDTO {
+    return ThreadCompactionStatusDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionCompletedExecutionEventDTO>, I>>(
-    object: I,
-  ): SessionCompletedExecutionEventDTO {
-    const message = createBaseSessionCompletedExecutionEventDTO();
-    message.event_id = object.event_id ?? "";
+  fromPartial<I extends Exact<DeepPartial<ThreadCompactionStatusDTO>, I>>(object: I): ThreadCompactionStatusDTO {
+    const message = createBaseThreadCompactionStatusDTO();
     message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
-    message.type = object.type ?? "";
-    message.payload = (object.payload !== undefined && object.payload !== null)
-      ? JobProgressDTO.fromPartial(object.payload)
-      : undefined;
+    message.thread_id = object.thread_id ?? "";
+    message.status = object.status ?? "";
+    message.task_id = object.task_id ?? undefined;
+    message.error = object.error ?? undefined;
     return message;
   },
 };
@@ -13354,7 +18267,7 @@ export const SessionControlResultDTO: MessageFns<SessionControlResultDTO> = {
 };
 
 function createBaseSessionCreateRequest(): SessionCreateRequest {
-  return { title: undefined, agent_id: undefined, folder_id: undefined };
+  return { title: undefined, agent_id: undefined, folder_id: undefined, operation_id: undefined };
 }
 
 export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
@@ -13363,6 +18276,7 @@ export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
       title: isSet(object.title) ? globalThis.String(object.title) : undefined,
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
       folder_id: isSet(object.folder_id) ? globalThis.String(object.folder_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -13377,6 +18291,9 @@ export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
     if (message.folder_id !== undefined) {
       obj.folder_id = message.folder_id;
     }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -13388,6 +18305,7 @@ export const SessionCreateRequest: MessageFns<SessionCreateRequest> = {
     message.title = object.title ?? undefined;
     message.agent_id = object.agent_id ?? undefined;
     message.folder_id = object.folder_id ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
@@ -13400,8 +18318,6 @@ function createBaseSessionDTO(): SessionDTO {
     workspace_id: "",
     title: "",
     title_source: undefined,
-    current_agent_id: "",
-    current_provider_id: undefined,
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: undefined,
@@ -13410,6 +18326,8 @@ function createBaseSessionDTO(): SessionDTO {
     uri: "",
     scope: "",
     thread_id: undefined,
+    node_revision: undefined,
+    archived_at: undefined,
   };
 }
 
@@ -13422,10 +18340,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
       title_source: isSet(object.title_source) ? globalThis.String(object.title_source) : undefined,
-      current_agent_id: isSet(object.current_agent_id) ? globalThis.String(object.current_agent_id) : "",
-      current_provider_id: isSet(object.current_provider_id)
-        ? globalThis.String(object.current_provider_id)
-        : undefined,
       parent_session_id: isSet(object.parent_session_id) ? globalThis.String(object.parent_session_id) : undefined,
       context_source_session_id: isSet(object.context_source_session_id)
         ? globalThis.String(object.context_source_session_id)
@@ -13438,6 +18352,8 @@ export const SessionDTO: MessageFns<SessionDTO> = {
       uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
       scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      node_revision: isSet(object.node_revision) ? globalThis.Number(object.node_revision) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
     };
   },
 
@@ -13460,12 +18376,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     }
     if (message.title_source !== undefined) {
       obj.title_source = message.title_source;
-    }
-    if (message.current_agent_id !== "") {
-      obj.current_agent_id = message.current_agent_id;
-    }
-    if (message.current_provider_id !== undefined) {
-      obj.current_provider_id = message.current_provider_id;
     }
     if (message.parent_session_id !== undefined) {
       obj.parent_session_id = message.parent_session_id;
@@ -13491,6 +18401,12 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     if (message.thread_id !== undefined) {
       obj.thread_id = message.thread_id;
     }
+    if (message.node_revision !== undefined) {
+      obj.node_revision = Math.round(message.node_revision);
+    }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
     return obj;
   },
 
@@ -13505,8 +18421,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     message.workspace_id = object.workspace_id ?? "";
     message.title = object.title ?? "";
     message.title_source = object.title_source ?? undefined;
-    message.current_agent_id = object.current_agent_id ?? "";
-    message.current_provider_id = object.current_provider_id ?? undefined;
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? undefined;
@@ -13517,135 +18431,146 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     message.uri = object.uri ?? "";
     message.scope = object.scope ?? "";
     message.thread_id = object.thread_id ?? undefined;
+    message.node_revision = object.node_revision ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
     return message;
   },
 };
 
-function createBaseSessionErrorExecutionEventDTO(): SessionErrorExecutionEventDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined, type: "", payload: undefined };
+function createBaseSessionCreatedDTO(): SessionCreatedDTO {
+  return {
+    created_at: undefined,
+    updated_at: undefined,
+    session_id: "",
+    workspace_id: "",
+    title: "",
+    title_source: undefined,
+    parent_session_id: undefined,
+    context_source_session_id: undefined,
+    kind: undefined,
+    generation_origin: undefined,
+    resource_identity: "",
+    uri: "",
+    scope: "",
+    thread_id: undefined,
+    initial_thread_selection: undefined,
+    node_revision: undefined,
+    archived_at: undefined,
+  };
 }
 
-export const SessionErrorExecutionEventDTO: MessageFns<SessionErrorExecutionEventDTO> = {
-  fromJSON(object: any): SessionErrorExecutionEventDTO {
+export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
+  fromJSON(object: any): SessionCreatedDTO {
     return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
+      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-      type: isSet(object.type) ? globalThis.String(object.type) : "",
-      payload: isSet(object.payload) ? SessionErrorPayloadDTO.fromJSON(object.payload) : undefined,
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
+      title_source: isSet(object.title_source) ? globalThis.String(object.title_source) : undefined,
+      parent_session_id: isSet(object.parent_session_id) ? globalThis.String(object.parent_session_id) : undefined,
+      context_source_session_id: isSet(object.context_source_session_id)
+        ? globalThis.String(object.context_source_session_id)
+        : undefined,
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
+      generation_origin: isSet(object.generation_origin)
+        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
+        : undefined,
+      resource_identity: isSet(object.resource_identity) ? globalThis.String(object.resource_identity) : "",
+      uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
+      scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      initial_thread_selection: isSet(object.initial_thread_selection)
+        ? ThreadSelectionDTO.fromJSON(object.initial_thread_selection)
+        : undefined,
+      node_revision: isSet(object.node_revision) ? globalThis.Number(object.node_revision) : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
     };
   },
 
-  toJSON(message: SessionErrorExecutionEventDTO): unknown {
+  toJSON(message: SessionCreatedDTO): unknown {
     const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
+    if (message.created_at !== undefined) {
+      obj.created_at = message.created_at;
+    }
+    if (message.updated_at !== undefined) {
+      obj.updated_at = message.updated_at;
     }
     if (message.session_id !== "") {
       obj.session_id = message.session_id;
     }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
     }
-    if (message.time !== undefined) {
-      obj.time = message.time;
+    if (message.title !== "") {
+      obj.title = message.title;
     }
-    if (message.type !== "") {
-      obj.type = message.type;
+    if (message.title_source !== undefined) {
+      obj.title_source = message.title_source;
     }
-    if (message.payload !== undefined) {
-      obj.payload = SessionErrorPayloadDTO.toJSON(message.payload);
+    if (message.parent_session_id !== undefined) {
+      obj.parent_session_id = message.parent_session_id;
+    }
+    if (message.context_source_session_id !== undefined) {
+      obj.context_source_session_id = message.context_source_session_id;
+    }
+    if (message.kind !== undefined) {
+      obj.kind = message.kind;
+    }
+    if (message.generation_origin !== undefined) {
+      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
+    }
+    if (message.resource_identity !== "") {
+      obj.resource_identity = message.resource_identity;
+    }
+    if (message.uri !== "") {
+      obj.uri = message.uri;
+    }
+    if (message.scope !== "") {
+      obj.scope = message.scope;
+    }
+    if (message.thread_id !== undefined) {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.initial_thread_selection !== undefined) {
+      obj.initial_thread_selection = ThreadSelectionDTO.toJSON(message.initial_thread_selection);
+    }
+    if (message.node_revision !== undefined) {
+      obj.node_revision = Math.round(message.node_revision);
+    }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionErrorExecutionEventDTO>, I>>(base?: I): SessionErrorExecutionEventDTO {
-    return SessionErrorExecutionEventDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<SessionCreatedDTO>, I>>(base?: I): SessionCreatedDTO {
+    return SessionCreatedDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionErrorExecutionEventDTO>, I>>(
-    object: I,
-  ): SessionErrorExecutionEventDTO {
-    const message = createBaseSessionErrorExecutionEventDTO();
-    message.event_id = object.event_id ?? "";
+  fromPartial<I extends Exact<DeepPartial<SessionCreatedDTO>, I>>(object: I): SessionCreatedDTO {
+    const message = createBaseSessionCreatedDTO();
+    message.created_at = object.created_at ?? undefined;
+    message.updated_at = object.updated_at ?? undefined;
     message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
-    message.type = object.type ?? "";
-    message.payload = (object.payload !== undefined && object.payload !== null)
-      ? SessionErrorPayloadDTO.fromPartial(object.payload)
+    message.workspace_id = object.workspace_id ?? "";
+    message.title = object.title ?? "";
+    message.title_source = object.title_source ?? undefined;
+    message.parent_session_id = object.parent_session_id ?? undefined;
+    message.context_source_session_id = object.context_source_session_id ?? undefined;
+    message.kind = object.kind ?? undefined;
+    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
+      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
       : undefined;
-    return message;
-  },
-};
-
-function createBaseSessionErrorPayloadDTO(): SessionErrorPayloadDTO {
-  return { error: "" };
-}
-
-export const SessionErrorPayloadDTO: MessageFns<SessionErrorPayloadDTO> = {
-  fromJSON(object: any): SessionErrorPayloadDTO {
-    return { error: isSet(object.error) ? globalThis.String(object.error) : "" };
-  },
-
-  toJSON(message: SessionErrorPayloadDTO): unknown {
-    const obj: any = {};
-    if (message.error !== "") {
-      obj.error = message.error;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionErrorPayloadDTO>, I>>(base?: I): SessionErrorPayloadDTO {
-    return SessionErrorPayloadDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionErrorPayloadDTO>, I>>(object: I): SessionErrorPayloadDTO {
-    const message = createBaseSessionErrorPayloadDTO();
-    message.error = object.error ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionExecutionEventBaseDTO(): SessionExecutionEventBaseDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined };
-}
-
-export const SessionExecutionEventBaseDTO: MessageFns<SessionExecutionEventBaseDTO> = {
-  fromJSON(object: any): SessionExecutionEventBaseDTO {
-    return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-    };
-  },
-
-  toJSON(message: SessionExecutionEventBaseDTO): unknown {
-    const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.time !== undefined) {
-      obj.time = message.time;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionExecutionEventBaseDTO>, I>>(base?: I): SessionExecutionEventBaseDTO {
-    return SessionExecutionEventBaseDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionExecutionEventBaseDTO>, I>>(object: I): SessionExecutionEventBaseDTO {
-    const message = createBaseSessionExecutionEventBaseDTO();
-    message.event_id = object.event_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
+    message.resource_identity = object.resource_identity ?? "";
+    message.uri = object.uri ?? "";
+    message.scope = object.scope ?? "";
+    message.thread_id = object.thread_id ?? undefined;
+    message.initial_thread_selection =
+      (object.initial_thread_selection !== undefined && object.initial_thread_selection !== null)
+        ? ThreadSelectionDTO.fromPartial(object.initial_thread_selection)
+        : undefined;
+    message.node_revision = object.node_revision ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
     return message;
   },
 };
@@ -13731,45 +18656,6 @@ export const SessionExecutionSnapshotDTO: MessageFns<SessionExecutionSnapshotDTO
     message.status = object.status ?? undefined;
     message.active_step_status = object.active_step_status ?? undefined;
     message.last_event_id = object.last_event_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionExecutionSseDTO(): SessionExecutionSseDTO {
-  return { event: undefined, raw_type: "", raw_payload: undefined };
-}
-
-export const SessionExecutionSseDTO: MessageFns<SessionExecutionSseDTO> = {
-  fromJSON(object: any): SessionExecutionSseDTO {
-    return {
-      event: isObject(object.event) ? object.event : undefined,
-      raw_type: isSet(object.raw_type) ? globalThis.String(object.raw_type) : "",
-      raw_payload: isObject(object.raw_payload) ? object.raw_payload : undefined,
-    };
-  },
-
-  toJSON(message: SessionExecutionSseDTO): unknown {
-    const obj: any = {};
-    if (message.event !== undefined) {
-      obj.event = message.event;
-    }
-    if (message.raw_type !== "") {
-      obj.raw_type = message.raw_type;
-    }
-    if (message.raw_payload !== undefined) {
-      obj.raw_payload = message.raw_payload;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionExecutionSseDTO>, I>>(base?: I): SessionExecutionSseDTO {
-    return SessionExecutionSseDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionExecutionSseDTO>, I>>(object: I): SessionExecutionSseDTO {
-    const message = createBaseSessionExecutionSseDTO();
-    message.event = object.event ?? undefined;
-    message.raw_type = object.raw_type ?? "";
-    message.raw_payload = object.raw_payload ?? undefined;
     return message;
   },
 };
@@ -14026,6 +18912,10 @@ function createBaseSessionForkRequest(): SessionForkRequest {
     relationship: undefined,
     resources: [],
     goal: undefined,
+    target_agent_id: undefined,
+    persistent_task_ids: [],
+    branch_context: undefined,
+    reset_fork_number: undefined,
   };
 }
 
@@ -14049,6 +18939,14 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
         ? object.resources.map((e: any) => SessionForkResourceChoice.fromJSON(e))
         : [],
       goal: isSet(object.goal) ? SessionForkGoalSelection.fromJSON(object.goal) : undefined,
+      target_agent_id: isSet(object.target_agent_id) ? globalThis.String(object.target_agent_id) : undefined,
+      persistent_task_ids: globalThis.Array.isArray(object?.persistent_task_ids)
+        ? object.persistent_task_ids.map((e: any) => globalThis.String(e))
+        : [],
+      branch_context: isSet(object.branch_context)
+        ? SessionForkBranchContext.fromJSON(object.branch_context)
+        : undefined,
+      reset_fork_number: isSet(object.reset_fork_number) ? globalThis.Boolean(object.reset_fork_number) : undefined,
     };
   },
 
@@ -14093,6 +18991,18 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     if (message.goal !== undefined) {
       obj.goal = SessionForkGoalSelection.toJSON(message.goal);
     }
+    if (message.target_agent_id !== undefined) {
+      obj.target_agent_id = message.target_agent_id;
+    }
+    if (message.persistent_task_ids?.length) {
+      obj.persistent_task_ids = message.persistent_task_ids;
+    }
+    if (message.branch_context !== undefined) {
+      obj.branch_context = SessionForkBranchContext.toJSON(message.branch_context);
+    }
+    if (message.reset_fork_number !== undefined) {
+      obj.reset_fork_number = message.reset_fork_number;
+    }
     return obj;
   },
 
@@ -14116,6 +19026,39 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     message.goal = (object.goal !== undefined && object.goal !== null)
       ? SessionForkGoalSelection.fromPartial(object.goal)
       : undefined;
+    message.target_agent_id = object.target_agent_id ?? undefined;
+    message.persistent_task_ids = object.persistent_task_ids?.map((e) => e) || [];
+    message.branch_context = (object.branch_context !== undefined && object.branch_context !== null)
+      ? SessionForkBranchContext.fromPartial(object.branch_context)
+      : undefined;
+    message.reset_fork_number = object.reset_fork_number ?? undefined;
+    return message;
+  },
+};
+
+function createBaseSessionForkBranchContext(): SessionForkBranchContext {
+  return { instructions: undefined };
+}
+
+export const SessionForkBranchContext: MessageFns<SessionForkBranchContext> = {
+  fromJSON(object: any): SessionForkBranchContext {
+    return { instructions: isSet(object.instructions) ? globalThis.String(object.instructions) : undefined };
+  },
+
+  toJSON(message: SessionForkBranchContext): unknown {
+    const obj: any = {};
+    if (message.instructions !== undefined) {
+      obj.instructions = message.instructions;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionForkBranchContext>, I>>(base?: I): SessionForkBranchContext {
+    return SessionForkBranchContext.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionForkBranchContext>, I>>(object: I): SessionForkBranchContext {
+    const message = createBaseSessionForkBranchContext();
+    message.instructions = object.instructions ?? undefined;
     return message;
   },
 };
@@ -14368,6 +19311,8 @@ function createBaseSessionForkResultDTO(): SessionForkResultDTO {
     goal_id: undefined,
     export_release: undefined,
     target_gateway_id: "",
+    pending_persistent_tasks: {},
+    title: "",
   };
 }
 
@@ -14391,6 +19336,21 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
         ? SessionForkExportReleaseDTO.fromJSON(object.export_release)
         : undefined,
       target_gateway_id: isSet(object.target_gateway_id) ? globalThis.String(object.target_gateway_id) : "",
+      pending_persistent_tasks: isObject(object.pending_persistent_tasks)
+        ? (globalThis.Object.entries(object.pending_persistent_tasks) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
     };
   },
 
@@ -14435,6 +19395,18 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
     if (message.target_gateway_id !== "") {
       obj.target_gateway_id = message.target_gateway_id;
     }
+    if (message.pending_persistent_tasks) {
+      const entries = globalThis.Object.entries(message.pending_persistent_tasks) as [string, string][];
+      if (entries.length > 0) {
+        obj.pending_persistent_tasks = {};
+        entries.forEach(([k, v]) => {
+          obj.pending_persistent_tasks[k] = v;
+        });
+      }
+    }
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
     return obj;
   },
 
@@ -14460,6 +19432,57 @@ export const SessionForkResultDTO: MessageFns<SessionForkResultDTO> = {
       ? SessionForkExportReleaseDTO.fromPartial(object.export_release)
       : undefined;
     message.target_gateway_id = object.target_gateway_id ?? "";
+    message.pending_persistent_tasks =
+      (globalThis.Object.entries(object.pending_persistent_tasks ?? {}) as [string, string][]).reduce(
+        (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+          if (value !== undefined) {
+            acc[key] = globalThis.String(value);
+          }
+          return acc;
+        },
+        {},
+      );
+    message.title = object.title ?? "";
+    return message;
+  },
+};
+
+function createBaseSessionForkResultDTO_PendingPersistentTasksEntry(): SessionForkResultDTO_PendingPersistentTasksEntry {
+  return { key: "", value: "" };
+}
+
+export const SessionForkResultDTO_PendingPersistentTasksEntry: MessageFns<
+  SessionForkResultDTO_PendingPersistentTasksEntry
+> = {
+  fromJSON(object: any): SessionForkResultDTO_PendingPersistentTasksEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: SessionForkResultDTO_PendingPersistentTasksEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionForkResultDTO_PendingPersistentTasksEntry>, I>>(
+    base?: I,
+  ): SessionForkResultDTO_PendingPersistentTasksEntry {
+    return SessionForkResultDTO_PendingPersistentTasksEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionForkResultDTO_PendingPersistentTasksEntry>, I>>(
+    object: I,
+  ): SessionForkResultDTO_PendingPersistentTasksEntry {
+    const message = createBaseSessionForkResultDTO_PendingPersistentTasksEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };
@@ -14529,6 +19552,10 @@ function createBaseSessionForkSourcePointDTO(): SessionForkSourcePointDTO {
     resource_mode: "",
     resource_anchor_mode: "",
     live_resources: [],
+    source_agent_id: "",
+    anchor_kind: undefined,
+    anchor_preview: undefined,
+    source_title: "",
   };
 }
 
@@ -14551,6 +19578,10 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
       live_resources: globalThis.Array.isArray(object?.live_resources)
         ? object.live_resources.map((e: any) => WorkspaceResourceDTO.fromJSON(e))
         : [],
+      source_agent_id: isSet(object.source_agent_id) ? globalThis.String(object.source_agent_id) : "",
+      anchor_kind: isSet(object.anchor_kind) ? globalThis.String(object.anchor_kind) : undefined,
+      anchor_preview: isSet(object.anchor_preview) ? globalThis.String(object.anchor_preview) : undefined,
+      source_title: isSet(object.source_title) ? globalThis.String(object.source_title) : "",
     };
   },
 
@@ -14592,6 +19623,18 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     if (message.live_resources?.length) {
       obj.live_resources = message.live_resources.map((e) => WorkspaceResourceDTO.toJSON(e));
     }
+    if (message.source_agent_id !== "") {
+      obj.source_agent_id = message.source_agent_id;
+    }
+    if (message.anchor_kind !== undefined) {
+      obj.anchor_kind = message.anchor_kind;
+    }
+    if (message.anchor_preview !== undefined) {
+      obj.anchor_preview = message.anchor_preview;
+    }
+    if (message.source_title !== "") {
+      obj.source_title = message.source_title;
+    }
     return obj;
   },
 
@@ -14612,6 +19655,73 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     message.resource_mode = object.resource_mode ?? "";
     message.resource_anchor_mode = object.resource_anchor_mode ?? "";
     message.live_resources = object.live_resources?.map((e) => WorkspaceResourceDTO.fromPartial(e)) || [];
+    message.source_agent_id = object.source_agent_id ?? "";
+    message.anchor_kind = object.anchor_kind ?? undefined;
+    message.anchor_preview = object.anchor_preview ?? undefined;
+    message.source_title = object.source_title ?? "";
+    return message;
+  },
+};
+
+function createBaseSessionForkOriginDTO(): SessionForkOriginDTO {
+  return {
+    source_uri: "",
+    source_title: undefined,
+    anchor_preview: undefined,
+    mode: "",
+    anchor_mode: "",
+    pending_persistent_tasks: [],
+  };
+}
+
+export const SessionForkOriginDTO: MessageFns<SessionForkOriginDTO> = {
+  fromJSON(object: any): SessionForkOriginDTO {
+    return {
+      source_uri: isSet(object.source_uri) ? globalThis.String(object.source_uri) : "",
+      source_title: isSet(object.source_title) ? globalThis.String(object.source_title) : undefined,
+      anchor_preview: isSet(object.anchor_preview) ? globalThis.String(object.anchor_preview) : undefined,
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      anchor_mode: isSet(object.anchor_mode) ? globalThis.String(object.anchor_mode) : "",
+      pending_persistent_tasks: globalThis.Array.isArray(object?.pending_persistent_tasks)
+        ? object.pending_persistent_tasks.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: SessionForkOriginDTO): unknown {
+    const obj: any = {};
+    if (message.source_uri !== "") {
+      obj.source_uri = message.source_uri;
+    }
+    if (message.source_title !== undefined) {
+      obj.source_title = message.source_title;
+    }
+    if (message.anchor_preview !== undefined) {
+      obj.anchor_preview = message.anchor_preview;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.anchor_mode !== "") {
+      obj.anchor_mode = message.anchor_mode;
+    }
+    if (message.pending_persistent_tasks?.length) {
+      obj.pending_persistent_tasks = message.pending_persistent_tasks;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionForkOriginDTO>, I>>(base?: I): SessionForkOriginDTO {
+    return SessionForkOriginDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionForkOriginDTO>, I>>(object: I): SessionForkOriginDTO {
+    const message = createBaseSessionForkOriginDTO();
+    message.source_uri = object.source_uri ?? "";
+    message.source_title = object.source_title ?? undefined;
+    message.anchor_preview = object.anchor_preview ?? undefined;
+    message.mode = object.mode ?? "";
+    message.anchor_mode = object.anchor_mode ?? "";
+    message.pending_persistent_tasks = object.pending_persistent_tasks?.map((e) => e) || [];
     return message;
   },
 };
@@ -14667,41 +19777,160 @@ export const SessionGenerationOriginDTO: MessageFns<SessionGenerationOriginDTO> 
   },
 };
 
-function createBaseSessionGoalClearResultDTO(): SessionGoalClearResultDTO {
-  return { session_id: "", cleared: false, thread_id: "" };
+function createBaseSessionGoalClearRequest(): SessionGoalClearRequest {
+  return { operation_id: "", expected_control_revision: 0 };
 }
 
-export const SessionGoalClearResultDTO: MessageFns<SessionGoalClearResultDTO> = {
-  fromJSON(object: any): SessionGoalClearResultDTO {
+export const SessionGoalClearRequest: MessageFns<SessionGoalClearRequest> = {
+  fromJSON(object: any): SessionGoalClearRequest {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      cleared: isSet(object.cleared) ? globalThis.Boolean(object.cleared) : false,
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      expected_control_revision: isSet(object.expected_control_revision)
+        ? globalThis.Number(object.expected_control_revision)
+        : 0,
     };
   },
 
-  toJSON(message: SessionGoalClearResultDTO): unknown {
+  toJSON(message: SessionGoalClearRequest): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
     }
-    if (message.cleared !== false) {
-      obj.cleared = message.cleared;
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
+    if (message.expected_control_revision !== 0) {
+      obj.expected_control_revision = Math.round(message.expected_control_revision);
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionGoalClearResultDTO>, I>>(base?: I): SessionGoalClearResultDTO {
-    return SessionGoalClearResultDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<SessionGoalClearRequest>, I>>(base?: I): SessionGoalClearRequest {
+    return SessionGoalClearRequest.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionGoalClearResultDTO>, I>>(object: I): SessionGoalClearResultDTO {
-    const message = createBaseSessionGoalClearResultDTO();
+  fromPartial<I extends Exact<DeepPartial<SessionGoalClearRequest>, I>>(object: I): SessionGoalClearRequest {
+    const message = createBaseSessionGoalClearRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.expected_control_revision = object.expected_control_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseSessionGoalSnapshotDTO(): SessionGoalSnapshotDTO {
+  return { session_id: "", thread_id: "", goal: undefined, control_revision: 0, sync_version: 0 };
+}
+
+export const SessionGoalSnapshotDTO: MessageFns<SessionGoalSnapshotDTO> = {
+  fromJSON(object: any): SessionGoalSnapshotDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      goal: isSet(object.goal) ? SessionGoalDTO.fromJSON(object.goal) : undefined,
+      control_revision: isSet(object.control_revision) ? globalThis.Number(object.control_revision) : 0,
+      sync_version: isSet(object.sync_version) ? globalThis.Number(object.sync_version) : 0,
+    };
+  },
+
+  toJSON(message: SessionGoalSnapshotDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.goal !== undefined) {
+      obj.goal = SessionGoalDTO.toJSON(message.goal);
+    }
+    if (message.control_revision !== 0) {
+      obj.control_revision = Math.round(message.control_revision);
+    }
+    if (message.sync_version !== 0) {
+      obj.sync_version = Math.round(message.sync_version);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionGoalSnapshotDTO>, I>>(base?: I): SessionGoalSnapshotDTO {
+    return SessionGoalSnapshotDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionGoalSnapshotDTO>, I>>(object: I): SessionGoalSnapshotDTO {
+    const message = createBaseSessionGoalSnapshotDTO();
     message.session_id = object.session_id ?? "";
-    message.cleared = object.cleared ?? false;
     message.thread_id = object.thread_id ?? "";
+    message.goal = (object.goal !== undefined && object.goal !== null)
+      ? SessionGoalDTO.fromPartial(object.goal)
+      : undefined;
+    message.control_revision = object.control_revision ?? 0;
+    message.sync_version = object.sync_version ?? 0;
+    return message;
+  },
+};
+
+function createBaseSessionGoalOperationResultDTO(): SessionGoalOperationResultDTO {
+  return {
+    session_id: "",
+    thread_id: "",
+    operation_id: "",
+    status: "",
+    control_revision: 0,
+    sync_version: 0,
+    goal: undefined,
+  };
+}
+
+export const SessionGoalOperationResultDTO: MessageFns<SessionGoalOperationResultDTO> = {
+  fromJSON(object: any): SessionGoalOperationResultDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      control_revision: isSet(object.control_revision) ? globalThis.Number(object.control_revision) : 0,
+      sync_version: isSet(object.sync_version) ? globalThis.Number(object.sync_version) : 0,
+      goal: isSet(object.goal) ? SessionGoalDTO.fromJSON(object.goal) : undefined,
+    };
+  },
+
+  toJSON(message: SessionGoalOperationResultDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.control_revision !== 0) {
+      obj.control_revision = Math.round(message.control_revision);
+    }
+    if (message.sync_version !== 0) {
+      obj.sync_version = Math.round(message.sync_version);
+    }
+    if (message.goal !== undefined) {
+      obj.goal = SessionGoalDTO.toJSON(message.goal);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionGoalOperationResultDTO>, I>>(base?: I): SessionGoalOperationResultDTO {
+    return SessionGoalOperationResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionGoalOperationResultDTO>, I>>(
+    object: I,
+  ): SessionGoalOperationResultDTO {
+    const message = createBaseSessionGoalOperationResultDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.status = object.status ?? "";
+    message.control_revision = object.control_revision ?? 0;
+    message.sync_version = object.sync_version ?? 0;
+    message.goal = (object.goal !== undefined && object.goal !== null)
+      ? SessionGoalDTO.fromPartial(object.goal)
+      : undefined;
     return message;
   },
 };
@@ -14878,10 +20107,9 @@ function createBaseSessionGoalDTO(): SessionGoalDTO {
     revision: undefined,
     created_at: undefined,
     updated_at: undefined,
-    last_accounted_job_id: undefined,
-    last_continued_job_id: undefined,
-    accounted_jobs: undefined,
     thread_id: "",
+    control_revision: 0,
+    sync_version: 0,
   };
 }
 
@@ -14898,14 +20126,9 @@ export const SessionGoalDTO: MessageFns<SessionGoalDTO> = {
       revision: isSet(object.revision) ? globalThis.Number(object.revision) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
-      last_accounted_job_id: isSet(object.last_accounted_job_id)
-        ? globalThis.String(object.last_accounted_job_id)
-        : undefined,
-      last_continued_job_id: isSet(object.last_continued_job_id)
-        ? globalThis.String(object.last_continued_job_id)
-        : undefined,
-      accounted_jobs: isObject(object.accounted_jobs) ? object.accounted_jobs : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      control_revision: isSet(object.control_revision) ? globalThis.Number(object.control_revision) : 0,
+      sync_version: isSet(object.sync_version) ? globalThis.Number(object.sync_version) : 0,
     };
   },
 
@@ -14941,17 +20164,14 @@ export const SessionGoalDTO: MessageFns<SessionGoalDTO> = {
     if (message.updated_at !== undefined) {
       obj.updated_at = message.updated_at;
     }
-    if (message.last_accounted_job_id !== undefined) {
-      obj.last_accounted_job_id = message.last_accounted_job_id;
-    }
-    if (message.last_continued_job_id !== undefined) {
-      obj.last_continued_job_id = message.last_continued_job_id;
-    }
-    if (message.accounted_jobs !== undefined) {
-      obj.accounted_jobs = message.accounted_jobs;
-    }
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
+    }
+    if (message.control_revision !== 0) {
+      obj.control_revision = Math.round(message.control_revision);
+    }
+    if (message.sync_version !== 0) {
+      obj.sync_version = Math.round(message.sync_version);
     }
     return obj;
   },
@@ -14971,16 +20191,22 @@ export const SessionGoalDTO: MessageFns<SessionGoalDTO> = {
     message.revision = object.revision ?? undefined;
     message.created_at = object.created_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
-    message.last_accounted_job_id = object.last_accounted_job_id ?? undefined;
-    message.last_continued_job_id = object.last_continued_job_id ?? undefined;
-    message.accounted_jobs = object.accounted_jobs ?? undefined;
     message.thread_id = object.thread_id ?? "";
+    message.control_revision = object.control_revision ?? 0;
+    message.sync_version = object.sync_version ?? 0;
     return message;
   },
 };
 
 function createBaseSessionGoalSetRequest(): SessionGoalSetRequest {
-  return { objective: undefined, status: undefined, token_budget: undefined, replace: undefined };
+  return {
+    objective: undefined,
+    status: undefined,
+    token_budget: undefined,
+    replace: undefined,
+    operation_id: "",
+    expected_control_revision: 0,
+  };
 }
 
 export const SessionGoalSetRequest: MessageFns<SessionGoalSetRequest> = {
@@ -14990,6 +20216,10 @@ export const SessionGoalSetRequest: MessageFns<SessionGoalSetRequest> = {
       status: isSet(object.status) ? globalThis.String(object.status) : undefined,
       token_budget: isSet(object.token_budget) ? globalThis.Number(object.token_budget) : undefined,
       replace: isSet(object.replace) ? globalThis.Boolean(object.replace) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      expected_control_revision: isSet(object.expected_control_revision)
+        ? globalThis.Number(object.expected_control_revision)
+        : 0,
     };
   },
 
@@ -15007,6 +20237,12 @@ export const SessionGoalSetRequest: MessageFns<SessionGoalSetRequest> = {
     if (message.replace !== undefined) {
       obj.replace = message.replace;
     }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.expected_control_revision !== 0) {
+      obj.expected_control_revision = Math.round(message.expected_control_revision);
+    }
     return obj;
   },
 
@@ -15019,6 +20255,8 @@ export const SessionGoalSetRequest: MessageFns<SessionGoalSetRequest> = {
     message.status = object.status ?? undefined;
     message.token_budget = object.token_budget ?? undefined;
     message.replace = object.replace ?? undefined;
+    message.operation_id = object.operation_id ?? "";
+    message.expected_control_revision = object.expected_control_revision ?? 0;
     return message;
   },
 };
@@ -15210,8 +20448,6 @@ function createBaseSessionInformationSessionDTO(): SessionInformationSessionDTO 
     session_id: "",
     workspace_id: "",
     title: "",
-    current_agent_id: "",
-    current_provider_id: undefined,
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: "",
@@ -15227,10 +20463,6 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
-      current_agent_id: isSet(object.current_agent_id) ? globalThis.String(object.current_agent_id) : "",
-      current_provider_id: isSet(object.current_provider_id)
-        ? globalThis.String(object.current_provider_id)
-        : undefined,
       parent_session_id: isSet(object.parent_session_id) ? globalThis.String(object.parent_session_id) : undefined,
       context_source_session_id: isSet(object.context_source_session_id)
         ? globalThis.String(object.context_source_session_id)
@@ -15252,12 +20484,6 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
     }
     if (message.title !== "") {
       obj.title = message.title;
-    }
-    if (message.current_agent_id !== "") {
-      obj.current_agent_id = message.current_agent_id;
-    }
-    if (message.current_provider_id !== undefined) {
-      obj.current_provider_id = message.current_provider_id;
     }
     if (message.parent_session_id !== undefined) {
       obj.parent_session_id = message.parent_session_id;
@@ -15288,8 +20514,6 @@ export const SessionInformationSessionDTO: MessageFns<SessionInformationSessionD
     message.session_id = object.session_id ?? "";
     message.workspace_id = object.workspace_id ?? "";
     message.title = object.title ?? "";
-    message.current_agent_id = object.current_agent_id ?? "";
-    message.current_provider_id = object.current_provider_id ?? undefined;
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? "";
@@ -15628,6 +20852,7 @@ function createBaseSessionInterruptResultDTO(): SessionInterruptResultDTO {
     interrupted_at: undefined,
     interrupt_request_id: "",
     thread_id: "",
+    execution_id: "",
   };
 }
 
@@ -15642,6 +20867,7 @@ export const SessionInterruptResultDTO: MessageFns<SessionInterruptResultDTO> = 
       interrupted_at: isSet(object.interrupted_at) ? globalThis.String(object.interrupted_at) : undefined,
       interrupt_request_id: isSet(object.interrupt_request_id) ? globalThis.String(object.interrupt_request_id) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
     };
   },
 
@@ -15671,6 +20897,9 @@ export const SessionInterruptResultDTO: MessageFns<SessionInterruptResultDTO> = 
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
     }
+    if (message.execution_id !== "") {
+      obj.execution_id = message.execution_id;
+    }
     return obj;
   },
 
@@ -15687,6 +20916,7 @@ export const SessionInterruptResultDTO: MessageFns<SessionInterruptResultDTO> = 
     message.interrupted_at = object.interrupted_at ?? undefined;
     message.interrupt_request_id = object.interrupt_request_id ?? "";
     message.thread_id = object.thread_id ?? "";
+    message.execution_id = object.execution_id ?? "";
     return message;
   },
 };
@@ -15775,7 +21005,7 @@ export const GlobalThreadAddress: MessageFns<GlobalThreadAddress> = {
 };
 
 function createBaseCommunicationPayload(): CommunicationPayload {
-  return { content: "", kind: "", reply_to_communication_id: undefined, delivery_policy: "" };
+  return { content: "", kind: "", reply_to_communication_id: undefined, queue_dispatch_policy: "" };
 }
 
 export const CommunicationPayload: MessageFns<CommunicationPayload> = {
@@ -15786,7 +21016,7 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
       reply_to_communication_id: isSet(object.reply_to_communication_id)
         ? globalThis.String(object.reply_to_communication_id)
         : undefined,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : "",
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
     };
   },
 
@@ -15801,8 +21031,8 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
     if (message.reply_to_communication_id !== undefined) {
       obj.reply_to_communication_id = message.reply_to_communication_id;
     }
-    if (message.delivery_policy !== "") {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== "") {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     return obj;
   },
@@ -15815,7 +21045,7 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
     message.content = object.content ?? "";
     message.kind = object.kind ?? "";
     message.reply_to_communication_id = object.reply_to_communication_id ?? undefined;
-    message.delivery_policy = object.delivery_policy ?? "";
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
     return message;
   },
 };
@@ -16845,50 +22075,6 @@ export const SessionNetworkWaitDTO: MessageFns<SessionNetworkWaitDTO> = {
   },
 };
 
-function createBaseSessionObservationStateDTO(): SessionObservationStateDTO {
-  return { session_id: "", active_job_id: undefined, is_streaming: undefined, is_idle: undefined };
-}
-
-export const SessionObservationStateDTO: MessageFns<SessionObservationStateDTO> = {
-  fromJSON(object: any): SessionObservationStateDTO {
-    return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      active_job_id: isSet(object.active_job_id) ? globalThis.String(object.active_job_id) : undefined,
-      is_streaming: isSet(object.is_streaming) ? globalThis.Boolean(object.is_streaming) : undefined,
-      is_idle: isSet(object.is_idle) ? globalThis.Boolean(object.is_idle) : undefined,
-    };
-  },
-
-  toJSON(message: SessionObservationStateDTO): unknown {
-    const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.active_job_id !== undefined) {
-      obj.active_job_id = message.active_job_id;
-    }
-    if (message.is_streaming !== undefined) {
-      obj.is_streaming = message.is_streaming;
-    }
-    if (message.is_idle !== undefined) {
-      obj.is_idle = message.is_idle;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionObservationStateDTO>, I>>(base?: I): SessionObservationStateDTO {
-    return SessionObservationStateDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionObservationStateDTO>, I>>(object: I): SessionObservationStateDTO {
-    const message = createBaseSessionObservationStateDTO();
-    message.session_id = object.session_id ?? "";
-    message.active_job_id = object.active_job_id ?? undefined;
-    message.is_streaming = object.is_streaming ?? undefined;
-    message.is_idle = object.is_idle ?? undefined;
-    return message;
-  },
-};
-
 function createBaseSessionResourceControlRequest(): SessionResourceControlRequest {
   return { action: "", params: undefined };
 }
@@ -17164,6 +22350,9 @@ function createBaseResourceNavigationRequest(): ResourceNavigationRequest {
     file_glob: undefined,
     max_snippet_bytes: 0,
     search_options: undefined,
+    read_rules: [],
+    response_envelope_bytes: 0,
+    response_uri_prefix_bytes: 0,
   };
 }
 
@@ -17188,6 +22377,15 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
       search_options: isSet(object.search_options)
         ? ResourceNavigationSearchOptions.fromJSON(object.search_options)
         : undefined,
+      read_rules: globalThis.Array.isArray(object?.read_rules)
+        ? object.read_rules.map((e: any) => ResourceNavigationReadRule.fromJSON(e))
+        : [],
+      response_envelope_bytes: isSet(object.response_envelope_bytes)
+        ? globalThis.Number(object.response_envelope_bytes)
+        : 0,
+      response_uri_prefix_bytes: isSet(object.response_uri_prefix_bytes)
+        ? globalThis.Number(object.response_uri_prefix_bytes)
+        : 0,
     };
   },
 
@@ -17241,6 +22439,15 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
     if (message.search_options !== undefined) {
       obj.search_options = ResourceNavigationSearchOptions.toJSON(message.search_options);
     }
+    if (message.read_rules?.length) {
+      obj.read_rules = message.read_rules.map((e) => ResourceNavigationReadRule.toJSON(e));
+    }
+    if (message.response_envelope_bytes !== 0) {
+      obj.response_envelope_bytes = Math.round(message.response_envelope_bytes);
+    }
+    if (message.response_uri_prefix_bytes !== 0) {
+      obj.response_uri_prefix_bytes = Math.round(message.response_uri_prefix_bytes);
+    }
     return obj;
   },
 
@@ -17267,6 +22474,45 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
     message.search_options = (object.search_options !== undefined && object.search_options !== null)
       ? ResourceNavigationSearchOptions.fromPartial(object.search_options)
       : undefined;
+    message.read_rules = object.read_rules?.map((e) => ResourceNavigationReadRule.fromPartial(e)) || [];
+    message.response_envelope_bytes = object.response_envelope_bytes ?? 0;
+    message.response_uri_prefix_bytes = object.response_uri_prefix_bytes ?? 0;
+    return message;
+  },
+};
+
+function createBaseResourceNavigationReadRule(): ResourceNavigationReadRule {
+  return { paths: [], mode: "" };
+}
+
+export const ResourceNavigationReadRule: MessageFns<ResourceNavigationReadRule> = {
+  fromJSON(object: any): ResourceNavigationReadRule {
+    return {
+      paths: globalThis.Array.isArray(object?.paths)
+        ? object.paths.map((e: any) => globalThis.String(e))
+        : [],
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+    };
+  },
+
+  toJSON(message: ResourceNavigationReadRule): unknown {
+    const obj: any = {};
+    if (message.paths?.length) {
+      obj.paths = message.paths;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResourceNavigationReadRule>, I>>(base?: I): ResourceNavigationReadRule {
+    return ResourceNavigationReadRule.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResourceNavigationReadRule>, I>>(object: I): ResourceNavigationReadRule {
+    const message = createBaseResourceNavigationReadRule();
+    message.paths = object.paths?.map((e) => e) || [];
+    message.mode = object.mode ?? "";
     return message;
   },
 };
@@ -17286,6 +22532,7 @@ function createBaseResourceNavigationSearchOptions(): ResourceNavigationSearchOp
     excluded_resource_uris: [],
     files_only: undefined,
     excluded_subtree_uris: [],
+    content_output: "",
   };
 }
 
@@ -17313,6 +22560,7 @@ export const ResourceNavigationSearchOptions: MessageFns<ResourceNavigationSearc
       excluded_subtree_uris: globalThis.Array.isArray(object?.excluded_subtree_uris)
         ? object.excluded_subtree_uris.map((e: any) => globalThis.String(e))
         : [],
+      content_output: isSet(object.content_output) ? globalThis.String(object.content_output) : "",
     };
   },
 
@@ -17357,6 +22605,9 @@ export const ResourceNavigationSearchOptions: MessageFns<ResourceNavigationSearc
     if (message.excluded_subtree_uris?.length) {
       obj.excluded_subtree_uris = message.excluded_subtree_uris;
     }
+    if (message.content_output !== "") {
+      obj.content_output = message.content_output;
+    }
     return obj;
   },
 
@@ -17380,6 +22631,7 @@ export const ResourceNavigationSearchOptions: MessageFns<ResourceNavigationSearc
     message.excluded_resource_uris = object.excluded_resource_uris?.map((e) => e) || [];
     message.files_only = object.files_only ?? undefined;
     message.excluded_subtree_uris = object.excluded_subtree_uris?.map((e) => e) || [];
+    message.content_output = object.content_output ?? "";
     return message;
   },
 };
@@ -17502,8 +22754,12 @@ function createBaseResourceNavigationResultDTO(): ResourceNavigationResultDTO {
     mime_type: undefined,
     line_offset: undefined,
     matches: [],
-    content_hash: undefined,
     contexts: [],
+    coverage: "",
+    counts: [],
+    skip_counts: {},
+    skip_examples: [],
+    effective_depth: undefined,
   };
 }
 
@@ -17526,10 +22782,31 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
       matches: globalThis.Array.isArray(object?.matches)
         ? object.matches.map((e: any) => ResourceNavigationMatchDTO.fromJSON(e))
         : [],
-      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : undefined,
       contexts: globalThis.Array.isArray(object?.contexts)
         ? object.contexts.map((e: any) => ResourceNavigationContextDTO.fromJSON(e))
         : [],
+      coverage: isSet(object.coverage) ? globalThis.String(object.coverage) : "",
+      counts: globalThis.Array.isArray(object?.counts)
+        ? object.counts.map((e: any) => ResourceNavigationCountDTO.fromJSON(e))
+        : [],
+      skip_counts: isObject(object.skip_counts)
+        ? (globalThis.Object.entries(object.skip_counts) as [string, any][]).reduce(
+          (acc: { [key: string]: number }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.Number(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      skip_examples: globalThis.Array.isArray(object?.skip_examples)
+        ? object.skip_examples.map((e: any) => globalThis.String(e))
+        : [],
+      effective_depth: isSet(object.effective_depth) ? globalThis.Number(object.effective_depth) : undefined,
     };
   },
 
@@ -17571,11 +22848,29 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     if (message.matches?.length) {
       obj.matches = message.matches.map((e) => ResourceNavigationMatchDTO.toJSON(e));
     }
-    if (message.content_hash !== undefined) {
-      obj.content_hash = message.content_hash;
-    }
     if (message.contexts?.length) {
       obj.contexts = message.contexts.map((e) => ResourceNavigationContextDTO.toJSON(e));
+    }
+    if (message.coverage !== "") {
+      obj.coverage = message.coverage;
+    }
+    if (message.counts?.length) {
+      obj.counts = message.counts.map((e) => ResourceNavigationCountDTO.toJSON(e));
+    }
+    if (message.skip_counts) {
+      const entries = globalThis.Object.entries(message.skip_counts) as [string, number][];
+      if (entries.length > 0) {
+        obj.skip_counts = {};
+        entries.forEach(([k, v]) => {
+          obj.skip_counts[k] = Math.round(v);
+        });
+      }
+    }
+    if (message.skip_examples?.length) {
+      obj.skip_examples = message.skip_examples;
+    }
+    if (message.effective_depth !== undefined) {
+      obj.effective_depth = Math.round(message.effective_depth);
     }
     return obj;
   },
@@ -17599,8 +22894,92 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     message.mime_type = object.mime_type ?? undefined;
     message.line_offset = object.line_offset ?? undefined;
     message.matches = object.matches?.map((e) => ResourceNavigationMatchDTO.fromPartial(e)) || [];
-    message.content_hash = object.content_hash ?? undefined;
     message.contexts = object.contexts?.map((e) => ResourceNavigationContextDTO.fromPartial(e)) || [];
+    message.coverage = object.coverage ?? "";
+    message.counts = object.counts?.map((e) => ResourceNavigationCountDTO.fromPartial(e)) || [];
+    message.skip_counts = (globalThis.Object.entries(object.skip_counts ?? {}) as [string, number][]).reduce(
+      (acc: { [key: string]: number }, [key, value]: [string, number]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.Number(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.skip_examples = object.skip_examples?.map((e) => e) || [];
+    message.effective_depth = object.effective_depth ?? undefined;
+    return message;
+  },
+};
+
+function createBaseResourceNavigationResultDTO_SkipCountsEntry(): ResourceNavigationResultDTO_SkipCountsEntry {
+  return { key: "", value: 0 };
+}
+
+export const ResourceNavigationResultDTO_SkipCountsEntry: MessageFns<ResourceNavigationResultDTO_SkipCountsEntry> = {
+  fromJSON(object: any): ResourceNavigationResultDTO_SkipCountsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.Number(object.value) : 0,
+    };
+  },
+
+  toJSON(message: ResourceNavigationResultDTO_SkipCountsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== 0) {
+      obj.value = Math.round(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResourceNavigationResultDTO_SkipCountsEntry>, I>>(
+    base?: I,
+  ): ResourceNavigationResultDTO_SkipCountsEntry {
+    return ResourceNavigationResultDTO_SkipCountsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResourceNavigationResultDTO_SkipCountsEntry>, I>>(
+    object: I,
+  ): ResourceNavigationResultDTO_SkipCountsEntry {
+    const message = createBaseResourceNavigationResultDTO_SkipCountsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? 0;
+    return message;
+  },
+};
+
+function createBaseResourceNavigationCountDTO(): ResourceNavigationCountDTO {
+  return { uri: "", matching_lines: 0 };
+}
+
+export const ResourceNavigationCountDTO: MessageFns<ResourceNavigationCountDTO> = {
+  fromJSON(object: any): ResourceNavigationCountDTO {
+    return {
+      uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
+      matching_lines: isSet(object.matching_lines) ? globalThis.Number(object.matching_lines) : 0,
+    };
+  },
+
+  toJSON(message: ResourceNavigationCountDTO): unknown {
+    const obj: any = {};
+    if (message.uri !== "") {
+      obj.uri = message.uri;
+    }
+    if (message.matching_lines !== 0) {
+      obj.matching_lines = Math.round(message.matching_lines);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ResourceNavigationCountDTO>, I>>(base?: I): ResourceNavigationCountDTO {
+    return ResourceNavigationCountDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ResourceNavigationCountDTO>, I>>(object: I): ResourceNavigationCountDTO {
+    const message = createBaseResourceNavigationCountDTO();
+    message.uri = object.uri ?? "";
+    message.matching_lines = object.matching_lines ?? 0;
     return message;
   },
 };
@@ -18198,64 +23577,6 @@ export const BrowserResourceOperationRequest: MessageFns<BrowserResourceOperatio
   },
 };
 
-function createBaseSessionStatusChangedExecutionEventDTO(): SessionStatusChangedExecutionEventDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined, type: "", payload: undefined };
-}
-
-export const SessionStatusChangedExecutionEventDTO: MessageFns<SessionStatusChangedExecutionEventDTO> = {
-  fromJSON(object: any): SessionStatusChangedExecutionEventDTO {
-    return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-      type: isSet(object.type) ? globalThis.String(object.type) : "",
-      payload: isObject(object.payload) ? object.payload : undefined,
-    };
-  },
-
-  toJSON(message: SessionStatusChangedExecutionEventDTO): unknown {
-    const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.time !== undefined) {
-      obj.time = message.time;
-    }
-    if (message.type !== "") {
-      obj.type = message.type;
-    }
-    if (message.payload !== undefined) {
-      obj.payload = message.payload;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionStatusChangedExecutionEventDTO>, I>>(
-    base?: I,
-  ): SessionStatusChangedExecutionEventDTO {
-    return SessionStatusChangedExecutionEventDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionStatusChangedExecutionEventDTO>, I>>(
-    object: I,
-  ): SessionStatusChangedExecutionEventDTO {
-    const message = createBaseSessionStatusChangedExecutionEventDTO();
-    message.event_id = object.event_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
-    message.type = object.type ?? "";
-    message.payload = object.payload ?? undefined;
-    return message;
-  },
-};
-
 function createBaseSessionStatusDTO(): SessionStatusDTO {
   return { session_id: "", status: "", message: undefined, active_job_id: undefined, waiting: undefined };
 }
@@ -18320,6 +23641,7 @@ function createBaseSessionTurnBootstrapDTO(): SessionTurnBootstrapDTO {
     event_cursor: undefined,
     projection_epoch: 0,
     thread_id: "",
+    thread_selection: undefined,
   };
 }
 
@@ -18341,6 +23663,9 @@ export const SessionTurnBootstrapDTO: MessageFns<SessionTurnBootstrapDTO> = {
       event_cursor: isSet(object.event_cursor) ? globalThis.String(object.event_cursor) : undefined,
       projection_epoch: isSet(object.projection_epoch) ? globalThis.Number(object.projection_epoch) : 0,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      thread_selection: isSet(object.thread_selection)
+        ? ThreadSelectionDTO.fromJSON(object.thread_selection)
+        : undefined,
     };
   },
 
@@ -18379,6 +23704,9 @@ export const SessionTurnBootstrapDTO: MessageFns<SessionTurnBootstrapDTO> = {
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
     }
+    if (message.thread_selection !== undefined) {
+      obj.thread_selection = ThreadSelectionDTO.toJSON(message.thread_selection);
+    }
     return obj;
   },
 
@@ -18402,40 +23730,295 @@ export const SessionTurnBootstrapDTO: MessageFns<SessionTurnBootstrapDTO> = {
     message.event_cursor = object.event_cursor ?? undefined;
     message.projection_epoch = object.projection_epoch ?? 0;
     message.thread_id = object.thread_id ?? "";
+    message.thread_selection = (object.thread_selection !== undefined && object.thread_selection !== null)
+      ? ThreadSelectionDTO.fromPartial(object.thread_selection)
+      : undefined;
     return message;
   },
 };
 
-function createBaseSessionUpdateRequest(): SessionUpdateRequest {
-  return { agent_id: undefined, provider_id: undefined };
+function createBaseArchiveOperationDTO(): ArchiveOperationDTO {
+  return { operation_id: "", sequence: 0, state: "", receipt_revision: 0, error_detail: undefined };
 }
 
-export const SessionUpdateRequest: MessageFns<SessionUpdateRequest> = {
-  fromJSON(object: any): SessionUpdateRequest {
+export const ArchiveOperationDTO: MessageFns<ArchiveOperationDTO> = {
+  fromJSON(object: any): ArchiveOperationDTO {
     return {
-      agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
-      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      sequence: isSet(object.sequence) ? globalThis.Number(object.sequence) : 0,
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      receipt_revision: isSet(object.receipt_revision) ? globalThis.Number(object.receipt_revision) : 0,
+      error_detail: isSet(object.error_detail) ? globalThis.String(object.error_detail) : undefined,
     };
   },
 
-  toJSON(message: SessionUpdateRequest): unknown {
+  toJSON(message: ArchiveOperationDTO): unknown {
     const obj: any = {};
-    if (message.agent_id !== undefined) {
-      obj.agent_id = message.agent_id;
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
     }
-    if (message.provider_id !== undefined) {
-      obj.provider_id = message.provider_id;
+    if (message.sequence !== 0) {
+      obj.sequence = Math.round(message.sequence);
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.receipt_revision !== 0) {
+      obj.receipt_revision = Math.round(message.receipt_revision);
+    }
+    if (message.error_detail !== undefined) {
+      obj.error_detail = message.error_detail;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionUpdateRequest>, I>>(base?: I): SessionUpdateRequest {
-    return SessionUpdateRequest.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<ArchiveOperationDTO>, I>>(base?: I): ArchiveOperationDTO {
+    return ArchiveOperationDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionUpdateRequest>, I>>(object: I): SessionUpdateRequest {
-    const message = createBaseSessionUpdateRequest();
+  fromPartial<I extends Exact<DeepPartial<ArchiveOperationDTO>, I>>(object: I): ArchiveOperationDTO {
+    const message = createBaseArchiveOperationDTO();
+    message.operation_id = object.operation_id ?? "";
+    message.sequence = object.sequence ?? 0;
+    message.state = object.state ?? "";
+    message.receipt_revision = object.receipt_revision ?? 0;
+    message.error_detail = object.error_detail ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
+  return {
+    session_id: "",
+    thread_id: "",
+    agent_id: "",
+    model_plan_id: "",
+    revision: 0,
+    session_node_revision: undefined,
+    thread_catalog_revision: undefined,
+    session_archived_at: undefined,
+    archived_at: undefined,
+    session_archive_operation: undefined,
+    thread_archive_operation: undefined,
+  };
+}
+
+export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
+  fromJSON(object: any): ThreadSelectionDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : "",
+      model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : "",
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      session_node_revision: isSet(object.session_node_revision)
+        ? globalThis.Number(object.session_node_revision)
+        : undefined,
+      thread_catalog_revision: isSet(object.thread_catalog_revision)
+        ? globalThis.Number(object.thread_catalog_revision)
+        : undefined,
+      session_archived_at: isSet(object.session_archived_at)
+        ? globalThis.String(object.session_archived_at)
+        : undefined,
+      archived_at: isSet(object.archived_at) ? globalThis.String(object.archived_at) : undefined,
+      session_archive_operation: isSet(object.session_archive_operation)
+        ? ArchiveOperationDTO.fromJSON(object.session_archive_operation)
+        : undefined,
+      thread_archive_operation: isSet(object.thread_archive_operation)
+        ? ArchiveOperationDTO.fromJSON(object.thread_archive_operation)
+        : undefined,
+    };
+  },
+
+  toJSON(message: ThreadSelectionDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.agent_id !== "") {
+      obj.agent_id = message.agent_id;
+    }
+    if (message.model_plan_id !== "") {
+      obj.model_plan_id = message.model_plan_id;
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.session_node_revision !== undefined) {
+      obj.session_node_revision = Math.round(message.session_node_revision);
+    }
+    if (message.thread_catalog_revision !== undefined) {
+      obj.thread_catalog_revision = Math.round(message.thread_catalog_revision);
+    }
+    if (message.session_archived_at !== undefined) {
+      obj.session_archived_at = message.session_archived_at;
+    }
+    if (message.archived_at !== undefined) {
+      obj.archived_at = message.archived_at;
+    }
+    if (message.session_archive_operation !== undefined) {
+      obj.session_archive_operation = ArchiveOperationDTO.toJSON(message.session_archive_operation);
+    }
+    if (message.thread_archive_operation !== undefined) {
+      obj.thread_archive_operation = ArchiveOperationDTO.toJSON(message.thread_archive_operation);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadSelectionDTO>, I>>(base?: I): ThreadSelectionDTO {
+    return ThreadSelectionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadSelectionDTO>, I>>(object: I): ThreadSelectionDTO {
+    const message = createBaseThreadSelectionDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.agent_id = object.agent_id ?? "";
+    message.model_plan_id = object.model_plan_id ?? "";
+    message.revision = object.revision ?? 0;
+    message.session_node_revision = object.session_node_revision ?? undefined;
+    message.thread_catalog_revision = object.thread_catalog_revision ?? undefined;
+    message.session_archived_at = object.session_archived_at ?? undefined;
+    message.archived_at = object.archived_at ?? undefined;
+    message.session_archive_operation =
+      (object.session_archive_operation !== undefined && object.session_archive_operation !== null)
+        ? ArchiveOperationDTO.fromPartial(object.session_archive_operation)
+        : undefined;
+    message.thread_archive_operation =
+      (object.thread_archive_operation !== undefined && object.thread_archive_operation !== null)
+        ? ArchiveOperationDTO.fromPartial(object.thread_archive_operation)
+        : undefined;
+    return message;
+  },
+};
+
+function createBaseThreadArchiveRequest(): ThreadArchiveRequest {
+  return { archived: false, expected_session_node_revision: 0, expected_thread_catalog_revision: 0, operation_id: "" };
+}
+
+export const ThreadArchiveRequest: MessageFns<ThreadArchiveRequest> = {
+  fromJSON(object: any): ThreadArchiveRequest {
+    return {
+      archived: isSet(object.archived) ? globalThis.Boolean(object.archived) : false,
+      expected_session_node_revision: isSet(object.expected_session_node_revision)
+        ? globalThis.Number(object.expected_session_node_revision)
+        : 0,
+      expected_thread_catalog_revision: isSet(object.expected_thread_catalog_revision)
+        ? globalThis.Number(object.expected_thread_catalog_revision)
+        : 0,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+    };
+  },
+
+  toJSON(message: ThreadArchiveRequest): unknown {
+    const obj: any = {};
+    if (message.archived !== false) {
+      obj.archived = message.archived;
+    }
+    if (message.expected_session_node_revision !== 0) {
+      obj.expected_session_node_revision = Math.round(message.expected_session_node_revision);
+    }
+    if (message.expected_thread_catalog_revision !== 0) {
+      obj.expected_thread_catalog_revision = Math.round(message.expected_thread_catalog_revision);
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadArchiveRequest>, I>>(base?: I): ThreadArchiveRequest {
+    return ThreadArchiveRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadArchiveRequest>, I>>(object: I): ThreadArchiveRequest {
+    const message = createBaseThreadArchiveRequest();
+    message.archived = object.archived ?? false;
+    message.expected_session_node_revision = object.expected_session_node_revision ?? 0;
+    message.expected_thread_catalog_revision = object.expected_thread_catalog_revision ?? 0;
+    message.operation_id = object.operation_id ?? "";
+    return message;
+  },
+};
+
+function createBaseThreadArchiveResultDTO(): ThreadArchiveResultDTO {
+  return { selection: undefined, operation: undefined };
+}
+
+export const ThreadArchiveResultDTO: MessageFns<ThreadArchiveResultDTO> = {
+  fromJSON(object: any): ThreadArchiveResultDTO {
+    return {
+      selection: isSet(object.selection) ? ThreadSelectionDTO.fromJSON(object.selection) : undefined,
+      operation: isSet(object.operation) ? ArchiveOperationDTO.fromJSON(object.operation) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadArchiveResultDTO): unknown {
+    const obj: any = {};
+    if (message.selection !== undefined) {
+      obj.selection = ThreadSelectionDTO.toJSON(message.selection);
+    }
+    if (message.operation !== undefined) {
+      obj.operation = ArchiveOperationDTO.toJSON(message.operation);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadArchiveResultDTO>, I>>(base?: I): ThreadArchiveResultDTO {
+    return ThreadArchiveResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadArchiveResultDTO>, I>>(object: I): ThreadArchiveResultDTO {
+    const message = createBaseThreadArchiveResultDTO();
+    message.selection = (object.selection !== undefined && object.selection !== null)
+      ? ThreadSelectionDTO.fromPartial(object.selection)
+      : undefined;
+    message.operation = (object.operation !== undefined && object.operation !== null)
+      ? ArchiveOperationDTO.fromPartial(object.operation)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseThreadSelectionUpdateRequest(): ThreadSelectionUpdateRequest {
+  return { expected_revision: 0, agent_id: undefined, model_plan_id: undefined, use_agent_default: undefined };
+}
+
+export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateRequest> = {
+  fromJSON(object: any): ThreadSelectionUpdateRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+      agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
+      model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : undefined,
+      use_agent_default: isSet(object.use_agent_default) ? globalThis.Boolean(object.use_agent_default) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadSelectionUpdateRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    if (message.agent_id !== undefined) {
+      obj.agent_id = message.agent_id;
+    }
+    if (message.model_plan_id !== undefined) {
+      obj.model_plan_id = message.model_plan_id;
+    }
+    if (message.use_agent_default !== undefined) {
+      obj.use_agent_default = message.use_agent_default;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadSelectionUpdateRequest>, I>>(base?: I): ThreadSelectionUpdateRequest {
+    return ThreadSelectionUpdateRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadSelectionUpdateRequest>, I>>(object: I): ThreadSelectionUpdateRequest {
+    const message = createBaseThreadSelectionUpdateRequest();
+    message.expected_revision = object.expected_revision ?? 0;
     message.agent_id = object.agent_id ?? undefined;
-    message.provider_id = object.provider_id ?? undefined;
+    message.model_plan_id = object.model_plan_id ?? undefined;
+    message.use_agent_default = object.use_agent_default ?? undefined;
     return message;
   },
 };
@@ -18975,6 +24558,8 @@ function createBaseTeamTaskDTO(): TeamTaskDTO {
     summary: undefined,
     error: undefined,
     updated_by_thread_id: "",
+    assigned_turn_id: undefined,
+    plan_reference: undefined,
   };
 }
 
@@ -18997,6 +24582,8 @@ export const TeamTaskDTO: MessageFns<TeamTaskDTO> = {
       summary: isSet(object.summary) ? globalThis.String(object.summary) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
       updated_by_thread_id: isSet(object.updated_by_thread_id) ? globalThis.String(object.updated_by_thread_id) : "",
+      assigned_turn_id: isSet(object.assigned_turn_id) ? globalThis.String(object.assigned_turn_id) : undefined,
+      plan_reference: isSet(object.plan_reference) ? globalThis.String(object.plan_reference) : undefined,
     };
   },
 
@@ -19044,6 +24631,12 @@ export const TeamTaskDTO: MessageFns<TeamTaskDTO> = {
     if (message.updated_by_thread_id !== "") {
       obj.updated_by_thread_id = message.updated_by_thread_id;
     }
+    if (message.assigned_turn_id !== undefined) {
+      obj.assigned_turn_id = message.assigned_turn_id;
+    }
+    if (message.plan_reference !== undefined) {
+      obj.plan_reference = message.plan_reference;
+    }
     return obj;
   },
 
@@ -19066,6 +24659,8 @@ export const TeamTaskDTO: MessageFns<TeamTaskDTO> = {
     message.summary = object.summary ?? undefined;
     message.error = object.error ?? undefined;
     message.updated_by_thread_id = object.updated_by_thread_id ?? "";
+    message.assigned_turn_id = object.assigned_turn_id ?? undefined;
+    message.plan_reference = object.plan_reference ?? undefined;
     return message;
   },
 };
@@ -19161,6 +24756,11 @@ function createBaseToolDTO(): ToolDTO {
     execution_enabled: false,
     model_visible: false,
     test_supported: undefined,
+    execution_locked: undefined,
+    model_visibility_locked: undefined,
+    availability: undefined,
+    availability_detail: undefined,
+    ui: undefined,
   };
 }
 
@@ -19179,6 +24779,15 @@ export const ToolDTO: MessageFns<ToolDTO> = {
       execution_enabled: isSet(object.execution_enabled) ? globalThis.Boolean(object.execution_enabled) : false,
       model_visible: isSet(object.model_visible) ? globalThis.Boolean(object.model_visible) : false,
       test_supported: isSet(object.test_supported) ? globalThis.Boolean(object.test_supported) : undefined,
+      execution_locked: isSet(object.execution_locked) ? globalThis.Boolean(object.execution_locked) : undefined,
+      model_visibility_locked: isSet(object.model_visibility_locked)
+        ? globalThis.Boolean(object.model_visibility_locked)
+        : undefined,
+      availability: isSet(object.availability) ? globalThis.String(object.availability) : undefined,
+      availability_detail: isSet(object.availability_detail)
+        ? globalThis.String(object.availability_detail)
+        : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
     };
   },
 
@@ -19220,6 +24829,21 @@ export const ToolDTO: MessageFns<ToolDTO> = {
     if (message.test_supported !== undefined) {
       obj.test_supported = message.test_supported;
     }
+    if (message.execution_locked !== undefined) {
+      obj.execution_locked = message.execution_locked;
+    }
+    if (message.model_visibility_locked !== undefined) {
+      obj.model_visibility_locked = message.model_visibility_locked;
+    }
+    if (message.availability !== undefined) {
+      obj.availability = message.availability;
+    }
+    if (message.availability_detail !== undefined) {
+      obj.availability_detail = message.availability_detail;
+    }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
     return obj;
   },
 
@@ -19240,6 +24864,11 @@ export const ToolDTO: MessageFns<ToolDTO> = {
     message.execution_enabled = object.execution_enabled ?? false;
     message.model_visible = object.model_visible ?? false;
     message.test_supported = object.test_supported ?? undefined;
+    message.execution_locked = object.execution_locked ?? undefined;
+    message.model_visibility_locked = object.model_visibility_locked ?? undefined;
+    message.availability = object.availability ?? undefined;
+    message.availability_detail = object.availability_detail ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
     return message;
   },
 };
@@ -19323,7 +24952,7 @@ function createBaseToolTestAttemptDTO(): ToolTestAttemptDTO {
   return {
     attempt_id: "",
     case_id: "",
-    provider_id: "",
+    model_ref: undefined,
     model: "",
     status: "",
     passed: false,
@@ -19343,7 +24972,7 @@ export const ToolTestAttemptDTO: MessageFns<ToolTestAttemptDTO> = {
     return {
       attempt_id: isSet(object.attempt_id) ? globalThis.String(object.attempt_id) : "",
       case_id: isSet(object.case_id) ? globalThis.String(object.case_id) : "",
-      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
       model: isSet(object.model) ? globalThis.String(object.model) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       passed: isSet(object.passed) ? globalThis.Boolean(object.passed) : false,
@@ -19368,8 +24997,8 @@ export const ToolTestAttemptDTO: MessageFns<ToolTestAttemptDTO> = {
     if (message.case_id !== "") {
       obj.case_id = message.case_id;
     }
-    if (message.provider_id !== "") {
-      obj.provider_id = message.provider_id;
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
     }
     if (message.model !== "") {
       obj.model = message.model;
@@ -19414,7 +25043,9 @@ export const ToolTestAttemptDTO: MessageFns<ToolTestAttemptDTO> = {
     const message = createBaseToolTestAttemptDTO();
     message.attempt_id = object.attempt_id ?? "";
     message.case_id = object.case_id ?? "";
-    message.provider_id = object.provider_id ?? "";
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
     message.model = object.model ?? "";
     message.status = object.status ?? "";
     message.passed = object.passed ?? false;
@@ -19430,9 +25061,9 @@ export const ToolTestAttemptDTO: MessageFns<ToolTestAttemptDTO> = {
   },
 };
 
-function createBaseToolTestProviderResultDTO(): ToolTestProviderResultDTO {
+function createBaseToolTestModelResultDTO(): ToolTestModelResultDTO {
   return {
-    provider_id: "",
+    model_ref: undefined,
     model: "",
     status: "",
     completed: undefined,
@@ -19446,10 +25077,10 @@ function createBaseToolTestProviderResultDTO(): ToolTestProviderResultDTO {
   };
 }
 
-export const ToolTestProviderResultDTO: MessageFns<ToolTestProviderResultDTO> = {
-  fromJSON(object: any): ToolTestProviderResultDTO {
+export const ToolTestModelResultDTO: MessageFns<ToolTestModelResultDTO> = {
+  fromJSON(object: any): ToolTestModelResultDTO {
     return {
-      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
       model: isSet(object.model) ? globalThis.String(object.model) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       completed: isSet(object.completed) ? globalThis.Number(object.completed) : undefined,
@@ -19465,10 +25096,10 @@ export const ToolTestProviderResultDTO: MessageFns<ToolTestProviderResultDTO> = 
     };
   },
 
-  toJSON(message: ToolTestProviderResultDTO): unknown {
+  toJSON(message: ToolTestModelResultDTO): unknown {
     const obj: any = {};
-    if (message.provider_id !== "") {
-      obj.provider_id = message.provider_id;
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
     }
     if (message.model !== "") {
       obj.model = message.model;
@@ -19503,12 +25134,14 @@ export const ToolTestProviderResultDTO: MessageFns<ToolTestProviderResultDTO> = 
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<ToolTestProviderResultDTO>, I>>(base?: I): ToolTestProviderResultDTO {
-    return ToolTestProviderResultDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<ToolTestModelResultDTO>, I>>(base?: I): ToolTestModelResultDTO {
+    return ToolTestModelResultDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<ToolTestProviderResultDTO>, I>>(object: I): ToolTestProviderResultDTO {
-    const message = createBaseToolTestProviderResultDTO();
-    message.provider_id = object.provider_id ?? "";
+  fromPartial<I extends Exact<DeepPartial<ToolTestModelResultDTO>, I>>(object: I): ToolTestModelResultDTO {
+    const message = createBaseToolTestModelResultDTO();
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
     message.model = object.model ?? "";
     message.status = object.status ?? "";
     message.completed = object.completed ?? undefined;
@@ -19532,7 +25165,7 @@ function createBaseToolTestRunDTO(): ToolTestRunDTO {
     created_at: undefined,
     updated_at: undefined,
     repetitions: 0,
-    providers: [],
+    models: [],
     attempts: [],
     error: undefined,
   };
@@ -19548,8 +25181,8 @@ export const ToolTestRunDTO: MessageFns<ToolTestRunDTO> = {
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       repetitions: isSet(object.repetitions) ? globalThis.Number(object.repetitions) : 0,
-      providers: globalThis.Array.isArray(object?.providers)
-        ? object.providers.map((e: any) => ToolTestProviderResultDTO.fromJSON(e))
+      models: globalThis.Array.isArray(object?.models)
+        ? object.models.map((e: any) => ToolTestModelResultDTO.fromJSON(e))
         : [],
       attempts: globalThis.Array.isArray(object?.attempts)
         ? object.attempts.map((e: any) => ToolTestAttemptDTO.fromJSON(e))
@@ -19581,8 +25214,8 @@ export const ToolTestRunDTO: MessageFns<ToolTestRunDTO> = {
     if (message.repetitions !== 0) {
       obj.repetitions = Math.round(message.repetitions);
     }
-    if (message.providers?.length) {
-      obj.providers = message.providers.map((e) => ToolTestProviderResultDTO.toJSON(e));
+    if (message.models?.length) {
+      obj.models = message.models.map((e) => ToolTestModelResultDTO.toJSON(e));
     }
     if (message.attempts?.length) {
       obj.attempts = message.attempts.map((e) => ToolTestAttemptDTO.toJSON(e));
@@ -19605,7 +25238,7 @@ export const ToolTestRunDTO: MessageFns<ToolTestRunDTO> = {
     message.created_at = object.created_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
     message.repetitions = object.repetitions ?? 0;
-    message.providers = object.providers?.map((e) => ToolTestProviderResultDTO.fromPartial(e)) || [];
+    message.models = object.models?.map((e) => ToolTestModelResultDTO.fromPartial(e)) || [];
     message.attempts = object.attempts?.map((e) => ToolTestAttemptDTO.fromPartial(e)) || [];
     message.error = object.error ?? undefined;
     return message;
@@ -19642,17 +25275,17 @@ export const ToolTestRunListDTO: MessageFns<ToolTestRunListDTO> = {
 };
 
 function createBaseToolTestStartRequest(): ToolTestStartRequest {
-  return { agent_id: undefined, provider_ids: [], repetitions: undefined };
+  return { agent_id: undefined, repetitions: undefined, model_refs: [] };
 }
 
 export const ToolTestStartRequest: MessageFns<ToolTestStartRequest> = {
   fromJSON(object: any): ToolTestStartRequest {
     return {
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
-      provider_ids: globalThis.Array.isArray(object?.provider_ids)
-        ? object.provider_ids.map((e: any) => globalThis.String(e))
-        : [],
       repetitions: isSet(object.repetitions) ? globalThis.Number(object.repetitions) : undefined,
+      model_refs: globalThis.Array.isArray(object?.model_refs)
+        ? object.model_refs.map((e: any) => ModelReferenceDTO.fromJSON(e))
+        : [],
     };
   },
 
@@ -19661,11 +25294,11 @@ export const ToolTestStartRequest: MessageFns<ToolTestStartRequest> = {
     if (message.agent_id !== undefined) {
       obj.agent_id = message.agent_id;
     }
-    if (message.provider_ids?.length) {
-      obj.provider_ids = message.provider_ids;
-    }
     if (message.repetitions !== undefined) {
       obj.repetitions = Math.round(message.repetitions);
+    }
+    if (message.model_refs?.length) {
+      obj.model_refs = message.model_refs.map((e) => ModelReferenceDTO.toJSON(e));
     }
     return obj;
   },
@@ -19676,8 +25309,8 @@ export const ToolTestStartRequest: MessageFns<ToolTestStartRequest> = {
   fromPartial<I extends Exact<DeepPartial<ToolTestStartRequest>, I>>(object: I): ToolTestStartRequest {
     const message = createBaseToolTestStartRequest();
     message.agent_id = object.agent_id ?? undefined;
-    message.provider_ids = object.provider_ids?.map((e) => e) || [];
     message.repetitions = object.repetitions ?? undefined;
+    message.model_refs = object.model_refs?.map((e) => ModelReferenceDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -19795,91 +25428,6 @@ export const TraceEventDTO: MessageFns<TraceEventDTO> = {
     message.timestamp = object.timestamp ?? undefined;
     message.raw = object.raw ?? undefined;
     message.thread_id = object.thread_id ?? "";
-    return message;
-  },
-};
-
-function createBaseTraceObservedExecutionEventDTO(): TraceObservedExecutionEventDTO {
-  return { event_id: "", session_id: "", job_id: undefined, time: undefined, type: "", payload: undefined };
-}
-
-export const TraceObservedExecutionEventDTO: MessageFns<TraceObservedExecutionEventDTO> = {
-  fromJSON(object: any): TraceObservedExecutionEventDTO {
-    return {
-      event_id: isSet(object.event_id) ? globalThis.String(object.event_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      time: isSet(object.time) ? globalThis.String(object.time) : undefined,
-      type: isSet(object.type) ? globalThis.String(object.type) : "",
-      payload: isSet(object.payload) ? TraceObservedPayloadDTO.fromJSON(object.payload) : undefined,
-    };
-  },
-
-  toJSON(message: TraceObservedExecutionEventDTO): unknown {
-    const obj: any = {};
-    if (message.event_id !== "") {
-      obj.event_id = message.event_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.time !== undefined) {
-      obj.time = message.time;
-    }
-    if (message.type !== "") {
-      obj.type = message.type;
-    }
-    if (message.payload !== undefined) {
-      obj.payload = TraceObservedPayloadDTO.toJSON(message.payload);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<TraceObservedExecutionEventDTO>, I>>(base?: I): TraceObservedExecutionEventDTO {
-    return TraceObservedExecutionEventDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<TraceObservedExecutionEventDTO>, I>>(
-    object: I,
-  ): TraceObservedExecutionEventDTO {
-    const message = createBaseTraceObservedExecutionEventDTO();
-    message.event_id = object.event_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.job_id = object.job_id ?? undefined;
-    message.time = object.time ?? undefined;
-    message.type = object.type ?? "";
-    message.payload = (object.payload !== undefined && object.payload !== null)
-      ? TraceObservedPayloadDTO.fromPartial(object.payload)
-      : undefined;
-    return message;
-  },
-};
-
-function createBaseTraceObservedPayloadDTO(): TraceObservedPayloadDTO {
-  return { raw_type: "" };
-}
-
-export const TraceObservedPayloadDTO: MessageFns<TraceObservedPayloadDTO> = {
-  fromJSON(object: any): TraceObservedPayloadDTO {
-    return { raw_type: isSet(object.raw_type) ? globalThis.String(object.raw_type) : "" };
-  },
-
-  toJSON(message: TraceObservedPayloadDTO): unknown {
-    const obj: any = {};
-    if (message.raw_type !== "") {
-      obj.raw_type = message.raw_type;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<TraceObservedPayloadDTO>, I>>(base?: I): TraceObservedPayloadDTO {
-    return TraceObservedPayloadDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<TraceObservedPayloadDTO>, I>>(object: I): TraceObservedPayloadDTO {
-    const message = createBaseTraceObservedPayloadDTO();
-    message.raw_type = object.raw_type ?? "";
     return message;
   },
 };
@@ -20342,16 +25890,22 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     assistant_text: [],
     thinking_blocks: [],
     tool_summary: [],
-    response_parts: [],
+    response_items: [],
     final_response: undefined,
     items: [],
     detail_truncated: undefined,
     detail_next_cursor: undefined,
     activity_stats: undefined,
-    root_logical_item_ordinal: 0,
+    root_logical_item_ordinal: undefined,
     source_view_id: "",
     source_view_revision: 0,
     tool_summary_truncated: undefined,
+    failure: undefined,
+    execution_id: undefined,
+    root_input_item_id: undefined,
+    started_at: undefined,
+    task_trigger: undefined,
+    last_model_request: undefined,
   };
 }
 
@@ -20388,8 +25942,8 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
       tool_summary: globalThis.Array.isArray(object?.tool_summary)
         ? object.tool_summary.map((e: any) => TurnToolSummaryDTO.fromJSON(e))
         : [],
-      response_parts: globalThis.Array.isArray(object?.response_parts)
-        ? object.response_parts.map((e: any) => TurnResponsePartDTO.fromJSON(e))
+      response_items: globalThis.Array.isArray(object?.response_items)
+        ? object.response_items.map((e: any) => TurnResponseItemDTO.fromJSON(e))
         : [],
       final_response: isSet(object.final_response) ? globalThis.String(object.final_response) : undefined,
       items: globalThis.Array.isArray(object?.items)
@@ -20400,11 +25954,19 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
       activity_stats: isSet(object.activity_stats) ? TurnActivityStatsDTO.fromJSON(object.activity_stats) : undefined,
       root_logical_item_ordinal: isSet(object.root_logical_item_ordinal)
         ? globalThis.Number(object.root_logical_item_ordinal)
-        : 0,
+        : undefined,
       source_view_id: isSet(object.source_view_id) ? globalThis.String(object.source_view_id) : "",
       source_view_revision: isSet(object.source_view_revision) ? globalThis.Number(object.source_view_revision) : 0,
       tool_summary_truncated: isSet(object.tool_summary_truncated)
         ? globalThis.Boolean(object.tool_summary_truncated)
+        : undefined,
+      failure: isSet(object.failure) ? Error.fromJSON(object.failure) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      root_input_item_id: isSet(object.root_input_item_id) ? globalThis.String(object.root_input_item_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
+      last_model_request: isSet(object.last_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.last_model_request)
         : undefined,
     };
   },
@@ -20465,8 +26027,8 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.tool_summary?.length) {
       obj.tool_summary = message.tool_summary.map((e) => TurnToolSummaryDTO.toJSON(e));
     }
-    if (message.response_parts?.length) {
-      obj.response_parts = message.response_parts.map((e) => TurnResponsePartDTO.toJSON(e));
+    if (message.response_items?.length) {
+      obj.response_items = message.response_items.map((e) => TurnResponseItemDTO.toJSON(e));
     }
     if (message.final_response !== undefined) {
       obj.final_response = message.final_response;
@@ -20483,7 +26045,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.activity_stats !== undefined) {
       obj.activity_stats = TurnActivityStatsDTO.toJSON(message.activity_stats);
     }
-    if (message.root_logical_item_ordinal !== 0) {
+    if (message.root_logical_item_ordinal !== undefined) {
       obj.root_logical_item_ordinal = Math.round(message.root_logical_item_ordinal);
     }
     if (message.source_view_id !== "") {
@@ -20494,6 +26056,24 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     }
     if (message.tool_summary_truncated !== undefined) {
       obj.tool_summary_truncated = message.tool_summary_truncated;
+    }
+    if (message.failure !== undefined) {
+      obj.failure = Error.toJSON(message.failure);
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.root_input_item_id !== undefined) {
+      obj.root_input_item_id = message.root_input_item_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
+    if (message.task_trigger !== undefined) {
+      obj.task_trigger = message.task_trigger;
+    }
+    if (message.last_model_request !== undefined) {
+      obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
     return obj;
   },
@@ -20521,7 +26101,7 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.assistant_text = object.assistant_text?.map((e) => e) || [];
     message.thinking_blocks = object.thinking_blocks?.map((e) => TurnThinkingBlockDTO.fromPartial(e)) || [];
     message.tool_summary = object.tool_summary?.map((e) => TurnToolSummaryDTO.fromPartial(e)) || [];
-    message.response_parts = object.response_parts?.map((e) => TurnResponsePartDTO.fromPartial(e)) || [];
+    message.response_items = object.response_items?.map((e) => TurnResponseItemDTO.fromPartial(e)) || [];
     message.final_response = object.final_response ?? undefined;
     message.items = object.items?.map((e) => TraceEventDTO.fromPartial(e)) || [];
     message.detail_truncated = object.detail_truncated ?? undefined;
@@ -20529,10 +26109,20 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.activity_stats = (object.activity_stats !== undefined && object.activity_stats !== null)
       ? TurnActivityStatsDTO.fromPartial(object.activity_stats)
       : undefined;
-    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? 0;
+    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? undefined;
     message.source_view_id = object.source_view_id ?? "";
     message.source_view_revision = object.source_view_revision ?? 0;
     message.tool_summary_truncated = object.tool_summary_truncated ?? undefined;
+    message.failure = (object.failure !== undefined && object.failure !== null)
+      ? Error.fromPartial(object.failure)
+      : undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.root_input_item_id = object.root_input_item_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
+    message.task_trigger = object.task_trigger ?? undefined;
+    message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.last_model_request)
+      : undefined;
     return message;
   },
 };
@@ -21086,6 +26676,40 @@ export const WorkspaceMessageSearchResultsDTO: MessageFns<WorkspaceMessageSearch
   },
 };
 
+function createBaseContextNoticeAnchorDTO(): ContextNoticeAnchorDTO {
+  return { model_call_id: "", anchor: "" };
+}
+
+export const ContextNoticeAnchorDTO: MessageFns<ContextNoticeAnchorDTO> = {
+  fromJSON(object: any): ContextNoticeAnchorDTO {
+    return {
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : "",
+      anchor: isSet(object.anchor) ? globalThis.String(object.anchor) : "",
+    };
+  },
+
+  toJSON(message: ContextNoticeAnchorDTO): unknown {
+    const obj: any = {};
+    if (message.model_call_id !== "") {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.anchor !== "") {
+      obj.anchor = message.anchor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ContextNoticeAnchorDTO>, I>>(base?: I): ContextNoticeAnchorDTO {
+    return ContextNoticeAnchorDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ContextNoticeAnchorDTO>, I>>(object: I): ContextNoticeAnchorDTO {
+    const message = createBaseContextNoticeAnchorDTO();
+    message.model_call_id = object.model_call_id ?? "";
+    message.anchor = object.anchor ?? "";
+    return message;
+  },
+};
+
 function createBaseTurnHistoryLoadRequest(): TurnHistoryLoadRequest {
   return {
     direction: undefined,
@@ -21100,6 +26724,12 @@ function createBaseTurnHistoryLoadRequest(): TurnHistoryLoadRequest {
     tool_call_ids: [],
     anchor_message: undefined,
     anchor_tool_result: undefined,
+    context_cursor: undefined,
+    item_ids: [],
+    anchor_item_id: undefined,
+    source_view_id: undefined,
+    source_view_revision: undefined,
+    anchor_context: undefined,
   };
 }
 
@@ -21124,6 +26754,14 @@ export const TurnHistoryLoadRequest: MessageFns<TurnHistoryLoadRequest> = {
         ? TurnMessageReferenceDTO.fromJSON(object.anchor_message)
         : undefined,
       anchor_tool_result: isSet(object.anchor_tool_result) ? globalThis.String(object.anchor_tool_result) : undefined,
+      context_cursor: isSet(object.context_cursor) ? globalThis.String(object.context_cursor) : undefined,
+      item_ids: globalThis.Array.isArray(object?.item_ids) ? object.item_ids.map((e: any) => globalThis.String(e)) : [],
+      anchor_item_id: isSet(object.anchor_item_id) ? globalThis.String(object.anchor_item_id) : undefined,
+      source_view_id: isSet(object.source_view_id) ? globalThis.String(object.source_view_id) : undefined,
+      source_view_revision: isSet(object.source_view_revision)
+        ? globalThis.Number(object.source_view_revision)
+        : undefined,
+      anchor_context: isSet(object.anchor_context) ? ContextNoticeAnchorDTO.fromJSON(object.anchor_context) : undefined,
     };
   },
 
@@ -21165,6 +26803,24 @@ export const TurnHistoryLoadRequest: MessageFns<TurnHistoryLoadRequest> = {
     if (message.anchor_tool_result !== undefined) {
       obj.anchor_tool_result = message.anchor_tool_result;
     }
+    if (message.context_cursor !== undefined) {
+      obj.context_cursor = message.context_cursor;
+    }
+    if (message.item_ids?.length) {
+      obj.item_ids = message.item_ids;
+    }
+    if (message.anchor_item_id !== undefined) {
+      obj.anchor_item_id = message.anchor_item_id;
+    }
+    if (message.source_view_id !== undefined) {
+      obj.source_view_id = message.source_view_id;
+    }
+    if (message.source_view_revision !== undefined) {
+      obj.source_view_revision = Math.round(message.source_view_revision);
+    }
+    if (message.anchor_context !== undefined) {
+      obj.anchor_context = ContextNoticeAnchorDTO.toJSON(message.anchor_context);
+    }
     return obj;
   },
 
@@ -21187,6 +26843,55 @@ export const TurnHistoryLoadRequest: MessageFns<TurnHistoryLoadRequest> = {
       ? TurnMessageReferenceDTO.fromPartial(object.anchor_message)
       : undefined;
     message.anchor_tool_result = object.anchor_tool_result ?? undefined;
+    message.context_cursor = object.context_cursor ?? undefined;
+    message.item_ids = object.item_ids?.map((e) => e) || [];
+    message.anchor_item_id = object.anchor_item_id ?? undefined;
+    message.source_view_id = object.source_view_id ?? undefined;
+    message.source_view_revision = object.source_view_revision ?? undefined;
+    message.anchor_context = (object.anchor_context !== undefined && object.anchor_context !== null)
+      ? ContextNoticeAnchorDTO.fromPartial(object.anchor_context)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseContextNoticeBatchDTO(): ContextNoticeBatchDTO {
+  return { owner_id: "", owner_kind: "", items: [] };
+}
+
+export const ContextNoticeBatchDTO: MessageFns<ContextNoticeBatchDTO> = {
+  fromJSON(object: any): ContextNoticeBatchDTO {
+    return {
+      owner_id: isSet(object.owner_id) ? globalThis.String(object.owner_id) : "",
+      owner_kind: isSet(object.owner_kind) ? globalThis.String(object.owner_kind) : "",
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => TurnResponseItemDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ContextNoticeBatchDTO): unknown {
+    const obj: any = {};
+    if (message.owner_id !== "") {
+      obj.owner_id = message.owner_id;
+    }
+    if (message.owner_kind !== "") {
+      obj.owner_kind = message.owner_kind;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => TurnResponseItemDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ContextNoticeBatchDTO>, I>>(base?: I): ContextNoticeBatchDTO {
+    return ContextNoticeBatchDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ContextNoticeBatchDTO>, I>>(object: I): ContextNoticeBatchDTO {
+    const message = createBaseContextNoticeBatchDTO();
+    message.owner_id = object.owner_id ?? "";
+    message.owner_kind = object.owner_kind ?? "";
+    message.items = object.items?.map((e) => TurnResponseItemDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -21208,6 +26913,8 @@ function createBaseTurnHistoryPageDTO(): TurnHistoryPageDTO {
     source_view_revision: undefined,
     located_message: undefined,
     located_tool_result: undefined,
+    context_notices: [],
+    located_item: undefined,
   };
 }
 
@@ -21239,6 +26946,10 @@ export const TurnHistoryPageDTO: MessageFns<TurnHistoryPageDTO> = {
       located_tool_result: isSet(object.located_tool_result)
         ? TurnToolResultDTO.fromJSON(object.located_tool_result)
         : undefined,
+      context_notices: globalThis.Array.isArray(object?.context_notices)
+        ? object.context_notices.map((e: any) => ContextNoticeBatchDTO.fromJSON(e))
+        : [],
+      located_item: isSet(object.located_item) ? ThreadItemLocationDTO.fromJSON(object.located_item) : undefined,
     };
   },
 
@@ -21289,6 +27000,12 @@ export const TurnHistoryPageDTO: MessageFns<TurnHistoryPageDTO> = {
     if (message.located_tool_result !== undefined) {
       obj.located_tool_result = TurnToolResultDTO.toJSON(message.located_tool_result);
     }
+    if (message.context_notices?.length) {
+      obj.context_notices = message.context_notices.map((e) => ContextNoticeBatchDTO.toJSON(e));
+    }
+    if (message.located_item !== undefined) {
+      obj.located_item = ThreadItemLocationDTO.toJSON(message.located_item);
+    }
     return obj;
   },
 
@@ -21317,6 +27034,10 @@ export const TurnHistoryPageDTO: MessageFns<TurnHistoryPageDTO> = {
     message.located_tool_result = (object.located_tool_result !== undefined && object.located_tool_result !== null)
       ? TurnToolResultDTO.fromPartial(object.located_tool_result)
       : undefined;
+    message.context_notices = object.context_notices?.map((e) => ContextNoticeBatchDTO.fromPartial(e)) || [];
+    message.located_item = (object.located_item !== undefined && object.located_item !== null)
+      ? ThreadItemLocationDTO.fromPartial(object.located_item)
+      : undefined;
     return message;
   },
 };
@@ -21327,11 +27048,13 @@ function createBaseInternalExecutionHistoryDTO(): InternalExecutionHistoryDTO {
     job_id: "",
     status: "",
     created_at: undefined,
-    display_parts: [],
-    response_parts: [],
+    display_items: [],
+    response_items: [],
     session_id: "",
     thread_id: "",
     updated_at: undefined,
+    failure: undefined,
+    terminal_commit_id: undefined,
   };
 }
 
@@ -21342,15 +27065,17 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
-      display_parts: globalThis.Array.isArray(object?.display_parts)
-        ? object.display_parts.map((e: any) => InternalExecutionDisplayPartDTO.fromJSON(e))
+      display_items: globalThis.Array.isArray(object?.display_items)
+        ? object.display_items.map((e: any) => InternalExecutionDisplayItemDTO.fromJSON(e))
         : [],
-      response_parts: globalThis.Array.isArray(object?.response_parts)
-        ? object.response_parts.map((e: any) => TurnResponsePartDTO.fromJSON(e))
+      response_items: globalThis.Array.isArray(object?.response_items)
+        ? object.response_items.map((e: any) => TurnResponseItemDTO.fromJSON(e))
         : [],
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
+      failure: isSet(object.failure) ? Error.fromJSON(object.failure) : undefined,
+      terminal_commit_id: isSet(object.terminal_commit_id) ? globalThis.Number(object.terminal_commit_id) : undefined,
     };
   },
 
@@ -21368,11 +27093,11 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
-    if (message.display_parts?.length) {
-      obj.display_parts = message.display_parts.map((e) => InternalExecutionDisplayPartDTO.toJSON(e));
+    if (message.display_items?.length) {
+      obj.display_items = message.display_items.map((e) => InternalExecutionDisplayItemDTO.toJSON(e));
     }
-    if (message.response_parts?.length) {
-      obj.response_parts = message.response_parts.map((e) => TurnResponsePartDTO.toJSON(e));
+    if (message.response_items?.length) {
+      obj.response_items = message.response_items.map((e) => TurnResponseItemDTO.toJSON(e));
     }
     if (message.session_id !== "") {
       obj.session_id = message.session_id;
@@ -21382,6 +27107,12 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
     }
     if (message.updated_at !== undefined) {
       obj.updated_at = message.updated_at;
+    }
+    if (message.failure !== undefined) {
+      obj.failure = Error.toJSON(message.failure);
+    }
+    if (message.terminal_commit_id !== undefined) {
+      obj.terminal_commit_id = Math.round(message.terminal_commit_id);
     }
     return obj;
   },
@@ -21395,16 +27126,20 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
     message.job_id = object.job_id ?? "";
     message.status = object.status ?? "";
     message.created_at = object.created_at ?? undefined;
-    message.display_parts = object.display_parts?.map((e) => InternalExecutionDisplayPartDTO.fromPartial(e)) || [];
-    message.response_parts = object.response_parts?.map((e) => TurnResponsePartDTO.fromPartial(e)) || [];
+    message.display_items = object.display_items?.map((e) => InternalExecutionDisplayItemDTO.fromPartial(e)) || [];
+    message.response_items = object.response_items?.map((e) => TurnResponseItemDTO.fromPartial(e)) || [];
     message.session_id = object.session_id ?? "";
     message.thread_id = object.thread_id ?? "";
     message.updated_at = object.updated_at ?? undefined;
+    message.failure = (object.failure !== undefined && object.failure !== null)
+      ? Error.fromPartial(object.failure)
+      : undefined;
+    message.terminal_commit_id = object.terminal_commit_id ?? undefined;
     return message;
   },
 };
 
-function createBaseInternalExecutionDisplayPartDTO(): InternalExecutionDisplayPartDTO {
+function createBaseInternalExecutionDisplayItemDTO(): InternalExecutionDisplayItemDTO {
   return {
     kind: "",
     text: "",
@@ -21416,8 +27151,8 @@ function createBaseInternalExecutionDisplayPartDTO(): InternalExecutionDisplayPa
   };
 }
 
-export const InternalExecutionDisplayPartDTO: MessageFns<InternalExecutionDisplayPartDTO> = {
-  fromJSON(object: any): InternalExecutionDisplayPartDTO {
+export const InternalExecutionDisplayItemDTO: MessageFns<InternalExecutionDisplayItemDTO> = {
+  fromJSON(object: any): InternalExecutionDisplayItemDTO {
     return {
       kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
       text: isSet(object.text) ? globalThis.String(object.text) : "",
@@ -21429,7 +27164,7 @@ export const InternalExecutionDisplayPartDTO: MessageFns<InternalExecutionDispla
     };
   },
 
-  toJSON(message: InternalExecutionDisplayPartDTO): unknown {
+  toJSON(message: InternalExecutionDisplayItemDTO): unknown {
     const obj: any = {};
     if (message.kind !== "") {
       obj.kind = message.kind;
@@ -21455,13 +27190,13 @@ export const InternalExecutionDisplayPartDTO: MessageFns<InternalExecutionDispla
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<InternalExecutionDisplayPartDTO>, I>>(base?: I): InternalExecutionDisplayPartDTO {
-    return InternalExecutionDisplayPartDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<InternalExecutionDisplayItemDTO>, I>>(base?: I): InternalExecutionDisplayItemDTO {
+    return InternalExecutionDisplayItemDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<InternalExecutionDisplayPartDTO>, I>>(
+  fromPartial<I extends Exact<DeepPartial<InternalExecutionDisplayItemDTO>, I>>(
     object: I,
-  ): InternalExecutionDisplayPartDTO {
-    const message = createBaseInternalExecutionDisplayPartDTO();
+  ): InternalExecutionDisplayItemDTO {
+    const message = createBaseInternalExecutionDisplayItemDTO();
     message.kind = object.kind ?? "";
     message.text = object.text ?? "";
     message.item_id = object.item_id ?? "";
@@ -21482,6 +27217,7 @@ function createBaseInternalDisplayProvenanceDTO(): InternalDisplayProvenanceDTO 
     delegation_id: undefined,
     source_execution_id: undefined,
     source_item_id: undefined,
+    source_turn_id: undefined,
   };
 }
 
@@ -21495,6 +27231,7 @@ export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceD
         ? globalThis.String(object.source_execution_id)
         : undefined,
       source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : undefined,
+      source_turn_id: isSet(object.source_turn_id) ? globalThis.String(object.source_turn_id) : undefined,
     };
   },
 
@@ -21515,6 +27252,9 @@ export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceD
     if (message.source_item_id !== undefined) {
       obj.source_item_id = message.source_item_id;
     }
+    if (message.source_turn_id !== undefined) {
+      obj.source_turn_id = message.source_turn_id;
+    }
     return obj;
   },
 
@@ -21528,6 +27268,7 @@ export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceD
     message.delegation_id = object.delegation_id ?? undefined;
     message.source_execution_id = object.source_execution_id ?? undefined;
     message.source_item_id = object.source_item_id ?? undefined;
+    message.source_turn_id = object.source_turn_id ?? undefined;
     return message;
   },
 };
@@ -21661,9 +27402,102 @@ export const TurnProjectionCorruptedErrorDTO: MessageFns<TurnProjectionCorrupted
   },
 };
 
-function createBaseTurnResponsePartDTO(): TurnResponsePartDTO {
+function createBaseToolExecutionSummaryDTO(): ToolExecutionSummaryDTO {
   return {
-    part_id: "",
+    session_id: "",
+    thread_id: "",
+    turn_stream_id: "",
+    tool_invocation_id: "",
+    tool_attempt_id: "",
+    tool_execution_id: "",
+    started_seq: 0,
+    started_at: undefined,
+    execution_completed_at: undefined,
+    status: "",
+    outcome: undefined,
+  };
+}
+
+export const ToolExecutionSummaryDTO: MessageFns<ToolExecutionSummaryDTO> = {
+  fromJSON(object: any): ToolExecutionSummaryDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      turn_stream_id: isSet(object.turn_stream_id) ? globalThis.String(object.turn_stream_id) : "",
+      tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : "",
+      tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : "",
+      tool_execution_id: isSet(object.tool_execution_id) ? globalThis.String(object.tool_execution_id) : "",
+      started_seq: isSet(object.started_seq) ? globalThis.Number(object.started_seq) : 0,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      execution_completed_at: isSet(object.execution_completed_at)
+        ? globalThis.String(object.execution_completed_at)
+        : undefined,
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      outcome: isSet(object.outcome) ? globalThis.String(object.outcome) : undefined,
+    };
+  },
+
+  toJSON(message: ToolExecutionSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.turn_stream_id !== "") {
+      obj.turn_stream_id = message.turn_stream_id;
+    }
+    if (message.tool_invocation_id !== "") {
+      obj.tool_invocation_id = message.tool_invocation_id;
+    }
+    if (message.tool_attempt_id !== "") {
+      obj.tool_attempt_id = message.tool_attempt_id;
+    }
+    if (message.tool_execution_id !== "") {
+      obj.tool_execution_id = message.tool_execution_id;
+    }
+    if (message.started_seq !== 0) {
+      obj.started_seq = Math.round(message.started_seq);
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
+    if (message.execution_completed_at !== undefined) {
+      obj.execution_completed_at = message.execution_completed_at;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.outcome !== undefined) {
+      obj.outcome = message.outcome;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ToolExecutionSummaryDTO>, I>>(base?: I): ToolExecutionSummaryDTO {
+    return ToolExecutionSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ToolExecutionSummaryDTO>, I>>(object: I): ToolExecutionSummaryDTO {
+    const message = createBaseToolExecutionSummaryDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.turn_stream_id = object.turn_stream_id ?? "";
+    message.tool_invocation_id = object.tool_invocation_id ?? "";
+    message.tool_attempt_id = object.tool_attempt_id ?? "";
+    message.tool_execution_id = object.tool_execution_id ?? "";
+    message.started_seq = object.started_seq ?? 0;
+    message.started_at = object.started_at ?? undefined;
+    message.execution_completed_at = object.execution_completed_at ?? undefined;
+    message.status = object.status ?? "";
+    message.outcome = object.outcome ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTurnResponseItemDTO(): TurnResponseItemDTO {
+  return {
+    id: "",
     kind: "",
     projection: "",
     status: undefined,
@@ -21679,13 +27513,31 @@ function createBaseTurnResponsePartDTO(): TurnResponsePartDTO {
     outcome_unknown: undefined,
     completion_reason: undefined,
     partial: undefined,
+    context_kind: undefined,
+    context_source_id: undefined,
+    context_model_call_id: undefined,
+    context_before_item_id: undefined,
+    context_content_ref: undefined,
+    context_source_revision: undefined,
+    context_content_length: undefined,
+    context_availability: undefined,
+    context_anchor: undefined,
+    context_anchor_ordinal: undefined,
+    context_plan_ordinal: undefined,
+    context_cursor: undefined,
+    tool_execution: undefined,
+    tool_outcome: undefined,
+    content: undefined,
+    ui: undefined,
+    activity_timing: undefined,
+    started_at: undefined,
   };
 }
 
-export const TurnResponsePartDTO: MessageFns<TurnResponsePartDTO> = {
-  fromJSON(object: any): TurnResponsePartDTO {
+export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
+  fromJSON(object: any): TurnResponseItemDTO {
     return {
-      part_id: isSet(object.part_id) ? globalThis.String(object.part_id) : "",
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
       kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
       projection: isSet(object.projection) ? globalThis.String(object.projection) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : undefined,
@@ -21701,13 +27553,49 @@ export const TurnResponsePartDTO: MessageFns<TurnResponsePartDTO> = {
       outcome_unknown: isSet(object.outcome_unknown) ? globalThis.Boolean(object.outcome_unknown) : undefined,
       completion_reason: isSet(object.completion_reason) ? globalThis.String(object.completion_reason) : undefined,
       partial: isSet(object.partial) ? globalThis.Boolean(object.partial) : undefined,
+      context_kind: isSet(object.context_kind) ? globalThis.String(object.context_kind) : undefined,
+      context_source_id: isSet(object.context_source_id) ? globalThis.String(object.context_source_id) : undefined,
+      context_model_call_id: isSet(object.context_model_call_id)
+        ? globalThis.String(object.context_model_call_id)
+        : undefined,
+      context_before_item_id: isSet(object.context_before_item_id)
+        ? globalThis.String(object.context_before_item_id)
+        : undefined,
+      context_content_ref: isSet(object.context_content_ref)
+        ? ContextContentReferenceDTO.fromJSON(object.context_content_ref)
+        : undefined,
+      context_source_revision: isSet(object.context_source_revision)
+        ? globalThis.String(object.context_source_revision)
+        : undefined,
+      context_content_length: isSet(object.context_content_length)
+        ? globalThis.Number(object.context_content_length)
+        : undefined,
+      context_availability: isSet(object.context_availability)
+        ? globalThis.String(object.context_availability)
+        : undefined,
+      context_anchor: isSet(object.context_anchor) ? globalThis.String(object.context_anchor) : undefined,
+      context_anchor_ordinal: isSet(object.context_anchor_ordinal)
+        ? globalThis.Number(object.context_anchor_ordinal)
+        : undefined,
+      context_plan_ordinal: isSet(object.context_plan_ordinal)
+        ? globalThis.Number(object.context_plan_ordinal)
+        : undefined,
+      context_cursor: isSet(object.context_cursor) ? globalThis.String(object.context_cursor) : undefined,
+      tool_execution: isSet(object.tool_execution)
+        ? ToolExecutionSummaryDTO.fromJSON(object.tool_execution)
+        : undefined,
+      tool_outcome: isSet(object.tool_outcome) ? globalThis.String(object.tool_outcome) : undefined,
+      content: isObject(object.content) ? object.content : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      activity_timing: isSet(object.activity_timing) ? ActivityTiming.fromJSON(object.activity_timing) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
     };
   },
 
-  toJSON(message: TurnResponsePartDTO): unknown {
+  toJSON(message: TurnResponseItemDTO): unknown {
     const obj: any = {};
-    if (message.part_id !== "") {
-      obj.part_id = message.part_id;
+    if (message.id !== "") {
+      obj.id = message.id;
     }
     if (message.kind !== "") {
       obj.kind = message.kind;
@@ -21754,15 +27642,69 @@ export const TurnResponsePartDTO: MessageFns<TurnResponsePartDTO> = {
     if (message.partial !== undefined) {
       obj.partial = message.partial;
     }
+    if (message.context_kind !== undefined) {
+      obj.context_kind = message.context_kind;
+    }
+    if (message.context_source_id !== undefined) {
+      obj.context_source_id = message.context_source_id;
+    }
+    if (message.context_model_call_id !== undefined) {
+      obj.context_model_call_id = message.context_model_call_id;
+    }
+    if (message.context_before_item_id !== undefined) {
+      obj.context_before_item_id = message.context_before_item_id;
+    }
+    if (message.context_content_ref !== undefined) {
+      obj.context_content_ref = ContextContentReferenceDTO.toJSON(message.context_content_ref);
+    }
+    if (message.context_source_revision !== undefined) {
+      obj.context_source_revision = message.context_source_revision;
+    }
+    if (message.context_content_length !== undefined) {
+      obj.context_content_length = Math.round(message.context_content_length);
+    }
+    if (message.context_availability !== undefined) {
+      obj.context_availability = message.context_availability;
+    }
+    if (message.context_anchor !== undefined) {
+      obj.context_anchor = message.context_anchor;
+    }
+    if (message.context_anchor_ordinal !== undefined) {
+      obj.context_anchor_ordinal = Math.round(message.context_anchor_ordinal);
+    }
+    if (message.context_plan_ordinal !== undefined) {
+      obj.context_plan_ordinal = Math.round(message.context_plan_ordinal);
+    }
+    if (message.context_cursor !== undefined) {
+      obj.context_cursor = message.context_cursor;
+    }
+    if (message.tool_execution !== undefined) {
+      obj.tool_execution = ToolExecutionSummaryDTO.toJSON(message.tool_execution);
+    }
+    if (message.tool_outcome !== undefined) {
+      obj.tool_outcome = message.tool_outcome;
+    }
+    if (message.content !== undefined) {
+      obj.content = message.content;
+    }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
+    if (message.activity_timing !== undefined) {
+      obj.activity_timing = ActivityTiming.toJSON(message.activity_timing);
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<TurnResponsePartDTO>, I>>(base?: I): TurnResponsePartDTO {
-    return TurnResponsePartDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<TurnResponseItemDTO>, I>>(base?: I): TurnResponseItemDTO {
+    return TurnResponseItemDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<TurnResponsePartDTO>, I>>(object: I): TurnResponsePartDTO {
-    const message = createBaseTurnResponsePartDTO();
-    message.part_id = object.part_id ?? "";
+  fromPartial<I extends Exact<DeepPartial<TurnResponseItemDTO>, I>>(object: I): TurnResponseItemDTO {
+    const message = createBaseTurnResponseItemDTO();
+    message.id = object.id ?? "";
     message.kind = object.kind ?? "";
     message.projection = object.projection ?? "";
     message.status = object.status ?? undefined;
@@ -21780,6 +27722,69 @@ export const TurnResponsePartDTO: MessageFns<TurnResponsePartDTO> = {
     message.outcome_unknown = object.outcome_unknown ?? undefined;
     message.completion_reason = object.completion_reason ?? undefined;
     message.partial = object.partial ?? undefined;
+    message.context_kind = object.context_kind ?? undefined;
+    message.context_source_id = object.context_source_id ?? undefined;
+    message.context_model_call_id = object.context_model_call_id ?? undefined;
+    message.context_before_item_id = object.context_before_item_id ?? undefined;
+    message.context_content_ref = (object.context_content_ref !== undefined && object.context_content_ref !== null)
+      ? ContextContentReferenceDTO.fromPartial(object.context_content_ref)
+      : undefined;
+    message.context_source_revision = object.context_source_revision ?? undefined;
+    message.context_content_length = object.context_content_length ?? undefined;
+    message.context_availability = object.context_availability ?? undefined;
+    message.context_anchor = object.context_anchor ?? undefined;
+    message.context_anchor_ordinal = object.context_anchor_ordinal ?? undefined;
+    message.context_plan_ordinal = object.context_plan_ordinal ?? undefined;
+    message.context_cursor = object.context_cursor ?? undefined;
+    message.tool_execution = (object.tool_execution !== undefined && object.tool_execution !== null)
+      ? ToolExecutionSummaryDTO.fromPartial(object.tool_execution)
+      : undefined;
+    message.tool_outcome = object.tool_outcome ?? undefined;
+    message.content = object.content ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.activity_timing = (object.activity_timing !== undefined && object.activity_timing !== null)
+      ? ActivityTiming.fromPartial(object.activity_timing)
+      : undefined;
+    message.started_at = object.started_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTurnMessageGroupSourceDTO(): TurnMessageGroupSourceDTO {
+  return { message_group_id: "", ordinal: 0, size: 0 };
+}
+
+export const TurnMessageGroupSourceDTO: MessageFns<TurnMessageGroupSourceDTO> = {
+  fromJSON(object: any): TurnMessageGroupSourceDTO {
+    return {
+      message_group_id: isSet(object.message_group_id) ? globalThis.String(object.message_group_id) : "",
+      ordinal: isSet(object.ordinal) ? globalThis.Number(object.ordinal) : 0,
+      size: isSet(object.size) ? globalThis.Number(object.size) : 0,
+    };
+  },
+
+  toJSON(message: TurnMessageGroupSourceDTO): unknown {
+    const obj: any = {};
+    if (message.message_group_id !== "") {
+      obj.message_group_id = message.message_group_id;
+    }
+    if (message.ordinal !== 0) {
+      obj.ordinal = Math.round(message.ordinal);
+    }
+    if (message.size !== 0) {
+      obj.size = Math.round(message.size);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnMessageGroupSourceDTO>, I>>(base?: I): TurnMessageGroupSourceDTO {
+    return TurnMessageGroupSourceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnMessageGroupSourceDTO>, I>>(object: I): TurnMessageGroupSourceDTO {
+    const message = createBaseTurnMessageGroupSourceDTO();
+    message.message_group_id = object.message_group_id ?? "";
+    message.ordinal = object.ordinal ?? 0;
+    message.size = object.size ?? 0;
     return message;
   },
 };
@@ -21794,10 +27799,15 @@ function createBaseTurnResponseSourceDTO(): TurnResponseSourceDTO {
     result_message_sequence: undefined,
     item_id: undefined,
     item_sequence: undefined,
-    part_ordinal: undefined,
     created_at: undefined,
     elapsed_ms: undefined,
     logical_item_ordinal: undefined,
+    model_call_id: undefined,
+    activity_group_item_id: undefined,
+    turn_id: undefined,
+    execution_id: undefined,
+    process_segment_item_id: undefined,
+    message_group: undefined,
   };
 }
 
@@ -21818,12 +27828,21 @@ export const TurnResponseSourceDTO: MessageFns<TurnResponseSourceDTO> = {
         : undefined,
       item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : undefined,
       item_sequence: isSet(object.item_sequence) ? globalThis.Number(object.item_sequence) : undefined,
-      part_ordinal: isSet(object.part_ordinal) ? globalThis.Number(object.part_ordinal) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       elapsed_ms: isSet(object.elapsed_ms) ? globalThis.Number(object.elapsed_ms) : undefined,
       logical_item_ordinal: isSet(object.logical_item_ordinal)
         ? globalThis.Number(object.logical_item_ordinal)
         : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      activity_group_item_id: isSet(object.activity_group_item_id)
+        ? globalThis.String(object.activity_group_item_id)
+        : undefined,
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      process_segment_item_id: isSet(object.process_segment_item_id)
+        ? globalThis.String(object.process_segment_item_id)
+        : undefined,
+      message_group: isSet(object.message_group) ? TurnMessageGroupSourceDTO.fromJSON(object.message_group) : undefined,
     };
   },
 
@@ -21853,9 +27872,6 @@ export const TurnResponseSourceDTO: MessageFns<TurnResponseSourceDTO> = {
     if (message.item_sequence !== undefined) {
       obj.item_sequence = Math.round(message.item_sequence);
     }
-    if (message.part_ordinal !== undefined) {
-      obj.part_ordinal = Math.round(message.part_ordinal);
-    }
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
@@ -21864,6 +27880,24 @@ export const TurnResponseSourceDTO: MessageFns<TurnResponseSourceDTO> = {
     }
     if (message.logical_item_ordinal !== undefined) {
       obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.activity_group_item_id !== undefined) {
+      obj.activity_group_item_id = message.activity_group_item_id;
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.process_segment_item_id !== undefined) {
+      obj.process_segment_item_id = message.process_segment_item_id;
+    }
+    if (message.message_group !== undefined) {
+      obj.message_group = TurnMessageGroupSourceDTO.toJSON(message.message_group);
     }
     return obj;
   },
@@ -21881,10 +27915,17 @@ export const TurnResponseSourceDTO: MessageFns<TurnResponseSourceDTO> = {
     message.result_message_sequence = object.result_message_sequence ?? undefined;
     message.item_id = object.item_id ?? undefined;
     message.item_sequence = object.item_sequence ?? undefined;
-    message.part_ordinal = object.part_ordinal ?? undefined;
     message.created_at = object.created_at ?? undefined;
     message.elapsed_ms = object.elapsed_ms ?? undefined;
     message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.activity_group_item_id = object.activity_group_item_id ?? undefined;
+    message.turn_id = object.turn_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.process_segment_item_id = object.process_segment_item_id ?? undefined;
+    message.message_group = (object.message_group !== undefined && object.message_group !== null)
+      ? TurnMessageGroupSourceDTO.fromPartial(object.message_group)
+      : undefined;
     return message;
   },
 };
@@ -21914,12 +27955,18 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     item_count: undefined,
     thinking_blocks: [],
     tool_summary: [],
-    response_parts: [],
+    response_items: [],
     activity_stats: undefined,
-    root_logical_item_ordinal: 0,
+    root_logical_item_ordinal: undefined,
     source_view_id: "",
     source_view_revision: 0,
     tool_summary_truncated: undefined,
+    failure: undefined,
+    execution_id: undefined,
+    root_input_item_id: undefined,
+    started_at: undefined,
+    task_trigger: undefined,
+    last_model_request: undefined,
   };
 }
 
@@ -21963,17 +28010,25 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
       tool_summary: globalThis.Array.isArray(object?.tool_summary)
         ? object.tool_summary.map((e: any) => TurnToolSummaryDTO.fromJSON(e))
         : [],
-      response_parts: globalThis.Array.isArray(object?.response_parts)
-        ? object.response_parts.map((e: any) => TurnResponsePartDTO.fromJSON(e))
+      response_items: globalThis.Array.isArray(object?.response_items)
+        ? object.response_items.map((e: any) => TurnResponseItemDTO.fromJSON(e))
         : [],
       activity_stats: isSet(object.activity_stats) ? TurnActivityStatsDTO.fromJSON(object.activity_stats) : undefined,
       root_logical_item_ordinal: isSet(object.root_logical_item_ordinal)
         ? globalThis.Number(object.root_logical_item_ordinal)
-        : 0,
+        : undefined,
       source_view_id: isSet(object.source_view_id) ? globalThis.String(object.source_view_id) : "",
       source_view_revision: isSet(object.source_view_revision) ? globalThis.Number(object.source_view_revision) : 0,
       tool_summary_truncated: isSet(object.tool_summary_truncated)
         ? globalThis.Boolean(object.tool_summary_truncated)
+        : undefined,
+      failure: isSet(object.failure) ? Error.fromJSON(object.failure) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      root_input_item_id: isSet(object.root_input_item_id) ? globalThis.String(object.root_input_item_id) : undefined,
+      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
+      task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
+      last_model_request: isSet(object.last_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.last_model_request)
         : undefined,
     };
   },
@@ -22049,13 +28104,13 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.tool_summary?.length) {
       obj.tool_summary = message.tool_summary.map((e) => TurnToolSummaryDTO.toJSON(e));
     }
-    if (message.response_parts?.length) {
-      obj.response_parts = message.response_parts.map((e) => TurnResponsePartDTO.toJSON(e));
+    if (message.response_items?.length) {
+      obj.response_items = message.response_items.map((e) => TurnResponseItemDTO.toJSON(e));
     }
     if (message.activity_stats !== undefined) {
       obj.activity_stats = TurnActivityStatsDTO.toJSON(message.activity_stats);
     }
-    if (message.root_logical_item_ordinal !== 0) {
+    if (message.root_logical_item_ordinal !== undefined) {
       obj.root_logical_item_ordinal = Math.round(message.root_logical_item_ordinal);
     }
     if (message.source_view_id !== "") {
@@ -22066,6 +28121,24 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     }
     if (message.tool_summary_truncated !== undefined) {
       obj.tool_summary_truncated = message.tool_summary_truncated;
+    }
+    if (message.failure !== undefined) {
+      obj.failure = Error.toJSON(message.failure);
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.root_input_item_id !== undefined) {
+      obj.root_input_item_id = message.root_input_item_id;
+    }
+    if (message.started_at !== undefined) {
+      obj.started_at = message.started_at;
+    }
+    if (message.task_trigger !== undefined) {
+      obj.task_trigger = message.task_trigger;
+    }
+    if (message.last_model_request !== undefined) {
+      obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
     return obj;
   },
@@ -22098,14 +28171,123 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.item_count = object.item_count ?? undefined;
     message.thinking_blocks = object.thinking_blocks?.map((e) => TurnThinkingBlockDTO.fromPartial(e)) || [];
     message.tool_summary = object.tool_summary?.map((e) => TurnToolSummaryDTO.fromPartial(e)) || [];
-    message.response_parts = object.response_parts?.map((e) => TurnResponsePartDTO.fromPartial(e)) || [];
+    message.response_items = object.response_items?.map((e) => TurnResponseItemDTO.fromPartial(e)) || [];
     message.activity_stats = (object.activity_stats !== undefined && object.activity_stats !== null)
       ? TurnActivityStatsDTO.fromPartial(object.activity_stats)
       : undefined;
-    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? 0;
+    message.root_logical_item_ordinal = object.root_logical_item_ordinal ?? undefined;
     message.source_view_id = object.source_view_id ?? "";
     message.source_view_revision = object.source_view_revision ?? 0;
     message.tool_summary_truncated = object.tool_summary_truncated ?? undefined;
+    message.failure = (object.failure !== undefined && object.failure !== null)
+      ? Error.fromPartial(object.failure)
+      : undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.root_input_item_id = object.root_input_item_id ?? undefined;
+    message.started_at = object.started_at ?? undefined;
+    message.task_trigger = object.task_trigger ?? undefined;
+    message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.last_model_request)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseTurnModelRequestDTO(): TurnModelRequestDTO {
+  return { model: undefined, usage: undefined };
+}
+
+export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
+  fromJSON(object: any): TurnModelRequestDTO {
+    return {
+      model: isSet(object.model) ? globalThis.String(object.model) : undefined,
+      usage: isSet(object.usage) ? TurnModelTokenUsageDTO.fromJSON(object.usage) : undefined,
+    };
+  },
+
+  toJSON(message: TurnModelRequestDTO): unknown {
+    const obj: any = {};
+    if (message.model !== undefined) {
+      obj.model = message.model;
+    }
+    if (message.usage !== undefined) {
+      obj.usage = TurnModelTokenUsageDTO.toJSON(message.usage);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnModelRequestDTO>, I>>(base?: I): TurnModelRequestDTO {
+    return TurnModelRequestDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnModelRequestDTO>, I>>(object: I): TurnModelRequestDTO {
+    const message = createBaseTurnModelRequestDTO();
+    message.model = object.model ?? undefined;
+    message.usage = (object.usage !== undefined && object.usage !== null)
+      ? TurnModelTokenUsageDTO.fromPartial(object.usage)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseTurnModelTokenUsageDTO(): TurnModelTokenUsageDTO {
+  return {
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    cache_read_input_tokens: undefined,
+    model_calls: 0,
+    reported_model_calls: 0,
+  };
+}
+
+export const TurnModelTokenUsageDTO: MessageFns<TurnModelTokenUsageDTO> = {
+  fromJSON(object: any): TurnModelTokenUsageDTO {
+    return {
+      input_tokens: isSet(object.input_tokens) ? globalThis.Number(object.input_tokens) : 0,
+      output_tokens: isSet(object.output_tokens) ? globalThis.Number(object.output_tokens) : 0,
+      total_tokens: isSet(object.total_tokens) ? globalThis.Number(object.total_tokens) : 0,
+      cache_read_input_tokens: isSet(object.cache_read_input_tokens)
+        ? globalThis.Number(object.cache_read_input_tokens)
+        : undefined,
+      model_calls: isSet(object.model_calls) ? globalThis.Number(object.model_calls) : 0,
+      reported_model_calls: isSet(object.reported_model_calls) ? globalThis.Number(object.reported_model_calls) : 0,
+    };
+  },
+
+  toJSON(message: TurnModelTokenUsageDTO): unknown {
+    const obj: any = {};
+    if (message.input_tokens !== 0) {
+      obj.input_tokens = Math.round(message.input_tokens);
+    }
+    if (message.output_tokens !== 0) {
+      obj.output_tokens = Math.round(message.output_tokens);
+    }
+    if (message.total_tokens !== 0) {
+      obj.total_tokens = Math.round(message.total_tokens);
+    }
+    if (message.cache_read_input_tokens !== undefined) {
+      obj.cache_read_input_tokens = Math.round(message.cache_read_input_tokens);
+    }
+    if (message.model_calls !== 0) {
+      obj.model_calls = Math.round(message.model_calls);
+    }
+    if (message.reported_model_calls !== 0) {
+      obj.reported_model_calls = Math.round(message.reported_model_calls);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnModelTokenUsageDTO>, I>>(base?: I): TurnModelTokenUsageDTO {
+    return TurnModelTokenUsageDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnModelTokenUsageDTO>, I>>(object: I): TurnModelTokenUsageDTO {
+    const message = createBaseTurnModelTokenUsageDTO();
+    message.input_tokens = object.input_tokens ?? 0;
+    message.output_tokens = object.output_tokens ?? 0;
+    message.total_tokens = object.total_tokens ?? 0;
+    message.cache_read_input_tokens = object.cache_read_input_tokens ?? undefined;
+    message.model_calls = object.model_calls ?? 0;
+    message.reported_model_calls = object.reported_model_calls ?? 0;
     return message;
   },
 };
@@ -22191,6 +28373,9 @@ function createBaseTurnUserMessageDTO(): TurnUserMessageDTO {
     attachments: [],
     metadata: undefined,
     created_at: undefined,
+    steer: undefined,
+    logical_item_ordinal: undefined,
+    supplement_item_id: undefined,
   };
 }
 
@@ -22205,6 +28390,11 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
         : [],
       metadata: isObject(object.metadata) ? object.metadata : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      steer: isSet(object.steer) ? ExecutionSteerReceiptDTO.fromJSON(object.steer) : undefined,
+      logical_item_ordinal: isSet(object.logical_item_ordinal)
+        ? globalThis.Number(object.logical_item_ordinal)
+        : undefined,
+      supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
     };
   },
 
@@ -22228,6 +28418,15 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.steer !== undefined) {
+      obj.steer = ExecutionSteerReceiptDTO.toJSON(message.steer);
+    }
+    if (message.logical_item_ordinal !== undefined) {
+      obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
+    }
+    if (message.supplement_item_id !== undefined) {
+      obj.supplement_item_id = message.supplement_item_id;
+    }
     return obj;
   },
 
@@ -22242,6 +28441,11 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     message.attachments = object.attachments?.map((e) => TurnAttachmentDTO.fromPartial(e)) || [];
     message.metadata = object.metadata ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.steer = (object.steer !== undefined && object.steer !== null)
+      ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
+      : undefined;
+    message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
+    message.supplement_item_id = object.supplement_item_id ?? undefined;
     return message;
   },
 };
@@ -22253,6 +28457,9 @@ function createBaseTurnUserMessageSummaryDTO(): TurnUserMessageSummaryDTO {
     content_truncated: undefined,
     attachment_count: undefined,
     created_at: undefined,
+    steer: undefined,
+    logical_item_ordinal: undefined,
+    supplement_item_id: undefined,
   };
 }
 
@@ -22264,6 +28471,11 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
       content_truncated: isSet(object.content_truncated) ? globalThis.Boolean(object.content_truncated) : undefined,
       attachment_count: isSet(object.attachment_count) ? globalThis.Number(object.attachment_count) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      steer: isSet(object.steer) ? ExecutionSteerReceiptDTO.fromJSON(object.steer) : undefined,
+      logical_item_ordinal: isSet(object.logical_item_ordinal)
+        ? globalThis.Number(object.logical_item_ordinal)
+        : undefined,
+      supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
     };
   },
 
@@ -22284,6 +28496,15 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.steer !== undefined) {
+      obj.steer = ExecutionSteerReceiptDTO.toJSON(message.steer);
+    }
+    if (message.logical_item_ordinal !== undefined) {
+      obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
+    }
+    if (message.supplement_item_id !== undefined) {
+      obj.supplement_item_id = message.supplement_item_id;
+    }
     return obj;
   },
 
@@ -22297,6 +28518,11 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     message.content_truncated = object.content_truncated ?? undefined;
     message.attachment_count = object.attachment_count ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.steer = (object.steer !== undefined && object.steer !== null)
+      ? ExecutionSteerReceiptDTO.fromPartial(object.steer)
+      : undefined;
+    message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
+    message.supplement_item_id = object.supplement_item_id ?? undefined;
     return message;
   },
 };
@@ -22409,7 +28635,14 @@ export const WorkspaceContextDTO: MessageFns<WorkspaceContextDTO> = {
 };
 
 function createBaseWorkspaceDTO(): WorkspaceDTO {
-  return { workspace_id: "", name: "", project_type: undefined, git: undefined, runtime: undefined };
+  return {
+    workspace_id: "",
+    name: "",
+    project_type: undefined,
+    git: undefined,
+    runtime: undefined,
+    data_directory: undefined,
+  };
 }
 
 export const WorkspaceDTO: MessageFns<WorkspaceDTO> = {
@@ -22420,6 +28653,7 @@ export const WorkspaceDTO: MessageFns<WorkspaceDTO> = {
       project_type: isSet(object.project_type) ? globalThis.String(object.project_type) : undefined,
       git: isObject(object.git) ? object.git : undefined,
       runtime: isObject(object.runtime) ? object.runtime : undefined,
+      data_directory: isSet(object.data_directory) ? globalThis.String(object.data_directory) : undefined,
     };
   },
 
@@ -22440,6 +28674,9 @@ export const WorkspaceDTO: MessageFns<WorkspaceDTO> = {
     if (message.runtime !== undefined) {
       obj.runtime = message.runtime;
     }
+    if (message.data_directory !== undefined) {
+      obj.data_directory = message.data_directory;
+    }
     return obj;
   },
 
@@ -22453,6 +28690,7 @@ export const WorkspaceDTO: MessageFns<WorkspaceDTO> = {
     message.project_type = object.project_type ?? undefined;
     message.git = object.git ?? undefined;
     message.runtime = object.runtime ?? undefined;
+    message.data_directory = object.data_directory ?? undefined;
     return message;
   },
 };
@@ -22488,39 +28726,39 @@ export const WorkspaceDefaultAgentUpdateRequest: MessageFns<WorkspaceDefaultAgen
   },
 };
 
-function createBaseWorkspaceDefaultProviderUpdateRequest(): WorkspaceDefaultProviderUpdateRequest {
-  return { provider_id: "" };
+function createBaseWorkspaceDefaultModelPlanUpdateRequest(): WorkspaceDefaultModelPlanUpdateRequest {
+  return { model_plan_id: "" };
 }
 
-export const WorkspaceDefaultProviderUpdateRequest: MessageFns<WorkspaceDefaultProviderUpdateRequest> = {
-  fromJSON(object: any): WorkspaceDefaultProviderUpdateRequest {
-    return { provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "" };
+export const WorkspaceDefaultModelPlanUpdateRequest: MessageFns<WorkspaceDefaultModelPlanUpdateRequest> = {
+  fromJSON(object: any): WorkspaceDefaultModelPlanUpdateRequest {
+    return { model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : "" };
   },
 
-  toJSON(message: WorkspaceDefaultProviderUpdateRequest): unknown {
+  toJSON(message: WorkspaceDefaultModelPlanUpdateRequest): unknown {
     const obj: any = {};
-    if (message.provider_id !== "") {
-      obj.provider_id = message.provider_id;
+    if (message.model_plan_id !== "") {
+      obj.model_plan_id = message.model_plan_id;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<WorkspaceDefaultProviderUpdateRequest>, I>>(
+  create<I extends Exact<DeepPartial<WorkspaceDefaultModelPlanUpdateRequest>, I>>(
     base?: I,
-  ): WorkspaceDefaultProviderUpdateRequest {
-    return WorkspaceDefaultProviderUpdateRequest.fromPartial(base ?? ({} as any));
+  ): WorkspaceDefaultModelPlanUpdateRequest {
+    return WorkspaceDefaultModelPlanUpdateRequest.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<WorkspaceDefaultProviderUpdateRequest>, I>>(
+  fromPartial<I extends Exact<DeepPartial<WorkspaceDefaultModelPlanUpdateRequest>, I>>(
     object: I,
-  ): WorkspaceDefaultProviderUpdateRequest {
-    const message = createBaseWorkspaceDefaultProviderUpdateRequest();
-    message.provider_id = object.provider_id ?? "";
+  ): WorkspaceDefaultModelPlanUpdateRequest {
+    const message = createBaseWorkspaceDefaultModelPlanUpdateRequest();
+    message.model_plan_id = object.model_plan_id ?? "";
     return message;
   },
 };
 
 function createBaseWorkspaceFileChangeBatchDTO(): WorkspaceFileChangeBatchDTO {
-  return { changes: [], overflow: false, directories: [], event_id: 0, invalidated_roots: [], snapshots: [] };
+  return { changes: [], overflow: false, directories: [], invalidated_roots: [], operation_ids: [] };
 }
 
 export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO> = {
@@ -22533,12 +28771,11 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
       directories: globalThis.Array.isArray(object?.directories)
         ? object.directories.map((e: any) => WorkspaceDirectoryRevisionDTO.fromJSON(e))
         : [],
-      event_id: isSet(object.event_id) ? globalThis.Number(object.event_id) : 0,
       invalidated_roots: globalThis.Array.isArray(object?.invalidated_roots)
         ? object.invalidated_roots.map((e: any) => globalThis.String(e))
         : [],
-      snapshots: globalThis.Array.isArray(object?.snapshots)
-        ? object.snapshots.map((e: any) => WorkspaceFileListDTO.fromJSON(e))
+      operation_ids: globalThis.Array.isArray(object?.operation_ids)
+        ? object.operation_ids.map((e: any) => globalThis.String(e))
         : [],
     };
   },
@@ -22554,14 +28791,11 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
     if (message.directories?.length) {
       obj.directories = message.directories.map((e) => WorkspaceDirectoryRevisionDTO.toJSON(e));
     }
-    if (message.event_id !== 0) {
-      obj.event_id = Math.round(message.event_id);
-    }
     if (message.invalidated_roots?.length) {
       obj.invalidated_roots = message.invalidated_roots;
     }
-    if (message.snapshots?.length) {
-      obj.snapshots = message.snapshots.map((e) => WorkspaceFileListDTO.toJSON(e));
+    if (message.operation_ids?.length) {
+      obj.operation_ids = message.operation_ids;
     }
     return obj;
   },
@@ -22574,9 +28808,8 @@ export const WorkspaceFileChangeBatchDTO: MessageFns<WorkspaceFileChangeBatchDTO
     message.changes = object.changes?.map((e) => WorkspaceFileChangeDTO.fromPartial(e)) || [];
     message.overflow = object.overflow ?? false;
     message.directories = object.directories?.map((e) => WorkspaceDirectoryRevisionDTO.fromPartial(e)) || [];
-    message.event_id = object.event_id ?? 0;
     message.invalidated_roots = object.invalidated_roots?.map((e) => e) || [];
-    message.snapshots = object.snapshots?.map((e) => WorkspaceFileListDTO.fromPartial(e)) || [];
+    message.operation_ids = object.operation_ids?.map((e) => e) || [];
     return message;
   },
 };
@@ -23476,7 +29709,7 @@ export const WorkspaceFileUpdateRequest: MessageFns<WorkspaceFileUpdateRequest> 
 };
 
 function createBaseWorkspaceFileWatchRequest(): WorkspaceFileWatchRequest {
-  return { paths: [], after_event_id: undefined };
+  return { paths: [], operation_ids: [], expected_workspace_id: "" };
 }
 
 export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = {
@@ -23485,7 +29718,10 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
       paths: globalThis.Array.isArray(object?.paths)
         ? object.paths.map((e: any) => globalThis.String(e))
         : [],
-      after_event_id: isSet(object.after_event_id) ? globalThis.Number(object.after_event_id) : undefined,
+      operation_ids: globalThis.Array.isArray(object?.operation_ids)
+        ? object.operation_ids.map((e: any) => globalThis.String(e))
+        : [],
+      expected_workspace_id: isSet(object.expected_workspace_id) ? globalThis.String(object.expected_workspace_id) : "",
     };
   },
 
@@ -23494,8 +29730,11 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
     if (message.paths?.length) {
       obj.paths = message.paths;
     }
-    if (message.after_event_id !== undefined) {
-      obj.after_event_id = Math.round(message.after_event_id);
+    if (message.operation_ids?.length) {
+      obj.operation_ids = message.operation_ids;
+    }
+    if (message.expected_workspace_id !== "") {
+      obj.expected_workspace_id = message.expected_workspace_id;
     }
     return obj;
   },
@@ -23506,178 +29745,8 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
   fromPartial<I extends Exact<DeepPartial<WorkspaceFileWatchRequest>, I>>(object: I): WorkspaceFileWatchRequest {
     const message = createBaseWorkspaceFileWatchRequest();
     message.paths = object.paths?.map((e) => e) || [];
-    message.after_event_id = object.after_event_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseWorkspaceObservationSubscription(): WorkspaceObservationSubscription {
-  return {
-    subscription_id: "",
-    kind: "",
-    session_id: undefined,
-    activity_after: undefined,
-    trace_after: undefined,
-    paths: [],
-    files_after: undefined,
-    thread_id: undefined,
-  };
-}
-
-export const WorkspaceObservationSubscription: MessageFns<WorkspaceObservationSubscription> = {
-  fromJSON(object: any): WorkspaceObservationSubscription {
-    return {
-      subscription_id: isSet(object.subscription_id) ? globalThis.String(object.subscription_id) : "",
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
-      activity_after: isSet(object.activity_after) ? globalThis.Number(object.activity_after) : undefined,
-      trace_after: isSet(object.trace_after) ? globalThis.String(object.trace_after) : undefined,
-      paths: globalThis.Array.isArray(object?.paths)
-        ? object.paths.map((e: any) => globalThis.String(e))
-        : [],
-      files_after: isSet(object.files_after) ? globalThis.Number(object.files_after) : undefined,
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
-    };
-  },
-
-  toJSON(message: WorkspaceObservationSubscription): unknown {
-    const obj: any = {};
-    if (message.subscription_id !== "") {
-      obj.subscription_id = message.subscription_id;
-    }
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.session_id !== undefined) {
-      obj.session_id = message.session_id;
-    }
-    if (message.activity_after !== undefined) {
-      obj.activity_after = Math.round(message.activity_after);
-    }
-    if (message.trace_after !== undefined) {
-      obj.trace_after = message.trace_after;
-    }
-    if (message.paths?.length) {
-      obj.paths = message.paths;
-    }
-    if (message.files_after !== undefined) {
-      obj.files_after = Math.round(message.files_after);
-    }
-    if (message.thread_id !== undefined) {
-      obj.thread_id = message.thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<WorkspaceObservationSubscription>, I>>(
-    base?: I,
-  ): WorkspaceObservationSubscription {
-    return WorkspaceObservationSubscription.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<WorkspaceObservationSubscription>, I>>(
-    object: I,
-  ): WorkspaceObservationSubscription {
-    const message = createBaseWorkspaceObservationSubscription();
-    message.subscription_id = object.subscription_id ?? "";
-    message.kind = object.kind ?? "";
-    message.session_id = object.session_id ?? undefined;
-    message.activity_after = object.activity_after ?? undefined;
-    message.trace_after = object.trace_after ?? undefined;
-    message.paths = object.paths?.map((e) => e) || [];
-    message.files_after = object.files_after ?? undefined;
-    message.thread_id = object.thread_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseWorkspaceObservationRequest(): WorkspaceObservationRequest {
-  return { subscriptions: [] };
-}
-
-export const WorkspaceObservationRequest: MessageFns<WorkspaceObservationRequest> = {
-  fromJSON(object: any): WorkspaceObservationRequest {
-    return {
-      subscriptions: globalThis.Array.isArray(object?.subscriptions)
-        ? object.subscriptions.map((e: any) => WorkspaceObservationSubscription.fromJSON(e))
-        : [],
-    };
-  },
-
-  toJSON(message: WorkspaceObservationRequest): unknown {
-    const obj: any = {};
-    if (message.subscriptions?.length) {
-      obj.subscriptions = message.subscriptions.map((e) => WorkspaceObservationSubscription.toJSON(e));
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<WorkspaceObservationRequest>, I>>(base?: I): WorkspaceObservationRequest {
-    return WorkspaceObservationRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<WorkspaceObservationRequest>, I>>(object: I): WorkspaceObservationRequest {
-    const message = createBaseWorkspaceObservationRequest();
-    message.subscriptions = object.subscriptions?.map((e) => WorkspaceObservationSubscription.fromPartial(e)) || [];
-    return message;
-  },
-};
-
-function createBaseWorkspaceObservationFrameDTO(): WorkspaceObservationFrameDTO {
-  return {
-    subscription_id: "",
-    state: "",
-    frame: undefined,
-    status: undefined,
-    detail_json: undefined,
-    cursor: undefined,
-  };
-}
-
-export const WorkspaceObservationFrameDTO: MessageFns<WorkspaceObservationFrameDTO> = {
-  fromJSON(object: any): WorkspaceObservationFrameDTO {
-    return {
-      subscription_id: isSet(object.subscription_id) ? globalThis.String(object.subscription_id) : "",
-      state: isSet(object.state) ? globalThis.String(object.state) : "",
-      frame: isSet(object.frame) ? globalThis.String(object.frame) : undefined,
-      status: isSet(object.status) ? globalThis.Number(object.status) : undefined,
-      detail_json: isSet(object.detail_json) ? globalThis.String(object.detail_json) : undefined,
-      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
-    };
-  },
-
-  toJSON(message: WorkspaceObservationFrameDTO): unknown {
-    const obj: any = {};
-    if (message.subscription_id !== "") {
-      obj.subscription_id = message.subscription_id;
-    }
-    if (message.state !== "") {
-      obj.state = message.state;
-    }
-    if (message.frame !== undefined) {
-      obj.frame = message.frame;
-    }
-    if (message.status !== undefined) {
-      obj.status = Math.round(message.status);
-    }
-    if (message.detail_json !== undefined) {
-      obj.detail_json = message.detail_json;
-    }
-    if (message.cursor !== undefined) {
-      obj.cursor = message.cursor;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<WorkspaceObservationFrameDTO>, I>>(base?: I): WorkspaceObservationFrameDTO {
-    return WorkspaceObservationFrameDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<WorkspaceObservationFrameDTO>, I>>(object: I): WorkspaceObservationFrameDTO {
-    const message = createBaseWorkspaceObservationFrameDTO();
-    message.subscription_id = object.subscription_id ?? "";
-    message.state = object.state ?? "";
-    message.frame = object.frame ?? undefined;
-    message.status = object.status ?? undefined;
-    message.detail_json = object.detail_json ?? undefined;
-    message.cursor = object.cursor ?? undefined;
+    message.operation_ids = object.operation_ids?.map((e) => e) || [];
+    message.expected_workspace_id = object.expected_workspace_id ?? "";
     return message;
   },
 };
@@ -23795,7 +29864,7 @@ export const TextMutationGrantTarget: MessageFns<TextMutationGrantTarget> = {
 };
 
 function createBaseCreateText(): CreateText {
-  return { target: "", content: "", expected_version: "" };
+  return { target: "", content: "" };
 }
 
 export const CreateText: MessageFns<CreateText> = {
@@ -23803,7 +29872,6 @@ export const CreateText: MessageFns<CreateText> = {
     return {
       target: isSet(object.target) ? globalThis.String(object.target) : "",
       content: isSet(object.content) ? globalThis.String(object.content) : "",
-      expected_version: isSet(object.expected_version) ? globalThis.String(object.expected_version) : "",
     };
   },
 
@@ -23815,9 +29883,6 @@ export const CreateText: MessageFns<CreateText> = {
     if (message.content !== "") {
       obj.content = message.content;
     }
-    if (message.expected_version !== "") {
-      obj.expected_version = message.expected_version;
-    }
     return obj;
   },
 
@@ -23828,13 +29893,12 @@ export const CreateText: MessageFns<CreateText> = {
     const message = createBaseCreateText();
     message.target = object.target ?? "";
     message.content = object.content ?? "";
-    message.expected_version = object.expected_version ?? "";
     return message;
   },
 };
 
 function createBaseEditText(): EditText {
-  return { target: "", old_string: "", new_string: "", expected_version: "", replace_all: false };
+  return { target: "", old_string: "", new_string: "", replace_all: false };
 }
 
 export const EditText: MessageFns<EditText> = {
@@ -23843,7 +29907,6 @@ export const EditText: MessageFns<EditText> = {
       target: isSet(object.target) ? globalThis.String(object.target) : "",
       old_string: isSet(object.old_string) ? globalThis.String(object.old_string) : "",
       new_string: isSet(object.new_string) ? globalThis.String(object.new_string) : "",
-      expected_version: isSet(object.expected_version) ? globalThis.String(object.expected_version) : "",
       replace_all: isSet(object.replace_all) ? globalThis.Boolean(object.replace_all) : false,
     };
   },
@@ -23859,9 +29922,6 @@ export const EditText: MessageFns<EditText> = {
     if (message.new_string !== "") {
       obj.new_string = message.new_string;
     }
-    if (message.expected_version !== "") {
-      obj.expected_version = message.expected_version;
-    }
     if (message.replace_all !== false) {
       obj.replace_all = message.replace_all;
     }
@@ -23876,14 +29936,13 @@ export const EditText: MessageFns<EditText> = {
     message.target = object.target ?? "";
     message.old_string = object.old_string ?? "";
     message.new_string = object.new_string ?? "";
-    message.expected_version = object.expected_version ?? "";
     message.replace_all = object.replace_all ?? false;
     return message;
   },
 };
 
 function createBasePatchText(): PatchText {
-  return { target: "", input: "", expected_versions: {}, explanation: "" };
+  return { target: "", input: "", explanation: "" };
 }
 
 export const PatchText: MessageFns<PatchText> = {
@@ -23891,20 +29950,6 @@ export const PatchText: MessageFns<PatchText> = {
     return {
       target: isSet(object.target) ? globalThis.String(object.target) : "",
       input: isSet(object.input) ? globalThis.String(object.input) : "",
-      expected_versions: isObject(object.expected_versions)
-        ? (globalThis.Object.entries(object.expected_versions) as [string, any][]).reduce(
-          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
-            globalThis.Object.defineProperty(acc, key, {
-              value: globalThis.String(value),
-              enumerable: true,
-              configurable: true,
-              writable: true,
-            });
-            return acc;
-          },
-          {},
-        )
-        : {},
       explanation: isSet(object.explanation) ? globalThis.String(object.explanation) : "",
     };
   },
@@ -23916,15 +29961,6 @@ export const PatchText: MessageFns<PatchText> = {
     }
     if (message.input !== "") {
       obj.input = message.input;
-    }
-    if (message.expected_versions) {
-      const entries = globalThis.Object.entries(message.expected_versions) as [string, string][];
-      if (entries.length > 0) {
-        obj.expected_versions = {};
-        entries.forEach(([k, v]) => {
-          obj.expected_versions[k] = v;
-        });
-      }
     }
     if (message.explanation !== "") {
       obj.explanation = message.explanation;
@@ -23939,50 +29975,7 @@ export const PatchText: MessageFns<PatchText> = {
     const message = createBasePatchText();
     message.target = object.target ?? "";
     message.input = object.input ?? "";
-    message.expected_versions = (globalThis.Object.entries(object.expected_versions ?? {}) as [string, string][])
-      .reduce((acc: { [key: string]: string }, [key, value]: [string, string]) => {
-        if (value !== undefined) {
-          acc[key] = globalThis.String(value);
-        }
-        return acc;
-      }, {});
     message.explanation = object.explanation ?? "";
-    return message;
-  },
-};
-
-function createBasePatchText_ExpectedVersionsEntry(): PatchText_ExpectedVersionsEntry {
-  return { key: "", value: "" };
-}
-
-export const PatchText_ExpectedVersionsEntry: MessageFns<PatchText_ExpectedVersionsEntry> = {
-  fromJSON(object: any): PatchText_ExpectedVersionsEntry {
-    return {
-      key: isSet(object.key) ? globalThis.String(object.key) : "",
-      value: isSet(object.value) ? globalThis.String(object.value) : "",
-    };
-  },
-
-  toJSON(message: PatchText_ExpectedVersionsEntry): unknown {
-    const obj: any = {};
-    if (message.key !== "") {
-      obj.key = message.key;
-    }
-    if (message.value !== "") {
-      obj.value = message.value;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<PatchText_ExpectedVersionsEntry>, I>>(base?: I): PatchText_ExpectedVersionsEntry {
-    return PatchText_ExpectedVersionsEntry.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<PatchText_ExpectedVersionsEntry>, I>>(
-    object: I,
-  ): PatchText_ExpectedVersionsEntry {
-    const message = createBasePatchText_ExpectedVersionsEntry();
-    message.key = object.key ?? "";
-    message.value = object.value ?? "";
     return message;
   },
 };
@@ -24110,7 +30103,6 @@ function createBaseTextMutationFileDTO(): TextMutationFileDTO {
     path: "",
     operation: undefined,
     state: "",
-    expected_version: "",
     intended_version: undefined,
     exists: undefined,
     content_hash: undefined,
@@ -24124,7 +30116,6 @@ export const TextMutationFileDTO: MessageFns<TextMutationFileDTO> = {
       path: isSet(object.path) ? globalThis.String(object.path) : "",
       operation: isSet(object.operation) ? globalThis.String(object.operation) : undefined,
       state: isSet(object.state) ? globalThis.String(object.state) : "",
-      expected_version: isSet(object.expected_version) ? globalThis.String(object.expected_version) : "",
       intended_version: isSet(object.intended_version) ? globalThis.String(object.intended_version) : undefined,
       exists: isSet(object.exists) ? globalThis.Boolean(object.exists) : undefined,
       content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : undefined,
@@ -24144,9 +30135,6 @@ export const TextMutationFileDTO: MessageFns<TextMutationFileDTO> = {
     }
     if (message.state !== "") {
       obj.state = message.state;
-    }
-    if (message.expected_version !== "") {
-      obj.expected_version = message.expected_version;
     }
     if (message.intended_version !== undefined) {
       obj.intended_version = message.intended_version;
@@ -24171,7 +30159,6 @@ export const TextMutationFileDTO: MessageFns<TextMutationFileDTO> = {
     message.path = object.path ?? "";
     message.operation = object.operation ?? undefined;
     message.state = object.state ?? "";
-    message.expected_version = object.expected_version ?? "";
     message.intended_version = object.intended_version ?? undefined;
     message.exists = object.exists ?? undefined;
     message.content_hash = object.content_hash ?? undefined;
@@ -24674,7 +30661,7 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     type_id: "",
     target_uri: undefined,
     delivery_mode: undefined,
-    delivery_policy: undefined,
+    queue_dispatch_policy: undefined,
     generation: undefined,
   };
 }
@@ -24686,7 +30673,9 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
       type_id: isSet(object.type_id) ? globalThis.String(object.type_id) : "",
       target_uri: isSet(object.target_uri) ? globalThis.String(object.target_uri) : undefined,
       delivery_mode: isSet(object.delivery_mode) ? globalThis.String(object.delivery_mode) : undefined,
-      delivery_policy: isSet(object.delivery_policy) ? globalThis.String(object.delivery_policy) : undefined,
+      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
+        ? globalThis.String(object.queue_dispatch_policy)
+        : undefined,
       generation: isSet(object.generation) ? SessionGenerationActionConfigDTO.fromJSON(object.generation) : undefined,
     };
   },
@@ -24705,8 +30694,8 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.delivery_mode !== undefined) {
       obj.delivery_mode = message.delivery_mode;
     }
-    if (message.delivery_policy !== undefined) {
-      obj.delivery_policy = message.delivery_policy;
+    if (message.queue_dispatch_policy !== undefined) {
+      obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
     if (message.generation !== undefined) {
       obj.generation = SessionGenerationActionConfigDTO.toJSON(message.generation);
@@ -24723,7 +30712,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.type_id = object.type_id ?? "";
     message.target_uri = object.target_uri ?? undefined;
     message.delivery_mode = object.delivery_mode ?? undefined;
-    message.delivery_policy = object.delivery_policy ?? undefined;
+    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     message.generation = (object.generation !== undefined && object.generation !== null)
       ? SessionGenerationActionConfigDTO.fromPartial(object.generation)
       : undefined;
@@ -24778,6 +30767,7 @@ function createBasePersistentTaskConfigurationDTO(): PersistentTaskConfiguration
     context: undefined,
     action: undefined,
     policies: undefined,
+    token_budget: undefined,
   };
 }
 
@@ -24790,6 +30780,7 @@ export const PersistentTaskConfigurationDTO: MessageFns<PersistentTaskConfigurat
       context: isSet(object.context) ? TaskContextDTO.fromJSON(object.context) : undefined,
       action: isSet(object.action) ? TaskActionDTO.fromJSON(object.action) : undefined,
       policies: isSet(object.policies) ? TaskPoliciesDTO.fromJSON(object.policies) : undefined,
+      token_budget: isSet(object.token_budget) ? globalThis.Number(object.token_budget) : undefined,
     };
   },
 
@@ -24812,6 +30803,9 @@ export const PersistentTaskConfigurationDTO: MessageFns<PersistentTaskConfigurat
     }
     if (message.policies !== undefined) {
       obj.policies = TaskPoliciesDTO.toJSON(message.policies);
+    }
+    if (message.token_budget !== undefined) {
+      obj.token_budget = Math.round(message.token_budget);
     }
     return obj;
   },
@@ -24839,6 +30833,7 @@ export const PersistentTaskConfigurationDTO: MessageFns<PersistentTaskConfigurat
     message.policies = (object.policies !== undefined && object.policies !== null)
       ? TaskPoliciesDTO.fromPartial(object.policies)
       : undefined;
+    message.token_budget = object.token_budget ?? undefined;
     return message;
   },
 };
@@ -24860,6 +30855,9 @@ function createBasePersistentTaskDTO(): PersistentTaskDTO {
     application_type: "",
     application_version: "",
     goal: undefined,
+    tokens_used: 0,
+    time_used_seconds: 0,
+    sync_version: 0,
   };
 }
 
@@ -24883,6 +30881,9 @@ export const PersistentTaskDTO: MessageFns<PersistentTaskDTO> = {
       application_type: isSet(object.application_type) ? globalThis.String(object.application_type) : "",
       application_version: isSet(object.application_version) ? globalThis.String(object.application_version) : "",
       goal: isSet(object.goal) ? SessionGoalDTO.fromJSON(object.goal) : undefined,
+      tokens_used: isSet(object.tokens_used) ? globalThis.Number(object.tokens_used) : 0,
+      time_used_seconds: isSet(object.time_used_seconds) ? globalThis.Number(object.time_used_seconds) : 0,
+      sync_version: isSet(object.sync_version) ? globalThis.Number(object.sync_version) : 0,
     };
   },
 
@@ -24933,6 +30934,15 @@ export const PersistentTaskDTO: MessageFns<PersistentTaskDTO> = {
     if (message.goal !== undefined) {
       obj.goal = SessionGoalDTO.toJSON(message.goal);
     }
+    if (message.tokens_used !== 0) {
+      obj.tokens_used = Math.round(message.tokens_used);
+    }
+    if (message.time_used_seconds !== 0) {
+      obj.time_used_seconds = Math.round(message.time_used_seconds);
+    }
+    if (message.sync_version !== 0) {
+      obj.sync_version = Math.round(message.sync_version);
+    }
     return obj;
   },
 
@@ -24960,6 +30970,9 @@ export const PersistentTaskDTO: MessageFns<PersistentTaskDTO> = {
     message.goal = (object.goal !== undefined && object.goal !== null)
       ? SessionGoalDTO.fromPartial(object.goal)
       : undefined;
+    message.tokens_used = object.tokens_used ?? 0;
+    message.time_used_seconds = object.time_used_seconds ?? 0;
+    message.sync_version = object.sync_version ?? 0;
     return message;
   },
 };
@@ -25065,16 +31078,23 @@ export const TaskDeliveryDTO: MessageFns<TaskDeliveryDTO> = {
 };
 
 function createBaseTaskEvaluationDTO(): TaskEvaluationDTO {
-  return { thread_uri: "", source_item_id: "", job_id: "", execution_id: "" };
+  return {
+    thread_uri: "",
+    source_item_id: undefined,
+    job_id: undefined,
+    execution_id: undefined,
+    derived_task_id: undefined,
+  };
 }
 
 export const TaskEvaluationDTO: MessageFns<TaskEvaluationDTO> = {
   fromJSON(object: any): TaskEvaluationDTO {
     return {
       thread_uri: isSet(object.thread_uri) ? globalThis.String(object.thread_uri) : "",
-      source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
-      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
+      source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : undefined,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      derived_task_id: isSet(object.derived_task_id) ? globalThis.String(object.derived_task_id) : undefined,
     };
   },
 
@@ -25083,14 +31103,17 @@ export const TaskEvaluationDTO: MessageFns<TaskEvaluationDTO> = {
     if (message.thread_uri !== "") {
       obj.thread_uri = message.thread_uri;
     }
-    if (message.source_item_id !== "") {
+    if (message.source_item_id !== undefined) {
       obj.source_item_id = message.source_item_id;
     }
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
     }
-    if (message.execution_id !== "") {
+    if (message.execution_id !== undefined) {
       obj.execution_id = message.execution_id;
+    }
+    if (message.derived_task_id !== undefined) {
+      obj.derived_task_id = message.derived_task_id;
     }
     return obj;
   },
@@ -25101,9 +31124,10 @@ export const TaskEvaluationDTO: MessageFns<TaskEvaluationDTO> = {
   fromPartial<I extends Exact<DeepPartial<TaskEvaluationDTO>, I>>(object: I): TaskEvaluationDTO {
     const message = createBaseTaskEvaluationDTO();
     message.thread_uri = object.thread_uri ?? "";
-    message.source_item_id = object.source_item_id ?? "";
-    message.job_id = object.job_id ?? "";
-    message.execution_id = object.execution_id ?? "";
+    message.source_item_id = object.source_item_id ?? undefined;
+    message.job_id = object.job_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.derived_task_id = object.derived_task_id ?? undefined;
     return message;
   },
 };
@@ -25651,7 +31675,7 @@ export const TaskRuntimeStatusDTO: MessageFns<TaskRuntimeStatusDTO> = {
 };
 
 function createBasePersistentTaskListDTO(): PersistentTaskListDTO {
-  return { items: [], runtime: undefined };
+  return { items: [], runtime: undefined, active_runs: [], session_goal: undefined, history_invalidated: undefined };
 }
 
 export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
@@ -25659,6 +31683,13 @@ export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
     return {
       items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => PersistentTaskDTO.fromJSON(e)) : [],
       runtime: isSet(object.runtime) ? TaskRuntimeStatusDTO.fromJSON(object.runtime) : undefined,
+      active_runs: globalThis.Array.isArray(object?.active_runs)
+        ? object.active_runs.map((e: any) => PersistentTaskRunSummaryDTO.fromJSON(e))
+        : [],
+      session_goal: isSet(object.session_goal) ? SessionGoalSnapshotDTO.fromJSON(object.session_goal) : undefined,
+      history_invalidated: isSet(object.history_invalidated)
+        ? globalThis.Boolean(object.history_invalidated)
+        : undefined,
     };
   },
 
@@ -25669,6 +31700,15 @@ export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
     }
     if (message.runtime !== undefined) {
       obj.runtime = TaskRuntimeStatusDTO.toJSON(message.runtime);
+    }
+    if (message.active_runs?.length) {
+      obj.active_runs = message.active_runs.map((e) => PersistentTaskRunSummaryDTO.toJSON(e));
+    }
+    if (message.session_goal !== undefined) {
+      obj.session_goal = SessionGoalSnapshotDTO.toJSON(message.session_goal);
+    }
+    if (message.history_invalidated !== undefined) {
+      obj.history_invalidated = message.history_invalidated;
     }
     return obj;
   },
@@ -25682,27 +31722,36 @@ export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
     message.runtime = (object.runtime !== undefined && object.runtime !== null)
       ? TaskRuntimeStatusDTO.fromPartial(object.runtime)
       : undefined;
+    message.active_runs = object.active_runs?.map((e) => PersistentTaskRunSummaryDTO.fromPartial(e)) || [];
+    message.session_goal = (object.session_goal !== undefined && object.session_goal !== null)
+      ? SessionGoalSnapshotDTO.fromPartial(object.session_goal)
+      : undefined;
+    message.history_invalidated = object.history_invalidated ?? undefined;
     return message;
   },
 };
 
 function createBasePersistentTaskRunListDTO(): PersistentTaskRunListDTO {
-  return { items: [] };
+  return { items: [], next_before: undefined };
 }
 
 export const PersistentTaskRunListDTO: MessageFns<PersistentTaskRunListDTO> = {
   fromJSON(object: any): PersistentTaskRunListDTO {
     return {
       items: globalThis.Array.isArray(object?.items)
-        ? object.items.map((e: any) => PersistentTaskRunDTO.fromJSON(e))
+        ? object.items.map((e: any) => PersistentTaskRunSummaryDTO.fromJSON(e))
         : [],
+      next_before: isSet(object.next_before) ? globalThis.String(object.next_before) : undefined,
     };
   },
 
   toJSON(message: PersistentTaskRunListDTO): unknown {
     const obj: any = {};
     if (message.items?.length) {
-      obj.items = message.items.map((e) => PersistentTaskRunDTO.toJSON(e));
+      obj.items = message.items.map((e) => PersistentTaskRunSummaryDTO.toJSON(e));
+    }
+    if (message.next_before !== undefined) {
+      obj.next_before = message.next_before;
     }
     return obj;
   },
@@ -25712,7 +31761,208 @@ export const PersistentTaskRunListDTO: MessageFns<PersistentTaskRunListDTO> = {
   },
   fromPartial<I extends Exact<DeepPartial<PersistentTaskRunListDTO>, I>>(object: I): PersistentTaskRunListDTO {
     const message = createBasePersistentTaskRunListDTO();
-    message.items = object.items?.map((e) => PersistentTaskRunDTO.fromPartial(e)) || [];
+    message.items = object.items?.map((e) => PersistentTaskRunSummaryDTO.fromPartial(e)) || [];
+    message.next_before = object.next_before ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTaskDecisionSummaryDTO(): TaskDecisionSummaryDTO {
+  return { decision: "", reason: "" };
+}
+
+export const TaskDecisionSummaryDTO: MessageFns<TaskDecisionSummaryDTO> = {
+  fromJSON(object: any): TaskDecisionSummaryDTO {
+    return {
+      decision: isSet(object.decision) ? globalThis.String(object.decision) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : "",
+    };
+  },
+
+  toJSON(message: TaskDecisionSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.decision !== "") {
+      obj.decision = message.decision;
+    }
+    if (message.reason !== "") {
+      obj.reason = message.reason;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TaskDecisionSummaryDTO>, I>>(base?: I): TaskDecisionSummaryDTO {
+    return TaskDecisionSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TaskDecisionSummaryDTO>, I>>(object: I): TaskDecisionSummaryDTO {
+    const message = createBaseTaskDecisionSummaryDTO();
+    message.decision = object.decision ?? "";
+    message.reason = object.reason ?? "";
+    return message;
+  },
+};
+
+function createBasePersistentTaskRunSummaryDTO(): PersistentTaskRunSummaryDTO {
+  return {
+    run_id: "",
+    task_id: "",
+    run_sequence: 0,
+    definition_revision: 0,
+    check_only: false,
+    phase: "",
+    trigger_type: "",
+    scheduled_for: undefined,
+    created_at: undefined,
+    updated_at: undefined,
+    decision: undefined,
+    delivery: undefined,
+    evaluation: undefined,
+    generation: undefined,
+    error: undefined,
+  };
+}
+
+export const PersistentTaskRunSummaryDTO: MessageFns<PersistentTaskRunSummaryDTO> = {
+  fromJSON(object: any): PersistentTaskRunSummaryDTO {
+    return {
+      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : "",
+      run_sequence: isSet(object.run_sequence) ? globalThis.Number(object.run_sequence) : 0,
+      definition_revision: isSet(object.definition_revision) ? globalThis.Number(object.definition_revision) : 0,
+      check_only: isSet(object.check_only) ? globalThis.Boolean(object.check_only) : false,
+      phase: isSet(object.phase) ? globalThis.String(object.phase) : "",
+      trigger_type: isSet(object.trigger_type) ? globalThis.String(object.trigger_type) : "",
+      scheduled_for: isSet(object.scheduled_for) ? globalThis.String(object.scheduled_for) : undefined,
+      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
+      decision: isSet(object.decision) ? TaskDecisionSummaryDTO.fromJSON(object.decision) : undefined,
+      delivery: isSet(object.delivery) ? TaskDeliveryDTO.fromJSON(object.delivery) : undefined,
+      evaluation: isSet(object.evaluation) ? TaskEvaluationDTO.fromJSON(object.evaluation) : undefined,
+      generation: isSet(object.generation) ? SessionGenerationExecuteResultDTO.fromJSON(object.generation) : undefined,
+      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+    };
+  },
+
+  toJSON(message: PersistentTaskRunSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.run_id !== "") {
+      obj.run_id = message.run_id;
+    }
+    if (message.task_id !== "") {
+      obj.task_id = message.task_id;
+    }
+    if (message.run_sequence !== 0) {
+      obj.run_sequence = Math.round(message.run_sequence);
+    }
+    if (message.definition_revision !== 0) {
+      obj.definition_revision = Math.round(message.definition_revision);
+    }
+    if (message.check_only !== false) {
+      obj.check_only = message.check_only;
+    }
+    if (message.phase !== "") {
+      obj.phase = message.phase;
+    }
+    if (message.trigger_type !== "") {
+      obj.trigger_type = message.trigger_type;
+    }
+    if (message.scheduled_for !== undefined) {
+      obj.scheduled_for = message.scheduled_for;
+    }
+    if (message.created_at !== undefined) {
+      obj.created_at = message.created_at;
+    }
+    if (message.updated_at !== undefined) {
+      obj.updated_at = message.updated_at;
+    }
+    if (message.decision !== undefined) {
+      obj.decision = TaskDecisionSummaryDTO.toJSON(message.decision);
+    }
+    if (message.delivery !== undefined) {
+      obj.delivery = TaskDeliveryDTO.toJSON(message.delivery);
+    }
+    if (message.evaluation !== undefined) {
+      obj.evaluation = TaskEvaluationDTO.toJSON(message.evaluation);
+    }
+    if (message.generation !== undefined) {
+      obj.generation = SessionGenerationExecuteResultDTO.toJSON(message.generation);
+    }
+    if (message.error !== undefined) {
+      obj.error = message.error;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PersistentTaskRunSummaryDTO>, I>>(base?: I): PersistentTaskRunSummaryDTO {
+    return PersistentTaskRunSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PersistentTaskRunSummaryDTO>, I>>(object: I): PersistentTaskRunSummaryDTO {
+    const message = createBasePersistentTaskRunSummaryDTO();
+    message.run_id = object.run_id ?? "";
+    message.task_id = object.task_id ?? "";
+    message.run_sequence = object.run_sequence ?? 0;
+    message.definition_revision = object.definition_revision ?? 0;
+    message.check_only = object.check_only ?? false;
+    message.phase = object.phase ?? "";
+    message.trigger_type = object.trigger_type ?? "";
+    message.scheduled_for = object.scheduled_for ?? undefined;
+    message.created_at = object.created_at ?? undefined;
+    message.updated_at = object.updated_at ?? undefined;
+    message.decision = (object.decision !== undefined && object.decision !== null)
+      ? TaskDecisionSummaryDTO.fromPartial(object.decision)
+      : undefined;
+    message.delivery = (object.delivery !== undefined && object.delivery !== null)
+      ? TaskDeliveryDTO.fromPartial(object.delivery)
+      : undefined;
+    message.evaluation = (object.evaluation !== undefined && object.evaluation !== null)
+      ? TaskEvaluationDTO.fromPartial(object.evaluation)
+      : undefined;
+    message.generation = (object.generation !== undefined && object.generation !== null)
+      ? SessionGenerationExecuteResultDTO.fromPartial(object.generation)
+      : undefined;
+    message.error = object.error ?? undefined;
+    return message;
+  },
+};
+
+function createBasePersistentTaskChangedDTO(): PersistentTaskChangedDTO {
+  return { task_id: "", task: undefined, run: undefined };
+}
+
+export const PersistentTaskChangedDTO: MessageFns<PersistentTaskChangedDTO> = {
+  fromJSON(object: any): PersistentTaskChangedDTO {
+    return {
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : "",
+      task: isSet(object.task) ? PersistentTaskDTO.fromJSON(object.task) : undefined,
+      run: isSet(object.run) ? PersistentTaskRunSummaryDTO.fromJSON(object.run) : undefined,
+    };
+  },
+
+  toJSON(message: PersistentTaskChangedDTO): unknown {
+    const obj: any = {};
+    if (message.task_id !== "") {
+      obj.task_id = message.task_id;
+    }
+    if (message.task !== undefined) {
+      obj.task = PersistentTaskDTO.toJSON(message.task);
+    }
+    if (message.run !== undefined) {
+      obj.run = PersistentTaskRunSummaryDTO.toJSON(message.run);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PersistentTaskChangedDTO>, I>>(base?: I): PersistentTaskChangedDTO {
+    return PersistentTaskChangedDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PersistentTaskChangedDTO>, I>>(object: I): PersistentTaskChangedDTO {
+    const message = createBasePersistentTaskChangedDTO();
+    message.task_id = object.task_id ?? "";
+    message.task = (object.task !== undefined && object.task !== null)
+      ? PersistentTaskDTO.fromPartial(object.task)
+      : undefined;
+    message.run = (object.run !== undefined && object.run !== null)
+      ? PersistentTaskRunSummaryDTO.fromPartial(object.run)
+      : undefined;
     return message;
   },
 };
@@ -26787,6 +33037,421 @@ export const SessionGeneratorImportRequest_WorkspaceIdsEntry: MessageFns<
     const message = createBaseSessionGeneratorImportRequest_WorkspaceIdsEntry();
     message.key = object.key ?? "";
     message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBaseLLMRequestLogSummaryDTO(): LLMRequestLogSummaryDTO {
+  return { session_id: "", file_name: "", recorded_at: 0, size_bytes: 0 };
+}
+
+export const LLMRequestLogSummaryDTO: MessageFns<LLMRequestLogSummaryDTO> = {
+  fromJSON(object: any): LLMRequestLogSummaryDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      file_name: isSet(object.file_name) ? globalThis.String(object.file_name) : "",
+      recorded_at: isSet(object.recorded_at) ? globalThis.Number(object.recorded_at) : 0,
+      size_bytes: isSet(object.size_bytes) ? globalThis.Number(object.size_bytes) : 0,
+    };
+  },
+
+  toJSON(message: LLMRequestLogSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.file_name !== "") {
+      obj.file_name = message.file_name;
+    }
+    if (message.recorded_at !== 0) {
+      obj.recorded_at = Math.round(message.recorded_at);
+    }
+    if (message.size_bytes !== 0) {
+      obj.size_bytes = Math.round(message.size_bytes);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LLMRequestLogSummaryDTO>, I>>(base?: I): LLMRequestLogSummaryDTO {
+    return LLMRequestLogSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LLMRequestLogSummaryDTO>, I>>(object: I): LLMRequestLogSummaryDTO {
+    const message = createBaseLLMRequestLogSummaryDTO();
+    message.session_id = object.session_id ?? "";
+    message.file_name = object.file_name ?? "";
+    message.recorded_at = object.recorded_at ?? 0;
+    message.size_bytes = object.size_bytes ?? 0;
+    return message;
+  },
+};
+
+function createBaseContextContentReferenceDTO(): ContextContentReferenceDTO {
+  return {
+    kind: "",
+    item_id: undefined,
+    session_id: undefined,
+    thread_id: undefined,
+    assembly_id: undefined,
+    contribution_id: undefined,
+    execution_id: undefined,
+    content_hash: undefined,
+  };
+}
+
+export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> = {
+  fromJSON(object: any): ContextContentReferenceDTO {
+    return {
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : undefined,
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
+      contribution_id: isSet(object.contribution_id) ? globalThis.String(object.contribution_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : undefined,
+    };
+  },
+
+  toJSON(message: ContextContentReferenceDTO): unknown {
+    const obj: any = {};
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.item_id !== undefined) {
+      obj.item_id = message.item_id;
+    }
+    if (message.session_id !== undefined) {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== undefined) {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
+    if (message.contribution_id !== undefined) {
+      obj.contribution_id = message.contribution_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.content_hash !== undefined) {
+      obj.content_hash = message.content_hash;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ContextContentReferenceDTO>, I>>(base?: I): ContextContentReferenceDTO {
+    return ContextContentReferenceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ContextContentReferenceDTO>, I>>(object: I): ContextContentReferenceDTO {
+    const message = createBaseContextContentReferenceDTO();
+    message.kind = object.kind ?? "";
+    message.item_id = object.item_id ?? undefined;
+    message.session_id = object.session_id ?? undefined;
+    message.thread_id = object.thread_id ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
+    message.contribution_id = object.contribution_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.content_hash = object.content_hash ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadItemInspectionRequest(): ThreadItemInspectionRequest {
+  return { item_id: undefined, message_id: undefined, operation: "", content_ref: undefined };
+}
+
+export const ThreadItemInspectionRequest: MessageFns<ThreadItemInspectionRequest> = {
+  fromJSON(object: any): ThreadItemInspectionRequest {
+    return {
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : undefined,
+      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : undefined,
+      operation: isSet(object.operation) ? globalThis.String(object.operation) : "",
+      content_ref: isSet(object.content_ref) ? ContextContentReferenceDTO.fromJSON(object.content_ref) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadItemInspectionRequest): unknown {
+    const obj: any = {};
+    if (message.item_id !== undefined) {
+      obj.item_id = message.item_id;
+    }
+    if (message.message_id !== undefined) {
+      obj.message_id = message.message_id;
+    }
+    if (message.operation !== "") {
+      obj.operation = message.operation;
+    }
+    if (message.content_ref !== undefined) {
+      obj.content_ref = ContextContentReferenceDTO.toJSON(message.content_ref);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadItemInspectionRequest>, I>>(base?: I): ThreadItemInspectionRequest {
+    return ThreadItemInspectionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadItemInspectionRequest>, I>>(object: I): ThreadItemInspectionRequest {
+    const message = createBaseThreadItemInspectionRequest();
+    message.item_id = object.item_id ?? undefined;
+    message.message_id = object.message_id ?? undefined;
+    message.operation = object.operation ?? "";
+    message.content_ref = (object.content_ref !== undefined && object.content_ref !== null)
+      ? ContextContentReferenceDTO.fromPartial(object.content_ref)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseThreadItemLocationDTO(): ThreadItemLocationDTO {
+  return {
+    item_id: "",
+    turn_id: undefined,
+    execution_id: undefined,
+    job_id: undefined,
+    model_call_id: undefined,
+    message_id: undefined,
+    semantic_kind: "",
+    content_hash: "",
+    byte_length: 0,
+    turn_scope: undefined,
+  };
+}
+
+export const ThreadItemLocationDTO: MessageFns<ThreadItemLocationDTO> = {
+  fromJSON(object: any): ThreadItemLocationDTO {
+    return {
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : undefined,
+      semantic_kind: isSet(object.semantic_kind) ? globalThis.String(object.semantic_kind) : "",
+      content_hash: isSet(object.content_hash) ? globalThis.String(object.content_hash) : "",
+      byte_length: isSet(object.byte_length) ? globalThis.Number(object.byte_length) : 0,
+      turn_scope: isSet(object.turn_scope) ? globalThis.String(object.turn_scope) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadItemLocationDTO): unknown {
+    const obj: any = {};
+    if (message.item_id !== "") {
+      obj.item_id = message.item_id;
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.job_id !== undefined) {
+      obj.job_id = message.job_id;
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.message_id !== undefined) {
+      obj.message_id = message.message_id;
+    }
+    if (message.semantic_kind !== "") {
+      obj.semantic_kind = message.semantic_kind;
+    }
+    if (message.content_hash !== "") {
+      obj.content_hash = message.content_hash;
+    }
+    if (message.byte_length !== 0) {
+      obj.byte_length = Math.round(message.byte_length);
+    }
+    if (message.turn_scope !== undefined) {
+      obj.turn_scope = message.turn_scope;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadItemLocationDTO>, I>>(base?: I): ThreadItemLocationDTO {
+    return ThreadItemLocationDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadItemLocationDTO>, I>>(object: I): ThreadItemLocationDTO {
+    const message = createBaseThreadItemLocationDTO();
+    message.item_id = object.item_id ?? "";
+    message.turn_id = object.turn_id ?? undefined;
+    message.execution_id = object.execution_id ?? undefined;
+    message.job_id = object.job_id ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.message_id = object.message_id ?? undefined;
+    message.semantic_kind = object.semantic_kind ?? "";
+    message.content_hash = object.content_hash ?? "";
+    message.byte_length = object.byte_length ?? 0;
+    message.turn_scope = object.turn_scope ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadItemContentDTO(): ThreadItemContentDTO {
+  return { name: "", language: "", content: undefined, uri: undefined, mime_type: undefined, encoding: undefined };
+}
+
+export const ThreadItemContentDTO: MessageFns<ThreadItemContentDTO> = {
+  fromJSON(object: any): ThreadItemContentDTO {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      language: isSet(object.language) ? globalThis.String(object.language) : "",
+      content: isSet(object.content) ? globalThis.String(object.content) : undefined,
+      uri: isSet(object.uri) ? globalThis.String(object.uri) : undefined,
+      mime_type: isSet(object.mime_type) ? globalThis.String(object.mime_type) : undefined,
+      encoding: isSet(object.encoding) ? globalThis.String(object.encoding) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadItemContentDTO): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.language !== "") {
+      obj.language = message.language;
+    }
+    if (message.content !== undefined) {
+      obj.content = message.content;
+    }
+    if (message.uri !== undefined) {
+      obj.uri = message.uri;
+    }
+    if (message.mime_type !== undefined) {
+      obj.mime_type = message.mime_type;
+    }
+    if (message.encoding !== undefined) {
+      obj.encoding = message.encoding;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadItemContentDTO>, I>>(base?: I): ThreadItemContentDTO {
+    return ThreadItemContentDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadItemContentDTO>, I>>(object: I): ThreadItemContentDTO {
+    const message = createBaseThreadItemContentDTO();
+    message.name = object.name ?? "";
+    message.language = object.language ?? "";
+    message.content = object.content ?? undefined;
+    message.uri = object.uri ?? undefined;
+    message.mime_type = object.mime_type ?? undefined;
+    message.encoding = object.encoding ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadItemInspectionDTO(): ThreadItemInspectionDTO {
+  return { location: undefined, contents: [], request_log: undefined, trace: undefined, content_ref: undefined };
+}
+
+export const ThreadItemInspectionDTO: MessageFns<ThreadItemInspectionDTO> = {
+  fromJSON(object: any): ThreadItemInspectionDTO {
+    return {
+      location: isSet(object.location) ? ThreadItemLocationDTO.fromJSON(object.location) : undefined,
+      contents: globalThis.Array.isArray(object?.contents)
+        ? object.contents.map((e: any) => ThreadItemContentDTO.fromJSON(e))
+        : [],
+      request_log: isSet(object.request_log) ? LLMRequestLogMatchDTO.fromJSON(object.request_log) : undefined,
+      trace: isSet(object.trace) ? TraceMatchDTO.fromJSON(object.trace) : undefined,
+      content_ref: isSet(object.content_ref) ? ContextContentReferenceDTO.fromJSON(object.content_ref) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadItemInspectionDTO): unknown {
+    const obj: any = {};
+    if (message.location !== undefined) {
+      obj.location = ThreadItemLocationDTO.toJSON(message.location);
+    }
+    if (message.contents?.length) {
+      obj.contents = message.contents.map((e) => ThreadItemContentDTO.toJSON(e));
+    }
+    if (message.request_log !== undefined) {
+      obj.request_log = LLMRequestLogMatchDTO.toJSON(message.request_log);
+    }
+    if (message.trace !== undefined) {
+      obj.trace = TraceMatchDTO.toJSON(message.trace);
+    }
+    if (message.content_ref !== undefined) {
+      obj.content_ref = ContextContentReferenceDTO.toJSON(message.content_ref);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadItemInspectionDTO>, I>>(base?: I): ThreadItemInspectionDTO {
+    return ThreadItemInspectionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadItemInspectionDTO>, I>>(object: I): ThreadItemInspectionDTO {
+    const message = createBaseThreadItemInspectionDTO();
+    message.location = (object.location !== undefined && object.location !== null)
+      ? ThreadItemLocationDTO.fromPartial(object.location)
+      : undefined;
+    message.contents = object.contents?.map((e) => ThreadItemContentDTO.fromPartial(e)) || [];
+    message.request_log = (object.request_log !== undefined && object.request_log !== null)
+      ? LLMRequestLogMatchDTO.fromPartial(object.request_log)
+      : undefined;
+    message.trace = (object.trace !== undefined && object.trace !== null)
+      ? TraceMatchDTO.fromPartial(object.trace)
+      : undefined;
+    message.content_ref = (object.content_ref !== undefined && object.content_ref !== null)
+      ? ContextContentReferenceDTO.fromPartial(object.content_ref)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceResourceChangesDTO(): WorkspaceResourceChangesDTO {
+  return { resource_ids: undefined };
+}
+
+export const WorkspaceResourceChangesDTO: MessageFns<WorkspaceResourceChangesDTO> = {
+  fromJSON(object: any): WorkspaceResourceChangesDTO {
+    return { resource_ids: globalThis.Array.isArray(object.resource_ids) ? [...object.resource_ids] : undefined };
+  },
+
+  toJSON(message: WorkspaceResourceChangesDTO): unknown {
+    const obj: any = {};
+    if (message.resource_ids !== undefined) {
+      obj.resource_ids = message.resource_ids;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceResourceChangesDTO>, I>>(base?: I): WorkspaceResourceChangesDTO {
+    return WorkspaceResourceChangesDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceResourceChangesDTO>, I>>(object: I): WorkspaceResourceChangesDTO {
+    const message = createBaseWorkspaceResourceChangesDTO();
+    message.resource_ids = object.resource_ids ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTeamCreateRequest(): TeamCreateRequest {
+  return { name: "" };
+}
+
+export const TeamCreateRequest: MessageFns<TeamCreateRequest> = {
+  fromJSON(object: any): TeamCreateRequest {
+    return { name: isSet(object.name) ? globalThis.String(object.name) : "" };
+  },
+
+  toJSON(message: TeamCreateRequest): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TeamCreateRequest>, I>>(base?: I): TeamCreateRequest {
+    return TeamCreateRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TeamCreateRequest>, I>>(object: I): TeamCreateRequest {
+    const message = createBaseTeamCreateRequest();
+    message.name = object.name ?? "";
     return message;
   },
 };

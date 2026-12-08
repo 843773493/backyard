@@ -50,7 +50,8 @@ def store(tmp_path: Path) -> SessionControlStore:
 def prepare_published_intent(store: SessionControlStore, *, delegated: bool = False):
     """published record + pending intent（identity 由 admission key 派生）。"""
     store.initialize_main_thread(
-        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_fence("active", 1)
     owner_session_id = make_session_id()

@@ -15,9 +15,10 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
 )
+from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import e2e_port_block_for_file
+from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -52,7 +53,7 @@ async def test_session_tree_context_menus_drive_physical_hierarchy(
     if chromium_path is None:
         pytest.fail("会话物理树 Web E2E 需要 Chromium")
 
-    port = e2e_port_block_for_file(Path(request.node.fspath)).port(20)
+    port = e2e_ports_for_file(Path(request.node.fspath)).port(20)
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=None,
@@ -134,10 +135,10 @@ async def test_session_tree_context_menus_drive_physical_hierarchy(
             }
             seed_response = await client.post(
                 f"/api/v1/sessions/{session_tree_browser_input['parentSessionId']}/messages",
-                json={
+                json=with_message_run_operation_id({
                     "message": {"content": "请记住目录测试标记 TREE-FORK，只回复这个标记。"},
                     "run": {"mode": "single_agent", "agent_id": "default"},
-                },
+                }),
             )
             assert seed_response.status_code == 200, seed_response.text
             await wait_for_job_done(client, seed_response.json()["data"]["job_id"])
@@ -178,7 +179,7 @@ async def test_session_tree_context_menus_drive_physical_hierarchy(
         assert browser_result["pageErrors"] == []
         assert browser_result["deletedEditorsClosed"] is True
         assert browser_result["bloodlineTextPresent"] is False
-        assert browser_result["sessionMainActionOpenedCatalogSession"] is True
+        assert browser_result["viewActionOpenedCatalogSession"] is True
         assert browser_result["folderMainActionToggledExpansion"] is True
         assert browser_result["nestedWorkspaceFolders"] is True
         assert browser_result["childWorkspaceMoved"] is True

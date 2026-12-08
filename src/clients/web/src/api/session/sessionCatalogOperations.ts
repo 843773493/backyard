@@ -1,11 +1,12 @@
-import { consumeWorkspaceObservation } from "../stream/workspaceObservation";
-import { decodeJsonSseData, defineSseEvent } from "../../sse/sseClient";
+import { consumeRealtimeSubscription } from "../stream/realtime";
+import {  defineRealtimeEvent } from "../../../../../shared/realtime.js";
 import type { APIResponse } from "../../types/backend";
 import {
   gatewayWorkspaceRequestHeaders,
   requestJson,
   unwrapApiData,
 } from "../http";
+import type { NavigationSnapshotDTO, SessionCatalogPageDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
 /**
@@ -22,7 +23,9 @@ export type NavigationMutationKind =
   | "rename_node"
   | "move_node"
   | "delete_folder"
-  | "delete_session";
+  | "delete_session"
+  | "archive_session"
+  | "restore_session";
 
 /** operation 状态闭集；`dependency_failed` 只能由 `queued` 直接进入。 */
 export type NavigationMutationState =
@@ -134,12 +137,9 @@ export interface SessionCatalogNavigationEventsPage {
   cursor_gone: boolean;
 }
 
-export interface SessionCatalogSnapshot {
-  workspace_id: string;
-  catalog_revision: number;
-  event_seq_watermark: number;
-  generation: number;
-}
+export type SessionCatalogSnapshot = Omit<NavigationSnapshotDTO, "projection_revision"> & {
+  projection_revision?: string | null;
+};
 
 const ENQUEUE_PATH = "/api/v1/session-catalog/operations:enqueue";
 const OPERATION_STATUS_PATH = "/api/v1/session-catalog/operations";
@@ -200,13 +200,21 @@ export async function querySessionCatalogOperationStatus(
 export async function fetchSessionCatalogSnapshot(
   port: number,
   workspaceTarget: GatewayWorkspaceRequestTarget,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; minimumCatalogRevision?: number } = {},
 ): Promise<SessionCatalogSnapshot> {
-  return unwrapApiData(await requestJson<APIResponse<SessionCatalogSnapshot>>(
+  const query = new URLSearchParams();
+  if (options.minimumCatalogRevision !== undefined) query.set("minimum_catalog_revision", String(options.minimumCatalogRevision));
+  const snapshot = unwrapApiData(await requestJson<APIResponse<SessionCatalogSnapshot>>(
     port,
-    SNAPSHOT_PATH,
+    `${SNAPSHOT_PATH}${query.size ? `?${query}` : ""}`,
     { headers: gatewayWorkspaceRequestHeaders(workspaceTarget), signal: options.signal },
   ));
+  if (snapshot.workspace_id !== workspaceTarget.workspace_id
+    || !Number.isSafeInteger(snapshot.catalog_revision)
+    || snapshot.catalog_revision < (options.minimumCatalogRevision ?? 0)) {
+    throw new Error("会话目录权威 snapshot 归属或最低版本不一致");
+  }
+  return snapshot;
 }
 
 /** 拉取 `event_seq > after` 的 navigation 终态事件页。 */
@@ -233,15 +241,25 @@ export function streamSessionCatalogSnapshots(
   workspaceTarget: GatewayWorkspaceRequestTarget,
   options: { signal: AbortSignal; onSnapshot: (snapshot: SessionCatalogSnapshot) => void },
 ): Promise<void> {
-  return consumeWorkspaceObservation(port, gatewayWorkspaceRequestHeaders(workspaceTarget), () => ({
-    kind: "session_navigation", paths: [],
-  }), {
+  return consumeRealtimeSubscription(port, () => ({ path: '/api/v1/session-catalog/snapshot/events', headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
     signal: options.signal,
     events: {
-      session_navigation: defineSseEvent(
-        (data, frame) => decodeJsonSseData(data, frame) as SessionCatalogSnapshot,
+      session_navigation: defineRealtimeEvent(
+        (data, frame) => data as SessionCatalogSnapshot,
         options.onSnapshot,
       ),
     },
   });
+}
+
+export async function listArchivedSessions(
+  port: number, workspace: GatewayWorkspaceRequestTarget,
+  { query: filter, cursor, signal }: { query: string; cursor?: string; signal?: AbortSignal },
+): Promise<SessionCatalogPageDTO> {
+  const query = new URLSearchParams({ limit: "24" });
+  if (filter) query.set("query", filter);
+  if (cursor) query.set("cursor", cursor);
+  return unwrapApiData(await requestJson<APIResponse<SessionCatalogPageDTO>>(port,
+    `/api/v1/session-catalog/archived?${query}`,
+    { headers: gatewayWorkspaceRequestHeaders(workspace), signal }));
 }

@@ -36,7 +36,7 @@ async def test_drain_waits_for_every_session_and_concurrent_window_without_cance
     )) for key in release]
     try:
         assert {await entered.get() for _ in release} == set(release)
-        assert jobs._session_preparations == {"ses_a": 2, "ses_b": 1}
+        assert jobs._preparations == {("ses_a", None): 2, ("ses_b", None): 1}
         jobs.close_admission()
         abandoned = asyncio.create_task(jobs.drain_preparations())
         await asyncio.sleep(0)
@@ -50,7 +50,7 @@ async def test_drain_waits_for_every_session_and_concurrent_window_without_cance
             assert await preparations[index] == key
             await asyncio.sleep(0)
             assert not draining.done()
-        assert jobs._session_preparations == {"ses_b": 1}
+        assert jobs._preparations == {("ses_b", None): 1}
         if outcome == "cancel":
             preparations[-1].cancel("取消原准备")
             with pytest.raises(asyncio.CancelledError, match="取消原准备"):
@@ -64,7 +64,7 @@ async def test_drain_waits_for_every_session_and_concurrent_window_without_cance
             else:
                 assert await preparations[-1] == "b"
         await asyncio.wait_for(draining, 1)
-        assert jobs._session_preparations == {}
+        assert jobs._preparations == {}
     finally:
         for event in release.values():
             event.set()
@@ -91,7 +91,7 @@ async def test_repeated_preparation_cancel_releases_its_counter_while_dispatch_i
             preparing.cancel("再次取消原准备")
             with pytest.raises(asyncio.CancelledError):
                 await preparing
-            assert jobs._session_preparations == {}
+            assert jobs._preparations == {}
         await asyncio.wait_for(jobs.drain_preparations(), 1)
     finally:
         preparing.cancel()

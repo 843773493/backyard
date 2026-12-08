@@ -7,12 +7,14 @@
 # 可修改内容
 
 - 目录观察 revision、操作冻结、依赖解析、领取执行及按原 operation 恢复。
+- `watch_runtime.py` 用每服务一个共享进程隔离原生监听的 GIL；不保存文件事实或新增文件扫描索引。
 - 既有 create 文件/目录、paste 文本、copy、multipart upload 四入口所需的存储与文件执行闭包。
-- 同一 owner 的上传 durable staging、路径/长度/hash 清单与清理。
+- `receiving.py` 装配共同传输记录与接收状态；纯分片协议、完整性验证及暂存原语归 `file_transfers`。
+- `attachment_transfers.py` 按固定会话与 Thread 准入、交付和恢复；附件引用和原件由附件 catalog 权威持有。目录 revision、冲突和发布继续由原文件操作 owner 负责。
 - `mutation_lock.py` 提供正文保存与模型文本工具共用的短写入临界区；`text_publication.py` 负责有界原字节读取、发布前重核和单文件发布后核实，不自动恢复旧内容。
 - `text_owner.py` 是容器装配并经 runtime 显式注入的唯一模型文本入口，接受具名 create/edit/patch 请求；创建与精确替换的内容准备不留在工具层。
-- `gateway_text_mutation.py` 只通过既有签名联邦 relay 传输固定 Workspace files URI；`text_transfer.py` 核逐路径归属与原预期版本，禁止 source 文件代执行或自动重放。响应不确认时保留空观察 journal 和 unknown 逐路径结果，不猜原件或 diff。
-- `text_mutation.py` 唯一执行模型 write/edit/patch 的整批路径、权限、原字节版本预检和逐文件发布；`text_patch/` 唯一准备 V4A 补丁内容，目标端不依赖 Agent 或复制语法。
+- `gateway_text_mutation.py` 只通过既有签名联邦 relay 传输固定 Workspace files URI；`text_transfer.py` 核逐路径归属与目标观察，禁止 source 文件代执行或自动重放。响应不确认时保留空观察 journal 和 unknown 逐路径结果，不猜原件或 diff。
+- `text_mutation.py` 唯一执行模型 write/edit/patch 的整批路径、权限、当前文本匹配预检和逐文件发布；`text_patch/` 唯一准备 V4A 补丁内容，目标端不依赖 Agent 或复制语法。
 - `text_journal.py` 保存临界区内原件、最终观察到的后件与逐路径发布结果；SessionChanges 直接消费这些 URI/内容事实，不在事件到达时重读当前文件。有会话的调用通过统一解析器聚合到所属会话 `changes/text_mutations`，无会话独立工具调用只写显式工作区缓存。
 
 # 不可修改内容
@@ -31,12 +33,14 @@
 - 文件访问边界保留原 `OSError` 的实例、参数、filename、strerror 和原因链，复用共享失败出口登记 URI、阶段及已知原生原因；直接消费者不再仅为隐藏路径重建异常。未登记且没有明确 filename／errno 的错误及 Provider 来源仍按既有来源保护，不能靠正文前缀推断公开许可。写锁与 journal 的逻辑阶段说明继续由各自 owner 登记。
 - Windows 扩展路径只在原生 I/O 边界复用 `native_io_path`；目录扫描与归档仍以逻辑 child 路径校验归属、私有目录和 staging，不把扩展前缀用于 URI、目录键或业务持久化。
 - 同目标及祖先链依赖沿既有 operation 语义；前序创建者提供 accepted 身份和 revision，禁止从执行时当前版本补缺。
-- upload 必须先完整持久保存 payload 与校验清单再返回 202，后台不持有请求 UploadFile 句柄。
+- upload 必须先完整持久保存 payload 与校验清单再返回 202，后台不持有请求 UploadFile 句柄。同一批上传按目录冻结一次前置 revision，不为该目录下每个文件重复扫描或登记相同前置条件；执行与发布前仍复核各目录的原版本。
 - 部分或未知外部效果透明返回；恢复只使用原 operation 的可核验证据，不盲重放或伪报回滚。响应丢失沿原 ID 查询或重试。
-- 目录查询、操作结果及 SSE 消费同一目录观察版本；成功 terminal 与事件发布受影响父目录的配对分页快照，前端直接替换，不因成功再重拉目录。文件内容 hash 按需计算，不为搜索逐文件注册身份。
+- 目录查询、操作回执、实时通知共同使用目录 revision。回执携带配对的分页快照，发起方直接应用；其它观察方按受影响目录和原 revision 核对。文件内容 hash 按需计算。
+- 文件 owner 提交后按操作 ID 或目录范围发出有界唤醒。实际文件变化由共享 watcher 采集，各订阅按已授权范围投影，就绪后核对现态。交接失败按范围报告失效，观察方按原 ID 或目录键补读。回执与目录 revision 由原账本持久保存。
 - 迁齐四入口调用方、DTO、协议、Web 与必要测试后下线旧链路；批次内快速目标静态，核心后集中边界，批末一次 Web build。测试始终使用进程外保护。
 - operation 库结构与初始化种子位于 `migrations/`，`store.py` 逐条加载执行并持有事务和参数绑定。
 - 初始化成功前，原构造作用域持有并负责关闭 SQLite 连接；schema、owner、SQL资产或原生访问失败都不能遗留未发布连接。错误只公布工作区身份、artifact、阶段及错误事实，物理位置和损坏owner原值留诊断；修复原输入后同一文件服务可直接重试。
 - 停止入口先关闭准入，重核排队等待者并等待已接纳准备，再等待唯一原 worker；取消等待不得取消线程中的原写入或提前遗忘任务。准备或写入仍在进行时拒绝关闭 SQLite；已持久受理但未执行的意图沿原 ID 在下次启动恢复，不建立第二停止或恢复链。
 
 - 附件目录只通过显式注入的 `AttachmentDirectoryPaths` 解析，读写、复制和下载复用原文件链；原生路径与普通 files URI 继续拒绝私有 `.boxteam`。递归消费必须保留明确的附件 URI 根，目的路径在受理及真实发布前都重核派生区写入能力，不从原生路径反推授权。
+- Browser 用户媒体只通过已发布产物 ID 读取；普通文件访问仍不开放 `.boxteam`，私有暂存与 Agent 工具截图缓存不加入此目录。

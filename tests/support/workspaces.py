@@ -9,15 +9,28 @@ from stat import S_IRUSR, S_ISDIR, S_ISLNK, S_IWUSR, S_IXUSR
 import commentjson
 
 from app.core.atomic_fs import native_io_path
+from configs import WORKSPACE_CONFIG_VERSION
+from tests.harness.python.run_context import observe_test_path
 
 
 @lru_cache(maxsize=16)
 def render_test_workspace_config(source_text: str) -> str:
     """按完整源文本复用不可变配置正文；各测试仍写入自己的目录。"""
     payload = commentjson.loads(source_text)
+    if payload.get("config_version") != WORKSPACE_CONFIG_VERSION or not isinstance(payload.get("settings"), dict):
+        raise ValueError(f"测试 Workspace 模板必须显式使用 v{WORKSPACE_CONFIG_VERSION} 节点文档")
     payload["$schema"] = "./workspace_schema.jsonc"
-    payload["config_version"] = 2
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def clear_test_provider_api_keys(config: dict, *, endpoint: str | None = None) -> None:
+    """显式隔离不测认证的场景；保留协议、模型身份及 OAuth 声明。"""
+    for node in (config, *config.get("profiles", {}).values()):
+        options = node["settings"].get("model_options", {})
+        if "api_key" in options or "endpoint" in options:
+            options["api_key"] = ""
+        if endpoint is not None and "endpoint" in options:
+            options["endpoint"] = endpoint
 
 
 def _make_test_tree_writable(path: Path) -> None:
@@ -42,6 +55,7 @@ def prepare_test_workspace(
 ) -> Path:
     """从只读模板创建隔离工作区；None复制完整模板，空tuple创建空目录。"""
 
+    observe_test_path(workspace_root, "workspace")
     if workspace_root.exists():
         _make_test_tree_writable(native_io_path(workspace_root))
         shutil.rmtree(native_io_path(workspace_root))

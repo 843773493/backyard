@@ -1,3 +1,4 @@
+import { t } from "../../../shared/core/i18n/index.js";
 import type {
   SessionGoal,
   SessionGoalStatus,
@@ -6,90 +7,20 @@ import type {
 
 export type GoalSlashAction =
   | { kind: "show" }
-  | { kind: "edit" }
+  | { kind: "edit"; objective: string }
+  | { kind: "invalid-edit" }
   | { kind: "pause" }
   | { kind: "resume" }
   | { kind: "clear" }
   | { kind: "create"; objective: string };
 
-export type GoalStreamMutation =
-  | { kind: "updated"; goal: SessionGoal }
-  | { kind: "cleared" }
-  | null;
-
-const GOAL_STATUSES = new Set<SessionGoalStatus>([
-  "active",
-  "paused",
-  "blocked",
-  "usage_limited",
-  "budget_limited",
-  "complete",
-]);
-
-function isGoalStatus(value: unknown): value is SessionGoalStatus {
-  return typeof value === "string" && GOAL_STATUSES.has(value as SessionGoalStatus);
-}
-
-export function goalStreamMutation(
-  event: { type: string; session_id?: string; thread_id?: string; payload?: Record<string, unknown>; raw?: Record<string, unknown> },
-  owner: { session_id: string; thread_id: string },
-): GoalStreamMutation {
-  if (event.type !== "goal_updated" && event.type !== "goal_cleared") {
-    return null;
-  }
-  const rawPayload = event.raw?.payload;
-  const payload = event.payload
-    ?? (rawPayload && typeof rawPayload === "object"
-      ? rawPayload as Record<string, unknown>
-      : undefined);
-  assertGoalOwner(event, owner);
-  assertGoalOwner(payload ?? {}, owner);
-  if (event.type === "goal_cleared") {
-    return { kind: "cleared" };
-  }
-  const value = payload?.goal;
-  if (!value || typeof value !== "object") {
-    throw new Error("goal_updated 事件缺少 goal 对象");
-  }
-  const goal = value as Record<string, unknown>;
-  if (
-    typeof goal.goal_id !== "string"
-    || typeof goal.session_id !== "string"
-    || typeof goal.thread_id !== "string"
-    || typeof goal.objective !== "string"
-    || !isGoalStatus(goal.status)
-    || (goal.token_budget !== null && typeof goal.token_budget !== "number")
-    || typeof goal.tokens_used !== "number"
-    || typeof goal.time_used_seconds !== "number"
-    || typeof goal.created_at !== "string"
-    || typeof goal.updated_at !== "string"
-  ) {
-    throw new Error("goal_updated 事件中的 goal 字段无效");
-  }
-  assertGoalOwner(goal, owner);
-  return {
-    kind: "updated",
-    goal: goal as unknown as SessionGoal,
-  };
-}
-
-/** Goal 镜像只能应用权威 Session main Thread 的完整响应或事件。 */
-export function assertGoalOwner(
-  value: { session_id?: unknown; thread_id?: unknown },
-  owner: { session_id: string; thread_id: string },
-): void {
-  if (!owner.thread_id || value.session_id !== owner.session_id || value.thread_id !== owner.thread_id) {
-    throw new Error("Goal 归属与 Session main Thread 不一致");
-  }
-}
-
 export const GOAL_STATUS_LABELS: Record<SessionGoalStatus, string> = {
-  active: "进行中",
-  paused: "已暂停",
-  blocked: "已阻塞",
-  usage_limited: "用量受限",
-  budget_limited: "预算已用尽",
-  complete: "已完成",
+  active: t("goal.status.active"),
+  paused: t("goal.status.paused"),
+  blocked: t("goal.status.blocked"),
+  usage_limited: t("goal.status.usageLimited"),
+  budget_limited: t("goal.status.budgetLimited"),
+  complete: t("goal.status.complete"),
 };
 
 export function parseGoalSlashAction(args: string): GoalSlashAction {
@@ -97,9 +28,12 @@ export function parseGoalSlashAction(args: string): GoalSlashAction {
   if (!objective) {
     return { kind: "show" };
   }
+  if (/^edit(?=\s)/i.test(objective)) {
+    return { kind: "edit", objective: objective.slice(4).trim() };
+  }
   switch (objective.toLowerCase()) {
     case "edit":
-      return { kind: "edit" };
+      return { kind: "invalid-edit" };
     case "pause":
       return { kind: "pause" };
     case "resume":

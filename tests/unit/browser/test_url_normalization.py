@@ -7,8 +7,8 @@ from pathlib import Path
 def test_browser_url_targets_keep_defaults_and_reject_unsupported_protocols() -> None:
     script = """
 import assert from 'node:assert/strict';
-import { normalizeBrowserUrl } from './src/workspace-services/browser/server/url.js';
-import { BrowserSession } from './src/workspace-services/browser/server/browserSession.js';
+import { normalizeBrowserUrl } from './plugins/developer-tools/src/browser/server/url.js';
+import { BrowserSession } from './plugins/developer-tools/src/browser/server/browserSession.js';
 const cases = [
   ['www.baidu.com', 'https://www.baidu.com/'],
   ['127.0.0.1:8016/health', 'http://127.0.0.1:8016/health'],

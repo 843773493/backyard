@@ -98,7 +98,7 @@ def test_restart_process_uses_validated_command_and_platform_options(
     assert log_path.is_file()
     options = captured["options"]
     assert isinstance(options, dict)
-    assert options["cwd"] == command.working_directory
+    assert Path(options["cwd"]) == command.working_directory
     assert options["stdin"] == subprocess.DEVNULL
     assert options["stderr"] is options["stdout"]
     assert options["stdout"].closed

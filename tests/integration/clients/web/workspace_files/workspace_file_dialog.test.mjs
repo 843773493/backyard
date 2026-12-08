@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 
@@ -12,9 +12,9 @@ const run = await TestRunContext.fromTestFile(testFile).prepare();
 const root = resolve('src/clients/workbench'), upstream = './src/clients/workbench/upstream/src/vs/';
 const transform = sourceTransform(root, { commit: pinnedUpstreamCommit }, []);
 const bundle = join(run.artifactsDir, 'workspace-file-dialog.fixture.mjs');
-const sourcePaths = [testFile, ...['scripts/sourceTransform.mjs', 'scripts/fileDialogTransform.mjs',
+const sourcePaths = [testFile, ...['scripts/sourceTransform.mjs', 'scripts/workspace/fileDialogTransform.mjs',
   'upstream/src/vs/platform/files/common/fileService.ts', 'upstream/src/vs/workbench/services/dialogs/browser/simpleFileDialog.ts',
-  'src/agentApi.ts', 'src/workspaceContext.ts', 'src/workspaceFiles.ts'].map(path => 'src/clients/workbench/' + path),
+  'src/workspace/agentApi.ts', 'src/workspace/workspaceContext.ts', 'src/workspace/workspaceFiles.ts'].map(path => 'src/clients/workbench/' + path),
   'src/clients/web/src/api/http.ts'];
 const fingerprint = async () => Object.fromEntries(await Promise.all(sourcePaths.map(async path => [path, createHash('sha256').update(await readFile(path)).digest('hex')])));
 const fingerprints = await fingerprint(), observations = [], browserEvents = [];
@@ -29,8 +29,8 @@ export { FileOperationError, FileOperationResult, toFileOperationResult, toFileS
 export { NullLogService } from '${upstream}platform/log/common/log.js';
 export { UriIdentityService } from '${upstream}platform/uriIdentity/common/uriIdentityService.js';
 export { OperatingSystem } from '${upstream}base/common/platform.js';
-export { installBackendFiles, workspaceFileUri } from './src/clients/workbench/src/workspaceFiles.js';
-export { workspaceContext } from './src/clients/workbench/src/workspaceContext.js';
+export { installBackendFiles, workspaceFileUri } from './src/clients/workbench/src/workspace/workspaceFiles.js';
+export { workspaceContext } from './src/clients/workbench/src/workspace/workspaceContext.js';
 `;
 await writeFile(join(run.artifactsDir, 'workspace-file-dialog.ts'), fixture);
 const built = await build({ stdin: { contents: fixture, loader: 'ts', resolveDir: resolve('.') }, outfile: bundle,

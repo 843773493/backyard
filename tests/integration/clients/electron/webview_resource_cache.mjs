@@ -1,6 +1,6 @@
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
-import { runWebviewResourceCache } from '../web/quick_access/webview_resource_cache.mjs';
+import { runWebviewResourceCache } from '../../../support/workbench/scenarios/webview_resource_cache.mjs';
 import { observeImageCache } from './image_cache.mjs';
 import { launchElectron } from './launch.mjs';
 

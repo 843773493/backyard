@@ -283,6 +283,31 @@ describe("Session 资源失败后的权威重读", () => {
     expect(mounted.state().sessionResources).toEqual([result]);
   });
 
+  test("成功控制后迟到的旧清单不能覆盖回执，也不能阻止下一次真实刷新", async () => {
+    const oldRead = createDeferredResult<Response>();
+    const result = resource("停止后的权威资源", 7);
+    const other = { ...resource("另一端新建的资源", 1), resource_id: "term_other" };
+    let reads = 0;
+    installGatewayFetch(({ path }) => {
+      if (path.endsWith("/control")) return apiSuccessResponse({
+        session_id: SESSION_ID, resource_id: result.resource_id, kind: "terminal",
+        action: "cancel", status: "completed", resource: result,
+      });
+      reads++;
+      return reads === 1 ? oldRead.promise : apiSuccessResponse({ session_id: SESSION_ID, items: [result, other] });
+    });
+    const mounted = await mountResourceLoader();
+    const oldRefresh = mounted.loader().refreshSessionResources(SESSION_ID);
+    await flushReactEffects();
+    await mounted.loader().controlSessionResource("terminal", result.resource_id, "cancel");
+    expect(mounted.state().sessionResourcesLoading).toBe(false);
+    oldRead.release(apiSuccessResponse({ session_id: SESSION_ID, items: [resource("停止前的旧资源", 1)] }));
+    expect(await oldRefresh).toBe("stale");
+    expect(mounted.state().sessionResources).toEqual([result, other]);
+    expect(await mounted.loader().refreshSessionResources(SESSION_ID)).toBe("loaded");
+    expect(reads).toBe(3);
+  });
+
   test("成功回执也不能覆盖另一工作区中同 ID 会话的资源", async () => {
     const action = createDeferredResult<Response>();
     installGatewayFetch(({ path }) => path.endsWith("/control") ? action.promise : undefined);

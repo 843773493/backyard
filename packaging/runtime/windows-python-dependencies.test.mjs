@@ -62,7 +62,7 @@ async function observeDependencies(moduleUrl, scenario) {
     const result = installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot,
       crossBuild: scenario !== "native", run(command, args) {
         calls.push([command, args]);
-        if (args[0] === "export") {
+        if (args[0] === "scripts/plugins/export-python-requirements.mjs") {
           if (scenario === "export-failure") throw failureMarker;
           fs.writeFileSync(requirementsPath, locked);
         } else if (args.includes("--no-build")) {
@@ -71,7 +71,7 @@ async function observeDependencies(moduleUrl, scenario) {
           write("litellm_extra-1.0.0.dist-info/METADATA", "unrelated metadata");
           write("other/native.pyd", "Windows extension");
           if (scenario === "target-failure") throw failureMarker;
-        } else if (args.includes("--no-deps")) {
+        } else if (args.includes("--no-deps") && !args.includes("--requirements")) {
           for (const file of oldPackageFiles) assert.equal(fs.existsSync(path.join(sitePackagesRoot, file)), false);
           assert.equal(fs.existsSync(path.join(sitePackagesRoot, "lark")), false);
           assert.equal(fs.readFileSync(path.join(sitePackagesRoot, "litellm_extra/__init__.py"), "utf8"), "unrelated package");
@@ -92,19 +92,23 @@ async function observeDependencies(moduleUrl, scenario) {
     });
     assert.equal(result, undefined);
   } catch (error) { failure = error; }
-  const exportCommand = ["uv", ["export", "--locked", "--no-dev", "--format", "requirements-txt", "--output-file", requirementsPath]];
+  const sdkRequirements = path.join(outputRoot, "sdk-requirements.locked.txt");
+  const exportCommand = ["bun", ["scripts/plugins/export-python-requirements.mjs", requirementsPath, sdkRequirements]];
+  const sdkCommand = ["uv", ["pip", "install", "--target", path.join(runtimePackageRoot, "application"),
+    "--python-version", PYTHON_RUNTIME_WINDOWS_X64.version, "--no-deps", "--requirements", sdkRequirements]];
+  assert.deepEqual(calls.shift(), ["bun", ["scripts/plugins/prepare-product-sdk.mjs", "--check", "python"]]);
   const targetCommand = ["uv", ["pip", "install", "--target", sitePackagesRoot, "--python-version",
     PYTHON_RUNTIME_WINDOWS_X64.version, "--python-platform", "x86_64-pc-windows-msvc", "--no-build", "--requirements", crossRequirementsPath]];
   const sourceCommand = ["uv", ["pip", "install", "--target", sitePackagesRoot, "--no-deps",
     "commentjson==0.9.0", "lark_parser==0.12.0", "litellm==1.2.0"]];
   if (scenario === "native") {
     assert.equal(failure, undefined);
-    assert.deepEqual(calls, [exportCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--requirements", requirementsPath]]]);
+    assert.deepEqual(calls, [exportCommand, sdkCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--requirements", requirementsPath]]]);
     assert.equal(fs.existsSync(crossRequirementsPath), false);
     assert.equal(fs.readFileSync(path.join(sitePackagesRoot, "preexisting.so"), "utf8"), "native build leaves package content alone");
   } else {
-    const count = scenario === "export-failure" ? 1 : scenario === "target-failure" ? 2 : 3;
-    assert.deepEqual(calls, [exportCommand, targetCommand, sourceCommand].slice(0, count));
+    const count = scenario === "export-failure" ? 1 : scenario === "target-failure" ? 3 : 4;
+    assert.deepEqual(calls, [exportCommand, sdkCommand, targetCommand, sourceCommand].slice(0, count));
     if (scenario.endsWith("-failure")) assert.equal(failure, failureMarker);
     else if (scenario === "unexpected-native") {
       assert.match(failure?.message ?? "", /Windows 目标 Python 包含 Linux 原生扩展/);
@@ -141,27 +145,32 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
   fs.writeFileSync(path.join(projectRoot, "package.json"), '{"version":"fixture"}\n');
   fs.writeFileSync(path.join(projectRoot, "pyproject.toml"), "fixture");
-  for (const relative of ["app", "configs", "resources", "src/shared", "src/clients/web", "src/clients/workbench",
-    "src/workspace-services/protocol",
-    "src/workspace-services/terminal/protocol",
-    "src/workspace-services/terminal/shared", "src/workspace-services/terminal/client",
-    "src/workspace-services/browser/client", "src/workspace-services/browser/protocol",
-    "packages/launcher", "packaging/runtime", "scripts/plugins"]) {
+  for (const relative of ["app", "configs", "resources", "sdk", "src/shared", "src/clients/shared", "src/clients/web", "src/clients/workbench",
+    "plugins", "packages/ui", "src/clients/shared/web-ui/attach/terminal", "src/clients/shared/web-ui/attach/browser",
+    "packages/launcher", "packaging/runtime", "packaging/archives", "packaging/installers", "scripts/plugins"]) {
     fs.mkdirSync(path.join(projectRoot, relative), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, relative, "fixture.txt"), relative);
   }
   for (const [relative, content] of [
+    ["LICENSE", "fixture license\n"],
+    ["packages/ui/src/action-button/button.css", "fixture button"],
     ["bun.lock", "fixture lock\n"], ["uv.lock", "fixture lock\n"],
     ["packages/runtime-windows-x64/package.json", '{"version":"fixture"}\n'],
-    ["scripts/release/package-windows-x64.mjs", "export {};\n"],
+    ["scripts/release/package-runtime.mjs", "export {};\n"],
+    ["scripts/release/internal/package-product.mjs", "export {};\n"],
+    ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, content);
   }
-  for (const relative of ["node_modules/@xterm/xterm/css/xterm.css", "node_modules/@xterm/xterm/lib/xterm.js",
+  for (const relative of ["node_modules/@xterm/xterm/LICENSE", "node_modules/@xterm/addon-fit/LICENSE",
+    "node_modules/@xterm/addon-search/LICENSE", "node_modules/@xterm/addon-unicode11/LICENSE",
+    "src/clients/web/node_modules/@vscode/codicons/LICENSE", "src/clients/web/node_modules/@vscode/codicons/LICENSE-CODE",
+    "node_modules/@xterm/xterm/css/xterm.css", "node_modules/@xterm/xterm/lib/xterm.js",
     "node_modules/@xterm/addon-fit/lib/addon-fit.js", "node_modules/@xterm/addon-search/lib/addon-search.js",
+    "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js",
     "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css", "src/clients/web/node_modules/@vscode/codicons/dist/codicon.ttf"]) {
     const file = path.join(projectRoot, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, relative);
@@ -175,7 +184,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   let installations = 0;
   const context = createContext({ console, Buffer, process: {
     env: { BOXTEAM_PROJECT_ROOT: projectRoot }, cwd: () => projectRoot, arch: "x64",
-    platform: mode === "native" ? "win32" : "linux", argv: mode === "cross" ? ["--cross"] : [],
+    platform: mode === "native" ? "win32" : "linux", argv: ["node", "builder", ...(mode === "cross" ? ["--cross"] : [])],
   } });
   // 执行原构建入口全文及真实最小源码复制；下载、解包和依赖安装均停在明确边界。
   const module = new SourceTextModule(fs.readFileSync(new URL(builderUrl), "utf8"), { identifier: builderUrl, context });
@@ -242,7 +251,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["fixture-run", ["argument"], projectRoot],
   ]);
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/resources/fixture.txt"), "utf8"), "resources");
-  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/src/workspace-services/terminal/shared/fixture.txt"), "utf8"), "src/workspace-services/terminal/shared");
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/src/clients/shared/web-ui/attach/terminal/fixture.txt"), "utf8"), "src/clients/shared/web-ui/attach/terminal");
   return { scenario: mode, commands: commands.length };
 }
 

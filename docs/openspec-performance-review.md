@@ -40,7 +40,7 @@
 ### PERF-004：会话恢复不再等待无关工作区健康探测
 
 - 状态：已通过受控无响应目标的真实页面对照；未将其推广为真实远端故障或所有多目标场景已通过。
-- 位置：`src/clients/workbench/src/react/chatView.tsx::initialize` 改用 `gateway.workspaces(false)` 取得登记归属；原目标校验、实际 Session／Thread bootstrap 和显式全目标健康检查保留。
+- 位置：`src/clients/workbench/src/sessions/chatView.tsx::initialize` 改用 `gateway.workspaces(false)` 取得登记归属；原目标校验、实际 Session／Thread bootstrap 和显式全目标健康检查保留。
 - 根因：原初始化 Promise.all 默认探测所有登记工作区。A 已能提供正确会话时，仍等待无关 B 的 HTTP 超时。沿项目既有 `resolveWorkspaceTarget` 的登记读取边界消除该依赖，没有新增健康缓存；参考仓库原 ChatEditorInput 按明确 session resource 调用 `acquireOrLoadSession`，也不把打开单会话扩展为所有目标预检。
 - 对照：`integration-web-thread-restore-health` 使用正式 Workbench、真实 Gateway／A 后端，B 仅在外部健康 HTTP 边界保持无响应。旧实现 `run-cc4c3836e55e` 打开耗时2570.53ms，确有 `check_health=true` 请求，超过原2000ms预算；改后 `run-e5670d78c7b5` 耗时732.85ms，恢复期间登记请求均为 false。两次均核精确 Session／Thread、bootstrap200及原request_id，未调用模型。
 - 故障透明：修复后同一页面显式 `check_health=true` 耗时2118.27ms，B 仍显示 offline 和原 ReadTimeout，A 输入框继续可编辑。没有用登记路由的存在代替当前业务请求成功，也没有删除探测或吞掉故障。
@@ -85,7 +85,7 @@
 
 ## 证据入口
 
-- 规范：`openspec/changes/enforce-interactive-latency-budgets/`。
+- 规范：`openspec/changes/archive/2026-11-13-enforce-interactive-latency-budgets/`。
 - 定向命令：`bun run test:matrix -- --suite=e2e-web-interactive-latency`。
 - 最新正式原样本／浏览器输出／源码与构建收据：`out/tests/e2e/clients/web/test_interactive_latency/runs/run-1bd5f356f776/nodes/node-540209378b75/artifacts/`。
 - 本次准确命令、源码首尾指纹及实际退出码：`out/tests/temp/interactive_latency_current_20261105/artifacts/product-1793856490071999727.json`。

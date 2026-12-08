@@ -15,33 +15,27 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.web_workbench import (
-    web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
-)
-from tests.integration.backend.agents.test_gateway_http_skill_flow import (
+from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.paths import chromium_temporary_environment
+from tests.support.plugin_package import install_plugin_async
+from tests.support.skill_sources.http_source import (
     HttpSkillServer,
+    _reload,
 )
-from tests.integration.backend.agents.test_gateway_http_skill_flow import (
+from tests.support.skill_sources.http_source import (
     http_skill_server as http_skill_server,  # noqa: PLC0414
 )
-from tests.integration.backend.agents.test_plugin_skill_source_flow import (
+from tests.support.skill_sources.plugin_source import (
     NAME as PLUGIN_SKILL_NAME,
 )
-from tests.integration.backend.agents.test_plugin_skill_source_flow import (
+from tests.support.skill_sources.plugin_source import (
     _archive,
     _bind,
     _published,
 )
-from tests.integration.backend.agents.test_workspace_http_skill_flow import _reload
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
+from tests.support.workbench.metadata import (
     metadata_case as metadata_case,  # noqa: PLC0414
 )
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_port_reservations as metadata_port_reservations,  # noqa: PLC0414
-)
-from tests.support.model_stream.config import ModelStreamReplay
-from tests.support.paths import chromium_temporary_environment
-from tests.support.plugin_package import install_plugin_async
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -49,11 +43,8 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture(autouse=True)
-def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
-    assets = Path(prepared) if prepared else request.getfixturevalue("web_workbench_assets")
-    assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+def metadata_web_assets(resource_web_assets: Path) -> Path:
+    return resource_web_assets
 
 
 async def test_local_and_http_skills_discover_open_and_fail_without_runtime_or_refetch(
@@ -79,17 +70,18 @@ async def test_local_and_http_skills_discover_open_and_fail_without_runtime_or_r
 
     config_path = workspace / ".boxteam/workspace.jsonc"
     config = commentjson.loads(config_path.read_text())
-    config.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {
+    workspace_settings = config["settings"]["workspace"]
+    workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {
         "url": str(client.base_url).rstrip("/"), "timeout_seconds": 5,
     }
-    config.setdefault("resources", {}).setdefault("skill_sources", {})["sources"] = sources("a")
+    workspace_settings.setdefault("resources", {}).setdefault("skill_sources", {})["sources"] = sources("a")
     await _reload(client, config_path, config)
     assert len(source.requests) == 2
     other = prepare_default_test_workspace(workspace_root=workspace.with_name("skill-B"),
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
     other_config = install_test_workspace_config(workspace_root=other, config_path=config_path,
         schema_path=context.project_root / "configs/workspace_schema.jsonc")
-    config["resources"]["skill_sources"]["sources"] = sources("b")
+    workspace_settings["resources"]["skill_sources"]["sources"] = sources("b")
     other_config.write_text(json.dumps(config, ensure_ascii=False))
     (workspace / "AGENTS.md").write_text("# 工作区 A 根来源\n", encoding="utf-8")
     (other / "AGENTS.md").write_text("# 工作区 B 根来源\n", encoding="utf-8")

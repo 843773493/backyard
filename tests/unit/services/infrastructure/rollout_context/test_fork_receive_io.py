@@ -189,11 +189,17 @@ async def test_import_cleanup_failure_keeps_native_cause_and_original_transport(
 
 
 @pytest.fixture
-def import_case(capture_files, transfer_request, tmp_path):
+def import_case(capture_files, transfer_request, tmp_path, request):
     source = capture_files
     rollout = source.snapshot.captured_root / "rollout"
+    need_large_chunks = getattr(request, "param", False)
     for index in range(9):
-        payload = b"large" * transfer.FORK_TRANSFER_CHUNK_BYTES if index == 0 else f"part-{index}".encode()
+        if index == 0:
+            payload = b"large" * transfer.FORK_TRANSFER_CHUNK_BYTES
+        elif need_large_chunks:
+            payload = bytes([index]) * (transfer.FORK_TRANSFER_CHUNK_BYTES + 1)
+        else:
+            payload = f"part-{index}".encode()
         (rollout / f"part-{index:02}.bin").write_bytes(payload)
     snapshot = replace(source.snapshot, rollout=replace(source.snapshot.rollout, files=_tree_manifest(rollout)))
     marker = source_capture.publish_captured_snapshot(source.record, snapshot)
@@ -209,20 +215,9 @@ def import_case(capture_files, transfer_request, tmp_path):
 
 
 @pytest.mark.parametrize("fail", [False, True], ids=["drain-page", "cancel-writers"])
+@pytest.mark.parametrize("import_case", [True], indirect=True, ids=["chunked"])
 async def test_import_keeps_workers_busy_and_settles_them_before_publication_or_cleanup(import_case, fail, monkeypatch):
     case = import_case
-    # 用真正需要分块的文件保留 worker 调度/取消证明；小文件另验批内复用。
-    for index in range(1, 9):
-        (case.source.snapshot.captured_root / f"rollout/part-{index:02}.bin").write_bytes(
-            bytes([index]) * (transfer.FORK_TRANSFER_CHUNK_BYTES + 1),
-        )
-    snapshot = replace(case.snapshot, rollout=replace(case.snapshot.rollout,
-        files=_tree_manifest(case.source.snapshot.captured_root / "rollout")))
-    marker = source_capture.publish_captured_snapshot(case.record, snapshot)
-    case.record = replace(case.record, snapshot_sha256=snapshot.snapshot_sha256, marker_sha256=marker,
-        source_point_json=snapshot.source_point.frozen_json(preimage_hash=case.record.preimage_hash,
-            snapshot_sha256=snapshot.snapshot_sha256, marker_sha256=marker))
-    case.snapshot, case.original = snapshot, case.source.bytes()
     last_file = asyncio.Event()
     large_waiting = asyncio.Event()
     active = peak = 0
@@ -287,19 +282,28 @@ async def test_import_keeps_workers_busy_and_settles_them_before_publication_or_
     assert active == 0 and 1 < peak <= 4 and case.source.bytes() == case.original
 
 
-@pytest.mark.parametrize("corrupt", [False, True], ids=["shared-page", "corrupt-inline"])
-async def test_import_small_files_share_pages_and_keep_final_frozen_verification(import_case, corrupt):
+@pytest.mark.parametrize("fault", [None, "corrupt-inline", "interrupt-next-page"], ids=["shared-page", "corrupt-inline", "interrupt-next-page"])
+async def test_import_small_files_share_pages_and_keep_final_frozen_verification(import_case, fault, monkeypatch):
     case = import_case
     calls = []
+    failure = ConnectionError("第二页中断")
+    interrupted = False
+    if fault == "interrupt-next-page":
+        monkeypatch.setattr(transfer, "FORK_TRANSFER_FILE_BATCH", 4)
 
     class Transport:
         async def fork_transfer(self, request: transfer.SessionForkTransferRequest) -> transfer.SessionForkTransferResultDTO:
+            nonlocal interrupted
             calls.append(request)
+            assert request.capture.to_record() == case.record
             if request.action == "capture":
                 return transfer.SessionForkTransferResultDTO(capture=transfer.ForkSourceCaptureDTO.from_record(case.record))
             if request.action == "files":
+                if fault == "interrupt-next-page" and not interrupted and request.cursor:
+                    interrupted = True
+                    raise failure
                 reply = transfer.export_file_batch(case.source.sessions, case.record, request.cursor)
-                if corrupt:
+                if fault == "corrupt-inline":
                     files = [file.model_copy(update={"content_base64": transfer.base64.b64encode(
                         b"x" * file.size_bytes).decode("ascii")}) if file.name.endswith("part-01.bin") else file
                         for file in reply.files]
@@ -309,8 +313,15 @@ async def test_import_small_files_share_pages_and_keep_final_frozen_verification
             assert len(case.original[request.file_name]) > transfer.FORK_TRANSFER_CHUNK_BYTES
             return transfer.export_file_chunk(case.source.sessions, case.record, request.file_name, request.offset)
 
+    if fault == "interrupt-next-page":
+        with pytest.raises(ConnectionError) as caught:
+            await transfer.import_captured_artifact(Transport(), case.request, case.target, case.record)
+        assert caught.value is failure
+        assert [request.cursor for request in calls if request.action == "files"] == [0, 4]
+        assert not transfer.capture_directory(case.target, case.record).exists()
+        calls.clear()
     operation = transfer.import_captured_artifact(Transport(), case.request, case.target, case.record)
-    if corrupt:
+    if fault == "corrupt-inline":
         with pytest.raises(RuntimeError, match="files hash/length"):
             await operation
         assert not transfer.capture_directory(case.target, case.record).exists()
@@ -319,6 +330,8 @@ async def test_import_small_files_share_pages_and_keep_final_frozen_verification
         root = transfer.capture_directory(case.target, case.record)
         assert {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()} == case.original
         assert received.snapshot_sha256 == case.snapshot.snapshot_sha256 and marker == case.record.marker_sha256
+    if fault == "interrupt-next-page":
+        assert [request.cursor for request in calls if request.action == "files"] == list(range(0, len(case.original), 4))
     assert sum(request.action == "chunk" for request in calls) == sum(
         (len(content) + transfer.FORK_TRANSFER_CHUNK_BYTES - 1) // transfer.FORK_TRANSFER_CHUNK_BYTES
         for content in case.original.values() if len(content) > transfer.FORK_TRANSFER_CHUNK_BYTES

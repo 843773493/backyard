@@ -9,22 +9,27 @@ from typing import cast
 
 from pydantic import JsonValue
 
-from app.core.background_task_contracts import (
-    ACTIVE_TASK_STATUSES,
+from app.abstractions.mcp_connection_wait import MCP_CONNECTION_WAIT_KIND
+from app.core.session_control_thread_catalog.thread_catalog import read_fence_row
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.core.sqlite_state import load_sql
+from app.domain.background_work import (
+    ACTIVE_BACKGROUND_TASK_STATUSES,
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
     BackgroundTaskStatus,
     BackgroundTaskStep,
+    BackgroundTaskSummary,
 )
-from app.core.session_control_thread_catalog.thread_catalog import read_fence_row
-from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.sqlite_state import load_sql
 
 BACKGROUND_TASKS_DDL = load_sql(__package__, "migrations/background_tasks.sql")
 BACKGROUND_TASKS_ACTIVE_DDL = load_sql(__package__, "migrations/idx_background_tasks_active.sql")
 
 
 def background_task_from_row(row: sqlite3.Row) -> BackgroundTaskHandle:
+    metadata = json.loads(row["metadata_json"])
+    if row["result_json"] is not None:
+        metadata["result"] = json.loads(row["result_json"])
     return BackgroundTaskHandle(
         task_id=row["task_id"], session_id=row["session_id"],
         thread_id=row["thread_id"], agent_id=row["agent_id"],
@@ -37,16 +42,20 @@ def background_task_from_row(row: sqlite3.Row) -> BackgroundTaskHandle:
         created_at=datetime.fromisoformat(row["created_at"]),
         started_at=datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
         ended_at=datetime.fromisoformat(row["ended_at"]) if row["ended_at"] else None,
-        metadata=json.loads(row["metadata_json"]),
+        metadata=metadata,
     )
 
 
 class BackgroundWorkMixin:
     """仅依赖宿主连接、事务与 mailbox 同事务插入方法；不持有运行实体。"""
 
+    def _notify_background_task(self, handle: BackgroundTaskHandle) -> None:
+        self.notify_change(self.database_path, thread_id=handle.thread_id, topic=handle.descriptor.kind)
+
     def create_background_task(
         self, *, task_id: str, session_id: str, thread_id: str, agent_id: str,
         descriptor: BackgroundTaskDescriptor, checkpoint: dict[str, JsonValue], preimage_hash: str,
+        request_context: dict[str, str | None] | None = None,
     ) -> BackgroundTaskHandle:
         with self._write_transaction() as connection:
             existing = connection.execute(
@@ -66,6 +75,9 @@ class BackgroundWorkMixin:
             )
             if lease.state != "active" or lease.captured_lifecycle_generation != fence["generation"]:
                 raise RuntimeError("后台任务创建缺少当前 lifecycle lease")
+            metadata = dict(descriptor.payload)
+            if request_context is not None:
+                metadata["request_context"] = request_context
             connection.execute(
                 "INSERT INTO background_tasks "
                 "(task_id,session_id,thread_id,agent_id,descriptor_json,preimage_hash,"
@@ -74,11 +86,13 @@ class BackgroundWorkMixin:
                 (task_id, session_id, thread_id, agent_id,
                  descriptor.model_dump_json(), preimage_hash,
                  json.dumps(checkpoint, ensure_ascii=False), lease.lease_id,
-                 lease.created_at, json.dumps(descriptor.payload, ensure_ascii=False)),
+                 lease.created_at, json.dumps(metadata, ensure_ascii=False)),
             )
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        self._notify_background_task(handle)
+        return handle
 
     def get_background_task(self, task_id: str) -> BackgroundTaskHandle | None:
         self._ensure_open()
@@ -102,6 +116,45 @@ class BackgroundWorkMixin:
         ).fetchall()
         return [background_task_from_row(row) for row in rows]
 
+    def list_background_task_summaries(self, *, include_history: bool) -> list[BackgroundTaskSummary]:
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT task_id,session_id,thread_id,agent_id,json_extract(descriptor_json,'$.kind') AS task_name,"
+            "json_extract(descriptor_json,'$.version') AS descriptor_version,status,created_at,started_at,ended_at,metadata_json "
+            "FROM background_tasks WHERE "
+            + ("status<>'deleted'" if include_history else "status IN ('pending','running','reconcile_required')")
+            + " ORDER BY created_at,task_id"
+        )
+        return [BackgroundTaskSummary(
+            task_id=row["task_id"], session_id=row["session_id"], thread_id=row["thread_id"],
+            agent_id=row["agent_id"], task_name=row["task_name"], descriptor_version=row["descriptor_version"],
+            status=row["status"], created_at=datetime.fromisoformat(row["created_at"]),
+            started_at=datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
+            ended_at=datetime.fromisoformat(row["ended_at"]) if row["ended_at"] else None,
+            metadata=json.loads(row["metadata_json"]),
+        ) for row in rows]
+
+    def background_thread_wakeups(self, thread_id: str, *, limit: int) -> list[dict[str, object]]:
+        """只查可提交同 Thread 后续执行的既有任务；派生执行和 mailbox emitter 不进入。"""
+        self._ensure_open()
+        return [dict(row) for row in self._connection.execute(
+            """SELECT task_id, status, json_extract(checkpoint_json,'$.phase') AS phase,
+                      json_extract(descriptor_json,'$.kind') AS kind
+               FROM background_tasks
+               WHERE thread_id=? AND status IN ('pending','running','reconcile_required')
+                 AND json_extract(descriptor_json,'$.kind')=?
+                 AND json_extract(checkpoint_json,'$.wait_expired') IS NOT 1
+               ORDER BY created_at,task_id LIMIT ?""",
+            (thread_id, MCP_CONNECTION_WAIT_KIND, limit),
+        )]
+
+    def list_unsettled_background_tasks(self) -> list[BackgroundTaskHandle]:
+        self._ensure_open()
+        return [background_task_from_row(row) for row in self._connection.execute(
+            "SELECT t.* FROM background_tasks t JOIN session_operation_leases l ON l.lease_id=t.lease_id "
+            "WHERE t.status NOT IN ('pending','running','reconcile_required') AND l.state IN ('active','settling')"
+        )]
+
     def claim_background_task(
         self, task_id: str, *, expected_token: int, runtime_generation: int,
         reconcile: bool = False,
@@ -122,9 +175,46 @@ class BackgroundWorkMixin:
             ).rowcount
             if updated != 1:
                 raise RuntimeError(f"后台任务领取 CAS 失败: {task_id}, token={expected_token}")
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        self._notify_background_task(handle)
+        return handle
+
+    def retry_background_task(
+        self, task_id: str, *, expected_token: int, deadline: datetime, request_context: dict[str, str | None],
+    ) -> BackgroundTaskHandle:
+        """显式前台补尝试复用原 task；终态 lease 保持不可逆，只新建一次 retry lease。"""
+        with self._write_transaction() as connection:
+            row = connection.execute("SELECT * FROM background_tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            if row["status"] != "failed" or row["fencing_token"] != expected_token or row["external_effect_pending"]:
+                raise RuntimeError(f"后台补尝试 CAS 失败: {task_id}, token={expected_token}")
+            previous = self.get_lease(row["lease_id"])
+            if previous.operation_identity != task_id or previous.state != "failed":
+                raise RuntimeError(f"后台任务已使用补尝试或原 lease 未结算: {task_id}")
+            lease = self.create_or_get_lease(
+                operation_kind="runtime_owner", operation_identity=f"{task_id}:foreground-retry:1",
+                preimage_hash=row["preimage_hash"], recovery_ref=f"background_task:{task_id}",
+                expected_generation=previous.captured_lifecycle_generation, transaction_connection=connection,
+            )
+            if lease.state != "active":
+                raise RuntimeError(f"后台任务唯一补尝试已经结算: {task_id}")
+            changed = connection.execute(
+                "UPDATE background_tasks SET status='pending',lease_id=?,ended_at=NULL,"
+                "fencing_token=fencing_token+1,runtime_generation=0,"
+                "metadata_json=json_set(json_remove(metadata_json,'$.status_note'),'$.deadline',?,"
+                "'$.request_context',json(?)) "
+                "WHERE task_id=? AND status='failed' AND fencing_token=?",
+                (lease.lease_id, deadline.isoformat(), json.dumps(request_context),
+                 task_id, expected_token),
+            ).rowcount
+            if changed != 1:
+                raise RuntimeError(f"后台补尝试 CAS 失败: {task_id}, token={expected_token}")
+            handle = background_task_from_row(connection.execute("SELECT * FROM background_tasks WHERE task_id=?", (task_id,)).fetchone())
+        self._notify_background_task(handle)
+        return handle
 
     def mark_background_external_effect(self, task_id: str, *, token: int) -> None:
         with self._write_transaction() as connection:
@@ -156,7 +246,7 @@ class BackgroundWorkMixin:
                 ):
                     raise RuntimeError("后台任务消息不能越过精确 thread/agent 归属")
                 self._insert_background_message(connection, message)
-            metadata = json.loads(row["metadata_json"])
+            result_json = row["result_json"]
             if step.result is not None:
                 result = dict(step.result)
                 result_messages = []
@@ -171,18 +261,21 @@ class BackgroundWorkMixin:
                     result_messages.append(json.loads(message["message_json"]))
                 if step.result_message_ids:
                     result["messages"] = result_messages
-                metadata["result"] = result
+                result_json = json.dumps(result, ensure_ascii=False)
             connection.execute(
                 "UPDATE background_tasks SET checkpoint_json=?,external_effect_pending=0,"
-                "status=?,ended_at=?,metadata_json=? WHERE task_id=? AND fencing_token=?",
+                "status=?,ended_at=?,result_json=? WHERE task_id=? AND fencing_token=?",
                 (json.dumps(step.checkpoint, ensure_ascii=False),
                  "completed" if step.completed else "running",
                  datetime.now(UTC).isoformat() if step.completed else None,
-                 json.dumps(metadata, ensure_ascii=False), task_id, token),
+                 result_json, task_id, token),
             )
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        if step.completed:
+            self._notify_background_task(handle)
+        return handle
 
     def finish_background_task(
         self, task_id: str, *, token: int, status: BackgroundTaskStatus,
@@ -198,7 +291,7 @@ class BackgroundWorkMixin:
                 raise KeyError(task_id)
             if row["fencing_token"] != token:
                 raise RuntimeError(f"后台任务终结 fencing 失败: {task_id}")
-            if row["status"] not in ACTIVE_TASK_STATUSES and status != "deleted":
+            if row["status"] not in ACTIVE_BACKGROUND_TASK_STATUSES and status != "deleted":
                 return background_task_from_row(row)
             metadata = json.loads(row["metadata_json"])
             if note is not None:
@@ -206,9 +299,11 @@ class BackgroundWorkMixin:
             connection.execute(
                 "UPDATE background_tasks SET status=?,ended_at=?,metadata_json=? "
                 "WHERE task_id=? AND fencing_token=?",
-                (status, None if status in ACTIVE_TASK_STATUSES else datetime.now(UTC).isoformat(),
+                (status, None if status in ACTIVE_BACKGROUND_TASK_STATUSES else datetime.now(UTC).isoformat(),
                  json.dumps(metadata, ensure_ascii=False), task_id, token),
             )
-            return background_task_from_row(connection.execute(
+            handle = background_task_from_row(connection.execute(
                 "SELECT * FROM background_tasks WHERE task_id=?", (task_id,),
             ).fetchone())
+        self._notify_background_task(handle)
+        return handle

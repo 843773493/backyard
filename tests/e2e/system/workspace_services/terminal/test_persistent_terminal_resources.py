@@ -3,21 +3,36 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
-from urllib.parse import urlencode
 
+import commentjson
 import httpx
 import pytest
 import websockets
 
+from app.schemas.gateway.service_plugin import PluginBinding
 from tests.e2e.system.workspace_services.terminal.terminal_history_fixture import (
     seed_historical_terminal_checkpoint,
 )
-from tests.e2e.system.workspace_services.terminal.terminal_process_helpers import (
+from tests.harness.python.developer_tools_gateway import PluginServiceEndpoint
+from tests.harness.python.run_context import TestRunContext
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
+from tests.support.ports import TestFilePorts
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
+    workspace_id_from_response,
+)
+from tests.support.session_navigation.http_operations import submit_navigation_operation
+from tests.support.terminal_runtime.process_observation import (
     prepare_empty_terminal_e2e_workspace,
 )
-from tests.harness.python.terminal_plugin import TerminalPluginGateway
-from tests.support.session_navigation.http_operations import submit_navigation_operation
+from tests.support.workspaces import clear_test_provider_api_keys
 
 
 async def _recv_ws_type(websocket, expected_type: str) -> dict[str, object]:
@@ -34,23 +49,77 @@ async def _recv_ws_type(websocket, expected_type: str) -> dict[str, object]:
     raise TimeoutError(f"未收到 WebSocket 消息: {expected_type}")
 
 
-def _terminal_api_url(gateway: TerminalPluginGateway, suffix: str) -> str:
-    return (
-        f"{gateway.http_service_url}{suffix}?"
-        + urlencode({"package_version": "0.1.0", "workspace_id": gateway.workspace_id})
-    )
-
-
 @pytest.fixture(scope="module")
 def e2e_workspace_root_path() -> str:
     return prepare_empty_terminal_e2e_workspace(Path(__file__))
 
 
-def _terminal_api_url(gateway: TerminalPluginGateway, suffix: str) -> str:
-    return (
-        f"{gateway.http_service_url}{suffix}?"
-        + urlencode({"package_version": "0.1.0", "workspace_id": gateway.workspace_id})
+@pytest.fixture(scope="module")
+async def persistent_terminal_gateway(
+    request: pytest.FixtureRequest,
+    e2e_workspace_root_path: str,
+    e2e_workspace_config_path: str,
+    e2e_service_ports: TestFilePorts,
+    prepared_developer_tools_package: Path,
+) -> AsyncIterator[PluginServiceEndpoint]:
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    home = context.boxteam_home_for_node(request.node.nodeid)
+    installation = seed_developer_tools_package(prepared_developer_tools_package, home)
+    port = e2e_service_ports.port(48)
+    base_url = f"http://127.0.0.1:{port}"
+    config_path = Path(e2e_workspace_config_path)
+    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+    clear_test_provider_api_keys(config)
+    workspace = config["settings"]["workspace"]
+    connection = workspace.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})
+    connection["url"] = base_url
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    gateway = start_gateway_process(
+        workspace_root=Path(e2e_workspace_root_path),
+        default_backend_url=None,
+        port=port,
+        boxteam_home=home,
+        artifacts_dir=context.run_root / "artifacts",
+        extra_env={"BOXTEAM_DEFAULT_BACKEND_PORT": str(e2e_service_ports.port(0))},
     )
+    try:
+        async with httpx.AsyncClient(
+            base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False,
+        ) as gateway_client:
+            response = await gateway_client.get("/api/gateway/workspaces")
+            response.raise_for_status()
+            active = response.json()["data"]["active_workspace"]
+            gateway_id, workspace_id = active["gateway_id"], active["workspace_id"]
+            headers = {
+                **LOCAL_TOKEN_HEADERS,
+                "X-BoxTeam-Workspace-Id": workspace_id,
+                "X-BoxTeam-Target-Gateway-Id": gateway_id,
+            }
+            response = await gateway_client.get("/api/v1/workspace", headers=headers)
+            assert workspace_id_from_response(response) == workspace_id
+            plugins = await enable_developer_tools_plugins(
+                gateway_client, gateway_id=gateway_id, workspace_id=workspace_id,
+                plugin_ids=("terminal",), package_version=installation.name,
+            )
+        terminal = plugins["terminal"]
+        yield PluginServiceEndpoint(
+            gateway_url=base_url, gateway_id=gateway_id, workspace_id=workspace_id,
+            workspace_headers=headers,
+            instance=terminal["instance"],
+            binding=PluginBinding.model_validate(terminal["binding"]),
+        )
+    finally:
+        close_gateway_process(gateway)
+
+
+@pytest.fixture
+async def client(persistent_terminal_gateway: PluginServiceEndpoint) -> AsyncIterator[httpx.AsyncClient]:
+    gateway = persistent_terminal_gateway
+    async with httpx.AsyncClient(
+        base_url=gateway.gateway_url, headers=gateway.workspace_headers, timeout=30, trust_env=False,
+    ) as connection:
+        yield connection
 
 
 async def _create_resource(
@@ -99,10 +168,10 @@ async def _grant(client: httpx.AsyncClient, resource: dict[str, object]) -> str:
 
 @pytest.mark.asyncio
 async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
-    terminal_plugin_gateway: TerminalPluginGateway,
+    persistent_terminal_gateway: PluginServiceEndpoint,
     client: httpx.AsyncClient,
 ) -> None:
-    gateway = terminal_plugin_gateway
+    gateway = persistent_terminal_gateway
     resource = await _create_resource(client, "Persistent Terminal Resource Test")
     terminal_id = resource["resource_id"]
     source = resource["source_thread"]
@@ -224,20 +293,20 @@ async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
 
 @pytest.mark.asyncio
 async def test_terminal_resize_does_not_create_fake_newlines_or_input(
-    terminal_plugin_gateway: TerminalPluginGateway,
+    persistent_terminal_gateway: PluginServiceEndpoint,
     client: httpx.AsyncClient,
 ) -> None:
-    gateway = terminal_plugin_gateway
+    gateway = persistent_terminal_gateway
     resource = await _create_resource(client, "Terminal Resize Regression")
     terminal_id = resource["resource_id"]
     async with httpx.AsyncClient(
         base_url=gateway.gateway_url,
-        headers=gateway.workspace_headers,
+        headers={**gateway.workspace_headers, "X-BoxTeam-Resource-Owner": "workspace-terminal"},
         timeout=5,
     ) as transport:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            candidate = (await transport.get(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))).json()[
+            candidate = (await transport.get(gateway.http_service_url(f"/api/terminals/{terminal_id}"))).json()[
                 "data"
             ]
             if str(candidate["buffer"]).endswith("$ "):
@@ -263,7 +332,7 @@ async def test_terminal_resize_does_not_create_fake_newlines_or_input(
             )
             await _recv_ws_type(websocket, "attached")
             await asyncio.sleep(0.1)
-            before = (await transport.get(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))).json()[
+            before = (await transport.get(gateway.http_service_url(f"/api/terminals/{terminal_id}"))).json()[
                 "data"
             ]
             for _ in range(12):
@@ -271,7 +340,7 @@ async def test_terminal_resize_does_not_create_fake_newlines_or_input(
                     json.dumps({"type": "resize", "cols": 80, "rows": 24})
                 )
             await asyncio.sleep(0.15)
-            unchanged = (await transport.get(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))).json()[
+            unchanged = (await transport.get(gateway.http_service_url(f"/api/terminals/{terminal_id}"))).json()[
                 "data"
             ]
             assert unchanged["sequence"] == before["sequence"]
@@ -284,7 +353,7 @@ async def test_terminal_resize_does_not_create_fake_newlines_or_input(
                     json.dumps({"type": "resize", "cols": cols, "rows": 24})
                 )
             await asyncio.sleep(0.2)
-        resized = (await transport.get(_terminal_api_url(gateway, f"/api/terminals/{terminal_id}"))).json()["data"]
+        resized = (await transport.get(gateway.http_service_url(f"/api/terminals/{terminal_id}"))).json()["data"]
         assert resized["last_input"] is None and resized["last_input_source"] is None
         assert "\r\x1b[K\r" in resized["display_buffer"]
         assert "\r\n\x1b[K\r\n" not in resized["display_buffer"]
@@ -308,11 +377,9 @@ async def test_terminal_resize_does_not_create_fake_newlines_or_input(
 
 @pytest.mark.asyncio
 async def test_historical_terminal_checkpoint_does_not_create_resource_owner(
-    terminal_plugin_gateway: TerminalPluginGateway,
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
 ) -> None:
-    del terminal_plugin_gateway
     response = await client.post(
         "/api/v1/sessions", json={"title": "Historical Terminal Resource Test"}
     )
@@ -334,22 +401,15 @@ async def test_historical_terminal_checkpoint_does_not_create_resource_owner(
 
 @pytest.mark.asyncio
 async def test_workspace_terminal_survives_source_session_delete(
-    terminal_plugin_gateway: TerminalPluginGateway,
     client: httpx.AsyncClient,
 ) -> None:
-    del terminal_plugin_gateway
     resource = await _create_resource(
         client, "Workspace terminal survives source", scope="workspace"
     )
     terminal_id = resource["resource_id"]
-    client.headers.update(
-        {
-            "X-BoxTeam-Gateway-Id": "gateway_0123456789abcdef0123456789abcdef",
-            "X-BoxTeam-Navigation-Actor": "local",
-        }
-    )
     receipt = await submit_navigation_operation(
-        client, "delete_session", target_node_id=resource["source_thread"]["session_id"]
+        client, "delete_session", target_node_id=resource["source_thread"]["session_id"],
+        wait_for_settlement=True,
     )
     assert receipt["state"] == "committed", receipt
     survivor = (await client.get(f"/api/v1/resources/{terminal_id}")).json()["data"]

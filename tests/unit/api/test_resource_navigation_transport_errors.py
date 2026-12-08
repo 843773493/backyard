@@ -97,8 +97,9 @@ def test_remote_http_failure_does_not_republish_response_detail(
     assert len(failure.requests) == len(failure.responses) == 1
     assert failure.responses[0].json()["detail"] == detail
     assert failure.requests[0].headers["X-Request-ID"] == REQUEST_ID
-    diagnostics = [record for record in caplog.records if record.exc_info and isinstance(record.exc_info[1], httpx.HTTPStatusError)]
+    diagnostics = [record for record in caplog.records if record.name == "app.core.failures"]
     assert len(diagnostics) == 1 and "navigation-http-sentinel" in caplog.text
+    assert "HTTPStatusError" in diagnostics[0].getMessage()
 
 
 def test_remote_http_failure_survives_diagnostic_sink_error(
@@ -106,15 +107,15 @@ def test_remote_http_failure_survives_diagnostic_sink_error(
 ) -> None:
     client, failure = navigation_api
     failure.detail = "/private/navigation-http-sentinel"
-    logged: list[BaseException] = []
+    logged: list[str] = []
     sink_error = OSError(5, "诊断写入失败", "/private/navigation-log-sentinel")
 
     def broken_sink(
-        _message: str, *args: object, exc_info: BaseException,
+        message: str, *args: object,
         extra: Mapping[str, object] | None = None,
     ) -> None:
         assert extra is None
-        logged.append(exc_info)
+        logged.append(message % args)
         raise sink_error
 
     monkeypatch.setattr(failures.logger, "error", broken_sink)
@@ -122,7 +123,6 @@ def test_remote_http_failure_survives_diagnostic_sink_error(
     assert response.status_code == 500 and response.json()["request_id"] == REQUEST_ID
     assert "navigation-http-sentinel" not in response.text and "navigation-log-sentinel" not in response.text
     assert "diagnostic_sink_error=OSError" in response.json()["detail"]
-    original, = logged
-    assert isinstance(original, httpx.HTTPStatusError) and original.response is failure.responses[0]
-    notes = "\n".join(original.__notes__)
-    assert "navigation-http-sentinel" in notes and "navigation-log-sentinel" in notes
+    diagnostic, = logged
+    assert "HTTPStatusError" in diagnostic and "navigation-http-sentinel" in diagnostic
+    assert failure.responses[0].json()["detail"] == failure.detail

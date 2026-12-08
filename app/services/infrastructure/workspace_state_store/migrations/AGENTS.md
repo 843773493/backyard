@@ -1,10 +1,11 @@
 # 目录用途
 
-保存WorkspaceStateStore 的静态版本迁移。
+保存 WorkspaceStateStore 的版本迁移。
 
 # 可修改内容
 
-- 所属 owner 的 SQL 资产。
+- 所属 owner 的 SQL 资产，以及使用原业务解析器回填索引的版本化协调模块。
+- Goal 操作事实只保存稳定身份、载荷摘要和有界原回执，应用事实须与原 Goal 状态在同一事务提交。
 
 # 不可修改内容
 

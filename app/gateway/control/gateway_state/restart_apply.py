@@ -480,6 +480,7 @@ class GatewayRestartApplyMixin:
                     (candidate_id, target_generation, fencing_token),
                 )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise

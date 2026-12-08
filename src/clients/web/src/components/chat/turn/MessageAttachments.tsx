@@ -1,6 +1,12 @@
+import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import { createPortal } from "react-dom";
 import type { AttachmentRef } from "../../../types/backend";
+import AttachmentFileIcon from "../../cards/AttachmentFileIcon";
+import TooltipButton from "../../overlays/TooltipButton";
+import { TranscriptEditorContext, useChatItemMenu, type ChatItemMenuAction } from "../itemContextMenu";
+import { TranscriptMediaViewer } from "../TranscriptMedia";
+import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
 import { useMessageMediaSources } from "../../../hooks/media/useMessageMediaSources";
 import {
   buildMessageMediaItems,
@@ -9,145 +15,78 @@ import {
   type MessageAttachment,
 } from "../../../utils/media/messageMedia";
 
-function fallbackLabel(kind: MessageMediaKind): string {
-  if (kind === "image") {
-    return "IMG";
-  }
-  if (kind === "audio") {
-    return "AUDIO";
-  }
-  if (kind === "video") {
-    return "VIDEO";
-  }
-  return "FILE";
-}
-
-function ImageViewer({
-  items,
-  initialIndex,
-  apiPort,
-  sessionId,
-  workspaceId,
-  onClose,
-}: {
-  items: MessageMediaItem[];
-  initialIndex: number;
+function AttachmentViewer({ item, kind, images, apiPort, sessionId, workspaceId, onMove, onClose }: {
+  item: MessageMediaItem;
+  kind: Exclude<MessageMediaKind, "file">;
+  images: MessageMediaItem[];
   apiPort: number;
   sessionId: string;
   workspaceId?: string | null;
+  onMove: (item: MessageMediaItem) => void;
   onClose: () => void;
-}): React.ReactNode {
-  const [index, setIndex] = React.useState(initialIndex);
-  const [scale, setScale] = React.useState(1);
-  const item = items[index];
-  const nearbyItems = React.useMemo(() => {
-    const indexes = new Set([
-      index,
-      (index - 1 + items.length) % items.length,
-      (index + 1) % items.length,
-    ]);
-    return items.filter((_, itemIndex) => indexes.has(itemIndex));
-  }, [index, items]);
-  const { sources } = useMessageMediaSources(
-    nearbyItems,
-    apiPort,
-    sessionId,
-    workspaceId,
-    "original",
-  );
-  const source = sources.get(item.id);
-
-  React.useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      } else if (event.key === "ArrowLeft" && items.length > 1) {
-        setIndex((current) => (current - 1 + items.length) % items.length);
-        setScale(1);
-      } else if (event.key === "ArrowRight" && items.length > 1) {
-        setIndex((current) => (current + 1) % items.length);
-        setScale(1);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [items.length, onClose]);
-
-  React.useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, []);
-
-  return createPortal(
-    <div
-      className="message-media-viewer"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`查看图片：${item.name}`}
-      onClick={onClose}
-    >
-      <header className="message-media-viewer-toolbar" onClick={(event) => event.stopPropagation()}>
-        <div className="message-media-viewer-title">
-          <strong>{item.name}</strong>
-          <span>{index + 1} / {items.length}</span>
-        </div>
-        <div className="message-media-viewer-actions">
-          <button type="button" onClick={() => setScale((value) => Math.max(0.25, value - 0.25))} aria-label="缩小图片">−</button>
-          <button type="button" onClick={() => setScale(1)} aria-label="恢复图片大小">{Math.round(scale * 100)}%</button>
-          <button type="button" onClick={() => setScale((value) => Math.min(4, value + 0.25))} aria-label="放大图片">＋</button>
-          <button type="button" onClick={onClose} aria-label="关闭图片查看器">×</button>
-        </div>
-      </header>
-      {items.length > 1 ? (
-        <>
-          <button
-            type="button"
-            className="message-media-viewer-nav previous"
-            onClick={(event) => {
-              event.stopPropagation();
-              setIndex((index - 1 + items.length) % items.length);
-              setScale(1);
-            }}
-            aria-label="上一张图片"
-          ><span className="codicon codicon-chevron-left" aria-hidden="true" /></button>
-          <button
-            type="button"
-            className="message-media-viewer-nav next"
-            onClick={(event) => {
-              event.stopPropagation();
-              setIndex((index + 1) % items.length);
-              setScale(1);
-            }}
-            aria-label="下一张图片"
-          ><span className="codicon codicon-chevron-right" aria-hidden="true" /></button>
-        </>
-      ) : null}
-      <div className="message-media-viewer-canvas" onClick={(event) => event.stopPropagation()}>
-        {source ? (
-          <img
-            src={source}
-            alt={item.name}
-            style={{ transform: `scale(${scale})` }}
-          />
-        ) : (
-          <div className="message-media-load-error" role="alert">图片内容不可用</div>
-        )}
-      </div>
-    </div>,
-    document.body,
-  );
+}) {
+  const selected = React.useMemo(() => [item], [item]);
+  const { sources, errors } = useMessageMediaSources(selected, apiPort, sessionId, workspaceId, "original");
+  const index = images.indexOf(item);
+  return <TranscriptMediaViewer kind={kind} name={item.name} source={sources.get(item.id)}
+    error={errors.get(item.id)} onClose={onClose} gallery={index >= 0 && images.length > 1 ? {
+      index, count: images.length, move: step => onMove(images[(index + step + images.length) % images.length]),
+    } : undefined} />;
 }
 
-export default function MessageAttachments({
-  attachments,
-  apiPort,
-  sessionId,
-  workspaceId,
-  onOpenAttachment,
-}: {
+function AttachmentCard({ item, source, error, reload, onPreview, onOpenAttachment }: {
+  item: MessageMediaItem;
+  source?: string;
+  error?: string;
+  reload: () => void;
+  onPreview: (item: MessageMediaItem) => void;
+  onOpenAttachment?: (attachment: AttachmentRef) => void;
+}) {
+  const editor = React.useContext(TranscriptEditorContext);
+  const unavailable = item.attachment.availability === "unavailable";
+  const media = item.kind !== "file";
+  const thumbnail = item.kind === "image" && source;
+  const preview = () => onPreview(item);
+  const openInFiles = () => onOpenAttachment?.(item.attachment);
+  const menu = useChatItemMenu(() => {
+    const actions: ChatItemMenuAction[] = [];
+    if (media) actions.push({ id: "previewMedia", label: t("chat.media.previewMenu"),
+      tooltip: t("chat.media.preview", item.name), run: preview });
+    if (editor && resourceFileRootUri(item.attachment.file_id)) actions.push({
+      id: "openInEditor", label: t("chat.itemMenu.openInEditor"),
+      tooltip: t("chat.itemMenu.openInEditorHint", item.name), run: () => editor.openAttachment(item.attachment),
+    });
+    if (onOpenAttachment) actions.push({
+      id: "openInFiles", label: t("chat.itemMenu.openInFiles"),
+      tooltip: t("chat.itemMenu.openInFilesHint", item.name), run: openInFiles,
+    });
+    return actions;
+  }, !unavailable);
+  const action = media ? preview : openInFiles;
+  const label = media ? t("chat.media.preview", item.name) : t("chat.media.open", item.name);
+  const disabled = unavailable || (!media && !onOpenAttachment);
+
+  return <article className={`message-attachment is-${item.kind}`} data-availability={item.attachment.availability ?? undefined}>
+    <TooltipButton type="button" className={thumbnail ? "message-attachment-preview-button" : "message-attachment-open-button"}
+      {...menu} tooltip={label} aria-label={label} onClick={action} disabled={disabled}>
+      {thumbnail ? <>
+        <img src={source} alt={item.name} className="message-attachment-thumb" />
+        <span className="message-attachment-open-hint" aria-hidden="true">
+          <span className="codicon codicon-screen-full" />
+        </span>
+      </> : <span className="message-attachment-icon"><AttachmentFileIcon name={item.name} kind={item.kind} /></span>}
+    </TooltipButton>
+    <TooltipButton type="button" className="message-attachment-name-button" {...menu}
+      onClick={action} disabled={disabled} tooltip={item.name}>
+      <span className="message-attachment-name">{item.name}</span>
+    </TooltipButton>
+    {unavailable ? <span role="status">{t("chat.media.attachmentUnavailable")}</span> : null}
+    {error && !unavailable ? <TooltipButton type="button" className="message-attachment-error"
+      tooltip={failureSummary(error)} onClick={reload}>{t("chat.media.reload")}</TooltipButton> : null}
+  </article>;
+}
+
+export default function MessageAttachments({ attachments, apiPort, sessionId, workspaceId, onOpenAttachment }: {
   attachments: MessageAttachment[];
   apiPort: number;
   sessionId: string;
@@ -155,96 +94,17 @@ export default function MessageAttachments({
   onOpenAttachment?: (attachment: AttachmentRef) => void;
 }): React.ReactNode {
   const items = React.useMemo(() => buildMessageMediaItems(attachments), [attachments]);
-  const imageItems = React.useMemo(
-    () => items.filter((item) => item.kind === "image" && item.attachment.availability !== "unavailable"),
-    [items],
-  );
-  const { sources, errors, reload } = useMessageMediaSources(
-    items,
-    apiPort,
-    sessionId,
-    workspaceId,
-  );
-  const [viewerIndex, setViewerIndex] = React.useState<number | null>(null);
+  const { sources, errors, reload } = useMessageMediaSources(items, apiPort, sessionId, workspaceId);
+  const [viewerId, setViewerId] = React.useState<string>();
+  const selected = items.find(item => item.id === viewerId && item.attachment.availability !== "unavailable");
+  const openViewer = (item: MessageMediaItem) => setViewerId(item.id);
+  if (items.length === 0) return null;
 
-  if (items.length === 0) {
-    return null;
-  }
-
-  return (
-    <div className="message-attachments" aria-label="消息附件">
-      {items.map((item) => {
-        const source = sources.get(item.id);
-        const error = errors.get(item.id);
-        const unavailable = item.attachment.availability === "unavailable";
-        const imageIndex = imageItems.findIndex((image) => image.id === item.id);
-        return (
-          <article key={item.id} className={`message-attachment is-${item.kind}`} data-availability={item.attachment.availability ?? undefined}>
-            {item.kind === "image" && source ? (
-              <button
-                type="button"
-                className="message-attachment-preview-button"
-                onClick={() => {
-                  if (onOpenAttachment) {
-                    onOpenAttachment(item.attachment);
-                  } else {
-                    setViewerIndex(imageIndex);
-                  }
-                }}
-                aria-label={onOpenAttachment ? `在右侧打开附件：${item.name}` : `查看图片：${item.name}`}
-              >
-                <img src={source} alt={item.name} className="message-attachment-thumb" />
-                <span className="message-attachment-open-hint" aria-hidden="true">
-                  <span className="codicon codicon-screen-full" />
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="message-attachment-open-button"
-                onClick={() => onOpenAttachment?.(item.attachment)}
-                disabled={unavailable || !onOpenAttachment}
-                aria-label={`在右侧打开附件：${item.name}`}
-              >
-                {/* TODO: 在媒体查看器中接入音频波形与视频播放器后，替换对应类型的占位卡片。 */}
-                <span className="message-attachment-icon" aria-hidden="true">
-                  {fallbackLabel(item.kind)}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="message-attachment-name-button"
-              onClick={() => onOpenAttachment?.(item.attachment)}
-              disabled={unavailable || !onOpenAttachment}
-              title={item.name}
-            >
-              <span className="message-attachment-name">{item.name}</span>
-            </button>
-            {unavailable ? <span role="status">附件不可用</span> : null}
-            {error && !unavailable ? (
-              <button
-                type="button"
-                className="message-attachment-error"
-                title={error}
-                onClick={reload}
-              >
-                重新加载附件预览
-              </button>
-            ) : null}
-          </article>
-        );
-      })}
-      {viewerIndex !== null ? (
-        <ImageViewer
-          items={imageItems}
-          initialIndex={viewerIndex}
-          apiPort={apiPort}
-          sessionId={sessionId}
-          workspaceId={workspaceId}
-          onClose={() => setViewerIndex(null)}
-        />
-      ) : null}
-    </div>
-  );
+  return <div className="message-attachments" aria-label={t("chat.media.attachments")}>
+    {items.map(item => <AttachmentCard key={item.id} item={item} source={sources.get(item.id)} error={errors.get(item.id)}
+      reload={reload} onPreview={openViewer} onOpenAttachment={onOpenAttachment} />)}
+    {selected && selected.kind !== "file" ? <AttachmentViewer item={selected} kind={selected.kind} apiPort={apiPort} sessionId={sessionId}
+      workspaceId={workspaceId} images={items.filter(item => item.kind === "image" && item.attachment.availability !== "unavailable")}
+      onMove={openViewer} onClose={() => setViewerId(undefined)} /> : null}
+  </div>;
 }

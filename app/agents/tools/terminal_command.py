@@ -4,6 +4,8 @@ import base64
 import os
 import shlex
 
+from langchain_core.tools import ToolException
+
 
 def _build_posix_shell_input(
     *,
@@ -31,7 +33,7 @@ def _windows_shell_executable_name(shell_executable: str | None) -> str:
 
 def _quote_windows_cmd_argument(argument: str) -> str:
     if '"' in argument:
-        raise ValueError("Windows 命令参数不能包含双引号")
+        raise ToolException("Windows 命令参数不能包含双引号")
     return f'"{argument}"'
 
 
@@ -110,7 +112,7 @@ def _build_windows_shell_input(
             done_marker=done_marker,
         )
     if shell_executable_name not in {"cmd", "cmd.exe"}:
-        raise ValueError(
+        raise ToolException(
             "Windows 终端暂不支持该 shell；请使用 cmd.exe、powershell.exe 或 pwsh.exe: "
             f"{resolved_shell_executable}"
         )

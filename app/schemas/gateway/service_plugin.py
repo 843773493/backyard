@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
+from importlib.resources import files
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+import boxteam_plugin_sdk.commands as _plugin_commands
+from boxteam_plugin_sdk.tool_ui import PluginServiceUi
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    model_validator,
+)
 
 from app.schemas.canonical_params import CanonicalWorkspaceId
 
 ExtensionPoint = Literal[
-    "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills",
+    "commands", "menus", "keybindings", "configuration", "services", "debuggers", "skills", "channels", "themes",
 ]
 PluginRuntime = Literal["python", "node"]
 PluginScope = Literal["gateway", "workspace"]
@@ -63,26 +75,6 @@ class RestartPluginRequest(PluginVersionRequest):
     workspace_id: CanonicalWorkspaceId | None = None
 
 
-class PluginServiceContribution(_PluginValue):
-    """插件导出的具名业务服务，不包含监听地址或进程信息。"""
-
-    service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    service_type: Literal["mcp", "terminal", "browser", "debug"]
-    protocol: Literal["streamable-http", "http", "websocket", "dap"]
-
-    @model_validator(mode="after")
-    def protocol_matches_service(self) -> PluginServiceContribution:
-        allowed = {
-            "mcp": {"streamable-http"},
-            "terminal": {"http", "websocket"},
-            "browser": {"http", "websocket"},
-            "debug": {"dap"},
-        }
-        if self.protocol not in allowed[self.service_type]:
-            raise ValueError("服务协议与 service_type 不匹配")
-        return self
-
-
 class PluginToolBinding(_PluginValue):
     tool_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     contract_version: int = Field(gt=0)
@@ -109,17 +101,6 @@ class PluginSkillContribution(_PluginValue):
         if len(tool_ids) != len(set(tool_ids)):
             raise ValueError("同一 Skill 的 tool_bindings 不得重复 tool_id")
         return self
-
-
-class PluginCommandContribution(_PluginValue):
-    id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    title: str = Field(min_length=1)
-    category: str | None = None
-    handler: str = Field(min_length=1, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
-    arguments_schema: dict[str, JsonValue]
-    result_schema: dict[str, JsonValue]
-    required_capabilities: list[str] = Field(default_factory=list)
-    enablement: str | None = None
 
 
 class PluginMenuContribution(_PluginValue):
@@ -156,28 +137,168 @@ class PluginDebuggerContribution(_PluginValue):
     capabilities: list[str] = Field(default_factory=list)
 
 
+class PluginChannelContribution(_PluginValue):
+    """Gateway 通道的静态声明；连接与账号由通道 owner 管理。"""
+
+    id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    name: str = Field(min_length=1)
+    service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    contract_version: Literal[1]
+    registration_methods: list[Literal["qr", "credentials"]] = Field(min_length=1)
+    capabilities: list[Literal["direct_text", "group_mention_text"]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def declared_values_are_unique(self) -> PluginChannelContribution:
+        if (len(set(self.registration_methods)) != len(self.registration_methods)
+                or len(set(self.capabilities)) != len(self.capabilities)):
+            raise ValueError("通道注册方式和消息能力不得重复")
+        return self
+
+
+class PluginThemeScene(_PluginValue):
+    path: str = Field(min_length=1)
+
+
+class PluginThemeBackground(_PluginValue):
+    image: str = Field(min_length=1)
+    position: Literal["center", "top", "bottom", "left", "right"] | None = None
+    size: Literal["cover", "contain"] | None = None
+    overlay: str | None = Field(default=None, pattern=r"^(?:none|#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8}))$")
+    scene: PluginThemeScene | None = None
+
+
+class PluginThemeTint(_PluginValue):
+    """表面纵向三段底色；未声明的色点透明，用户覆盖逐色点合并。"""
+
+    top: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+    middle: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+    bottom: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+
+
+class PluginThemeSurface(_PluginValue):
+    radius: int | None = Field(default=None, ge=0, le=32)
+    blur: int | None = Field(default=None, ge=0, le=24)
+    border_width: int | None = Field(default=None, ge=0, le=4)
+    border_color: str | None = Field(default=None, pattern=r"^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$")
+    shadow: Literal["none", "subtle", "elevated"] | None = None
+    tint: PluginThemeTint | None = None
+    saturation: int | None = Field(default=None, ge=0, le=200)
+    fade: Literal["none", "outer-corners"] | None = None
+    ornament: dict[Literal["center", "cap", "body", "corner", "edging"], str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def complete_ornament(self) -> PluginThemeSurface:
+        if self.ornament and set(self.ornament) != {"center", "cap", "body", "corner", "edging"}:
+            raise ValueError("Composer 装饰必须完整声明 center、cap、body、corner、edging")
+        return self
+
+
+_BUTTON_THEME_SLOTS = frozenset(json.loads(files(__package__).joinpath("button_theme_slots.json").read_text(encoding="utf-8")).values())
+
+
+def _check_button_theme_slot(value: str) -> str:
+    if value not in _BUTTON_THEME_SLOTS:
+        raise ValueError(f"未知按钮主题位置: {value}")
+    return value
+
+
+def _optional_theme_field():
+    return Field(default=None, exclude_if=lambda value: value is None)
+
+
+def _require_declared_theme_value(value: object) -> object:
+    if value is None:
+        raise ValueError("省略字段以继承，不能显式填写 null")
+    return value
+
+
+class PluginThemeTextureNone(_PluginValue):
+    mode: Literal["none"]
+
+
+class PluginThemeTextureImage(_PluginValue):
+    mode: Literal["image"]
+    path: str = Field(min_length=1)
+    slice: int = Field(gt=0, le=2_147_483_647)
+
+
+PluginThemeTexture = Annotated[PluginThemeTextureNone | PluginThemeTextureImage, Field(discriminator="mode")]
+
+
+class PluginThemeButtonStyle(_PluginValue):
+    border_texture: Annotated[PluginThemeTexture | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+
+
+class PluginThemeButton(_PluginValue):
+    default: Annotated[PluginThemeButtonStyle | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+    slots: dict[Annotated[str, AfterValidator(_check_button_theme_slot)], PluginThemeButtonStyle] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+
+
+class PluginThemeControls(_PluginValue):
+    button: Annotated[PluginThemeButton | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+
+
+class PluginThemeContribution(_PluginValue):
+    """纯配置主题；颜色交原 Workbench，图片只引用包内资产。"""
+
+    id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    name: str = Field(min_length=1)
+    colors: dict[str, str] = Field(default_factory=dict)
+    background: PluginThemeBackground | None = None
+    surfaces: dict[Literal["dialog", "chatBubble", "composer", "sidebar", "chrome"], PluginThemeSurface] = Field(default_factory=dict)
+    controls: Annotated[PluginThemeControls | None, AfterValidator(_require_declared_theme_value)] = _optional_theme_field()
+
+    def button_textures(self) -> Iterator[tuple[str, PluginThemeTextureImage]]:
+        button = self.controls.button if self.controls else None
+        if button is None:
+            return
+        styles = {"default": button.default, **{f"slots.{slot}": style for slot, style in button.slots.items()}}
+        for position, style in styles.items():
+            if style and isinstance(style.border_texture, PluginThemeTextureImage):
+                yield f"controls.button.{position}.border_texture", style.border_texture
+
+    @model_validator(mode="after")
+    def valid_colors(self) -> PluginThemeContribution:
+        import re
+
+        if any(role != "sidebar" and surface.fade is not None for role, surface in self.surfaces.items()):
+            raise ValueError("角落渐隐只适用于 sidebar 及其相连活动栏材质")
+        if any(role != "composer" and surface.ornament for role, surface in self.surfaces.items()):
+            raise ValueError("五组图片装饰只适用于 composer")
+        for token, value in self.colors.items():
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9.]*", token) or not re.fullmatch(
+                r"#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})", value
+            ):
+                raise ValueError(f"主题颜色必须是具名 Workbench token 和十六进制色值: {token}")
+        return self
+
+
 class PluginContributions(_PluginValue):
     """首批开放贡献；具体扩展点数据由对应业务 owner 继续校验。"""
 
-    commands: list[PluginCommandContribution] = Field(default_factory=list)
+    commands: list[_plugin_commands.PluginCommandContribution] = Field(default_factory=list)
     menus: list[PluginMenuContribution] = Field(default_factory=list)
     keybindings: list[PluginKeybindingContribution] = Field(default_factory=list)
     configuration: dict[str, JsonValue] | None = None
-    services: list[PluginServiceContribution] = Field(default_factory=list)
+    services: list[_plugin_commands.PluginServiceContribution] = Field(default_factory=list)
     debuggers: list[PluginDebuggerContribution] = Field(default_factory=list)
     skills: list[PluginSkillContribution] = Field(default_factory=list)
+    channels: list[PluginChannelContribution] = Field(default_factory=list)
+    themes: list[PluginThemeContribution] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def at_least_one_contribution(self) -> PluginContributions:
         if not any((self.commands, self.menus, self.keybindings, self.configuration is not None,
-                    self.services, self.debuggers, self.skills)):
+                    self.services, self.debuggers, self.skills, self.channels, self.themes)):
             raise ValueError("插件必须声明至少一种已开放贡献")
         return self
 
     @model_validator(mode="after")
     def contribution_ids_are_unique(self) -> PluginContributions:
         for point, field in (("commands", "id"), ("menus", "id"), ("keybindings", "id"),
-                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id")):
+                             ("services", "service_id"), ("debuggers", "type"), ("skills", "id"), ("channels", "id"), ("themes", "id")):
             ids = [getattr(item, field) for item in getattr(self, point)]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{point} 中贡献标识不得重复")
@@ -196,39 +317,44 @@ class ServicePluginManifest(_PluginValue):
 
     @model_validator(mode="after")
     def runtime_fields_match(self) -> ServicePluginManifest:
-        from app.gateway.plugins.extension_points import (
-            PRODUCT_APPROVED_SKILL_TOOL_IDS,
-            validate_extension_requirements,
-        )
-
-        validate_extension_requirements(self.requires)
         requirements = {item.extension_point: item.version for item in self.requires}
         if len(requirements) != len(self.requires):
             raise ValueError("requires 中扩展点不得重复")
+        points = get_args(ExtensionPoint)
+        if unknown_point := next((name for name in requirements if name not in points), None):
+            raise ValueError(f"插件声明了未知或未开放的扩展点: {unknown_point}")
         contribution_points = {
-            name for name in ExtensionPoint.__args__
+            name for name in points
             if (getattr(self.contributes, name) is not None if name == "configuration"
                 else bool(getattr(self.contributes, name)))
         }
         if set(requirements) != contribution_points:
-            raise ValueError("requires 必须与实际声明的七类贡献逐项一致")
+            raise ValueError("requires 必须与实际声明的贡献逐项一致")
         command_ids = {item.id for item in self.contributes.commands}
         references = [item.command_id for item in self.contributes.menus]
         references.extend(item.command_id for item in self.contributes.keybindings)
         if unknown := sorted(set(references) - command_ids):
             raise ValueError("菜单和快捷键只能引用本插件命令: " + ", ".join(unknown))
         service_ids = {item.service_id for item in self.contributes.services}
+        if self.contributes.themes and self.instance_scope != "gateway":
+            raise ValueError("主题贡献必须属于 Gateway 安装域")
         debugger_services = {item.service_id for item in self.contributes.debuggers}
         if unknown_services := sorted(debugger_services - service_ids):
             raise ValueError("调试器必须引用本插件导出的服务: " + ", ".join(unknown_services))
+        if self.contributes.channels:
+            if self.instance_scope != "gateway" or self.runtime is None:
+                raise ValueError("通道贡献只能由 Gateway 范围代码插件提供")
+            if unknown_channels := sorted({item.service_id for item in self.contributes.channels} - service_ids):
+                raise ValueError("通道必须引用本插件导出的服务: " + ", ".join(unknown_channels))
+            channel_services = {item.service_id for item in self.contributes.channels}
+            if any(item.service_type != "channel" for item in self.contributes.services
+                   if item.service_id in channel_services):
+                raise ValueError("通道关联的服务必须声明 channel 类型和 HTTP 协议")
+            if any(not item.id.startswith(self.id + ".") for item in self.contributes.channels):
+                raise ValueError("通道 provider ID 必须位于本插件命名空间内")
         for skill in self.contributes.skills:
             for binding in skill.tool_bindings:
-                if binding.service_id is None:
-                    if binding.tool_id not in PRODUCT_APPROVED_SKILL_TOOL_IDS:
-                        raise ValueError(
-                            f"Skill 工具没有服务来源，也未列入产品批准集合: {binding.tool_id}"
-                        )
-                elif binding.service_id not in service_ids:
+                if binding.service_id is not None and binding.service_id not in service_ids:
                     raise ValueError(f"Skill 工具关联引用了本插件未导出的服务: {binding.service_id}")
         if self.runtime is None:
             if self.entrypoint is not None or self.management_protocol_version is not None:
@@ -294,30 +420,10 @@ class PluginBinding(_PluginValue):
     package_version: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
     workspace_id: CanonicalWorkspaceId | None = None
     enabled: bool
+    pinned: bool = Field(default=False, exclude_if=lambda value: not value)
 
-
-class PluginInstanceView(_PluginValue):
-    gateway_id: str = Field(min_length=1)
-    package_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    package_version: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
-    plugin_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    instance_scope: PluginScope
-    workspace_id: CanonicalWorkspaceId | None = None
-    instance_id: str = Field(min_length=1)
-    management_protocol_version: Literal[1]
-    extension_contract_version: Literal[1]
-    status: PluginState
-    process_id: int = Field(gt=0)
-    capabilities: list[str] = Field(default_factory=list)
-    services: list[PluginServiceContribution] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def status_matches_scope(self) -> PluginInstanceView:
-        if (self.instance_scope == "workspace") != (self.workspace_id is not None):
-            raise ValueError("workspace 插件回执必须且只能绑定 workspace_id")
-        if len({service.service_id for service in self.services}) != len(self.services):
-            raise ValueError("插件回执包含重复 service_id")
-        return self
+    def same_execution(self, other: PluginBinding) -> bool:
+        return self.model_copy(update={"pinned": other.pinned}) == other
 
 
 class PluginServiceReference(_PluginValue):
@@ -332,19 +438,18 @@ class PluginServiceReference(_PluginValue):
     workspace_id: CanonicalWorkspaceId | None = None
 
 
-class PluginInstanceStatus(PluginInstanceView):
-    log_sink: dict[str, JsonValue] | None = None
+class PluginInstanceView(_plugin_commands.PluginInstanceView):
+    workspace_id: CanonicalWorkspaceId | None = None
 
 
-class PluginShutdownDTO(_PluginValue):
-    instance_id: str = Field(min_length=1)
-    process_id: int = Field(gt=0)
-    accepted: Literal[True]
+class PluginInstanceStatus(_plugin_commands.PluginInstanceStatus):
+    workspace_id: CanonicalWorkspaceId | None = None
 
 
 class InstalledPluginPackageDTO(_PluginValue):
     manifest: PluginPackageManifest
     digest: str
+    bundled_state: Literal["current", "historical"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PluginSlotStatusDTO(_PluginValue):
@@ -359,11 +464,23 @@ class PluginSlotStatusDTO(_PluginValue):
     log_id: str | None = None
 
 
+class PluginBindingUi(_PluginValue):
+    """精确绑定的静态展示值，独立于实例是否 ready。"""
+
+    binding: PluginBinding
+    services: dict[str, PluginServiceUi] = Field(default_factory=dict)
+
+
+class WorkspacePluginRefreshRequest(_PluginValue):
+    bindings: list[PluginBinding]
+
+
 class WorkspacePluginConfigurationDTO(_PluginValue):
     workspace_id: CanonicalWorkspaceId
     state: Literal["waiting", "ready", "stopped", "failed"]
     revision: str | None = None
     error: str | None = None
+    service_ui: list[PluginBindingUi] = Field(default_factory=list)
 
 
 class PluginRuntimeStatusDTO(_PluginValue):
@@ -382,7 +499,7 @@ __all__ = [
     "ExtensionPoint",
     "InstalledPluginPackageDTO",
     "PluginBinding",
-    "PluginCommandContribution",
+    "PluginChannelContribution",
     "PluginConfigurationSchemaDTO",
     "PluginConfigurationSchemasDTO",
     "PluginConfigurationSchemasRequest",
@@ -399,13 +516,15 @@ __all__ = [
     "PluginRuntimeStatusDTO",
     "PluginRuntimeTarget",
     "PluginScope",
-    "PluginServiceContribution",
     "PluginServiceReference",
-    "PluginShutdownDTO",
     "PluginSkillContribution",
     "PluginSlotStatusDTO",
     "PluginState",
     "PluginTarget",
+    "PluginThemeBackground",
+    "PluginThemeContribution",
+    "PluginThemeSurface",
+    "PluginThemeTint",
     "PluginToolBinding",
     "PluginUninstallResultDTO",
     "PluginVersionRequest",

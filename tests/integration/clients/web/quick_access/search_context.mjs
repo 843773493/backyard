@@ -1,5 +1,5 @@
 import { expect } from 'playwright/test';
-import { writeWorkspaceSettings } from '../../../../support/workbench/settings.mjs';
+import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 /** 原控件与 Gateway 请求共同证明上下文来源，以及 rawData 的自动重查分支。 */
 export async function verifySearchContext({ page, command, result, fileUri, owner }) {
@@ -21,7 +21,7 @@ export async function verifySearchContext({ page, command, result, fileUri, owne
   result.editorDirtyContext = true;
 
   result.phase = 'enable-default-context-through-original-settings';
-  await writeWorkspaceSettings({ page, command }, { 'search.useIgnoreFiles': false, 'files.autoSave': 'off',
+  await writeUserSettings({ page, command }, { 'search.useIgnoreFiles': false, 'files.autoSave': 'off',
     'search.searchEditor.defaultNumberOfContextLines': 1 });
 
   result.phase = 'clean-view-to-editor-automatic-context-rerun';
@@ -30,7 +30,7 @@ export async function verifySearchContext({ page, command, result, fileUri, owne
   await command('workbench.action.findInFiles', { query: 'contextbranchonly', triggerSearch: true,
     onlyOpenEditors: false, useExcludeSettingsAndIgnoreFiles: false });
   const view = page.locator('.search-view');
-  await expect(view.getByRole('tree')).toHaveAttribute('aria-label', /Search: contextbranchonly/);
+  await expect(view.getByRole('tree')).toHaveAttribute('aria-label', /搜索: contextbranchonly/);
   await expect(view).toContainText('contextbranchonly');
   const before = result.searches.length;
   await command('search.action.openInEditor');

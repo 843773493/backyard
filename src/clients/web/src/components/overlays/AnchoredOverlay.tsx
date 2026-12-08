@@ -14,6 +14,10 @@ export interface AnchoredOverlayProps {
   offset?: number;
   viewportPadding?: number;
   dismissible?: boolean;
+  /** 键盘菜单在定位完成后聚焦首项，关闭后归焦原按钮。 */
+  manageFocus?: boolean;
+  /** -1 保留输入焦点，供可输入的下拉框使用。 */
+  initialFocus?: number;
   onClose: () => void;
   children: React.ReactNode;
 }

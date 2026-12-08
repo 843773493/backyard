@@ -13,15 +13,16 @@ import httpx
 import psutil
 import pytest
 
-from tests.harness.python.terminal_backend import (
-    start_terminal_plugin_service,
-    stop_terminal_plugin_service,
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
-from tests.integration.workspace_services.terminal.test_terminal_exit_diagnostics import (
+from tests.harness.python.terminal_state import read_terminal_state
+from tests.support.terminal_runtime.exit_diagnostics import (
     TerminalService,
     executing,
 )
-from tests.integration.workspace_services.terminal.test_terminal_exit_diagnostics import (
+from tests.support.terminal_runtime.exit_diagnostics import (
     terminal_service as terminal_service,  # noqa: PLC0414 - 复用真实PTY及精确进程身份收尾。
 )
 
@@ -32,6 +33,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux SID
 @pytest.mark.parametrize("action", ["kill", "delete"])
 async def test_missing_pty_root_still_verifies_original_session_descendants(
     terminal_service: TerminalService, cold: bool, action: str,
+    prepared_developer_tools_package: Path,
 ) -> None:
     run, plugin, url, workspace_id, root, control, tracked = terminal_service
     terminal_id = f"term_{uuid4().hex}"
@@ -67,10 +69,10 @@ os._exit(0)
         assert os.getsid(child.pid) == original["process_session_id"]
         (control / "fail-stop").touch()
         (control / "fail-worker").touch()
-        state_file = root / ".boxteam/terminal-manager/terminals.json"
+        state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
         async with asyncio.timeout(8):
             while True:
-                record = json.loads(state_file.read_text())["terminals"][0]
+                record = read_terminal_state(state_file)["terminals"][0]
                 if record["status"] == "exited" and record["reconciliation_status"] == "unknown" and not executing(worker):
                     break
                 await asyncio.sleep(0.02)
@@ -81,12 +83,13 @@ os._exit(0)
             while Path(f"/proc/{root_process.pid}").exists():
                 await asyncio.sleep(0.02)
         assert executing(child) and os.getsid(child.pid) == original["process_session_id"]
-        before = state_file.read_bytes()
+        before = read_terminal_state(state_file)
         active_plugin = plugin
         if cold:
-            stop_terminal_plugin_service(plugin)
-            active_backend = start_terminal_plugin_service(
-                backend_port=int(plugin.root_url.rsplit(":", 1)[1]), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+            stop_developer_tools_plugin(plugin)
+            active_backend = start_developer_tools_plugin(
+                plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir,
+                prepared_package_root=prepared_developer_tools_package,
             )
             active_plugin = active_backend
             client.headers.update(active_plugin.headers)
@@ -107,7 +110,7 @@ os._exit(0)
             assert final["reconciliation_status"] == "verified" and final["pty_worker_pid"] is None
             assert final["os_pid"] == original["os_pid"] and final["transport_owner_revision"] == 4
             assert all(not executing(process) for process in tracked)
-            final_record = json.loads(state_file.read_text())["terminals"][0]
+            final_record = read_terminal_state(state_file)["terminals"][0]
             assert all(final[key] == value for key, value in final_record.items())
             assert len((control / "starts.jsonl").read_text().splitlines()) == 1
             repeated = await (client.post(f"/api/terminals/{terminal_id}/kill", json={}) if action == "kill"
@@ -115,10 +118,10 @@ os._exit(0)
             assert repeated.status_code == 200, repeated.text
             if action == "kill":
                 assert repeated.json()["data"]["killed"] is False
-            assert state_file.read_bytes() != before
+            assert read_terminal_state(state_file) != before
             run.write_result("passed", {"cold": cold, "action": action, "identities": identities,
                                        "before": unknown, "after": final,
                                        "scope": "Linux真实PTY根缺失及原SID后代停止；不代Windows、Python lease或无PID创建接管"})
         finally:
             if cold:
-                stop_terminal_plugin_service(active_plugin)
+                stop_developer_tools_plugin(active_plugin)

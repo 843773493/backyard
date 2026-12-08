@@ -15,8 +15,9 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import read_job_trace, with_message_run_operation_id
 from tests.support.http_server import running_http_server
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -30,6 +31,8 @@ from tests.support.processes.workspace import (
 
 PROVIDER_API_KEY = "provider-403-integration-key"
 PROVIDER_ERROR_MARKER = "provider-403-fixed-denial"
+PUBLIC_PROVIDER_ERROR = "模型执行失败: stage=execution-provider, error=APIError"
+PUBLIC_CANDIDATE_ERROR = "模型候选调用失败: provider_id=primary, model=default: stage=model-provider, error=APIError"
 
 
 @dataclass
@@ -40,7 +43,7 @@ class Provider403State:
 
 @pytest.fixture
 def provider_403_ports(request: pytest.FixtureRequest) -> tuple[int, int, int]:
-    port_block = integration_port_block_for_file(Path(request.node.path))
+    port_block = integration_ports_for_file(Path(request.node.path))
     return port_block.port(0), port_block.port(10), port_block.port(20)
 
 
@@ -125,36 +128,25 @@ def provider_403_runtime(
     config_path = Path(integration_workspace_config_path)
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     endpoint = f"http://127.0.0.1:{provider_port}/v1"
-    primary = next(
-        provider
-        for provider in config["llm"]["providers"]
-        if provider["id"] == "primary"
-    )
-    primary.update(
-        {
-            "endpoint": endpoint,
-            "model": "provider-403-integration-model",
-            "api_key": PROVIDER_API_KEY,
-            "custom_llm_provider": "openai",
-        }
-    )
-    for provider in config["llm"]["providers"]:
-        if provider["id"] == "primary":
+    workspace_settings = config["settings"]["workspace"]
+    api_mode = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]
+    model_environment = {}
+    for provider_id, provider in workspace_settings["llm"]["providers"].items():
+        options = config["profiles"][f"provider.{provider_id}"]["settings"]["model_options"]
+        if provider_id == "backup_4":
+            options["endpoint"] = endpoint
+            provider["models"]["default"]["model"] = "provider-403-unexpected-backup_4"
             continue
-        provider.update(
-            {
-                "endpoint": endpoint,
-                "model": f"provider-403-unexpected-{provider['id']}",
-                "api_key": f"provider-403-unexpected-{provider['id']}-key",
-                "custom_llm_provider": "openai",
-                "api_mode": dict(primary["api_mode"]),
-            }
+        key_name = f"BOXTEAM_TEST_PROVIDER_403_{provider_id.upper()}_KEY"
+        model_environment[key_name] = PROVIDER_API_KEY if provider_id == "primary" else f"provider-403-unexpected-{provider_id}-key"
+        config["profiles"][f"provider.{provider_id}"]["settings"]["model_options"] = {
+            "endpoint": endpoint, "api_key": "${" + key_name + "}",
+            "custom_llm_provider": "openai", "api_mode": api_mode,
+        }
+        provider["models"]["default"]["model"] = (
+            "provider-403-integration-model" if provider_id == "primary" else f"provider-403-unexpected-{provider_id}"
         )
-        provider.pop("auth", None)
-        provider.pop("request_options", None)
-    for agent in config["agents"].values():
-        agent["model"]["primary_provider"] = "primary"
-        agent["model"]["fallback_providers"] = []
+    workspace_settings["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []})
     config_path.write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -165,8 +157,10 @@ def provider_403_runtime(
         workspace_root=str(workspace),
         port=backend_port,
         log_name="provider-http-403-backend",
+        boxteam_home=runtime_home,
+        refresh_user_configuration=False,
         env_overrides={
-            "BOXTEAM_HOME": str(runtime_home),
+            **model_environment,
             "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
         },
     )
@@ -239,7 +233,7 @@ async def _wait_for_failed_job(
     pytest.fail(f"等待 Provider 403 终态超时: {job_id}")
 
 
-async def _read_failed_sse(
+async def _read_failed_events(
     client: httpx.AsyncClient,
     *,
     session_id: str,
@@ -252,33 +246,18 @@ async def _read_failed_sse(
         "GET",
         f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream",
         params={"thread_id": thread_id},
-        headers={**workspace_headers, "Accept": "text/event-stream"},
+        headers={**workspace_headers, "Accept": "application/x-ndjson"},
     ) as response:
         assert response.status_code == 200
-        assert response.headers.get("content-type", "").startswith("text/event-stream")
+        assert response.headers.get("content-type", "").startswith("application/x-ndjson")
         assert response.headers.get("X-Request-ID")
         assert response.headers.get("X-Message-Stream-ID")
-        event_type: str | None = None
-        event_seq: str | None = None
-        data_lines: list[str] = []
         async for line in response.aiter_lines():
-            if line.startswith("event: "):
-                event_type = line.removeprefix("event: ")
-            elif line.startswith("id: "):
-                event_seq = line.removeprefix("id: ")
-            elif line.startswith("data: "):
-                data_lines.append(line.removeprefix("data: "))
-            elif not line:
-                frame_type = event_type
-                frame_seq = event_seq
-                frame_data = "\n".join(data_lines)
-                event_type = None
-                event_seq = None
-                data_lines = []
-                if frame_type == "stream.failed":
-                    assert frame_seq is not None
-                    return frame_type, frame_seq, json.loads(frame_data)
-        pytest.fail("消息 SSE 在返回 stream.failed 前结束")
+            frame = json.loads(line)
+            if frame.get("type") == "event" and frame.get("event") == "stream.failed":
+                assert isinstance(frame["id"], str)
+                return frame["event"], frame["id"], frame["data"]
+        pytest.fail("消息事件流在返回 stream.failed 前结束")
 
 
 @pytest.mark.asyncio
@@ -328,7 +307,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
             await client.post(
                 f"/api/v1/sessions/{session_id}/messages",
                 headers={**workspace_headers, "X-Request-ID": send_request_id},
-                json={
+                json=with_message_run_operation_id({
                     "message": {"content": "PROVIDER_403_REQUEST_MARKER"},
                     "run": {
                         "mode": "single_agent",
@@ -338,7 +317,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
                         "max_steps": 1,
                         "timeout_seconds": 60,
                     },
-                },
+                }),
             ),
             expected_request_id=send_request_id,
         )
@@ -349,22 +328,19 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
         assert all(isinstance(value, str) and value for value in (job_id, turn_id, thread_id))
 
         job = await _wait_for_failed_job(client, job_id, workspace_headers)
-        assert PROVIDER_ERROR_MARKER in job["error_message"]
+        assert job["error_message"] == PUBLIC_PROVIDER_ERROR
 
-        job_events = _assert_request_envelope(
-            await client.get(
-                f"/api/v1/jobs/{job_id}/events", headers=workspace_headers
-            )
-        )["data"]
+        job_events = await read_job_trace(client, session_id, job_id, headers=workspace_headers)
         model_failures = [event for event in job_events if event["type"] == "model_failed"]
         assert len(model_failures) == 1
         assert model_failures[0]["payload"]["provider_id"] == "primary"
-        assert PROVIDER_ERROR_MARKER in model_failures[0]["payload"]["error"]
+        assert model_failures[0]["payload"]["error"] == PUBLIC_CANDIDATE_ERROR
+        assert model_failures[0]["payload"]["error_type"] == "APIError"
         failed_jobs = [event for event in job_events if event["type"] == "job_failed"]
         assert len(failed_jobs) == 1
 
         stream_type, stream_event_seq, stream_failure = await asyncio.wait_for(
-            _read_failed_sse(
+            _read_failed_events(
                 client,
                 session_id=session_id,
                 turn_id=turn_id,
@@ -377,7 +353,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
         assert stream_failure["type"] == stream_type
         assert isinstance(stream_failure["event_id"], str) and stream_failure["event_id"]
         assert stream_event_seq == str(stream_failure["event_seq"])
-        assert PROVIDER_ERROR_MARKER in stream_failure["payload"]["message"]
+        assert stream_failure["payload"]["message"] == PUBLIC_PROVIDER_ERROR
 
         snapshot = _assert_request_envelope(
             await client.get(
@@ -387,7 +363,12 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
             )
         )["data"]
         assert snapshot["stream_status"] == "failed"
-        assert PROVIDER_ERROR_MARKER in snapshot["failure"]["message"]
+        assert snapshot["failure"]["message"] == PUBLIC_PROVIDER_ERROR
+
+    diagnostics = (workspace / ".boxteam/logs/provider-http-403-backend.stderr.log").read_text(encoding="utf-8")
+    assert any(send_request_id in line and PROVIDER_ERROR_MARKER in line for line in diagnostics.splitlines())
+    assert "openai.PermissionDeniedError: Error code: 403" in diagnostics
+    assert PROVIDER_API_KEY not in diagnostics
 
     with state.lock:
         requests = list(state.requests)
@@ -406,11 +387,8 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
     config = commentjson.loads(
         (workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8")
     )
-    assert all(
-        agent["model"]["fallback_providers"] == []
-        for agent in config["agents"].values()
-    )
-    assert [provider["id"] for provider in config["llm"]["providers"]] == [
+    assert config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] == []
+    assert list(config["settings"]["workspace"]["llm"]["providers"]) == [
         "primary",
         "backup_1",
         "backup_2",
@@ -432,7 +410,7 @@ async def test_real_gateway_provider_http_403_is_visible_and_has_no_fallback(
                 "message_stream_status": snapshot["stream_status"],
                 "provider_request_count": len(requests),
                 "provider_http_status": provider_request["response_status"],
-                "fallback_providers": [],
+                "fallbacks": [],
             },
             ensure_ascii=False,
             indent=2,

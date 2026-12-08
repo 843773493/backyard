@@ -6,8 +6,10 @@
 
 - 可以维护文件来源 owner，以及认证 Gateway Skill 原始快照的 typed 消费 owner。
 - `resource_navigation.py` 是 Workspace/Gateway 共用的固定根只读导航实现；普通导航不经过来源登记、快照或上下文激活。
+- 普通文件 describe 的 stat 会供原 FileService 校验 Webview 缓存；返回前打开文件核当前读取权限，不读正文，目录继续只取 stat。原生失败复用文件访问错误归属，不以旧字节或额外权限缓存回退。
 - 工作区本地 Skill 发现只枚举固定 `.boxteam/skills` 下一层有 `SKILL.md` 的包，复用原 URI、根边界、文件节点能力和导航预算；不解析正文或建立 accepted 目录，超出预算、路径拒绝和既存 URI 路由冲突须明确失败。
-- 文件续页按已完成文件数及当前文件内命中定位；原文件观察值与 ignore 版本校验已消费前缀，跳过已完成文件的正文，不为每条匹配重复编码正文指纹。续点指向首条未交付项，重启仍可恢复；目录观察不另立权威索引。
+- list／glob／content 续页按路径前缀及当前文件内命中定位；已完成文件不读正文、不逐项 stat 或核 ignore 版本，当前文件内续页才核必要观察值。没有可靠续点时允许 partial 且无 cursor，不创建快照或搜索会话。path／fuzzy 保留自身原导航契约。
+- 目录扫描保留同次 `scandir` 的 `DirEntry` 类型与 stat 观察；普通子项复用已核验的实际父目录，不逐文件解析整条祖先路径。符号链接和 Windows reparse point 仍解析实际目标并走原 `_contained` 边界，私有根收尾重核及续页前缀校验保持。
 - 会话产物仅经注入的原 owner 读取端口访问精确单文件；模型调用必须显式传入其 SessionThread capability，拒绝后不得回退到容器读取端口。附件 MIME、预览与保活归附件 owner，工具输出只开放单文件读取与正文搜索。
 - `gateway_resource_navigation.py` 只经已配置 Gateway 传输固定 URI，复用联邦 read grant；响应根、文件匹配及 authority 的校验由同一函数负责，不能在 source 读取远端宿主路径。
 - 未登记的导航 HTTP 错误由同步、异步与 API 共用同一失败投影，保留状态、目标 URI、request_id 和原 request/response/cause；远端原始正文只留诊断，不复制到普通响应或工具错误，不重复记录已投影错误。

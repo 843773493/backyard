@@ -21,11 +21,22 @@ ID 等），避免同一份消息在不同状态码下出现两种文本形态�
 
 from __future__ import annotations
 
+from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
 from fastapi import HTTPException
 
-from app.abstractions.session_context import SessionContextRevisionChangedError
-from app.abstractions.state_conflict import ClientStateConflictError
+from app.abstractions.session_context import (
+    ForkTargetAgentUnavailableError,
+    SessionContextRevisionChangedError,
+)
+from app.abstractions.state_conflict import (
+    ClientStateConflictError,
+    SessionArchiveConflictError,
+)
 from app.core.exceptions import BaseAPIException, NotFoundError
+from app.core.failures import public_failure_message
+from app.core.session_control_store.contracts import ThreadSelectionChangedError
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.domain.itemized.execution_steering import SteerTargetExpiredError
 
 __all__ = [
     "client_error_message",
@@ -60,16 +71,18 @@ def client_error_message(error: Exception) -> str:
     ``KeyError`` 取原始参数，因为 ``str()`` 会给消息补一对引号。
     其余异常类型仍是 ``str(error)``。
     """
+    if (public_message := public_failure_message(error)) is not None:
+        return public_message
     if isinstance(error, BaseAPIException):
-        return error.readable_message()
+        return bounded_failure_text(error.readable_message())
     if isinstance(error, KeyError) and error.args and isinstance(error.args[0], str):
-        return error.args[0]
-    return str(error)
+        return bounded_failure_text(error.args[0])
+    return failure_message(error)
 
 
 def unimplemented_http_error(error: RuntimeError) -> HTTPException:
     """把「服务端尚未实现的能力」落成 501，而不是无上下文的 500。"""
-    return HTTPException(status_code=501, detail=str(error))
+    return HTTPException(status_code=501, detail=client_error_message(error))
 
 
 def state_conflict_error(error: ClientStateConflictError) -> HTTPException:
@@ -88,7 +101,21 @@ def state_conflict_error(error: ClientStateConflictError) -> HTTPException:
 
 def _state_conflict_http_exception(error: Exception) -> HTTPException:
     """状态冲突响应的唯一构造实现（两个公开入口共用，零重复）。"""
-    return HTTPException(status_code=409, detail=client_error_message(error))
+    message = client_error_message(error)
+    if isinstance(error, SessionDeletionPendingError):
+        return HTTPException(status_code=409, detail={"code": "session_deletion_pending", "message": message})
+    if isinstance(error, SessionArchiveConflictError):
+        return HTTPException(status_code=409, detail={
+            "code": error.code, "session_id": error.session_id, "thread_id": error.thread_id,
+            "reason": error.reason, "message": message,
+        })
+    if isinstance(error, ThreadSelectionChangedError):
+        return HTTPException(status_code=409, detail={"code": "thread_selection_changed", "message": message})
+    if isinstance(error, SteerTargetExpiredError):
+        return HTTPException(status_code=409, detail={"code": "steer_target_expired", "reason": error.reason, "message": message})
+    if isinstance(error, ForkTargetAgentUnavailableError):
+        return HTTPException(status_code=409, detail={"owner": error.owner, "code": error.code, "message": message})
+    return HTTPException(status_code=409, detail=message)
 
 
 def state_conflict_http_error(error: Exception) -> HTTPException:

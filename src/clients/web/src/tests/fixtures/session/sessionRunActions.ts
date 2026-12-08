@@ -49,6 +49,7 @@ export function mountSessionRunActions(options: {
     const run = useSessionRunActions({
       apiPort: 8014,
       currentSession,
+      threadSelection: options.state.threadSelection,
       activeGatewayWorkspaceId: gatewayWorkspaceId,
       currentSessionGatewayWorkspaceId: gatewayWorkspaceId,
       currentSessionCacheKey: cacheKey,

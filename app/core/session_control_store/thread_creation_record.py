@@ -32,7 +32,10 @@ from app.core.session_control_store.collaboration import (
     prepare_collaboration_member,
 )
 from app.core.session_control_store.collaboration_fanout import CollaborationFanoutMixin
-from app.core.session_control_store.contracts import ThreadGraphBindingRecord
+from app.core.session_control_store.contracts import (
+    ThreadGraphBindingRecord,
+    ThreadSelection,
+)
 from app.core.session_control_store.sql import (
     SELECT_THREAD_CATALOG_CHILD_ROW,
     SELECT_THREAD_CATALOG_ROW_COUNT,
@@ -71,7 +74,8 @@ _THREAD_CREATION_RECORD_COLUMNS = (
     "owner_session_lifecycle_generation, catalog_precondition_revision, "
     "collaboration_precondition_revision, membership_preimage_hash, initial_state, admission_intent, "
     "abort_reason, child_created_at, record_created_at, record_updated_at, "
-    "purpose, request_intent_json, fork_delivery_request_id, fork_completion_json"
+    "purpose, request_intent_json, fork_delivery_request_id, fork_completion_json, "
+    "initial_agent_id, initial_model_plan_id"
 )
 
 
@@ -116,30 +120,40 @@ class ThreadCreationRecord:
     child_created_at: str
     record_created_at: str
     record_updated_at: str
+    initial_agent_id: str
+    initial_model_plan_id: str
     purpose: str = "task"
     request_intent_json: str | None = None
     fork_completion_json: str | None = None
     # 与创建 lease 同事务冻结；传输恢复复用原 Trace，不参与业务 preimage。
     fork_delivery_request_id: str | None = None
 
+    @property
+    def delegating_thread_id(self) -> str | None:
+        if self.delegation_id is None or self.task_reference is None:
+            return None
+        return json.loads(self.task_reference).get("parent_thread_id")
+
 
 class ThreadCreationRecordMixin:
     """thread creation record 的 create-or-get 与行投影方法族。"""
 
-    def list_fork_thread_creations(self, *, state: str | None = None) -> tuple[ThreadCreationRecord, ...]:
+    def list_fork_thread_creations(self, *, state: str | None = None, active_threads_only: bool = False) -> tuple[ThreadCreationRecord, ...]:
         self._ensure_open()
         if state not in {None, "preparing", "published", "aborted"}:
             raise ValueError(f"thread creation state 非法: {state}")
         rows = self._connection.execute(
             f"SELECT {_THREAD_CREATION_RECORD_COLUMNS} FROM thread_creation_records "
-            "WHERE request_intent_json IS NOT NULL" + (" AND state=?" if state is not None else "")
+            "WHERE purpose IN ('fork','task') AND request_intent_json IS NOT NULL"
+            + (" AND state=?" if state is not None else "")
+            + (" AND child_thread_id IN (SELECT thread_id FROM thread_catalog WHERE archived_at IS NULL)" if active_threads_only else "")
             + " ORDER BY thread_creation_idempotency_key",
             (state,) if state is not None else (),
         ).fetchall()
         return tuple(self._thread_creation_record_from_row(row) for row in rows)
 
     def list_pending_thread_creations(self) -> tuple[ThreadCreationRecord, ...]:
-        """删除排空按原创建记录枚举未终态操作，不生成另一份 lease。"""
+        """按原创建记录枚举待结算操作。"""
         self._ensure_open()
         rows = self._connection.execute(
             f"SELECT {_THREAD_CREATION_RECORD_COLUMNS} FROM thread_creation_records "
@@ -220,6 +234,8 @@ class ThreadCreationRecordMixin:
             ),
             graph_binding=str(row["graph_binding"]),
             capability_profile=str(row["capability_profile"]),
+            initial_agent_id=str(row["initial_agent_id"]),
+            initial_model_plan_id=str(row["initial_model_plan_id"]),
             task_seed=str(row["task_seed"]) if row["task_seed"] is not None else None,
             task_reference=(
                 str(row["task_reference"])
@@ -269,6 +285,8 @@ class ThreadCreationRecordMixin:
         purpose: str = "task",
         request_intent_json: str | None = None,
         fork_delivery_request_id: str | None = None,
+        selection: ThreadSelection | None = None,
+        source_thread_id: str | None = None,
     ) -> ThreadCreationRecord:
         """create-or-get ThreadCreationRecord（gate 内短事务，8.5-A）。
 
@@ -301,7 +319,7 @@ class ThreadCreationRecordMixin:
         self._validate_optional_frozen_json_text(task_seed, "task_seed")
         self._validate_optional_frozen_json_text(task_reference, "task_reference")
         self._validate_optional_frozen_json_text(request_intent_json, "request_intent_json")
-        if purpose not in {"task", "fork"}:
+        if purpose not in {"task", "fork", "workspace_copy"}:
             raise ValueError(f"thread creation purpose 非法: {purpose}")
         if fork_delivery_request_id is not None:
             if not isinstance(fork_delivery_request_id, str):
@@ -311,6 +329,12 @@ class ThreadCreationRecordMixin:
         if purpose == "fork" and (initial_state != "idle" or delegation_id is not None
                                   or task_seed is not None or request_intent_json is None):
             raise ValueError("fork child 必须 idle、没有 delegation/seed，并冻结完整请求")
+        if purpose == "workspace_copy" and (
+            initial_state != "idle" or any(value is not None for value in (
+                delegation_id, collaboration_member, task_seed, task_reference,
+            ))
+        ):
+            raise ValueError("导入的 Thread 不能创建任务、委派或运行意图")
         if purpose == "task" and request_intent_json is not None and (
             initial_state != "running" or delegation_id is None or task_seed is None
             or task_reference is None or collaboration_member is None
@@ -404,7 +428,13 @@ class ThreadCreationRecordMixin:
                         raise RuntimeError("collaboration member 幂等 preimage 冲突或已取消")
                 if (record.purpose, record.request_intent_json) != (purpose, request_intent_json):
                     raise RuntimeError("thread creation 同 key 的 purpose/请求意图冲突")
+                if selection is not None and (record.initial_agent_id, record.initial_model_plan_id) != (
+                    selection.agent_id, selection.model_plan_id,
+                ):
+                    raise RuntimeError("thread creation 同 key 的初始选择冲突")
             else:
+                if selection is None:
+                    selection = self.get_thread_selection(source_thread_id or self.get_main_thread()["thread_id"])
                 record = self._insert_thread_creation_record(
                     idempotency_key=idempotency_key,
                     initial_state=initial_state,
@@ -420,6 +450,7 @@ class ThreadCreationRecordMixin:
                     purpose=purpose,
                     request_intent_json=request_intent_json,
                     fork_delivery_request_id=fork_delivery_request_id,
+                    selection=selection,
                 )
         return record
 
@@ -440,6 +471,7 @@ class ThreadCreationRecordMixin:
         purpose: str,
         request_intent_json: str | None,
         fork_delivery_request_id: str | None,
+        selection: ThreadSelection,
     ) -> ThreadCreationRecord:
         """插入路径（事务内先验证后写入；调用方已开写事务）。"""
         # owner fence 必须存在且 active：deleting 的 session 禁止新建
@@ -560,7 +592,8 @@ class ThreadCreationRecordMixin:
             ":capability_profile, :task_seed, :task_reference, "
             ":owner_generation, :catalog_revision, :collaboration_revision, :membership_hash, "
             ":initial_state, :admission_intent, NULL, :child_created_at, "
-            ":record_created_at, :record_updated_at, :purpose, :request_intent_json, :fork_delivery_request_id, NULL)",
+            ":record_created_at, :record_updated_at, :purpose, :request_intent_json, :fork_delivery_request_id, "
+            "NULL, :initial_agent_id, :initial_model_plan_id)",
             {
                 "idempotency_key": idempotency_key,
                 "preimage_hash": preimage_hash,
@@ -584,6 +617,8 @@ class ThreadCreationRecordMixin:
                 "purpose": purpose,
                 "request_intent_json": request_intent_json,
                 "fork_delivery_request_id": fork_delivery_request_id,
+                "initial_agent_id": selection.agent_id,
+                "initial_model_plan_id": selection.model_plan_id,
             },
         )
         row = self._fetch_thread_creation_record(self._connection, idempotency_key)

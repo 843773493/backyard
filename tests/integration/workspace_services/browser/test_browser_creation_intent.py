@@ -25,13 +25,14 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
     PluginServiceHttpClient,
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+    developer_tools_gateway_for_workspace,
 )
-from tests.integration.workspace_services.test_resource_owner_crash_recovery import (
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import TestFilePorts
+from tests.support.processes.resource_recovery import (
     _assert_force_terminated,
     _publish_barrier,
     _spawn,
@@ -40,10 +41,10 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 from tests.support.workspaces import prepare_default_test_workspace
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="真实Linux Chromium与SIGKILL，不代替Windows")
-BrowserService = tuple[TerminalPluginGateway, Path, Path, TestRunContext, list[psutil.Process]]
+BrowserService = tuple[DeveloperToolsGateway, Path, Path, TestRunContext, list[psutil.Process]]
 
 
-def _plugin_process(gateway: TerminalPluginGateway) -> subprocess.Popen[str]:
+def _plugin_process(gateway: DeveloperToolsGateway) -> subprocess.Popen[str]:
     slot = gateway.runtime.slots[(gateway.binding.package_id, gateway.binding.plugin_id, gateway.workspace_id)]
     if slot.process is None:
         raise RuntimeError("Browser 插件实例没有受管进程")
@@ -52,7 +53,7 @@ def _plugin_process(gateway: TerminalPluginGateway) -> subprocess.Popen[str]:
 
 @pytest.fixture
 async def browser_service(
-    request: pytest.FixtureRequest, integration_backend_port: int, monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest, integration_backend_port: int, integration_service_ports: TestFilePorts, monkeypatch: pytest.MonkeyPatch,
     prepared_developer_tools_package: Path,
 ) -> AsyncIterator[BrowserService]:
     with TestRunContext.from_test_file(Path(request.node.path)) as run:
@@ -118,9 +119,10 @@ if (path.basename(process.argv[1] || '') === 'backend.js') {
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"--import={preload.as_uri()}")
             env.setenv("BOXTEAM_TEST_BROWSER_CREATION_CONTROL", str(control))
-            async with browser_plugin_gateway_for_workspace(
-                root, run.artifacts_dir / "gateway", integration_backend_port + 68,
+            async with developer_tools_gateway_for_workspace(
+                root, run.artifacts_dir / "gateway", integration_service_ports.port(48),
                 run.boxteam_home_for_node(request.node.nodeid),
+                plugin_id="browser",
                 prepared_package_root=prepared_developer_tools_package,
             ) as gateway:
                 native: list[psutil.Process] = []
@@ -351,7 +353,7 @@ async def test_cancel_creation_waits_for_original_context_and_terminal_receipt(
 
 async def _create_pending_browser(workspace: Path, control: Path) -> None:
     async with workspace_tool_runtime(workspace) as (container, sid, context):
-        await container.terminal_steering_service.shutdown()
+        await container.terminal_completion_notification_service.shutdown()
         binding = context.thread_binding
         assert binding is not None
         owner = container.browser_resource_owner
@@ -423,7 +425,7 @@ async def _recover_pending_browser(workspace: Path, control: Path) -> None:
         assert result["status"] == "closed" and result["reconciliation_status"] == "verified"
         assert result["source_thread"] == {"session_id": identity["session_id"], "thread_id": identity["thread_id"]}
         assert not owner._leases.leases_for_resource(rid)
-        cold = ExternalResourceLeaseLedger(state_path=workspace / ".boxteam/resources.json")
+        cold = ExternalResourceLeaseLedger(state_path=workspace / ".boxteam/resources.sqlite")
         settled = cold.get_lease(origin["lease_id"])
         assert settled is not None and settled.status == "settled"
         assert {key: value for key, value in asdict(settled).items() if key not in {"status", "updated_at"}} == {
@@ -456,7 +458,7 @@ async def test_python_hard_restart_cancels_the_original_native_start_and_settles
         await _wait_worker_file(control / "arrived.json", worker, control / "python-create.stderr.log")
         identity = json.loads((control / "python-created.json").read_text())
         assert identity["pid"] == worker.pid
-        paths = [root / ".boxteam" / name for name in ("browser-resources.json", "resources.json")]
+        paths = [root / ".boxteam" / name for name in ("browser-resources.json", "resources.sqlite")]
         original_bytes = [path.read_bytes() for path in paths]
         worker.kill()
         await asyncio.to_thread(_assert_force_terminated, worker)
@@ -467,7 +469,7 @@ async def test_python_hard_restart_cancels_the_original_native_start_and_settles
             await _wait_worker_file(control / "python-cancelling.json", recovered, control / "python-recover.stderr.log")
             await asyncio.sleep(0.1)
             assert recovered.poll() is None and not (control / "python-recovered.json").exists()
-            pending = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.json").get_lease(identity["lease"]["lease_id"])
+            pending = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite").get_lease(identity["lease"]["lease_id"])
             assert pending is not None and pending.status == "reconcile_required"
         finally:
             (control / "release").touch()

@@ -1,5 +1,8 @@
+import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
+useRealtimeSocket();
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { SSE_IDLE_TIMEOUT_MS } from "../../sse/sseIdleTimeout";
+import { REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
+import { RealtimeConnectionExhaustedError } from "../stream/realtime";
 import {
   listSessionActivity,
   streamSessionActivity,
@@ -10,21 +13,16 @@ import {
   unwrapSessionApiFetch,
 } from "./sessionApiFetchMock";
 
-function streamResponse(chunks: string[], init: RequestInit | undefined): Response {
+function streamResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
-  const subscriptionId = JSON.parse(String(init?.body)).subscriptions[0].subscription_id as string;
-  const envelope = (state: string, frame?: string) => encoder.encode(`event: observation\ndata: ${JSON.stringify({
-    subscription_id: subscriptionId, state, ...(frame === undefined ? {} : { frame }),
-  })}\n\n`);
   return new Response(new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(envelope("connected"));
-      for (const chunk of chunks) controller.enqueue(envelope("frame", chunk));
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
       controller.close();
     },
   }), {
     status: 200,
-    headers: { "content-type": "text/event-stream" },
+    headers: { "content-type": "application/x-ndjson" },
   });
 }
 
@@ -74,25 +72,28 @@ describe("Workspace 会话活动 API", () => {
       .toBe("gateway-test");
   });
 
-  test("SSE 活动事件解析 id 并转发游标", async () => {
+  test("活动事件解析 id 并转发游标，取消后释放观察", async () => {
     let request: RequestInit | undefined;
     installSessionApiFetchMock(({ init }) => {
       request = init;
       return streamResponse([
-        "id: 8\nevent: session_activity\ndata: {\"event_seq\":8,\"event_id\":\"evt-8\",\"session_id\":\"session-8\",\"status\":\"failed\",\"summary\":\"任务失败\",\"occurred_at\":\"2026-08-16T00:00:00Z\"}\n\n",
-      ], init);
+        JSON.stringify({ type: "event", event: "session_activity", id: String("8"), data: {"event_seq":8,"event_id":"evt-8","session_id":"session-8","status":"failed","summary":"任务失败","occurred_at":"2026-08-16T00:00:00Z"} }) + "\n",
+      ]);
     }, { credentialToken: "activity-token" });
     const received: number[] = [];
+    const controller = new AbortController();
 
     await streamSessionActivity(48_202, workspaceTarget, {
       after: 7,
+      signal: controller.signal,
       onEvent: (event, cursor) => {
         expect(event.session_id).toBe("session-8");
         received.push(cursor);
+        controller.abort();
       },
     });
     expect(received).toEqual([8]);
-    expect(JSON.parse(String(request?.body)).subscriptions[0].activity_after).toBe(7);
+    expect(request?.method).toBe("GET");
   });
 
   test("游标失效直接暴露给调用方", async () => {
@@ -108,23 +109,19 @@ describe("Workspace 会话活动 API", () => {
 
 describe("Workspace 会话活动流空闲超时", () => {
   test("达到统一空闲阈值才响亮失败，不再无限静默挂起", async () => {
-    // 活动流与其它长连 SSE 流共用全仓唯一阈值；该断言把口径钉死在代码里。
-    expect(SSE_IDLE_TIMEOUT_MS).toBeGreaterThan(15_000);
+    // 活动流与其它常驻事件流共用空闲阈值。
+    expect(REALTIME_IDLE_TIMEOUT_MS).toBeGreaterThan(15_000);
 
     const port = 48_204;
-    let streamCancelled = false;
+    let streamCancelled = 0;
     installSessionApiFetchMock(({ init }) => new Response(new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode(`event: observation\ndata: ${JSON.stringify({
-            subscription_id: JSON.parse(String(init?.body)).subscriptions[0].subscription_id, state: "connected",
-          })}\n\n`));
-        },
+        start() {},
         cancel() {
-          streamCancelled = true;
+          streamCancelled += 1;
         },
       }), {
         status: 200,
-        headers: { "content-type": "text/event-stream" },
+        headers: { "content-type": "application/x-ndjson" },
       }), { credentialToken: "activity-token" });
 
     jest.useFakeTimers();
@@ -145,14 +142,28 @@ describe("Workspace 会话活动流空闲超时", () => {
     await flushMicrotasks();
 
     // 阈值前必须仍然在等：健康的慢流不会被提前判死。
-    jest.advanceTimersByTime(SSE_IDLE_TIMEOUT_MS - 1);
+    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS - 1);
     await flushMicrotasks();
     expect(settled.outcome).toBeNull();
 
     jest.advanceTimersByTime(1);
     await flushMicrotasks();
+    expect(settled.outcome).toBeNull();
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+      jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS + delay);
+      await flushMicrotasks();
+    }
+    jest.advanceTimersByTime(REALTIME_IDLE_TIMEOUT_MS);
+    await flushMicrotasks();
     expect(settled.outcome).toBe("rejected");
-    expect(settled.failure?.message).toContain("未收到任何数据");
-    expect(streamCancelled).toBe(true);
+    expect(settled.failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    expect(settled.failure).toMatchObject({
+      cause: {
+        cause: expect.objectContaining({
+          message: expect.stringContaining("未收到任何帧"),
+        }),
+      },
+    });
+    expect(streamCancelled).toBe(7);
   });
 });

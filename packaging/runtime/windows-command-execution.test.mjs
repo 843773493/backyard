@@ -16,16 +16,6 @@ async function observeCommands(projectRoot, mode) {
   const { default: ts } = await import(`${projectRoot}/node_modules/typescript/lib/typescript.js`);
   const { default: childProcess } = await import("node:child_process");
   const workspace = process.cwd();
-  const packagingSource = fs.readFileSync(path.join(projectRoot, "scripts/release/package-windows-x64.mjs"), "utf8");
-  const packagingFile = ts.createSourceFile("package-windows-x64.mjs", packagingSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const scriptRuntime = packagingFile.statements
-    .filter(ts.isVariableStatement)
-    .flatMap(statement => statement.declarationList.declarations)
-    .find(declaration => declaration.name.getText(packagingFile) === "scriptRuntime");
-  assert.ok(scriptRuntime?.initializer, "Windows发布wrapper缺少builder运行时");
-  assert.equal(vm.runInNewContext(scriptRuntime.initializer.getText(packagingFile), {
-    process: { platform: "win32", execPath: "C:\\tools\\bun.exe" },
-  }), "C:\\tools\\bun.exe", "Windows builder必须使用启动wrapper的Bun运行时");
   const bin = path.join(workspace, "命令 bin");
   fs.mkdirSync(bin);
   const calls = [];

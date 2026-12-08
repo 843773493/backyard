@@ -8,15 +8,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from watchfiles import Change, awatch
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from watchfiles import Change
 from watchfiles.filters import DefaultFilter
 
 from app.core.failures import failure_detail
-from app.core.shielded_cleanup import run_cleanup_shielded
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryRevisionDTO,
-    WorkspaceFileListDTO,
 )
+from app.services.infrastructure.workspace_files.watch_runtime import FileWatchRuntime
 
 FILE_WATCH_DEBOUNCE_MS = 200
 FILE_WATCH_STEP_MS = 50
@@ -43,9 +43,9 @@ class WorkspaceFileChangeBatch:
     overflow: bool = False
     error: str | None = None
     directories: tuple[WorkspaceDirectoryRevisionDTO, ...] = ()
-    event_id: int = 0
     invalidated_roots: tuple[str, ...] = ()
-    snapshots: tuple[WorkspaceFileListDTO, ...] = ()
+    operation_ids: tuple[str, ...] = ()
+    ready: bool = False
 
 
 WorkspaceFileChangeFilter = Callable[[WorkspaceFileChange], bool]
@@ -68,9 +68,10 @@ class WorkspaceFileWatchService:
         self._watchers: dict[_WatcherKey, _SharedWatcher] = {}
         self._lock = asyncio.Lock()
         self._closing = False
+        self._runtime = FileWatchRuntime()
 
-    def resolve_watch_roots(self, extra_paths: Iterable[str]) -> tuple[Path, ...]:
-        candidates = [self._workspace_root]
+    def resolve_watch_roots(self, extra_paths: Iterable[str], *, include_workspace: bool = True) -> tuple[Path, ...]:
+        candidates = [self._workspace_root] if include_workspace else []
         for value in extra_paths:
             candidate = Path(value).expanduser()
             if not candidate.is_absolute():
@@ -113,6 +114,7 @@ class WorkspaceFileWatchService:
         include_internal_paths: bool = False,
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
+        ready: asyncio.Event | None = None,
     ) -> AsyncGenerator[WorkspaceFileChangeBatch, None]:
         queue: asyncio.Queue[WorkspaceFileChangeBatch] = asyncio.Queue(
             maxsize=FILE_WATCH_QUEUE_SIZE,
@@ -125,6 +127,8 @@ class WorkspaceFileWatchService:
             change_filter=change_filter,
         )
         try:
+            if ready is not None:
+                ready.set()
             while True:
                 yield await queue.get()
         finally:
@@ -172,6 +176,7 @@ class WorkspaceFileWatchService:
                     )
                     self._stop_watcher(watcher)
         await self._drain_watchers(watchers)
+        await self._runtime.close()
 
     def _require_open(self) -> None:
         if self._closing:
@@ -290,7 +295,7 @@ class WorkspaceFileWatchService:
     ) -> None:
         try:
             first_iteration = True
-            async for raw_changes in awatch(
+            async for raw_changes in self._runtime.watch(
                 root,
                 recursive=recursive,
                 # 先接收内部资源，再按订阅者过滤；否则 ResourceRegistry
@@ -304,6 +309,9 @@ class WorkspaceFileWatchService:
                 if first_iteration:
                     ready.set()
                     first_iteration = False
+                if raw_changes is None:
+                    self._publish(subscribers, WorkspaceFileChangeBatch(overflow=True))
+                    continue
                 changes = tuple(
                     WorkspaceFileChange(
                         kind=self._change_kind(change),

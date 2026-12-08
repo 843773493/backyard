@@ -58,8 +58,9 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch):
             assert resolved is target and gateway_connection_id is None
             return {"X-Local-Token": "backend-local-token", "X-BoxTeam-Workspace-Id": WORKSPACE_ID}
 
-        def release_route_reference(self, workspace_id, *, streaming):
-            released.append((workspace_id, streaming))
+        def release_route_reference(self, route, *, streaming):
+            assert route is lease
+            released.append((target.key, streaming))
 
     registry = Registry()
     monkeypatch.setattr(workspace_proxy, "_registry", lambda _connection: registry)
@@ -70,6 +71,9 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch):
     )
 
     class Upstream:
+        close_code = None
+        close_reason = ""
+
         subprotocol = None
 
         async def send(self, message: str | bytes) -> None:
@@ -122,6 +126,7 @@ def test_debug_dap_route_uses_exact_workspace_backend_and_strips_browser_token(
     assert forwarded == ["dap-client-frame"]
     assert len(connect_options) == 1
     options = connect_options[0]
+    assert options["proxy"] is None
     parsed = urlsplit(options["url"])
     assert parsed.scheme == "ws"
     assert parsed.netloc == "127.0.0.1:49152"

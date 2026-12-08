@@ -1,0 +1,17 @@
+diff --git a/webwallgl.mjs b/webwallgl.mjs
+index f1701096868295e878f516949408a2775d92437b..26ad978fba5ef6b2a008e80e94026bfc29232d54 100644
+--- a/webwallgl.mjs
++++ b/webwallgl.mjs
+@@ -945,12 +945,6 @@ function createRuntime(opts) {
+   };
+   return rt;
+ }
+-(() => {
+-  const block = (e) => e.preventDefault();
+-  window.addEventListener("contextmenu", block, true);
+-  document.addEventListener("contextmenu", block, true);
+-  window.__blockContextMenu = (doc) => doc.addEventListener("contextmenu", block, true);
+-})();
+ function clear(rt) {
+   rt.gen = (rt.gen ?? 0) + 1;
+   if (rt.iframe) {

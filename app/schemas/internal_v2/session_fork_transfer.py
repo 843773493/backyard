@@ -8,18 +8,19 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.resource_uri import parse_resource_uri
-from app.core.session_catalog_store.contracts import (
+from app.domain.session_catalog import (
     ForkCapturedPoint,
     ForkSourceCaptureRecord,
     SessionGenerationOriginDTO,
     fork_source_capture_relative_locator,
 )
-from app.gateway.federation.grants import ForkGrantTarget
+from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import SessionForkRequest, SessionForkResultDTO
 
 FORK_TRANSFER_CHUNK_BYTES = 64 * 1024
 FORK_TRANSFER_FILE_BATCH = 128
 FORK_TRANSFER_INLINE_BYTES = 512 * 1024
+FORK_OWNER_RESPONSE_TIMEOUT_SECONDS = 60.0
 ForkTransferAction = Literal["intent", "capture", "files", "chunk", "release", "create"]
 ForkExportReleaseState = Literal["committed", "aborted"]
 
@@ -76,6 +77,10 @@ class SessionForkTransferRequest(BaseModel):
     offset: int = Field(default=0, ge=0, description="分块起点，单位 bytes；相对 file_name 冻结文件")
     generation_origin: SessionGenerationOriginDTO | None = None
     release_state: ForkExportReleaseState | None = None
+
+    @property
+    def waits_for_owner(self) -> bool:
+        return self.action in {"capture", "create"}
 
     @model_validator(mode="after")
     def validate_scope(self) -> SessionForkTransferRequest:

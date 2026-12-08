@@ -11,7 +11,8 @@ import httpx
 import pytest
 
 from app import main
-from app.core.path_utils import get_session_path_resolver
+from app.core.path_utils import get_session_path_resolver, workspace_context
+from app.core.session_interrupt_state import SessionInterruptState
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RuntimeSourceCase,
@@ -23,6 +24,56 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 )
 from tests.support.api_helpers import create_session
 from tests.support.sealed_request_audit import audit_sealed_requests
+
+
+async def test_interrupt_before_runner_publishes_execution_terminal(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "启动阶段中断")
+    starting = asyncio.Event()
+    stopping = asyncio.Event()
+    release = asyncio.Event()
+    agent = case.container.agent_execution_service
+
+    async def wait_before_runner(*_args, **_kwargs):
+        starting.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            stopping.set()
+            await release.wait()
+            raise
+
+    monkeypatch.setattr(agent, "run_step", wait_before_runner)
+    accepted = await _send(case, session, "在执行器打开流之前中断。")
+    thread, turn, job_id = accepted["thread_id"], accepted["turn_id"], accepted["job_id"]
+    assert isinstance(thread, str) and isinstance(turn, str) and isinstance(job_id, str)
+    await asyncio.wait_for(starting.wait(), timeout=5)
+    request = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/interrupt", params={"thread_id": thread}))
+    try:
+        await asyncio.wait_for(stopping.wait(), timeout=5)
+        streams = case.container.message_stream_store
+        writer = await streams.open_existing(session_id=session, thread_id=thread, turn_id=turn)
+        assert (await streams.get_state(writer.turn_stream_id))["stream_status"] == "interrupting"
+        release.set()
+        response = await asyncio.wait_for(asyncio.shield(request), timeout=5)
+        assert response.status_code == 200, response.text
+        interruption = response.json()["data"]
+        await _job(case, job_id, expected="cancelled")
+        writer = await streams.open_existing(
+            session_id=session, thread_id=thread, turn_id=turn, execution_id=interruption["execution_id"],
+        )
+        events = await streams.list_events(session_id=session, turn_stream_id=writer.turn_stream_id)
+        assert [event["type"] for event in events] == ["stream.opened", "interrupt.requested", "stream.interrupted"]
+        assert events[-1]["payload"]["terminal_outcome"] == "cancelled"
+        assert events[-1]["payload"]["interrupt_request_id"] == interruption["interrupt_request_id"]
+        assert case.call_count(session, thread) == 0
+        with workspace_context(case.container.workspace_id, case.workspace):
+            assert SessionInterruptState.get(session, thread_id=thread).is_default()
+    finally:
+        release.set()
+        await asyncio.gather(request, return_exceptions=True)
 
 
 @pytest.mark.parametrize("failed_status", ["accepted", "consumed"])

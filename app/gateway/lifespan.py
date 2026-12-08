@@ -7,27 +7,41 @@ import hashlib
 import json
 import logging
 import os
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from typing import cast
 
 import httpx
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from boxteam_plugin_sdk.logging import (
+    configure_application_logging,
+    runtime_logging_state,
+)
+from boxteam_plugin_sdk.observation import (
+    RuntimeObservation,
+    RuntimeObservationSettings,
+)
 from fastapi import FastAPI
 
+from app.core.distribution_identity import load_bundled_plugin_versions
 from app.core.env import (
     get_project_root,
     load_boxteam_env,
 )
-from app.core.logging_config import configure_application_logging, runtime_logging_state
-from app.core.logging_contract import get_runtime_log_root
+from app.core.gateway_credentials import get_gateway_local_token
+from app.core.logging_layout import get_runtime_log_root
 from app.core.path_utils import (
     get_boxteam_home,
     get_user_gateway_config_path,
     get_user_gateway_local_config_path,
 )
-from app.core.runtime_observation import RuntimeObservation
 from app.core.shielded_cleanup import run_sync_shielded
-from app.gateway.auth import get_gateway_local_token
+from app.gateway.channels.configuration import ChannelAccountConfigurationOwner
+from app.gateway.channels.runtime import ChannelPluginRuntimeBridge
+from app.gateway.channels.service import ChannelService
+from app.gateway.channels.state import ChannelStateOwner
+from app.gateway.channels.workspace import ChannelWorkspaceBridge
 from app.gateway.config import (
     GatewayConfig,
     GatewayConfigReloadService,
@@ -69,13 +83,18 @@ from app.gateway.runtime.consumer_protocol import (
     runtime_fencing_token_digest,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
+from app.gateway.runtime.instance_resources import GatewayInstanceResources
+from app.gateway.runtime.log_stream import RuntimeLogStreams
 from app.gateway.runtime.logging_consumer import (
     RuntimeLoggingConsumer,
     logging_progress_recorder,
 )
-from app.gateway.runtime.port_forwarding import SshPortForwardManager
+from app.gateway.runtime.port_forwarding import PortForwardManager
+from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.service_plugins.runtime import plugin_runtime_lifespan
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
 from app.gateway.runtime_proof import (
     _apply_gateway_runtime_config,
     _gateway_federation_policy_payload,
@@ -83,23 +102,85 @@ from app.gateway.runtime_proof import (
     _gateway_pending_runtime_consumer_stages,
     _record_owned_gateway_startup_failure,
     _refresh_federation_workspace_ports,
-    _report_managed_runtime_restore_task,
     _should_preserve_gateway_generation_for_handoff,
 )
 from app.gateway.search.service import GatewaySearchService
+from app.gateway.secrets.vault import SecretVault
 from app.gateway.server.bootstrap import (
     _restore_managed_local_runtimes,
     create_registry,
 )
+from app.gateway.server.plugin_package_retention import BundledPackageRetention
+from app.schemas.gateway.channels import ChannelNetworkProxy
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
-from app.schemas.runtime_observation import RuntimeObservationSettings
 from app.services.infrastructure.config.state import build_secret_binding_summary
 
 logger = logging.getLogger(__name__)
 
 
+async def _close_gateway_scope(scope: LifetimeScope, error: BaseException | None) -> None:
+    try:
+        await scope.close()
+    except BaseException as close_error:
+        if error is not None:
+            raise BaseExceptionGroup(
+                "Gateway 生命周期及关闭均失败", [error, close_error],
+            ) from None
+        raise
+
+
+@asynccontextmanager
+async def _gateway_scope_guard(scope: LifetimeScope) -> AsyncIterator[None]:
+    try:
+        yield
+    except BaseException as error:
+        await _close_gateway_scope(scope, error)
+        raise
+    else:
+        await _close_gateway_scope(scope, None)
+
+
+def _raise_shutdown_errors(errors: list[BaseException]) -> None:
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        raise BaseExceptionGroup("Gateway lifespan 清理失败", errors)
+
+
+async def _prune_process_logs_periodically(config: Callable[[], GatewayConfig]) -> None:
+    store = ProcessLogStore(get_runtime_log_root())
+    while True:
+        logging_config = cast(dict[str, object], config().payload["logging"])
+        retention = cast(dict[str, int], logging_config.get("retention", {}))
+        removed = await run_sync_shielded(
+            store.prune_inactive,
+            max_bytes=retention.get("inactive_max_bytes", store.contract.inactive_max_bytes),
+        )
+        if removed:
+            logger.info("清理已停止实例日志: removed=%s", removed)
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitable[None]] | None]]:
+    lifetime_scope = LifetimeScope("gateway-process")
+    try:
+        async with _lifespan_owned(app, lifetime_scope) as state:
+            yield state
+    except BaseException as error:
+        if lifetime_scope.state == "open":
+            await _close_gateway_scope(lifetime_scope, error)
+        raise
+    else:
+        if lifetime_scope.state == "open":
+            await _close_gateway_scope(lifetime_scope, None)
+
+
+@asynccontextmanager
+async def _lifespan_owned(
+    app: FastAPI,
+    lifetime_scope: LifetimeScope,
+) -> AsyncIterator[dict[str, Callable[[], Awaitable[None]] | None]]:
     configure_application_logging(service="gateway")
     load_boxteam_env()
     get_gateway_local_token()
@@ -111,9 +192,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             startup_candidate_ref and startup_candidate_ref.strip()
         ),
     )
+    lifetime_scope.register(gateway_state.close, label="gateway-state")
     gateway_id = load_or_create_gateway_id(_gateway_root() / "identity.json")
     app.state.gateway_state = gateway_state
     app.state.gateway_id = gateway_id
+    app.state.secret_vault = SecretVault(_gateway_root() / "credentials" / "secrets")
     startup_generation = (
         os.environ.get("BOXTEAM_CONFIG_GENERATION") or f"gateway_runtime_{os.getpid()}"
     )
@@ -139,14 +222,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                     candidate_ref=startup_candidate_ref,
                     error=error,
                 )
-            except Exception as failure_error:
+            except Exception as failure_error:  # noqa: BLE001 - 启动原错与失败回执原错都须保留。
                 recovery_error = failure_error
-        gateway_state.close()
         if recovery_error is not None:
-            raise RuntimeError(
-                "Gateway pending generation 启动失败，且早期恢复状态写入失败: "
-                f"{recovery_error}"
-            ) from recovery_error
+            raise BaseExceptionGroup(
+                "Gateway pending generation 启动失败且早期恢复状态写入失败",
+                [error, recovery_error],
+            ) from None
         raise
     app.state.gateway_config = gateway_config
     registry = await create_registry(
@@ -155,12 +237,45 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
         preserve_existing_managed_runtimes=startup_candidate_ref is not None,
         runtime_config_provider=lambda: app.state.gateway_config,
     )
+    runtime_generation_record = None
+    registry_preserve_policy: Callable[[], bool] = lambda: startup_candidate_ref is not None
+
+    async def close_registry() -> None:
+        preserve_runtime_for_handoff = registry_preserve_policy()
+        await run_sync_shielded(
+            registry.close,
+            preserve_workspace_backends=preserve_runtime_for_handoff,
+        )
+        if (
+            preserve_runtime_for_handoff
+            and runtime_generation_record is not None
+            and runtime_generation_record.state == "active"
+        ):
+            gateway_state.update_gateway_runtime_generation(
+                generation_id=startup_generation,
+                expected_state="active",
+                state="closed",
+                listener_state="closed",
+            )
+
+    lifetime_scope.register(close_registry, label="registry")
     app.state.registry = registry
+    upload_processes = WorkspaceUploadProcesses(_gateway_root() / "file-receivers")
+    lifetime_scope.register(upload_processes.close, label="workspace-upload-processes")
+    app.state.workspace_upload_processes = upload_processes
     app.state.gateway_config = gateway_config
 
     async def apply_committed_config(config: GatewayConfig) -> None:
-        await app.state.runtime_observation.apply(RuntimeObservationSettings.from_gateway_config(config.payload), config.revision)
+        settings = RuntimeObservationSettings.from_gateway_config(config.payload)
+        await app.state.runtime_observation.apply(settings, config.revision)
+        await app.state.gateway_instance_resources.apply(settings.statistics)
         await app.state.service_plugins.apply(config.payload, config.revision)
+        app.state.plugin_package_retention.schedule()
+
+    def apply_source_config(candidate: GatewayConfig, previous: GatewayConfig) -> None:
+        if app.state.gateway_config is not previous:
+            raise RuntimeError("Gateway 运行快照已变化，拒绝覆盖来源定义")
+        app.state.gateway_config = candidate
 
     gateway_config_reload = GatewayConfigReloadService(
         state_store=gateway_state,
@@ -178,6 +293,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
         ),
         gateway_id=gateway_id,
         on_committed_config=apply_committed_config,
+        on_source_config=apply_source_config,
     )
     from app.services.infrastructure.config.plugin_private_inputs import (
         private_input_references,
@@ -209,6 +325,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
     federation_control = FederationControlStore(
         database=federation_control_database(gateway_root=_gateway_root())
     )
+    lifetime_scope.register(federation_control.close, label="federation-control-store")
     app.state.federation_credential_store = FederationCredentialStore(
         storage_path=_gateway_root() / "credentials" / "federation.json"
     )
@@ -234,6 +351,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             )
         return preserve_handoff
 
+    registry_preserve_policy = should_preserve_for_handoff
+
     def observation_processes() -> Iterator[tuple[str, int]]:
         yield "gateway", os.getpid()
         for owner in registry.backend_owners():
@@ -244,13 +363,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                 yield "plugin", slot.process.pid
 
     # Gateway 代理本机工作区时必须直连，不能把本地后端请求送入用户的 HTTP 代理。
+    external_http = GatewayExternalHTTPTransport(app.state.secret_vault)
+    runtime_settings = RuntimeObservationSettings.from_gateway_config(gateway_config.payload)
+    runtime_instance_id = runtime_logging_state().runtime_instance_id
     async with (
+        RuntimeLogStreams().lifespan() as log_streams,
         httpx.AsyncClient(timeout=None, trust_env=False) as http_client,
-        httpx.AsyncClient(timeout=60, trust_env=True) as plugin_download_client,
+        httpx.AsyncClient(timeout=60, trust_env=False,
+                          transport=external_http) as external_http_client,
         GatewaySkillSourceOwner(
             gateway_id=gateway_id, skills_root=get_boxteam_home() / "skills",
             update_policy=gateway_config.local_skill_updates,
             sources=gateway_config.skill_sources,
+            external_http_client=external_http_client,
         ).lifespan() as skill_source_owner,
         plugin_runtime_lifespan(
             home=get_boxteam_home(), gateway_id=gateway_id,
@@ -261,22 +386,36 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             preserve=should_preserve_for_handoff,
         ) as service_plugins,
         RuntimeObservation(
-            instance_id=runtime_logging_state().runtime_instance_id,
+            instance_id=runtime_instance_id,
             revision=gateway_config.revision,
-            settings=RuntimeObservationSettings.from_gateway_config(gateway_config.payload),
+            settings=runtime_settings,
             processes=observation_processes,
         ) as runtime_observation,
+        GatewayInstanceResources(
+            runtime_instance_id, runtime_settings.statistics, process_roots=observation_processes,
+        ) as instance_resources,
+        _gateway_scope_guard(lifetime_scope),
     ):
+        await external_http.start(gateway_config.payload["network"])
+        listener_scope = lifetime_scope.child("gateway-listener")
         app.state.runtime_observation = runtime_observation
+        app.state.gateway_instance_resources = instance_resources
+        app.state.runtime_log_streams = log_streams
+        app.state.external_http_transport = external_http
         app.state.skill_source_owner = skill_source_owner
         app.state.http_client = http_client
         app.state.service_plugins = service_plugins
         plugin_installations = PluginInstallations(gateway_id, service_plugins.packages, gateway_state,
-            plugin_download_client, configuration=lambda: gateway_config_reload.config.payload)
+            external_http_client, configuration=lambda: gateway_config_reload.config.payload)
+        lifetime_scope.register(plugin_installations.close, label="plugin-installations")
         app.state.plugin_installations = plugin_installations
-        app.state.plugin_download_client = plugin_download_client
+        app.state.external_http_client = external_http_client
         workspace_plugin_bindings = WorkspacePluginBindings(registry, service_plugins)
+        listener_scope.register(workspace_plugin_bindings.close, label="workspace-plugin-bindings")
         app.state.workspace_plugin_bindings = workspace_plugin_bindings
+        retention = BundledPackageRetention(app.state, load_bundled_plugin_versions())
+        app.state.plugin_package_retention = retention
+        workspace_plugin_bindings.on_references_changed = retention.schedule
         app.state.workspace_navigation_store = WorkspaceNavigationStore(
             storage_path=_gateway_root() / "navigation" / "workspace-tree.json"
         )
@@ -324,15 +463,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             )
         )
         _refresh_federation_workspace_ports(app.state.federation_rpc_service, registry)
-        app.state.port_forward_manager = SshPortForwardManager(
+        app.state.port_forward_manager = PortForwardManager(
             registry=registry,
             storage_path=_gateway_root() / "port-forwards.json",
             log_dir=get_runtime_log_root(),
         )
-        await app.state.port_forward_manager.reconcile_workspaces()
+        lifetime_scope.register(app.state.port_forward_manager.close, label="port-forward-manager")
         await app.state.port_forward_manager.restore()
         async def reconcile_runtime_dependents() -> None:
-            await app.state.port_forward_manager.reconcile_workspaces()
+            await upload_processes.reconcile({
+                target.workspace_id for target in registry.targets()
+                if target.connection_kind == "local"
+            })
             await workspace_plugin_bindings.reconcile()
 
         app.state.workspace_runtime_controller = GatewayWorkspaceRuntimeController(
@@ -351,7 +493,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             ),
             default_skill_groups=gateway_config.default_workspace_skill_groups,
         )
-        # SSE 会长期占用到工作区后端的连接。单独使用一个连接池，避免大量
+        # 事件流会长期占用到工作区后端的连接。单独使用一个连接池，避免大量
         # 会话事件流耗尽普通 API 请求的连接额度，导致 bootstrap 等请求排队。
         app.state.streaming_http_client = httpx.AsyncClient(
             timeout=None,
@@ -361,15 +503,75 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                 max_keepalive_connections=100,
             ),
         )
+        lifetime_scope.register(app.state.streaming_http_client.aclose, label="streaming-http-client")
+        channel_state = ChannelStateOwner(gateway_state)
+        channel_configuration = ChannelAccountConfigurationOwner(
+            reload=gateway_config_reload,
+            runtime=service_plugins,
+        )
+        channel_workspace = ChannelWorkspaceBridge(
+            registry=registry,
+            client=app.state.streaming_http_client,
+        )
+
+        def channel_network_proxy() -> ChannelNetworkProxy | None:
+            network = gateway_config_reload.config.payload.get("network")
+            if not isinstance(network, dict):
+                raise TypeError("Gateway active 配置缺少 network 对象")
+            proxy = network.get("proxy")
+            if not isinstance(proxy, dict):
+                raise TypeError("Gateway active 配置缺少 network.proxy 对象")
+            mode = proxy.get("mode")
+            if mode in {"direct", "environment"}:
+                return None
+            if mode != "explicit" or not isinstance(proxy.get("url"), str):
+                raise ValueError("Gateway active 代理配置模式或 URL 无效")
+            return ChannelNetworkProxy(proxy_url=proxy["url"])
+
+        channel_service = ChannelService(
+            gateway_id=gateway_id,
+            state=channel_state,
+            configuration=channel_configuration,
+            workspace=channel_workspace,
+            network_proxy=channel_network_proxy,
+        )
+        channel_runtime = ChannelPluginRuntimeBridge(
+            runtime=service_plugins,
+            network_proxy=channel_network_proxy,
+            on_event=channel_service.on_event,
+            on_statuses=channel_service.on_statuses,
+            on_runtime_change=channel_service.on_runtime_change,
+            preserve_for_handoff=should_preserve_for_handoff,
+        )
+        channel_service.bind_runtime(channel_runtime)
+        service_plugins.channel_hooks = channel_runtime
+        app.state.channel_service = channel_service
+
+        async def close_channels() -> None:
+            errors: list[Exception] = []
+            try:
+                await channel_runtime.close()
+            except Exception as error:  # noqa: BLE001 — 回复观察仍须继续释放。
+                errors.append(error)
+            try:
+                await channel_service.close()
+            except Exception as error:  # noqa: BLE001 — 两个 owner 的失败都须保留。
+                errors.append(error)
+            if errors:
+                raise ExceptionGroup("Gateway 通道 owner 未完整关闭", errors)
+
+        listener_scope.register(close_channels, label="channels")
+        listener_scope.register(app.state.federation_channel_owner.stop, label="federation-channels")
+        listener_scope.register(app.state.session_catalog_search_service.stop, label="catalog-search")
+        # 配置应用会验收目录消费者，须在目录关闭之前排空。
+        listener_scope.register(gateway_config_reload.stop, label="config-reload")
+
         app.state.gateway_resource_catalog_service = GatewayResourceCatalogService(
             registry=registry,
             http_client=app.state.http_client,
         )
-        catalog_search_started = False
-        default_workspace_id = next(
-            (target.workspace_id for target in registry.targets() if target.system_default),
-            "",
-        )
+        default_target = registry.local_default_workspace()
+        default_workspace_id = default_target.workspace_id if default_target is not None else ""
         active_workspace_id = registry.active_workspace
         active_workspace_target = (
             registry.resolve(active_workspace_id)
@@ -404,7 +606,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                 preserve_existing_managed_runtimes=startup_candidate_ref is not None,
             )
 
-        active_runtime_restore_task: asyncio.Task[None] | None = None
+        active_runtime_restore_task: asyncio.Future[object] | None = None
         if (
             active_workspace_target is not None
             and active_workspace_target.connection_kind == "local"
@@ -415,21 +617,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             # 绑定到 uvicorn 的 Application startup。工作区代理会等待这个任务的
             # 有界结果，因此首个 /api/v1 请求仍能在后端 ready 后进入，而 Gateway
             # health、维护态和诊断接口不会被托管工作区阻塞。
-            active_runtime_restore_task = asyncio.create_task(
-                restore_after_listener(selected={active_workspace_target.workspace_id})
+            active_runtime_restore_task = listener_scope.start_task(
+                lambda: restore_after_listener(selected={active_workspace_target.workspace_id}),
+                label="active-workspace-restore",
             )
-            active_runtime_restore_task.add_done_callback(
-                _report_managed_runtime_restore_task
-            )
-        managed_runtime_restore_task = asyncio.create_task(
-            restore_after_listener(excluded=(
-                {active_workspace_target.workspace_id} if active_workspace_target is not None else None
-            ))
+        managed_runtime_restore_task = listener_scope.start_task(
+            lambda: restore_after_listener(excluded=(
+                {active_workspace_target.workspace_id}
+                if active_workspace_target is not None
+                else None
+            )),
+            label="managed-workspace-restore",
         )
-        managed_runtime_restore_task.add_done_callback(
-            _report_managed_runtime_restore_task
-        )
-        managed_runtime_restore_tasks: dict[str, asyncio.Task[None]] = {}
+        managed_runtime_restore_tasks: dict[str, asyncio.Future[object]] = {}
         if active_runtime_restore_task is not None and active_workspace_target is not None:
             managed_runtime_restore_tasks[active_workspace_target.workspace_id] = (
                 active_runtime_restore_task
@@ -454,15 +654,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             "Gateway 托管 Workspace 恢复任务已登记: workspace_ids=%s",
             sorted(managed_runtime_restore_tasks),
         )
-        runtime_generation_record = None
         pending = None
         pending_promotion_committed = False
         pending_consumer_result: GatewayRuntimeConsumerApplyResult | None = None
         try:
             await app.state.federation_channel_owner.start()
-            await gateway_config_reload.start()
             await app.state.session_catalog_search_service.start()
-            catalog_search_started = True
+            await gateway_config_reload.start()
+            lifetime_scope.start_task(
+                lambda: _prune_process_logs_periodically(lambda: gateway_config_reload.config),
+                label="process-log-prune",
+            )
             app.state.attach_frontend_urls = {}
             active_snapshot = gateway_state.get_active_config_snapshot("gateway")
             if active_snapshot is None:
@@ -537,26 +739,72 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
             )
             await service_plugins.adopt()
             startup_error: BaseException | None = None
+            shutdown_requested = False
+            startup_callback_task: asyncio.Task[None] | None = None
+            startup_phase = "not-started"
+            cancellable_startup_phases = {
+                "service-plugins",
+                "channels",
+                "runtime-restore",
+            }
 
             async def after_http_startup() -> None:
-                nonlocal startup_error, runtime_generation_record, pending_consumer_result, pending_promotion_committed
+                nonlocal startup_callback_task, startup_error
+                if shutdown_requested:
+                    if not startup_ready.done():
+                        startup_ready.set_exception(
+                            RuntimeError("Gateway 在 listener 启动完成前关闭")
+                        )
+                    return
+                current = asyncio.current_task()
+                if current is None:
+                    raise RuntimeError("Gateway listener 启动回调缺少当前任务")
+                startup_callback_task = current
                 try:
                     await finish_startup()
+                except asyncio.CancelledError:
+                    if shutdown_requested:
+                        if not startup_ready.done():
+                            startup_ready.set_exception(
+                                RuntimeError("Gateway 在 listener 启动完成前关闭")
+                            )
+                        return
+                    raise
                 except BaseException as error:
                     startup_error = error
-                    startup_ready.set_exception(error)
+                    if not startup_ready.done():
+                        startup_ready.set_exception(error)
                     raise
                 else:
-                    startup_ready.set_result(None)
+                    if not startup_ready.done():
+                        startup_ready.set_result(None)
+                    # 工作区按实际交接另行触发；不可达的 Backend 不阻塞 Gateway 作用域回收。
+                    retention.schedule()
+                    listener_scope.start_task(retention.run, label="bundled-plugin-retention")
+                finally:
+                    startup_callback_task = None
 
             async def finish_startup() -> None:
-                nonlocal runtime_generation_record, pending_consumer_result, pending_promotion_committed
+                nonlocal pending_consumer_result, pending_promotion_committed
+                nonlocal runtime_generation_record, startup_phase
+                startup_phase = "service-plugins"
                 await service_plugins.apply(gateway_config_reload.config.payload, gateway_config_reload.config.revision)
+                if shutdown_requested:
+                    raise asyncio.CancelledError
+                startup_phase = "channels"
+                await channel_service.start()
+                if shutdown_requested:
+                    raise asyncio.CancelledError
                 workspace_plugin_bindings.start()
                 if startup_candidate_ref:
                     listener_ready.set()
+                    startup_phase = "runtime-restore"
                     async with asyncio.timeout(120):
                         await asyncio.gather(*(asyncio.shield(task) for task in set(managed_runtime_restore_tasks.values())))
+                    if shutdown_requested:
+                        raise asyncio.CancelledError
+                    # consumer apply 可能已产生外部提交，进入此阶段后只能等待原 owner 结算。
+                    startup_phase = "runtime-settlement"
                     if pending_apply_claim is None or intent is None:
                         raise RuntimeError("Gateway pending 启动缺少已验证的 owner 与 claim")
                     claim = pending_apply_claim
@@ -658,7 +906,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                             raise RuntimeError(
                                 "Gateway pending promotion 后缺少 runtime generation"
                             )
-                    except Exception:
+                    except Exception as promotion_error:
                         if pending_promotion_committed:
                             raise
                         if runtime_generation_record is not None:
@@ -668,14 +916,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                                     expected_states=("starting", "healthy"),
                                     fencing_token=claim.fencing_token,
                                 )
-                            except Exception as rollback_error:
-                                raise RuntimeError(
-                                    "Gateway pending generation 失败，且新 generation "
-                                    "关闭失败: "
-                                    f"{rollback_error}"
-                                ) from rollback_error
+                            except Exception as rollback_error:  # noqa: BLE001 - 提升原错与关闭原错都须保留。
+                                raise ExceptionGroup(
+                                    "Gateway pending generation 提升及关闭均失败",
+                                    [promotion_error, rollback_error],
+                                ) from None
                         raise
                 else:
+                    startup_phase = "runtime-settlement"
                     startup_logging_result = await GatewayRuntimeConsumerTransaction((RuntimeLoggingConsumer(
                         registry=registry, candidate=gateway_config, generation=startup_generation,
                         fencing_token_digest=None, fence_check=None, record=lambda detail: None,
@@ -692,41 +940,52 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                     await pending_consumer_result.finalize()
                     pending_consumer_result = None
                 listener_ready.set()
+                startup_phase = "finished"
+
             async def before_http_shutdown() -> None:
+                nonlocal shutdown_requested
+                shutdown_requested = True
+                startup_task = startup_callback_task
+                if (
+                    startup_task is not None
+                    and not startup_task.done()
+                    and startup_phase in cancellable_startup_phases
+                ):
+                    startup_task.cancel()
+                if startup_task is not None and startup_task is not asyncio.current_task():
+                    await asyncio.shield(
+                        asyncio.gather(startup_task, return_exceptions=True)
+                    )
+                errors: list[BaseException] = []
+                try:
+                    await listener_scope.close()
+                except BaseException as error:  # noqa: BLE001 - Backend 原 owner 仍须继续退出。
+                    errors.append(error)
                 if not should_preserve_for_handoff():
                     # Backend 清理资源仍经 Gateway；监听与插件必须存活到实际退出。
-                    restore_tasks = [managed_runtime_restore_task]
-                    if active_runtime_restore_task is not None:
-                        restore_tasks.append(active_runtime_restore_task)
-                    for task in restore_tasks:
-                        task.cancel()
-                    await asyncio.gather(*restore_tasks, return_exceptions=True)
-                    await workspace_plugin_bindings.close()
-                    errors: list[Exception] = []
                     async with registry.backend_topology_lock:
                         for owner in registry.backend_owners():
                             async with owner.lock:
                                 try:
                                     await run_sync_shielded(owner.close)
-                                except Exception as error:  # noqa: BLE001 — 全部原 owner 退出后汇总清理失败。
+                                except BaseException as error:  # noqa: BLE001 — 全部原 owner 退出后汇总清理失败。
                                     errors.append(error)
-                    if errors:
-                        raise ExceptionGroup("Gateway 监听关闭前 Backend 未完成退出", errors)
+                _raise_shutdown_errors(errors)
 
             yield {"after_http_startup": after_http_startup, "before_http_shutdown": before_http_shutdown}
             if startup_error is not None:
                 raise startup_error
         except BaseException as error:
-            recovery_errors: list[Exception] = []
+            recovery_errors: list[BaseException] = []
             if pending_consumer_result is not None and not pending_promotion_committed:
                 try:
                     await pending_consumer_result.rollback()
-                except Exception as rollback_error:  # noqa: BLE001 — 补偿失败仍须继续结算并保留原异常。
+                except BaseException as rollback_error:  # noqa: BLE001 — 补偿失败仍须继续结算并保留原异常。
                     recovery_errors.append(rollback_error)
                 finally:
                     try:
                         await pending_consumer_result.finalize()
-                    except Exception as finalize_error:  # noqa: BLE001 — 独立保留释放失败，不能覆盖应用或补偿错误。
+                    except BaseException as finalize_error:  # noqa: BLE001 — 独立保留释放失败，不能覆盖应用或补偿错误。
                         recovery_errors.append(finalize_error)
                     finally:
                         pending_consumer_result = None
@@ -738,24 +997,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                         fencing_token=startup_fencing_token or "",
                         error=error,
                     )
-                except Exception as failure_error:
+                except BaseException as failure_error:  # noqa: BLE001 - 启动原错与结算原错都须保留。
                     recovery_errors.append(failure_error)
             if runtime_generation_record is not None:
-                runtime_generation_record = gateway_state.update_gateway_runtime_generation(
-                    generation_id=startup_generation,
-                    expected_state=runtime_generation_record.state,
-                    state="failed",
-                    listener_state="closed",
-                )
+                try:
+                    runtime_generation_record = gateway_state.update_gateway_runtime_generation(
+                        generation_id=startup_generation,
+                        expected_state=runtime_generation_record.state,
+                        state="failed",
+                        listener_state="closed",
+                    )
+                except BaseException as generation_error:  # noqa: BLE001 - 启动原错与状态结算原错都须保留。
+                    recovery_errors.append(generation_error)
             if recovery_errors:
                 raise BaseExceptionGroup("Gateway 启动失败且恢复不完整", [error, *recovery_errors]) from None
             raise
         finally:
-            for task in set(managed_runtime_restore_tasks.values()):
-                task.cancel()
-            await asyncio.gather(*set(managed_runtime_restore_tasks.values()), return_exceptions=True)
+            active_error = sys.exception()
+            shutdown_errors: list[BaseException] = []
             if pending_consumer_result is not None:
-                await pending_consumer_result.finalize()
+                try:
+                    await pending_consumer_result.finalize()
+                except BaseException as finalize_error:  # noqa: BLE001 - 继续结算 generation 状态。
+                    shutdown_errors.append(finalize_error)
+                pending_consumer_result = None
             if (
                 runtime_generation_record is not None
                 and runtime_generation_record.state
@@ -765,89 +1030,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Callable[[], Awaitab
                     "active",
                 }
             ):
-                if (
-                    runtime_generation_record.state == "active"
-                    and should_preserve_for_handoff()
-                ):
-                    runtime_generation_record = (
-                        gateway_state.update_gateway_runtime_generation(
+                try:
+                    if (
+                        runtime_generation_record.state == "active"
+                        and should_preserve_for_handoff()
+                    ):
+                        runtime_generation_record = gateway_state.update_gateway_runtime_generation(
                             generation_id=startup_generation,
                             expected_state="active",
                             state="active",
                             listener_state="draining",
                         )
-                    )
-                else:
-                    gateway_state.update_gateway_runtime_generation(
-                        generation_id=startup_generation,
-                        expected_state=runtime_generation_record.state,
-                        state="closed",
-                        listener_state="closed",
-                    )
-            if active_runtime_restore_task is not None:
-                active_runtime_restore_task.cancel()
-            managed_runtime_restore_task.cancel()
-            restore_tasks = [managed_runtime_restore_task]
-            if active_runtime_restore_task is not None:
-                restore_tasks.append(active_runtime_restore_task)
-            await asyncio.gather(*restore_tasks, return_exceptions=True)
-            if catalog_search_started:
-                logger.info("Gateway 正在停止会话目录索引同步器")
-                await app.state.session_catalog_search_service.stop()
-            logger.info("Gateway 正在关闭 HTTP 连接池")
-            shutdown_errors: list[Exception] = []
-            try:
-                await plugin_installations.close()
-            except Exception as error:
-                shutdown_errors.append(error)
-                logger.exception("Gateway 关闭插件安装操作失败")
-            try:
-                await workspace_plugin_bindings.close()
-            except Exception as error:
-                shutdown_errors.append(error)
-                logger.exception("Gateway 关闭 Workspace 插件交接失败")
-            try:
-                await app.state.federation_channel_owner.stop()
-            except Exception as error:
-                shutdown_errors.append(error)
-                logger.exception("Gateway 关闭联邦 channel 失败")
-            await app.state.streaming_http_client.aclose()
-            logger.info("Gateway 正在关闭 SSH 端口转发")
-            try:
-                await app.state.port_forward_manager.close()
-            except Exception as error:
-                shutdown_errors.append(error)
-                logger.exception("Gateway 关闭 SSH 端口转发失败")
-            logger.info("Gateway 正在关闭托管工作区运行时")
-            preserve_runtime_for_handoff = should_preserve_for_handoff()
-            try:
-                await run_sync_shielded(
-                    registry.close, preserve_workspace_backends=preserve_runtime_for_handoff,
-                )
-                if (
-                    preserve_runtime_for_handoff
-                    and runtime_generation_record is not None
-                    and runtime_generation_record.state == "active"
-                ):
-                    gateway_state.update_gateway_runtime_generation(
-                        generation_id=startup_generation,
-                        expected_state="active",
-                        state="closed",
-                        listener_state="closed",
-                    )
-            except Exception as error:
-                shutdown_errors.append(error)
-                logger.exception("Gateway 关闭托管工作区运行时失败")
-            await gateway_config_reload.stop()
-            federation_control_store = getattr(
-                app.state, "federation_control_store", None
-            )
-            if isinstance(federation_control_store, FederationControlStore):
-                federation_control_store.close()
-            gateway_state.close()
-            if shutdown_errors:
-                raise RuntimeError(
-                    "Gateway lifespan 清理失败: "
-                    + "; ".join(str(error) for error in shutdown_errors)
-                ) from shutdown_errors[0]
-            logger.info("Gateway lifespan 清理完成")
+                    else:
+                        gateway_state.update_gateway_runtime_generation(
+                            generation_id=startup_generation,
+                            expected_state=runtime_generation_record.state,
+                            state="closed",
+                            listener_state="closed",
+                        )
+                except BaseException as generation_error:  # noqa: BLE001 - 与其它收尾错误共同返回。
+                    shutdown_errors.append(generation_error)
+            if active_error is not None and shutdown_errors:
+                raise BaseExceptionGroup(
+                    "Gateway lifespan 失败且结算不完整",
+                    [active_error, *shutdown_errors],
+                ) from None
+            _raise_shutdown_errors(shutdown_errors)

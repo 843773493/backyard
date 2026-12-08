@@ -16,16 +16,16 @@ from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import integration_port_block_for_file
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     reset_gateway_persistent_state,
     start_gateway_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -42,7 +42,7 @@ async def _set_node_executable(
     assert response.status_code == 200, response.text
     document = response.json()["data"]
     source = commentjson.loads(document["jsonc"])
-    source.setdefault("runtime", {}).setdefault("debug", {}).setdefault("node", {})[
+    source["settings"]["workspace"].setdefault("runtime", {}).setdefault("debug", {}).setdefault("node", {})[
         "executable"
     ] = executable
     saved = await client.put(path, headers=headers, json={
@@ -66,7 +66,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
     integration_workspace_config_path: str,
     prepared_developer_tools_package: Path,
 ) -> None:
-    ports = integration_port_block_for_file(Path(request.node.fspath))
+    ports = integration_ports_for_file(Path(request.node.fspath))
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     gateway_root = Path(integration_workspace_root_path)
     root = prepare_default_test_workspace(
@@ -84,25 +84,33 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
     missing = context.runtime_root_for_node(request.node.nodeid) / "missing-node"
     assert not missing.exists()
     (root / "entry.mjs").write_text("setInterval(() => {}, 1000);\n")
-    source.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
+    workspace_settings = source["settings"]["workspace"]
+    workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
     ] = f"http://127.0.0.1:{ports.port(1)}"
-    source.setdefault("runtime", {}).setdefault("debug", {}).setdefault("node", {})[
+    workspace_settings.setdefault("runtime", {}).setdefault("debug", {}).setdefault("node", {})[
         "executable"
     ] = str(missing)
     # 本场景不调用模型；显式提供配置依赖，避免借用宿主凭据。
-    source["llm"]["providers"] = [{
-        "id": "primary", "endpoint": "http://127.0.0.1:1/v1", "model": "unused-debug-model",
-        "api_key": "unused-debug-test-key", "custom_llm_provider": "openai",
-        "api_mode": {"protocol": "chat_completions",
+    workspace_settings["llm"]["providers"] = {"primary": {
+        "config_ref": "#/profiles/provider.primary",
+        "models": {"default": {"model": "unused-debug-model", "config_ref": "context:provider/primary"}},
+    }}
+    source["profiles"]["provider.primary"]["settings"]["model_options"] = {
+        "endpoint": "http://127.0.0.1:1/v1",
+        "api_key": "",
+        "custom_llm_provider": "openai",
+        "api_mode": {
+            "protocol": "chat_completions",
             "model_info": {"supports_function_calling": True, "supports_reasoning": False},
-            "supports_reasoning": {"reasoning_content": False}},
-    }]
-    for agent in source["agents"].values():
-        if "model" in agent:
-            agent["model"] = {"primary_provider": "primary", "fallback_providers": []}
+            "supports_reasoning": {"reasoning_content": False},
+        },
+    }
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
+    }}
     source["$schema"] = "./workspace_schema.jsonc"
-    source["config_version"] = 2
+    source["config_version"] = 5
     dummy_config = json.dumps(source, ensure_ascii=False, indent=2) + "\n"
     config_path.write_text(dummy_config, encoding="utf-8")
     Path(integration_workspace_config_path).write_text(dummy_config, encoding="utf-8")
@@ -114,7 +122,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
         Path.cwd() / "configs/workspace_schema.jsonc",
         home_config / "workspace_schema.jsonc",
     )
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     evidence = {}
     gateway = start_gateway_process(
         workspace_root=gateway_root, default_backend_url=None, port=ports.port(1),
@@ -138,7 +146,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             workspace_id = item["workspace_id"]
             enabled = await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("debugging",),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
             )
             assert enabled["debugging"]["state"] == "ready"
             client.headers.update({

@@ -25,12 +25,17 @@ _MAX_PATH_TOTAL_BYTES = 4096
 
 _LOCATOR_PREFIX = "sessions/"
 
-_NODE_COLUMNS = (
+_V14_NODE_COLUMNS = (
     "node_id, kind, parent_node_id, display_name, title_source, state, revision, "
     "workspace_id, created_at, storage_relative_locator, main_thread_id, "
-    "session_kind, current_agent_id, current_provider_id, context_source_session_id, "
+    "session_kind, context_source_session_id, "
     "generation_origin_json, updated_at"
 )
+
+_NODE_COLUMNS = _V14_NODE_COLUMNS + ", archived_at"
+_NODES_ARCHIVE_COLUMN_DDL = load_sql(__package__, "migrations/nodes_archive_column.sql")
+_IDX_NODES_ARCHIVED_DDL = load_sql(__package__, "migrations/idx_nodes_archived.sql")
+_IDX_NAVIGATION_ARCHIVE_TARGET_DDL = load_sql(__package__, "migrations/idx_navigation_archive_target.sql")
 
 _NODES_TABLE_DDL = load_sql(__package__, "migrations/nodes.sql")
 
@@ -47,6 +52,10 @@ _IDX_NODES_SESSION_LIST_DDL = load_sql(__package__, "migrations/idx_nodes_sessio
 # record 冻结 Session 身份/locator/preimage/父节点 revision；publish 是唯一
 # 可见性提交点（node 行在本表同事务内插入）。
 _CREATION_RECORDS_TABLE_DDL = load_sql(__package__, "migrations/session_creation_records.sql")
+
+_WORKSPACE_COPY_TABLES = ("workspace_copy_operations", "workspace_copy_entries")
+_WORKSPACE_COPY_OBJECTS = (*_WORKSPACE_COPY_TABLES, "idx_workspace_copy_capture_owner", "idx_workspace_copy_progress")
+_WORKSPACE_COPY_DDLS = tuple(load_sql(__package__, f"migrations/{name}.sql") for name in _WORKSPACE_COPY_OBJECTS)
 
 _FORK_SOURCE_CAPTURES_TABLE_DDL = load_sql(__package__, "migrations/fork_source_captures.sql")
 

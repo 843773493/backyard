@@ -13,7 +13,7 @@ from .common import (
     StepStatus,
     TimestampedDTO,
 )
-from .pending_request import DeliveryPolicy
+from .pending_request import QueueDispatchPolicy
 
 JobDispatchStatus = Literal["queued", "running", "completed", "failed", "cancelled", "timed_out"]
 
@@ -30,7 +30,7 @@ class JobDispatchSnapshotDTO(BaseModel):
     queued_jobs_ahead: int = Field(ge=0)
     queued_job_count: int = Field(ge=0)
     pending_job_count: int = Field(ge=0)
-    delivery_policy: DeliveryPolicy | None = None
+    queue_dispatch_policy: QueueDispatchPolicy | None = None
     enqueue_sequence: int | None = Field(default=None, ge=1)
     queue_snapshot_version: int = Field(default=0, ge=0)
 

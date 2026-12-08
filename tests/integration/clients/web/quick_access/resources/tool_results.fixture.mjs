@@ -1,8 +1,9 @@
+import '../../../../../harness/js/workbench-locale.ts';
 import { Emitter, Event } from '../../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { CancellationTokenSource } from '../../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { ResourceQuickAccess } from '../../../../../../src/clients/workbench/src/resources/quickAccess.js';
-import { ThreadInput } from '../../../../../../src/clients/workbench/src/threadInput.js';
-import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspaceContext.js';
+import { ThreadInput } from '../../../../../../src/clients/workbench/src/sessions/threadInput.js';
+import { workspaceContext } from '../../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../../../src/clients/web/src/api/session/sessionApiFetchMock.js';
 

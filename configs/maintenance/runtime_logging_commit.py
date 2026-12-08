@@ -12,12 +12,25 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 from uuid import uuid4
 
+import jsonschema
 import portalocker
 import psutil
 
-from app.core.config_migration_guard import config_migration_marker
-from app.core.config_sources import config_revision, read_stable_config_file
+from app.core.atomic_fs import fsync_directory
+from app.core.config_migration_guard import (
+    config_migration_marker,
+    require_settled_config_migration,
+)
+from app.core.config_sources import (
+    StableConfigFile,
+    config_revision,
+    read_stable_config_file,
+)
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
+from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.config.state import (
+    restore_environment_secret_references,
+)
 from configs.installer import atomic_write, resolve_config_resource_source
 from configs.maintenance.runtime_logging_migration import (
     ConfigDomain,
@@ -28,10 +41,18 @@ from configs.maintenance.runtime_logging_migration import (
 from configs.maintenance.runtime_logging_storage import (
     configuration_rows,
     migrate_database,
+    migrated_active_payload,
     migrated_payload,
     replace_configuration_rows,
 )
-from configs.runtime import merge_json_objects, read_jsonc_object, validate_config
+from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import prepare_v6_snapshot
+from configs.migrations.workspace.v3_sqlite_to_v4_sqlite import prepare_v4_snapshot
+from configs.runtime import (
+    merge_json_objects,
+    read_jsonc_object,
+    validate_config_document_payload,
+    validate_config_payload,
+)
 
 
 class MigrationAsset(TypedDict):
@@ -102,36 +123,126 @@ def _backup_database(path: Path, destination: Path) -> None:
     destination.chmod(0o600)
 
 
-def _validate_outputs(
-    plan: RuntimeLoggingMigrationPlan, files: dict[Path, dict[str, object]],
-    databases: dict[Path, tuple[ConfigDomain, Path]], project_root: Path | None,
+def validate_runtime_logging_plan(
+    plan: RuntimeLoggingMigrationPlan, *, project_root: Path | None = None,
 ) -> None:
-    effective = {
+    """预检和发布共用正文转换，在停旧或创建备份前校验全部候选。"""
+    inline = {
         domain: read_jsonc_object(resolve_config_resource_source(f"{domain}_inline.jsonc", project_root=project_root))
         for domain in ("gateway", "workspace")
     }
+    connection_entries = list(next((cast(list[dict[str, object]], item.payload["entries"])
+                                    for item in plan.inputs if item.kind == "connection_identity" and item.payload), []))
+    files = {item.path: migrated_payload(item.payload or {}, item.domain, plan, connection_entries, source_key=item.key)
+             for item in plan.inputs if item.kind == "file" and (
+                 item.payload is not None or item.domain == "gateway" and item.key == "gateway.jsonc" and plan.settings is not None
+             )}
+    schemas = {domain: read_jsonc_object(resolve_config_resource_source(f"{domain}_schema.jsonc", project_root=project_root))
+               for domain in ("gateway", "workspace")}
+    gateway_snapshots = [item for item in plan.inputs if item.domain == "gateway"
+                         and item.kind in {"active", "pending"} and item.payload is not None]
+    gateway_layers_change = any(item.domain == "gateway" and item.kind in {"file", "source_layer"}
+                                and item.config_version != 6 and
+                                (item.payload is not None or item.kind == "source_layer") for item in plan.inputs)
+    gateway_upgrades = {item.path for item in gateway_snapshots if item.config_version == 5}
+    for item in gateway_snapshots:
+        if item.path in gateway_upgrades:
+            prepare_v6_snapshot(plan, item=item, project_root=project_root)
+    for item in gateway_snapshots:
+        if item.path in gateway_upgrades:
+            continue
+        if item.config_version != 6 or gateway_layers_change or plan.settings is not None:
+            raise ValueError("Gateway 旧 active/pending 快照缺少可恢复的逐层来源文档，保留原件并阻断升级")
     for item in plan.inputs:
-        if item.kind == "file" and item.path in files and item.path.parent.name != ".boxteam":
-            effective[item.domain] = merge_json_objects(effective[item.domain], files[item.path])
-    for domain in ("gateway", "workspace"):
-        validate_config(effective[domain], schema_path=resolve_config_resource_source(f"{domain}_schema.jsonc", project_root=project_root))
+        if item.domain == "gateway" and item.kind == "source_layer" and item.payload is not None:
+            candidate = migrated_payload(item.payload, "gateway", plan, connection_entries, source_key=item.key)
+            try:
+                jsonschema.validate(candidate, schemas["gateway"])
+            except jsonschema.ValidationError as error:
+                raise ValueError(f"配置验证失败: Gateway 来源层={item.identity}") from error
     for path, payload in files.items():
-        if path.name == "workspace.jsonc" and path.parent.name == ".boxteam":
-            validate_config(merge_json_objects(effective["workspace"], payload), schema_path=resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root))
-    for domain, path in databases.values():
-        with closing(_connection(path)) as connection:
-            for row in connection.execute("SELECT payload_json FROM config_active_snapshot WHERE config_domain=?", (domain,)):
-                validate_config(json.loads(row[0]), schema_path=resolve_config_resource_source(f"{domain}_schema.jsonc", project_root=project_root))
+        if path.name.startswith("gateway"):
+            try:
+                jsonschema.validate(payload, schemas["gateway"])
+            except jsonschema.ValidationError as error:
+                raise ValueError(f"配置验证失败: Gateway 来源文件={path}") from error
+    for item in plan.inputs:
+        if item.kind != "file" or item.domain != "gateway" or item.payload is None or item.config_version == 6:
+            continue
+        # 旧层即使被当前显式父链绕过，也必须先证明转换后的业务字段有效。
+        candidate = merge_json_objects(inline["gateway"], files[item.path], schema=schemas["gateway"])
+        settings = cast(dict[str, object], candidate["settings"])
+        validate_config_payload({
+            **cast(dict[str, object], settings["gateway"]),
+            "network": settings["network"], "config_version": 6,
+        }, schema=schemas["gateway"])
+    gateway_files = {item.key: item.path for item in plan.inputs if item.kind == "file" and item.domain == "gateway"}
+    user = gateway_files["gateway.jsonc"]
+    local = gateway_files["gateway_local.jsonc"]
+    if user in files or local in files:
+        from app.gateway.config.loader import load_gateway_config
+
+        load_gateway_config(
+            config_path=user, local_config_path=local,
+            entry_path=local if local in files else user,
+            inline_config_path=resolve_config_resource_source("gateway_inline.jsonc", project_root=project_root),
+            schema_path=resolve_config_resource_source("gateway_schema.jsonc", project_root=project_root),
+            source_overrides={
+                **({"gateway_mutable_override": files[user]} if user in files else {}),
+                **({"gateway_local_mutable_override": files[local]} if local in files else {}),
+            },
+            persist_migrations=False,
+        )
+    for item in plan.inputs:
+        if item.domain == "workspace" and item.kind in {"file", "source_layer"} and item.payload is not None:
+            candidate = migrated_payload(item.payload, item.domain, plan, source_key=item.key)
+            if item.kind == "source_layer":
+                candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
+            validate_config_document_payload(candidate, schema=schemas["workspace"])
+    if any(item.domain == "workspace" and item.config_version == 3 for item in plan.inputs):
+        from app.services.infrastructure.config_service import ConfigService
+
+        frozen = {}
+        for path, payload in files.items():
+            if not any(item.path == path and item.domain == "workspace" for item in plan.inputs):
+                continue
+            content = _json_bytes(payload)
+            frozen[path] = StableConfigFile(path, "present", content, hashlib.sha256(content).hexdigest())
+        user = next(item.path for item in plan.inputs if item.domain == "workspace" and item.kind == "file"
+                    and item.key == "workspace.jsonc")
+        for item in plan.inputs:
+            if item.domain != "workspace" or item.kind != "file" or item.key != "workspace_root_mutable_override":
+                continue
+            read_workspace_id(item.path.parent.parent)
+            service = ConfigService(config_path=user, workspace_root=item.path.parent.parent,
+                                    inline_config_path=resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root))
+            service._schema = schemas["workspace"]
+            service._build_candidate_snapshot(import_sources=False, frozen_files=frozen)
+    workspace_upgrades = {path for domain, path in plan.databases if domain == "workspace"
+                          and any(item.path == path and item.config_version == 3 for item in plan.inputs)}
+    for item in plan.inputs:
+        if item.path in workspace_upgrades and item.kind in {"active", "pending"}:
+            prepare_v4_snapshot(plan, item=item, project_root=project_root)
+    for item in plan.inputs:
+        if item.kind in {"active", "pending"} and item.payload is not None:
+            if item.path in workspace_upgrades or item.path in gateway_upgrades:
+                continue
+            candidate = migrated_active_payload(item.payload, item.domain, plan)
+            if item.domain == "workspace":
+                candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
+                validate_config_payload(candidate, schema=schemas["workspace"])
+            else:
+                validate_config_payload(candidate, schema=schemas["gateway"])
 
 
 def _prepare(
     *, home: Path, plan: RuntimeLoggingMigrationPlan, workspaces: tuple[Path, ...],
     connections: dict[Path, sqlite3.Connection], project_root: Path | None,
 ) -> MigrationJournal:
+    validate_runtime_logging_plan(plan, project_root=project_root)
     migration_root = home / "config/runtime-logging-migrations" / uuid4().hex
     migration_root.mkdir(parents=True, mode=0o700)
     assets: list[MigrationAsset] = []
-    files: dict[Path, dict[str, object]] = {}
     digests: dict[str, tuple[str | None, str | None]] = {}
     connection_entries: list[dict[str, object]] = []
     for domain, path in plan.databases:
@@ -143,11 +254,10 @@ def _prepare(
         original = read_stable_config_file(item.path)
         if original.digest != item.digest:
             raise RuntimeError(f"迁移预览后配置文件已变化: {item.path}")
-        payload = migrated_payload(item.payload or {}, item.domain, plan, connection_entries)
         if item.payload is None and not (item.domain == "gateway" and item.key == "gateway.jsonc" and plan.settings is not None):
             continue
-        files[item.path] = payload
-        content = _json_bytes(payload) if payload != item.payload else original.raw_bytes
+        payload = migrated_payload(item.payload or {}, item.domain, plan, connection_entries, source_key=item.key)
+        content = _json_bytes(payload) if payload != item.payload or original.raw_bytes is None else original.raw_bytes
         assert content is not None
         before = migration_root / f"file-{index}.before"
         after = migration_root / f"file-{index}.after"
@@ -157,7 +267,6 @@ def _prepare(
         digests[str(item.path)] = (original.digest, _digest(after))
         assets.append({"kind": "file", "path": str(item.path), "before": str(before), "after": str(after),
                        "before_digest": original.digest, "after_digest": _digest(after)})
-    databases: dict[Path, tuple[ConfigDomain, Path]] = {}
     for index, (path, connection) in enumerate(connections.items()):
         domain: ConfigDomain = next(domain for domain, database in plan.databases if database == path)
         before, after = migration_root / f"db-{index}.before.sqlite", migration_root / f"db-{index}.after.sqlite"
@@ -167,15 +276,13 @@ def _prepare(
             target.execute("BEGIN IMMEDIATE")
             migrate_database(
                 target, domain=domain, source_path=path, plan=plan, file_digests=digests,
-                inline_config=read_jsonc_object(resolve_config_resource_source(f"{domain}_inline.jsonc", project_root=project_root)),
                 connection_entries=connection_entries,
+                project_root=project_root,
             )
             target.commit()
             after_digest = _database_digest(target)
-        databases[path] = (domain, after)
         assets.append({"kind": "database", "path": str(path), "before": str(before), "after": str(after),
                        "before_digest": _database_digest(connection), "after_digest": after_digest})
-    _validate_outputs(plan, files, databases, project_root)
     for domain in ("gateway", "workspace"):
         path = home / f"config/{domain}_schema.jsonc"
         before, after = migration_root / f"{domain}-schema.before", migration_root / f"{domain}-schema.after"
@@ -196,9 +303,14 @@ def _publish(
     database_digest: Callable[[sqlite3.Connection], str] = _database_digest,
     replace_database: Callable[[sqlite3.Connection, sqlite3.Connection], None] = replace_configuration_rows,
 ) -> None:
+    restore = restore or journal["state"] == "restoring"
     assets = journal["assets"]
-    for path in [Path(path) for path in journal["guards"]] + [Path(asset["path"]) for asset in assets]:
-        atomic_write(config_migration_marker(path), _json_bytes({"journal": str(journal_path)}), 0o600)
+    guarded_paths = dict.fromkeys(Path(path) for path in [*journal["guards"], *(asset["path"] for asset in assets)])
+    pointer = _json_bytes({"journal": str(journal_path)})
+    for path in guarded_paths:
+        marker = config_migration_marker(path)
+        if marker.exists() and json.loads(marker.read_bytes())["journal"] != str(journal_path):
+            require_settled_config_migration(path)
     # 全部 CAS 通过后才允许写第一个资产；中断重放只接受原版或计划结果。
     for asset in assets:
         path = Path(str(asset["path"]))
@@ -215,6 +327,8 @@ def _publish(
                 fingerprint = _digest(backup)
             if fingerprint != expected_digest:
                 raise RuntimeError(f"迁移备份校验失败: {backup}")
+    for path in guarded_paths:
+        atomic_write(config_migration_marker(path), pointer, 0o600)
     journal["state"] = "restoring" if restore else "applying"
     atomic_write(journal_path, _json_bytes(journal), 0o600)
     for asset in reversed(assets) if restore else assets:
@@ -226,13 +340,18 @@ def _publish(
             if database_digest(connection) != expected_digest:
                 with closing(_connection(content_path)) as source:
                     replace_database(connection, source)
+                if database_digest(connection) != expected_digest:
+                    raise RuntimeError(f"迁移数据库目标校验失败，未提交: {path}")
                 connection.commit()
                 connection.execute("BEGIN IMMEDIATE")
         elif _digest(path) != expected_digest:
             if expected_digest is None:
                 path.unlink()
+                fsync_directory(path.parent)
             else:
                 atomic_write(path, content_path.read_bytes(), 0o600)
+            if _digest(path) != expected_digest:
+                raise RuntimeError(f"迁移文件发布后目标校验失败: {path}")
     journal["state"] = "restored" if restore else "completed"
     atomic_write(journal_path, _json_bytes(journal), 0o600)
 
@@ -275,7 +394,7 @@ def commit_runtime_logging_migration(
                 boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
                 project_root=project_root, gateway_sqlite_path=gateway_sqlite_path,
             )
-            if plan.conflicts or plan.unsettled:
+            if plan.conflicts or plan.blockers:
                 raise ValueError("日志迁移有冲突或未结算配置；先用 --preview 查看并显式结算／选择")
             paths = [path for _, path in plan.databases]
             connections = _lock_databases(paths, stack)

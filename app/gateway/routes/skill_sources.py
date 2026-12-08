@@ -6,11 +6,10 @@ import asyncio
 import time
 from typing import Annotated
 
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
-from app.core.trace_middleware import get_request_id
 from app.gateway.auth import verify_gateway_token
-from app.gateway.federation.errors import FederationError
 from app.gateway.federation.skill_sources import (
     GatewaySkillSourcePort,
     relay_gateway_skill_sources,
@@ -18,6 +17,7 @@ from app.gateway.federation.skill_sources import (
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.protocol.federation import FederationError
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillPublicationRequest,
@@ -30,10 +30,10 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
     ResourceFileOperationError,
-    ResourceNavigation,
+    check_navigation_deadline,
     navigation_deadline,
     navigation_deadline_at,
 )
@@ -127,7 +127,7 @@ async def _navigate_source(
                 gateway_id=gateway_id, workspace_id=workspace_id, request_id=request_id,
                 kind="navigation", navigation=body, resolve_owner=resolve_owner, deadline=deadline)
             envelope = _navigation_response(result, body, request_id)
-            ResourceNavigation._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             return envelope
     except TimeoutError as error:
         raise HTTPException(400, detail=ResourceFileOperationError(

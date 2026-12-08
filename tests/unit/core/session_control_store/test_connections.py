@@ -123,7 +123,8 @@ def test_rejected_database_preserves_bytes_and_keeps_location_in_diagnostics(
     detail = str(caught.value)
     assert str(tmp_path) not in detail and private_object not in detail
     assert "artifact=session_control" in detail and "stage=schema_version" in detail
-    assert "user_version=" in detail and "supported=18" in detail
+    assert f"user_version={6 if corruption == 'version' else 0}" in detail
+    assert f"supported={SessionControlStore.SCHEMA_VERSION}" in detail
     assert str(database) in caplog.text
     assert database.read_bytes() == before
     assert not database.with_name(database.name + "-wal").exists()
@@ -212,3 +213,36 @@ def test_nested_transaction_failure_is_safe_and_keeps_outer_transaction(
             assert connection.in_transaction
         assert store.get_fence() == ("active", 1)
         assert str(store.database_path) in caplog.text
+
+
+async def test_commit_observation_is_shared_across_handles_and_never_reads_idle_database(tmp_path):
+    import asyncio
+
+    path = tmp_path / "session-control.sqlite"
+    first, second = SessionControlStore.changes(path), SessionControlStore.changes(path)
+    await anext(first)
+    await anext(second)
+    assert not path.exists()  # 观察不建库；更不会以客户端数量启动数据库扫描。
+    with closing(SessionControlStore(path)) as writer:
+        pending = [asyncio.create_task(anext(source)) for source in (first, second)]
+        try:
+            with writer.read_transaction():
+                pass
+            with pytest.raises(ValueError), writer._write_transaction():
+                raise ValueError("rollback")
+            await asyncio.sleep(0.05)
+            assert not any(task.done() for task in pending)
+            with writer._write_transaction():
+                pass
+            await asyncio.wait_for(asyncio.gather(*pending), 1)
+            await first.aclose()
+            remaining = asyncio.create_task(anext(second))
+            with closing(SessionControlStore(path)) as other, other._write_transaction():
+                pass
+            await asyncio.wait_for(remaining, 1)
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            await first.aclose()
+            await second.aclose()

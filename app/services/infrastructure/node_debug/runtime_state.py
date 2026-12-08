@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import json
+from collections import deque
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
@@ -13,11 +15,84 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugBindingSnapshotDTO,
     NodeDebugBreakpointDTO,
     NodeDebugEvaluationDTO,
-    NodeDebugLaunchClaimDTO,
+    NodeDebugRunClaim,
+    NodeDebugRunReferenceDTO,
     NodeDebugStackFrameDTO,
     NodeDebugStatus,
     NodeDebugVariableDTO,
+    NodeDebugWorkspaceActionRecordDTO,
 )
+
+
+class DebugDelivery:
+    def __init__(self, *, max_items: int = 64, max_bytes: int = 2 * 1024 * 1024) -> None:
+        self.max_items = max_items
+        self.max_bytes = max_bytes
+        self._pending: deque[tuple[dict[str, object], int]] = deque()
+        self._bytes = 0
+        self._dropped = 0
+        self._available = asyncio.Event()
+        self._space = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
+
+    @property
+    def pending_bytes(self) -> int:
+        return self._bytes
+
+    def offer(self, message: dict[str, object], size: int, *, output: bool = False) -> bool:
+        if self.closed.is_set():
+            return False
+        # 输出让出至少一个控制帧的容量。控制已积压则明确结束当前消费者。
+        items = self.max_items // 2 if output else self.max_items
+        budget = self.max_bytes // 2 if output else self.max_bytes
+        if len(self._pending) >= items or self._bytes + size > budget:
+            if output:
+                self._dropped += 1
+                self._available.set()
+                return True
+            self.close(discard=True)
+            return False
+        self._pending.append((message, size))
+        self._bytes += size
+        self._available.set()
+        return True
+
+    async def send_control(self, message: dict[str, object], size: int) -> bool:
+        """Inspector 控制突发可等待本地消费者腾出容量，慢 DAP 仍独立结清。"""
+        if size > self.max_bytes:
+            return False
+        async with asyncio.timeout(5):
+            while not self.closed.is_set() and (
+                len(self._pending) >= self.max_items or self._bytes + size > self.max_bytes
+            ):
+                self._space.clear()
+                await self._space.wait()
+        return self.offer(message, size)
+
+    async def read(self) -> tuple[int, dict[str, object] | None]:
+        await self._available.wait()
+        dropped, self._dropped = self._dropped, 0
+        message = None
+        if self._pending:
+            message, size = self._pending.popleft()
+            self._bytes -= size
+            self._space.set()
+        if not self._pending and not self.closed.is_set():
+            self._available.clear()
+        return dropped, message
+
+    def close(self, *, discard: bool = False) -> None:
+        self.closed.set()
+        if discard:
+            self._pending.clear()
+            self._bytes = self._dropped = 0
+        self._available.set()
+        self._space.set()
+
 
 #: 仍在推进、尚未进入可核实终态的运行时状态。启动/停止/冲突断言共用同一定义。
 ACTIVE_NODE_DEBUG_RUNTIME_STATUSES: frozenset[NodeDebugStatus] = frozenset(
@@ -48,8 +123,8 @@ class NodeDebugInspectorState:
 class NodeDebugRuntime:
     """Node Debug 各基础设施模块共享的唯一运行时状态。"""
 
-    session_id: str
-    thread_id: str
+    session_id: str | None
+    thread_id: str | None
     configuration_id: str
     workspace_root: Path
     script_path: Path
@@ -80,22 +155,70 @@ class NodeDebugRuntime:
     logpoint_error_message: str | None = None
     last_evaluation: NodeDebugEvaluationDTO | None = None
     evaluations: list[NodeDebugEvaluationDTO] = field(default_factory=list)
-    actions: list[NodeDebugActionRecordDTO] = field(default_factory=list)
+    actions: list[NodeDebugActionRecordDTO | NodeDebugWorkspaceActionRecordDTO] = field(default_factory=list)
     state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     process_task: asyncio.Task[None] | None = None
     loaded_source_digests: dict[str, str | None] = field(default_factory=dict)
     requires_restart: bool = False
     source_changed_paths: set[str] = field(default_factory=set)
     closing: bool = False
-    dap_subscribers: set[asyncio.Queue[dict[str, object]]] = field(default_factory=set)
+    dap_subscribers: set[DebugDelivery] = field(default_factory=set)
     pause_generation: int = 0
     configuration_done: bool = False
+    on_changed: Callable[[], None] | None = None
+
+    @property
+    def owner(self) -> tuple[str, str] | tuple[None, str]:
+        if self.session_id is None and self.thread_id is None:
+            return (None, self.configuration_id)
+        if self.session_id is None or self.thread_id is None:
+            raise RuntimeError("调试运行缺少完整的 Thread 归属")
+        return (self.session_id, self.thread_id)
+
+
+def run_reference(runtime: NodeDebugRuntime) -> NodeDebugRunReferenceDTO:
+    if runtime.debugger_binding is None:
+        raise RuntimeError("在册调试运行没有冻结插件绑定")
+    return NodeDebugRunReferenceDTO(
+        run_id=runtime.run_id, configuration_id=runtime.configuration_id,
+        session_id=runtime.session_id, thread_id=runtime.thread_id,
+        debugger_binding=runtime.debugger_binding, script_path=runtime.relative_script_path,
+        status=runtime.status,
+        pause_generation=runtime.pause_generation if runtime.status == "paused" else None,
+        error_message=runtime.error_message,
+    )
+
+
+def dap_breakpoint_state(point: NodeDebugBreakpointDTO) -> dict[str, object]:
+    return {"boxteamBreakpointId": point.breakpoint_id,
+            "breakpoint": {"verified": point.verified, "line": point.actual_line or point.line,
+                           "message": point.relocation_message}}
+
+
+def dap_stopped_body(runtime: NodeDebugRuntime) -> dict[str, object]:
+    if runtime.paused_breakpoint_ids:
+        reason = "breakpoint"
+    elif runtime.paused_reason == "exception":
+        reason = "exception"
+    else:
+        reason = "step"
+    return {
+        "reason": reason,
+        "threadId": 1,
+        "allThreadsStopped": True,
+        "boxteamPauseGeneration": runtime.pause_generation,
+    }
 
 
 def publish_dap_event(runtime: NodeDebugRuntime, event: str, body: dict[str, object]) -> None:
+    if runtime.on_changed is not None:
+        runtime.on_changed()
+    if not runtime.dap_subscribers:
+        return
     message = {"event": event, "body": body}
+    size = len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
     for subscriber in tuple(runtime.dap_subscribers):
-        subscriber.put_nowait(message)
+        subscriber.offer(message, size, output=event == "output")
 
 
 def confirm_target_exit(runtime: NodeDebugRuntime, exit_code: int | None) -> None:
@@ -172,12 +295,12 @@ class NodeDebugStopSnapshotClearer(Protocol):
 
 class NodeDebugLaunchClaimReader(Protocol):
     def __call__(
-        self, session_id: str, thread_id: str
-    ) -> NodeDebugLaunchClaimDTO | None: ...
+        self, owner: tuple[str, str] | tuple[None, str]
+    ) -> NodeDebugRunClaim | None: ...
 
 
 class NodeDebugLaunchClaimWriter(Protocol):
-    async def __call__(self, claim: NodeDebugLaunchClaimDTO) -> None: ...
+    async def __call__(self, claim: NodeDebugRunClaim) -> None: ...
 
 
 class NodeDebugClaimPhaseMarker(Protocol):
@@ -193,8 +316,7 @@ class NodeDebugProcessLeaseSettler(Protocol):
     async def __call__(
         self,
         *,
-        session_id: str,
-        thread_id: str,
+        owner: tuple[str, str] | tuple[None, str],
         process_instance_id: str,
     ) -> None: ...
 

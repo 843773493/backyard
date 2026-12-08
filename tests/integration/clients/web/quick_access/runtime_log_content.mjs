@@ -18,7 +18,8 @@ try {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   run.addCleanup('Chromium', () => browser.close());
-  page = await browser.newPage({ viewport: { width: 1500, height: 1050 }, reducedMotion: 'reduce' });
+  page = await browser.newPage({ viewport: { width: 1500, height: 1050 }, reducedMotion: 'reduce',
+    permissions: ['clipboard-read', 'clipboard-write'] });
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   page.on('console', message => result.console.push({ type: message.type(), text: message.text() }));
   page.on('requestfailed', request => result.failedRequests.push({ path: new URL(request.url()).pathname, error: request.failure()?.errorText }));
@@ -56,8 +57,8 @@ try {
     return expected === 200 ? payload.data : payload;
   }, { path, body, owner, expected });
   await page.goto(base, { waitUntil: 'domcontentloaded' });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  const navigation = page.getByTestId('workspace-navigation-root-drop-target');
+  await expect(navigation).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), active = await api('/api/v1/workspace');
   const a = { gateway_id: health.gateway_id, workspace_id: active.workspace_id };
   await api('/api/gateway/managed-workspaces', { root_path: process.env.BOXTEAM_LOG_WORKSPACE_B, name: '日志隔离 B' });
@@ -70,7 +71,7 @@ try {
   await missing(owners[1], 'B');
   await api('/api/gateway/diagnostics/query', { scope: { source: 'workspace', workspace_ids: [GATEWAY_QUERY] }, query: 'unused' }, undefined, 422);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible();
+  await expect(navigation).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const quick = page.locator('.quick-input-widget');
   const rows = () => quick.locator('.monaco-list-row').filter({ has: page.locator('[data-quick-input-id^="log:"]') });
@@ -92,7 +93,7 @@ try {
   await expect(rows().first()).toBeVisible();
   await quick.getByRole('button', { name: '选择搜索范围', exact: true }).click();
   await quick.locator('.monaco-list-row').filter({ hasText: b.workspace_id }).getByRole('checkbox').check();
-  await quick.getByRole('button', { name: 'OK', exact: true }).click();
+  await quick.getByRole('button', { name: '确定', exact: true }).click();
   await expect(rows().first()).toBeVisible();
   await expect(quick.locator('.monaco-progress-container.active')).toHaveCount(0);
   await Promise.all(reads);
@@ -109,14 +110,21 @@ try {
   result.workspaceSourcesIsolated = true;
   result.phase = 'precise-location';
   await aRows().first().click();
-  const pane = page.getByLabel('运行日志原行定位'), mark = pane.locator('mark');
-  await expect(mark).toHaveText(QUERY);
+  const pane = page.locator('[id="workbench.panel.output"]');
+  const selection = pane.locator('.selected-text');
+  const expectSelection = async text => {
+    await expect(selection.first()).toBeVisible();
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await pane.locator('.native-edit-context, textarea.inputarea').focus();
+    await page.keyboard.press('ControlOrMeta+c');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+  };
+  await expectSelection(QUERY);
   const first = result.locations.at(-1);
-  expect(first.scope.workspace_ids).toHaveLength(2);
-  await expect(pane).toContainText('受管进程');
+  expect(first.scope.workspace_ids).toEqual([a.workspace_id]);
   await openSearch(QUERY, 'runtime-logs');
   await aRows().nth(1).click();
-  await expect(mark).toHaveText(QUERY);
+  await expectSelection(QUERY);
   const second = result.locations.at(-1);
   expect(second.reference.line_start).toBe(first.reference.line_start);
   expect(second.reference.start_codepoint).toBeGreaterThan(first.reference.start_codepoint);
@@ -126,22 +134,22 @@ try {
   const pageBeforeAppend = await api('/api/gateway/diagnostics/query', { scope, query: QUERY, limit: 1 });
   expect(pageBeforeAppend.cursor).toBeTruthy();
   await missing();
-  const unchanged = await api('/api/gateway/diagnostics/locate', first);
+  const unchanged = await api('/api/gateway/diagnostics/locate', { ...first, include_context: false });
+  expect(unchanged.reference).toEqual(first.reference);
   expect(Array.from(unchanged.text).slice(first.reference.start_codepoint, first.reference.end_codepoint).join('')).toBe(QUERY);
   result.exactRecordAfterAppend = true;
   result.cursorDiagnostic = { scope: { mode: 'resume', scope: both.scope }, queries: [{ category: 'runtime_log', operation: 'content',
     match_mode: 'literal', query: QUERY, limit: 1, diagnostic_targets: [{ gateway_id: a.gateway_id, scope }] }],
     continuations: [{ branch: { category: 'runtime_log', operation: 'content', diagnostics: { gateway_id: a.gateway_id, scope } }, cursor: pageBeforeAppend.cursor }] };
-  await pane.getByRole('button', { name: '关闭定位', exact: true }).click();
+  await command('workbench.action.closePanel');
   result.phase = 'gateway-source';
   await openSearch(GATEWAY_QUERY, 'gateway-logs');
   await rows().first().locator('[data-quick-input-id]').click();
-  await expect(mark).toHaveText(GATEWAY_QUERY);
+  await expectSelection(GATEWAY_QUERY);
   const gatewayLocation = result.locations.at(-1);
   expect(gatewayLocation.scope).toEqual({ source: 'gateway', workspace_ids: [] });
-  await expect(pane).toContainText('Gateway 自有来源');
   result.gatewaySourceSeparate = true;
-  await pane.getByRole('button', { name: '关闭定位', exact: true }).click();
+  await command('workbench.action.closePanel');
   result.phase = 'combined-log-sources';
   const combinedQuery = '日志验收😀词', searchesBeforeCombined = result.searches.length;
   await command('workbench.action.quickOpen', 'content ' + combinedQuery);
@@ -174,8 +182,7 @@ try {
   const rejected = page.waitForResponse(response => response.url().endsWith('/diagnostics/locate') && response.status() === 409);
   await rows().first().locator('[data-quick-input-id]').click();
   expect((await (await rejected).json()).detail).toMatchObject({ owner: 'runtime_log', code: 'stale_runtime_log_reference', reason: 'record_changed' });
-  await expect(pane.getByRole('alert')).toContainText('原运行日志记录已改写');
-  await expect(mark).toHaveCount(0);
+  await expect(page.locator('.notifications-toasts')).toContainText('原运行日志记录已改写');
   result.staleReferenceRejected = true;
   expect(result.fullDiagnostics).toEqual([]);
   result.noFullDiagnosticsRead = true;

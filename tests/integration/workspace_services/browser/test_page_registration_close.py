@@ -11,7 +11,7 @@ import pytest
 from app.abstractions.browser_resources import BrowserRequestError
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
+from tests.support.browser_plugin_runtime import (
     browser_client as browser_client,  # noqa: PLC0414 - 原装具按当前文件隔离工作区、服务和端口。
 )
 

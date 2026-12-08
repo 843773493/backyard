@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { detectAttachmentMediaKind } from "./mediaAttachments";
+import { attachmentFilesFromClipboard, detectAttachmentMediaKind } from "./mediaAttachments";
+
+function clipboard(text: string, files: File[] = []): DataTransfer {
+  return { files, items: [], getData: (format: string) => format === "text/plain" ? text : "" } as unknown as DataTransfer;
+}
 
 describe("mediaAttachments", () => {
   test("把 PDF 等通用文件归入 file，不伪造图片或视频类型", () => {
@@ -36,5 +40,21 @@ describe("mediaAttachments", () => {
     const byExtension = new File(["v"], "录屏.mkv", { type: "" });
 
     expect(detectAttachmentMediaKind(byExtension)).toBe("video");
+  });
+
+  test("超过 1000 个 Unicode 码点才生成纯文本附件，并保留原始换行", async () => {
+    const boundary = "😀".repeat(999) + "\r\n";
+    expect(attachmentFilesFromClipboard(clipboard(boundary))).toEqual([]);
+
+    const text = boundary + "中";
+    const [attachment] = attachmentFilesFromClipboard(clipboard(text));
+    expect(attachment?.name).toBe("pasted-text.txt");
+    expect(attachment?.type.split(";")[0]).toBe("text/plain");
+    expect(await attachment?.text()).toBe(text);
+  });
+
+  test("剪贴板有实际文件时继续发送原文件", () => {
+    const image = new File(["image"], "截图.png", { type: "image/png" });
+    expect(attachmentFilesFromClipboard(clipboard("中".repeat(1001), [image]))).toEqual([image]);
   });
 });

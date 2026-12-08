@@ -82,8 +82,8 @@ def test_leases_and_counts_are_partitioned_by_owner(registry: GatewayWorkspaceRe
     registry.invalidate_route(local_target.key)
     assert local_lease.invalidated.is_set()
     assert not remote_lease.invalidated.is_set()
-    registry.release_route_reference(local_target.key, streaming=False)
-    registry.release_route_reference((REMOTE, WORKSPACE), streaming=True)
+    registry.release_route_reference(local_lease, streaming=False)
+    registry.release_route_reference(remote_lease, streaming=True)
 
 
 def test_multi_connection_single_record_and_explicit_unbind(registry: GatewayWorkspaceRegistry, connection: RemoteGatewayConnection) -> None:
@@ -128,10 +128,10 @@ def test_ambiguous_connection_admission_does_not_block_explicit_unbind(
         lease = registry.acquire_route_reference(key, streaming=streaming)
         assert (lease.gateway_id, lease.workspace_id) == key
         assert registry.route_reference_counts(key) == ((0, 1) if streaming else (1, 0))
-        registry.release_route_reference(key, streaming=streaming)
+        registry.release_route_reference(lease, streaming=streaming)
         assert registry.route_reference_counts(key) == (0, 0)
     finally:
-        registry.release_route_reference(local_target.key, streaming=False)
+        registry.release_route_reference(local_lease, streaming=False)
 
 
 def test_compound_active_parent_and_sqlite_reopen(registry: GatewayWorkspaceRegistry, local_target: WorkspaceTarget, connection: RemoteGatewayConnection, tmp_path: Path) -> None:

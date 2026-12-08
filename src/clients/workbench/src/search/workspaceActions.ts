@@ -1,37 +1,49 @@
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { listGatewayWorkspaces } from '../../../web/src/gatewayApi.js';
-import { workspaceContext } from '../workspaceContext.js';
-import type { SessionNavigation } from '../sessionNavigation.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import type { GatewayRuntimeGroupRequest } from '../../../web/src/types/backend.js';
+import type { SessionNavigation } from '../sessions/navigation/sessionNavigation.js';
 import { captureSearchOwner } from './target.js';
+import { t } from '../../../shared/core/i18n/index.js';
+import messages from '../../../shared/core/i18n/messages/en.json';
 
 export const workspaceActionCommands = {
   activate: 'boxteam.workspace.activate', reconnect: 'boxteam.workspace.reconnect', start: 'boxteam.workspace.start',
+  details: 'boxteam.workspace.details', manageBackend: 'boxteam.workspace.manageBackend',
+  stop: 'boxteam.workspace.stop', safeRestart: 'boxteam.workspace.safeRestart', forceRestart: 'boxteam.workspace.forceRestart',
 } as const;
 export type WorkspaceAction = keyof typeof workspaceActionCommands;
-export type WorkspaceActionHandlers = Record<WorkspaceAction, (workspaceKey: string) => Promise<void>>;
+export type WorkspaceActionHandlers = Record<Exclude<WorkspaceAction, 'manageBackend'>, (workspaceKey: string, request?: GatewayRuntimeGroupRequest) => Promise<void>>;
 
-/** 三个命令只把冻结目标交给原导航 owner；确认、队列与权威回读仍由原 hooks 负责。 */
-async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceAction, explicit?: WorkspaceOwner): Promise<void> {
+/** 命令只把冻结目标交给原导航 owner；确认、队列与权威回读仍由原 hooks 负责。 */
+async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceAction, explicit?: WorkspaceOwner, request?: GatewayRuntimeGroupRequest): Promise<void> {
   // ServiceAccessor 只在同步命令入口有效，异步阶段仅使用已取得的服务句柄。
   const editors = accessor.get(IEditorService), quickInput = accessor.get(IQuickInputService), views = accessor.get(IViewsService);
+  const commands = accessor.get(ICommandService);
+  const lifecycleAction = action === 'start' || action === 'stop' || action === 'safeRestart' || action === 'forceRestart';
+  if (!explicit && (lifecycleAction || action === 'manageBackend')) throw new Error(t('workbench.workspaceAction.backendTargetRequired'));
   const initial = workspaceContext.getSnapshot();
-  if (!initial.gatewayId) throw new Error('Gateway 登记身份尚未加载，请稍后重试');
+  if (!initial.gatewayId) throw new Error(t('workbench.workspaceAction.gatewayPending'));
   let invalidated = false;
   const release = onGatewayTokenInvalidated(0, () => { invalidated = true; });
+  const releaseContext = workspaceContext.subscribe(() => {
+    if (workspaceContext.getSnapshot().gatewayId !== initial.gatewayId) invalidated = true;
+  });
   const assertAccess = () => {
-    if (invalidated || workspaceContext.getSnapshot().gatewayId !== initial.gatewayId) throw new Error('Gateway 或访问凭据已改变，请重新选择工作区');
+    if (invalidated) throw new Error(t('workbench.workspaceAction.identityChanged'));
   };
   try {
     let owner = explicit;
     if (!owner) {
-      if (initial.loading || initial.error) throw new Error(initial.error ?? '工作区登记信息尚未加载');
+      if (initial.loading || initial.error) throw new Error(initial.error ?? t('workbench.workspaceAction.registrationPending'));
       const resource = EditorResourceAccessor.getCanonicalUri(editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
       if (resource?.scheme.startsWith('boxteam-') || initial.activeId !== null) owner = captureSearchOwner(editors);
       else {
@@ -39,8 +51,9 @@ async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceA
         const selected = await quickInput.pick(initial.workspaces.map(workspace => ({
           label: workspace.name, description: `${workspace.gateway_id} · ${workspace.status}`, detail: workspace.workspace_id,
           owner: gatewayWorkspaceOwner(workspace),
-        })), { title: '选择工作区动作目标', placeHolder: '浏览候选不会连接、启动或激活工作区' });
+        })), { title: t('workbench.workspaceAction.pickTitle'), placeHolder: t('workbench.workspaceAction.pickHint') });
         if (!selected) return;
+        assertAccess();
         owner = selected.owner;
       }
     }
@@ -49,18 +62,29 @@ async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceA
     const latest = await listGatewayWorkspaces(0, { checkHealth: false });
     assertAccess();
     const target = requireGatewayWorkspaceRequestTarget(latest.items, targetOwner);
-    if (action === 'start' && !target.managed) throw new Error('原工作区不是托管目标，不能启动 Backend');
-    if (action === 'reconnect' && target.connection_kind !== 'remote_gateway') throw new Error('原工作区没有远程 Gateway 连接动作');
+    if ((lifecycleAction || action === 'manageBackend') && !target.managed) throw new Error(t('workbench.workspaceAction.notManaged'));
+    if (action === 'reconnect' && target.connection_kind !== 'remote_gateway') throw new Error(t('workbench.workspaceAction.notRemote'));
+    if (action === 'manageBackend') {
+      await commands.executeCommand('boxteam.gateway.runtime', target.gateway_id, target.workspace_id);
+      return;
+    }
     const view = await views.openView<SessionNavigation>('boxteam.sessions', false);
     assertAccess();
-    if (!view) throw new Error('工作区导航不可用');
-    await view.runWorkspaceAction(action, gatewayWorkspaceKey(targetOwner), assertAccess);
-  } finally { release(); }
+    if (!view) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
+    await view.runWorkspaceAction(action, gatewayWorkspaceKey(targetOwner), assertAccess, request);
+  } finally { release(); releaseContext(); }
 }
 
-for (const [action, title] of [
-  ['activate', '切换工作区'], ['reconnect', '连接工作区 Gateway'], ['start', '启动工作区 Backend'],
+for (const [action, titleKey, f1] of [
+  ['activate', 'workbench.workspaceAction.activate', true],
+  ['reconnect', 'workbench.workspaceAction.reconnect', true],
+  ['details', 'workbench.workspaceAction.details', true],
+  ['manageBackend', 'navigation.workspace.manageBackend', false],
+  ['start', 'gateway.workspace.startAction', false],
+  ['stop', 'gateway.workspace.stopAction', false],
+  ['safeRestart', 'gateway.workspace.safeRestartAction', false],
+  ['forceRestart', 'gateway.workspace.forceRestartAction', false],
 ] as const) registerAction2(class extends Action2 {
-  constructor() { super({ id: workspaceActionCommands[action], title: { value: title, original: title }, f1: true }); }
-  run(accessor: ServicesAccessor, owner?: WorkspaceOwner): Promise<void> { return runWorkspaceAction(accessor, action, owner); }
+  constructor() { super({ id: workspaceActionCommands[action], title: { value: t(titleKey), original: messages[titleKey] }, f1 }); }
+  run(accessor: ServicesAccessor, owner?: WorkspaceOwner, request?: GatewayRuntimeGroupRequest): Promise<void> { return runWorkspaceAction(accessor, action, owner, request); }
 });

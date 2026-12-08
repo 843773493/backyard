@@ -11,15 +11,13 @@ import pytest
 from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_service import SessionService
-from app.services.business.team.board_manager import TeamBoardManager
 from app.services.business.team.rules import require_active_member
 from tests.unit.services.business.session_children.helpers import (
     _control_for,
     _create_child_thread,
+    _create_team,
     _owner_thread_factory,
     _start_real_child_creation_before_publish,
-    _team_board,
-    _TeamBoardStore,
 )
 
 
@@ -31,9 +29,8 @@ async def test_team_board_hides_registering_and_projects_published_and_cancelled
     )
     parent_thread_id = await session_service.resolve_main_thread(parent.session_id)
     factory = _owner_thread_factory(session_service)
+    manager, board = await _create_team(session_service, parent.session_id, parent_thread_id)
     with factory.for_owner_session(parent.session_id) as owner:
-        board = _team_board(parent.session_id, parent_thread_id)
-        manager = TeamBoardManager(store=_TeamBoardStore(board), factory=factory)
 
         (
             create_task,
@@ -123,10 +120,8 @@ async def test_team_board_member_and_creation_validation_share_publication_snaps
     )
     parent_thread_id = await session_service.resolve_main_thread(parent.session_id)
     writer_factory = _owner_thread_factory(session_service)
-    reader_factory = _owner_thread_factory(session_service)
+    manager, board = await _create_team(session_service, parent.session_id, parent_thread_id)
     with writer_factory.for_owner_session(parent.session_id) as owner:
-        board = _team_board(parent.session_id, parent_thread_id)
-        manager = TeamBoardManager(store=_TeamBoardStore(board), factory=reader_factory)
         delegation_id = "del_" + "2" * 32
         (
             create_task,

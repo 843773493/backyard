@@ -40,7 +40,7 @@ const mutationMethodByPath = new Map([
   ["/api/v1/workspace/files/entries", "POST"],
   ["/api/v1/workspace/files/paste", "POST"],
   ["/api/v1/workspace/files/copy", "POST"],
-  ["/api/v1/workspace/files/upload", "POST"],
+  ["/api/v1/workspace/files/transfers", "POST"],
   ["/api/gateway/workspace-navigation/folders", "POST"],
   ["/api/gateway/workspace-navigation/placement", "PUT"],
 ]);

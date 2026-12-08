@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import ExitStack, aclosing
 from dataclasses import dataclass
 from datetime import (
     UTC,
@@ -11,9 +12,9 @@ from datetime import (
 )
 from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
-from uuid import uuid4
 
 import httpx
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -24,17 +25,13 @@ from fastapi import (
 )
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
-from starlette.types import Receive, Scope, Send
 
-from app.api.sse_heartbeat import SSE_NO_CACHE_HEADERS
 from app.core.failures import failure_detail
-from app.core.logging_contract import get_runtime_log_root
-from app.core.path_utils import get_gateway_root
-from app.core.trace_middleware import get_request_id
+from app.core.gateway_credentials import get_gateway_local_token
+from app.core.logging_layout import get_runtime_log_root
 from app.gateway.auth import (
     LOCAL_TOKEN_COOKIE_NAME,
     GatewayAuthContext,
-    get_gateway_local_token,
     verify_gateway_access,
 )
 from app.gateway.config import (
@@ -42,15 +39,16 @@ from app.gateway.config import (
     load_gateway_config,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
-from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import send_remote_gateway_management
 from app.gateway.federation.policy import (
     federation_capability_allowed,
     require_federation_capability,
 )
 from app.gateway.proxy_upstream import (
-    TARGET_GATEWAY_ID_HEADER,
+    ProxyStreamingResponse,
     UpstreamResponseBody,
+    budgeted_realtime_response,
+    forward_realtime_body,
     parse_target_gateway_id,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -63,6 +61,14 @@ from app.gateway.runtime.development_restart import (
     resolve_development_restart_command,
     start_development_restart,
 )
+from app.gateway.server.management_routes import management_gateway_route
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.config import (
     GatewayConfigEventDTO,
     GatewayConfigEventsDTO,
@@ -79,15 +85,19 @@ from app.schemas.gateway.diagnostics import (
     DevelopmentRuntimeRestartDTO,
     GatewayHealthDTO,
 )
+from app.schemas.gateway.ui_settings import GatewayAuxiliaryWindowsDTO
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.sse import SseErrorDTO, sse_responses
+from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.services.infrastructure.config.policy import gateway_config_policy
+from app.services.infrastructure.config.source_document import (
+    source_validation_error_detail,
+)
+from app.services.infrastructure.config.source_uri import (
+    release_inline_config_uri_for_file,
+)
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventCursorGoneError,
-)
-from app.services.infrastructure.config_service import (
-    release_inline_config_uri_for_file,
 )
 
 router = APIRouter()
@@ -123,19 +133,6 @@ def _require_native_gateway_config_target(
         raise HTTPException(status_code=409, detail="此配置操作只支持当前原生 Gateway，尚未提供远端 Relay")
 
 
-class _GatewayConfigStreamResponse(StreamingResponse):
-    def __init__(self, body: UpstreamResponseBody, *, headers: dict[str, str]) -> None:
-        self._relay_body = body
-        super().__init__(body, media_type="text/event-stream", headers=headers)
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            # 响应头发送失败时 body 尚未开始，仍须等同一次关闭完成后才释放连接引用。
-            await self._relay_body.aclose()
-
-
 async def _relay_gateway_config(
     request: Request,
     *,
@@ -162,14 +159,16 @@ async def _relay_gateway_config(
         if len(matches) != 1:
             raise HTTPException(status_code=409, detail="目标 Gateway 存在多条连接，请明确指定 gateway_connection_id")
         connection_id = matches[0].connection_id
+    references = ExitStack()
     try:
         connection = registry.remote_gateway_connection(connection_id)
         if connection.remote_gateway_id != target.gateway_id:
             raise HTTPException(status_code=409, detail="远端连接与稳定目标 Gateway 归属不匹配")
-        credential = FederationCredentialStore(
-            storage_path=get_gateway_root() / "credentials" / "federation.json"
-        ).get(connection_id)
-        gateway_url = registry.acquire_remote_gateway_reference(connection_id)
+        route = references.enter_context(management_gateway_route(request, gateway_id=target.gateway_id,
+            gateway_connection_id=connection_id, auth=auth))
+        if route is None:
+            raise RuntimeError("远端配置 Relay 不能解析为本机路由")
+        gateway_url = route.base_url
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except (PermissionError, RuntimeError) as error:
@@ -186,7 +185,7 @@ async def _relay_gateway_config(
             path += "?" + query
         response = await send_remote_gateway_management(
             gateway_url=gateway_url,
-            credential=credential,
+            credential=route.credential,
             method=method,
             path=path,
             request_id=request_id,
@@ -197,18 +196,19 @@ async def _relay_gateway_config(
             last_event_id=request.headers.get("last-event-id") if stream else None,
             stream=stream,
         )
-        body = UpstreamResponseBody(response, on_close=lambda: registry.release_remote_gateway_reference(connection_id))
+        body = UpstreamResponseBody(response, on_close=references.close)
+        if stream:
+            response = await budgeted_realtime_response(response)
         headers = {name: response.headers[name] for name in ("content-type", "x-request-id", "cache-control", "x-accel-buffering")
                    if name in response.headers}
         if stream and response.is_success:
             if (response.headers.get("x-request-id") != request_id
-                    or response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/event-stream"):
+                    or response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-ndjson"):
                 raise HTTPException(status_code=502, detail="远端配置事件流的 request_id 或媒体类型不匹配")
-            result = _GatewayConfigStreamResponse(body, headers=headers)
+            result = ProxyStreamingResponse(forward_realtime_body(body), media_type="application/x-ndjson",
+                headers=headers, stopped=route.stopped, close=body.aclose)
             handed_off = True
             return result
-        if stream:
-            await response.aread()
         if response.is_success:
             try:
                 envelope = response.json()
@@ -234,7 +234,7 @@ async def _relay_gateway_config(
             if body is not None:
                 await body.aclose()
             else:
-                registry.release_remote_gateway_reference(connection_id)
+                references.close()
 
 
 def _gateway_config_event_dto(event) -> GatewayConfigEventDTO:
@@ -263,8 +263,8 @@ def _gateway_config_event_dto(event) -> GatewayConfigEventDTO:
 @router.get("/api/gateway/health", response_model=APIResponse[GatewayHealthDTO])
 async def health(
     request: Request,
-    request_id: str = Depends(get_request_id),
-    registry: GatewayWorkspaceRegistry = Depends(get_registry),
+    request_id: Annotated[str, Depends(get_request_id)],
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
 ):
     startup_ready = getattr(request.app.state, "http_startup_ready", None)
     if isinstance(startup_ready, asyncio.Future):
@@ -290,8 +290,8 @@ async def health(
 )
 async def restart_development_runtime(
     request: Request,
-    auth: GatewayAuthContext = Depends(verify_gateway_access),
-    request_id: str = Depends(get_request_id),
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    request_id: Annotated[str, Depends(get_request_id)],
 ):
     if auth.kind != "local":
         raise HTTPException(status_code=403, detail="远程 Gateway 无权重启本机开发服务")
@@ -359,6 +359,7 @@ async def gateway_config_sources(
             load_gateway_config(
                 state_store=gateway_state,
                 persist_migrations=False,
+                gateway_id=getattr(request.app.state, "gateway_id", None),
             )
             if isinstance(gateway_state, GatewayStateStore)
             else load_gateway_config()
@@ -396,6 +397,34 @@ async def gateway_config_sources(
 
 
 @router.get(
+    "/api/gateway/config/auxiliary-windows",
+    response_model=APIResponse[GatewayAuxiliaryWindowsDTO],
+    response_model_exclude_none=True,
+    dependencies=[Depends(_require_native_gateway_config_target)],
+)
+def gateway_auxiliary_windows(
+    request: Request,
+    response: Response,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    request_id: Annotated[str, Depends(get_request_id)],
+):
+    if auth.kind != "local":
+        raise HTTPException(status_code=403, detail="扩展窗口配置只供当前入口 Gateway 的客户端使用")
+    # 事件随 active 快照提交；不要在事件送达与运行时收尾之间读到上一版内存配置。
+    active = request.app.state.gateway_state.get_active_config_snapshot("gateway")
+    if active is None or active.state != "active":
+        raise HTTPException(status_code=409, detail="Gateway 没有可读取的已发布配置")
+    response.headers["Cache-Control"] = "no-store"
+    return APIResponse(
+        data=GatewayAuxiliaryWindowsDTO(
+            gateway_id=request.app.state.gateway_id,
+            windows=active.payload.get("auxiliary_windows", {}),
+        ),
+        request_id=request_id,
+    )
+
+
+@router.get(
     "/api/gateway/config/sources/{source_key}",
     response_model=APIResponse[GatewayConfigSourceDocumentDTO],
 )
@@ -417,7 +446,7 @@ async def gateway_config_source_document(
     require_federation_capability(request, auth, "configuration_read")
     try:
         result = service.get_source_document(source_key=source_key, idempotency_key=idempotency_key)
-    except ConfigConflictError as error:
+    except (ConfigConflictError, FileNotFoundError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -452,8 +481,8 @@ async def preflight_gateway_config_source(
             request.app.state.service_plugins.validate(result.candidate)
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except (TypeError, ValueError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (TypeError, ValueError, FileNotFoundError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
     require_federation_capability(request, auth, "configuration_read")
     return APIResponse(data=result, request_id=request_id)
 
@@ -487,17 +516,14 @@ async def save_gateway_config_source(
 
     require_write()
     try:
-        from app.gateway.runtime.service_plugins.runtime import (
-            gateway_plugin_bindings,
-            workspace_default_bindings,
-        )
         from configs.plugin_parameters import plugin_parameters
 
         def authorize_plugins(candidate) -> None:
             nonlocal plugin_binding_changed
+            previous_plugins = service.config.payload.get("plugins", {})
+            candidate_plugins = candidate.payload.get("plugins", {})
             plugin_binding_changed = (
-                gateway_plugin_bindings(candidate.payload) != gateway_plugin_bindings(service.config.payload)
-                or workspace_default_bindings(candidate.payload) != workspace_default_bindings(service.config.payload)
+                any(candidate_plugins.get(key) != previous_plugins.get(key) for key in ("runtime", "workspace_defaults"))
                 or plugin_parameters(candidate.payload) != plugin_parameters(service.config.payload)
             )
             if plugin_binding_changed:
@@ -510,7 +536,7 @@ async def save_gateway_config_source(
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (TypeError, ValueError, FileNotFoundError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
     require_federation_capability(request, auth, "configuration_read")
     return APIResponse(data=result, request_id=request_id)
 
@@ -741,8 +767,8 @@ async def gateway_config_events(
 @router.get(
     "/api/gateway/config/events/stream",
     response_class=StreamingResponse,
-    responses=sse_responses(
-        "SSE Gateway 配置事件流",
+    responses=event_responses(
+        "Gateway 配置事件流",
         {"config": GatewayConfigEventDTO, "error": SseErrorDTO},
         models={"GatewayConfigEventDTO": GatewayConfigEventDTO, "SseErrorDTO": SseErrorDTO},
     ),
@@ -785,51 +811,24 @@ async def gateway_config_event_stream(
         ) from error
 
     async def event_generator():
-        cursor = after
-        consumer_id = f"gateway-config-sse:{uuid4().hex}"
-        while not await request.is_disconnected():
-            if not federation_capability_allowed(request, auth, "configuration_read"):
-                error = SseErrorDTO(message="目标 Gateway 已撤销 configuration_read")
-                yield f"event: error\ndata: {error.model_dump_json()}\n\n"
-                return
-            # 空闲时不进 claim 写事务：先只读探测确有待消费事件，再 claim；
-            # 否则无事的连接也会每秒 BEGIN IMMEDIATE + sweep，白白占用写事务。
-            # 游标被裁剪时按原有续读语义交给 claim 处理。
-            try:
-                has_pending = bool(service.list_events(after=cursor, limit=1))
-            except ConfigEventCursorGoneError:
-                has_pending = True
-            events = (
-                service.claim_events_for_consumer(
-                    after=cursor,
-                    consumer_id=consumer_id,
-                    limit=2000,
+        async with aclosing(stream_events_with_heartbeat(
+            service.stream_events(after=after),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as events:
+            async for event in events:
+                frame = event if isinstance(event, str) else encode_event(
+                    "config", _gateway_config_event_dto(event), id=event.event_seq,
                 )
-                if has_pending
-                else ()
-            )
-            if events:
-                for event in events:
-                    dto = _gateway_config_event_dto(event)
-                    frame = f"id: {event.event_seq}\nevent: config\ndata: {dto.model_dump_json()}\n\n"
-                    if not federation_capability_allowed(request, auth, "configuration_read"):
-                        error = SseErrorDTO(message="目标 Gateway 已撤销 configuration_read")
-                        yield f"event: error\ndata: {error.model_dump_json()}\n\n"
-                        return
-                    cursor = event.event_seq
-                    yield frame
-                    service.mark_event_delivered_for_consumer(
-                        event_id=event.event_id,
-                        consumer_id=consumer_id,
-                    )
-            else:
-                yield ": config-heartbeat\n\n"
-                await asyncio.sleep(1)
+                # 序列化后、真正披露前再核对授权，撤权错误沿同一事件格式交付。
+                if not federation_capability_allowed(request, auth, "configuration_read"):
+                    yield encode_event("error", SseErrorDTO(message="目标 Gateway 已撤销 configuration_read"))
+                    return
+                yield frame
 
     return StreamingResponse(
         event_generator(),
-        media_type="text/event-stream",
-        headers=SSE_NO_CACHE_HEADERS,
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
     )
 
 

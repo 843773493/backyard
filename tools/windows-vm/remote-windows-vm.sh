@@ -292,7 +292,7 @@ push_packaging_artifacts() {
   [[ -n "$boxteam_version" ]] || {
     die "根 package.json 缺少有效 version" push-packaging 78
   }
-  [[ -f "$source/standalone/boxteam-windows-x64-${boxteam_version}.zip" ]] || {
+  [[ -f "$source/standalone/boxteam-runtime-windows-x64-${boxteam_version}.zip" ]] || {
     die "Linux 交叉打包便携 ZIP 不存在: $source/standalone" push-packaging 78
   }
   [[ -d "$source/tarballs" && -d "$source/release-assets" ]] || {

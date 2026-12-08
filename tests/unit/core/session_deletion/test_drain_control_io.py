@@ -20,12 +20,12 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import (
@@ -142,7 +142,7 @@ async def test_delete_waits_for_original_control_access(
         if queued is None:
             # 前序目标探测已结算，准确阻塞本场景要验证的控制库打开。
             occupy_pool()
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
 
     def pending(control: SessionControlStore) -> tuple[ThreadCreationRecord, ...]:
         result = list_pending(control)
@@ -159,11 +159,11 @@ async def test_delete_waits_for_original_control_access(
                 service.set_fork_retention_release_callback(before_control_open)
         deleting = asyncio.create_task(service.delete(idempotency_key=key, root_node_id=node.node_id))
         if wait_kind == "native":
-            await _entered(probe.step)
+            await wait_for_native_step(probe.step)
         else:
             await asyncio.wait_for(pool_queued.wait(), 2)
-            await _entered(pool_step)
-            await _turns()
+            await wait_for_native_step(pool_step)
+            await yield_event_loop_turns()
             assert not probe.step.calls
         record = store.get_subtree_delete_record(key)
         assert record.state == "deleting" and record.drained_session_ids == ()
@@ -177,14 +177,14 @@ async def test_delete_waits_for_original_control_access(
             deleting.cancel("取消原控制库等待")
         elif completion == "deadline":
             advance_delete_clock(31)
-        await _turns()
+        await yield_event_loop_turns()
         assert not deleting.done() and service._key_lock(key).locked()
         async with service._session_gate.exclusive(peer.node_id):
             assert store.get_node(peer.node_id).state == "active"
         assert store.get_subtree_delete_record(key) == record
         if wait_kind == "pool":
             pool_step.release.set()
-            await _entered(probe.step)
+            await wait_for_native_step(probe.step)
         probe.release()
         if completion == "cancel":
             with pytest.raises(asyncio.CancelledError, match="取消原控制库等待"):

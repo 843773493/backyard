@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "policy_contract_version": "context-compaction-v1",
+  "revision": "builtin-1",
+  "defaults": {
+    "prepare_fraction": 0.8,
+    "apply_fraction": 0.9,
+    "output_reservation_tokens": 16384
+  },
+  "entries": []
+}

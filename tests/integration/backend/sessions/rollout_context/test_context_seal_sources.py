@@ -20,11 +20,11 @@ from app.services.infrastructure.rollout_context.runtime.composer import (
 from app.services.infrastructure.rollout_context.storage.catalog import (
     integrity,
 )
-from tests.integration.backend.sessions.rollout_context.test_context_plan_registry import (
-    registry_db as registry_db,  # noqa: PLC0414 - 按当前文件隔离正式工作区
-)
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414 - 复用真实 prepare fixture
+)
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
 
 pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True)
@@ -46,7 +46,7 @@ def canonical_reader(registry_db, request):
             return storage.read_items(session, thread, item_ids=(item_id,), connection=connection)[0]
         if request.param == "checkpoint":
             with storage.jsonl_path(session, thread_id=thread).open("rb") as stream:
-                return storage._read_v2_item_at(
+                return storage._read_item_at(
                     connection, stream, sequence=sequence, offset=offset, length=length,
                 )
         return storage._read_canonical_item_from_catalog(

@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_navigation import thread_search
 from app.services.business.session_navigation.service import SessionCatalogService
@@ -18,11 +19,13 @@ async def test_main_identity_and_scan_budget_continue_without_skips(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sessions = catalog._session_service
-    owners = [
-        await sessions.create(SessionCreateRequest(title="Matching Main"))
-        for _ in range(3)
-    ]
-    monkeypatch.setattr(thread_search, "_MAX_SCANNED_NODES", 1)
+    store = sessions.path_resolver.catalog_store
+    owners = []
+    for index in range(4):
+        store.create_folder(create_prefixed_id("ses"), sessions.workspace_id, None, f"Folder {index}")
+        if index < 3:
+            owners.append(await sessions.create(SessionCreateRequest(title="Matching Main")))
+    monkeypatch.setattr(thread_search, "_MAX_SESSION_PAGES", 1)
     cursor = None
     found = []
     for page_number in range(3):
@@ -46,6 +49,46 @@ async def test_main_identity_and_scan_budget_continue_without_skips(
     }
     assert all(hit.kind == "main" and hit.session_id != hit.thread_id for hit in found)
     assert all(hit.thread_uri.startswith(f"boxteam://{GATEWAY}/") for hit in found)
+
+
+@pytest.mark.asyncio
+async def test_search_canonical_references_survive_catalog_rename_and_move(
+    catalog: SessionCatalogService,
+) -> None:
+    sessions = catalog._session_service
+    resolver = sessions.path_resolver
+    store = resolver.catalog_store
+    created = await sessions.create(SessionCreateRequest(title="Original Session"))
+    before, = (await catalog.search(query=created.session_id, limit=10, cursor=None)).items
+    before_thread, = (await thread_search.search_session_threads(
+        catalog, sessions, gateway_id=GATEWAY, query=created.session_id, limit=10, cursor=None,
+    )).items
+    assert before.node.session is not None
+    physical = resolver.resolve_session_node(created.session_id)
+    metadata = (physical / "session.json").read_bytes()
+    locator = store.get_node(created.session_id).storage_relative_locator
+    folder = store.create_folder(create_prefixed_id("ses"), sessions.workspace_id, None, "New Folder")
+
+    store.rename_node(created.session_id, "Renamed Session")
+    renamed, = (await catalog.search(query=created.session_id, limit=10, cursor=None)).items
+    store.move_node(created.session_id, folder.node_id)
+    moved, = (await catalog.search(query=created.session_id, limit=10, cursor=None)).items
+    after_thread, = (await thread_search.search_session_threads(
+        catalog, sessions, gateway_id=GATEWAY, query=created.session_id, limit=10, cursor=None,
+    )).items
+
+    for hit in (renamed, moved):
+        assert hit.node.session is not None
+        assert hit.node.session.uri == before.node.session.uri
+        assert hit.node.session.resource_identity == before.node.session.resource_identity
+    assert renamed.relative_path == "Renamed Session"
+    assert moved.relative_path == "New Folder/Renamed Session"
+    assert after_thread.thread_uri == before_thread.thread_uri
+    assert after_thread.thread_id == before_thread.thread_id
+    assert after_thread.title == after_thread.session_title == "Renamed Session"
+    assert store.get_node(created.session_id).storage_relative_locator == locator
+    assert resolver.resolve_session_node(created.session_id) == physical
+    assert (physical / "session.json").read_bytes() == metadata
 
 
 @pytest.mark.asyncio

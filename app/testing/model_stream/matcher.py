@@ -64,9 +64,20 @@ def request_summary(request: httpx.Request) -> RequestSummary:
     input_types = _safe_input_types(body.get("input"))
     if input_types is not None:
         selected_body["input_types"] = input_types
-    message_roles = _safe_message_roles(body.get("messages"))
-    if message_roles is not None:
-        selected_body["message_roles"] = message_roles
+    messages = body.get("messages")
+    if isinstance(messages, list):
+        selected_body["message_roles"] = _safe_message_roles(messages)
+        first_user = next(
+            (message.get("content") for message in messages
+             if isinstance(message, Mapping) and message.get("role") == "user"),
+            None,
+        )
+        # 仅暴露结构标签的形态，允许回放区分同角色序列的普通请求和内部输入。
+        selected_body["first_user_is_reminder"] = (
+            isinstance(first_user, str)
+            and first_user.startswith("<system_reminder>\n")
+            and first_user.endswith("\n</system_reminder>")
+        )
     return RequestSummary(
         method=request.method.upper(),
         url=str(request.url),
@@ -137,11 +148,9 @@ def _has_responses_reference(
     ) and any(isinstance(value, str) and value for value in values)
 
 
-def _safe_message_roles(value: object) -> list[str] | None:
+def _safe_message_roles(value: list[object]) -> list[str]:
     """只提取 Chat Completions 消息的角色序列，不保存消息正文。"""
 
-    if not isinstance(value, list):
-        return None
     roles: list[str] = []
     for item in value:
         if not isinstance(item, Mapping):

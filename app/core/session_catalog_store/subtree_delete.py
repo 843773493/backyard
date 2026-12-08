@@ -615,14 +615,8 @@ class SubtreeDeleteMixin:
             return None if not rows else self._subtree_delete_record_from_row(rows[0])
 
     def list_completed_subtree_deletes(self, workspace_id: str) -> tuple[SubtreeDeleteRecord, ...]:
-        _validate_workspace_id(workspace_id)
         with self.read_transaction() as connection:
-            rows = connection.execute(
-                f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} FROM subtree_delete_records "
-                "WHERE workspace_id=? AND state='completed' ORDER BY record_updated_at",
-                (workspace_id,),
-            ).fetchall()
-            return tuple(self._subtree_delete_record_from_row(row) for row in rows)
+            return read_completed_subtree_deletes(connection, workspace_id)
 
     def delete_empty_folder(
         self,
@@ -666,3 +660,15 @@ class SubtreeDeleteMixin:
                 f"folder_id={folder_id}, child_count={child_count}"
             )
         connection.execute("DELETE FROM nodes WHERE node_id = ?", (folder_id,))
+
+
+def read_completed_subtree_deletes(
+    connection: sqlite3.Connection, workspace_id: str,
+) -> tuple[SubtreeDeleteRecord, ...]:
+    """在已有 SQLite 快照上枚举隔离节点；运行时和离线升级共用冻结记录。"""
+    _validate_workspace_id(workspace_id)
+    return tuple(SubtreeDeleteMixin._subtree_delete_record_from_row(row) for row in connection.execute(
+        f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} FROM subtree_delete_records "
+        "WHERE workspace_id=? AND state='completed' ORDER BY record_updated_at",
+        (workspace_id,),
+    ))

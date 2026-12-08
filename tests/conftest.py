@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from functools import lru_cache
 from hashlib import sha1
@@ -13,21 +13,53 @@ from uuid import uuid4
 import pytest
 from dotenv import load_dotenv
 
+from app.core.path_utils import workspace_context
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.plugins.packages import PluginPackageStore
-from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.run_context import TestRunContext, observe_test_path
+from tests.support.developer_tools import prepared_developer_tools_installation
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.gateway_config import (
+    prepare_test_home,
+    write_source_launcher_manifest,
+)
 from tests.support.processes.scope import capture_test_processes
 from tests.support.session_catalog_owner import (
     FixtureCatalogOwner,
     fixture_catalog_scope,
 )
-from tests.support.workspaces import render_test_workspace_config
+from tests.support.workspaces import (
+    prepare_test_workspace,
+    render_test_workspace_config,
+)
 
 pytest_plugins = [
     "tests.harness.performance.plugin",
     "tests.harness.python.integration_gate",
     "tests.harness.python.web_workbench",
+    "tests.harness.python.artifacts",
 ]
+
+
+@pytest.fixture
+def empty_workspace_scope(tmp_path: Path) -> Iterator[tuple[str, Path]]:
+    """文件工具显式绑定隔离工作区，不借用其它测试目录的 fixture。"""
+    root = prepare_test_workspace(
+        workspace_root=tmp_path / "workspace",
+        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
+        template_items=(),
+    )
+    workspace_id = load_or_create_workspace_id(root)
+    with workspace_context(workspace_id, root):
+        yield workspace_id, root
+
+
+@pytest.fixture(scope="session")
+def workspace_config_schema() -> dict[str, object]:
+    """配置与模型解析用例消费同一正式 schema，不复制合并规则。"""
+    from configs.runtime import read_jsonc_object
+
+    return read_jsonc_object(Path.cwd() / "configs/workspace_schema.jsonc")
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -41,16 +73,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 @pytest.fixture(scope="session")
 def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator[Path]:
     """一次准备不可变开发工具包，供隔离 Gateway Home 复制使用。"""
-    from tests.harness.python.terminal_plugin import build_developer_tools_package
-
     project_root = Path.cwd().resolve()
-    context = TestRunContext.from_test_file(Path(request.session.items[0].path)).prepare()
     prepared_root = request.config.getoption("--prepared-developer-tools-package", default=None)
     if prepared_root:
-        root = Path(prepared_root).resolve(strict=True)
-        installed = PluginPackageStore(root.parent.parent).get("boxteam.developer-tools", "0.1.0")
-        if installed.root != root:
-            raise ValueError("预备开发工具包路径与安装记录不一致")
+        installed = prepared_developer_tools_installation(Path(prepared_root))
+        root = installed.root
         manifest = installed.manifest
         if manifest.target is None or not (root / "node_modules").is_dir():
             raise ValueError("预备开发工具包缺少目标元数据或已准备的 Node 依赖")
@@ -66,15 +93,23 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
         )
         if native_load.returncode:
             raise RuntimeError(f"预备 node-pty 与测试 Node 不兼容: {native_load.stderr}")
+        subprocess.run(
+            ["bun", "scripts/plugins/pack-developer-tools.mjs", "--verify-installed", str(root), node_bin],
+            cwd=project_root, timeout=60, check=True,
+        )
         yield root
         return
 
+    from tests.support.developer_tools import build_developer_tools_package
+
+    context = TestRunContext.from_test_file(Path("tests/conftest.py")).prepare()
     artifacts_dir = context.run_root / "artifacts" / "prepared-developer-tools"
-    runtime_dir = context.run_root / "runtime" / "prepared-developer-tools"
+    runtime_dir = context.runtime_root_for_node("prepared-developer-tools")
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     runtime_dir.mkdir(parents=True, exist_ok=True)
     archive = artifacts_dir / "developer-tools.zip"
-    build_developer_tools_package(project_root, archive)
+    receipt = archive.with_suffix(".build-receipt.json")
+    build_developer_tools_package(project_root, archive, receipt=receipt)
 
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -89,22 +124,18 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
             os.environ.pop("BOXTEAM_NODE_BIN", None)
         else:
             os.environ["BOXTEAM_NODE_BIN"] = previous_node_bin
+    shutil.copyfile(receipt, installed.root.with_name(f".{installed.root.name}.build-receipt.json"))
     yield installed.root
 
 # 测试进程显式加载仓库环境；产品运行时只读取 BOXTEAM_HOME/config/.env。
 load_dotenv(Path.cwd() / ".env", override=False)
-
-# 为测试填充缺失的API密钥（如果为空）
-if not os.environ.get("OPENROUTER_API_KEY"):
-    os.environ["OPENROUTER_API_KEY"] = "test-key-placeholder"
-
 
 CONFIGS_DIR = os.path.join(Path.cwd(), "configs")
 TEST_CONFIG_PATH = os.path.join(CONFIGS_DIR, "tests", "workspace", "default.jsonc")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: Sequence[pytest.Item]) -> None:
-    """按测试所在目录分类；文件级共享服务只在所属层内分组。"""
+    """目录表达验证目标；模型模式不改变层级，文件级共享服务在所属层内分组。"""
     if config.getoption("keep_docker_runtime", default=False) and len(items) != 1:
         raise pytest.UsageError(
             "--keep-docker-runtime 只能配合一个已收集的测试使用，避免遗留大量端口进程"
@@ -171,6 +202,14 @@ def frozen_provider_activation() -> Callable[..., dict[str, object]]:
 
 
 @pytest.fixture
+def frozen_summary_prepare(frozen_provider_wire, frozen_provider_activation):
+    """独立摘要只经冻结来源和自己的 internal execution 准备。"""
+    from tests.support.model_stream.frozen_provider import create_frozen_summary_prepare
+
+    return create_frozen_summary_prepare(frozen_provider_wire, frozen_provider_activation)
+
+
+@pytest.fixture
 def frozen_provider_prepare(frozen_provider_wire, frozen_provider_activation):
     """历史 fixture 经真实封存和 ModelCall 登记激活当前 admission，不发送 Provider 请求。"""
     from tests.support.model_stream.frozen_provider import (
@@ -231,11 +270,29 @@ def test_process_lifetime(test_module_process_lifetime: None) -> Iterator[None]:
         yield
 
 
-@pytest.fixture(scope="module", autouse=True)
-def test_module_process_lifetime() -> Iterator[None]:
-    """模块装具在函数装具之前启动，同样需要覆盖取消和准备失败。"""
-    with capture_test_processes():
+@pytest.fixture(scope="session")
+def test_session_port_lifetime() -> Iterator[None]:
+    from tests.support.ports import release_all_ports
+
+    try:
         yield
+    finally:
+        release_all_ports()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def test_module_process_lifetime(
+    request: pytest.FixtureRequest, test_session_port_lifetime: None,
+) -> Iterator[None]:
+    """模块装具的服务先退出，再归还端口；准备失败或中断也走同一清理。"""
+    from tests.support.ports import release_ports_for_file
+
+    del test_session_port_lifetime
+    try:
+        with capture_test_processes():
+            yield
+    finally:
+        release_ports_for_file(Path(request.node.path))
 
 
 @pytest.fixture(autouse=True)
@@ -262,7 +319,7 @@ def session_bundle_factory() -> Callable[[Path, str], Path]:
 @pytest.fixture(autouse=True)
 def setup_test_config(
     test_config_path: str,
-    test_config_source_bytes: tuple[bytes, bytes, bytes],
+    source_test_config_template: Path,
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     test_process_lifetime: None,
@@ -281,33 +338,31 @@ def setup_test_config(
         if remote_gateway_server
         else run_context.boxteam_home_for_node(request.node.nodeid)
     )
+    observe_test_path(boxteam_home, "workspace")
     if boxteam_home.exists():
         shutil.rmtree(boxteam_home)
     config_root = boxteam_home / "config"
-    config_root.mkdir(parents=True)
     if os.path.exists(test_config_path):
+        shutil.copytree(source_test_config_template, config_root)
         (config_root / "workspace.jsonc").write_text(
             render_test_workspace_config(
                 _read_test_config_text(Path(test_config_path).resolve()),
             ),
             encoding="utf-8",
         )
-        workspace_schema, gateway_inline, gateway_schema = test_config_source_bytes
-        (config_root / "workspace_schema.jsonc").write_bytes(workspace_schema)
-        (config_root / "gateway.jsonc").write_bytes(gateway_inline)
-        (config_root / "gateway_schema.jsonc").write_bytes(gateway_schema)
+    else:
+        config_root.mkdir(parents=True)
     monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
 
 
 @pytest.fixture(scope="session")
-def test_config_source_bytes() -> tuple[bytes, bytes, bytes]:
-    """进程内复用只读模板字节；每个测试仍写入自己的配置副本。"""
-    config_root = Path(CONFIGS_DIR)
-    return (
-        (config_root / "workspace_schema.jsonc").read_bytes(),
-        (config_root / "gateway_inline.jsonc").read_bytes(),
-        (config_root / "gateway_schema.jsonc").read_bytes(),
-    )
+def source_test_config_template() -> Path:
+    """同一测试进程只安装一次模板，各节点复制后独立修改。"""
+    context = TestRunContext.from_test_file(Path("tests/conftest.py"))
+    home = context.runtime_root_for_node("source-test-config-template") / uuid4().hex
+    return prepare_test_home(
+        home, gateway_template=(Path(CONFIGS_DIR) / "gateway_inline.jsonc").read_bytes(),
+    ).parent
 
 
 @pytest.fixture
@@ -325,19 +380,8 @@ def tmp_path(request: pytest.FixtureRequest) -> Path:
 def runtime_manifest_path(integration_test_gate: None) -> Iterator[Path]:
     """会话独占 manifest，不参与并发重写或 pytest basetemp 的跨会话清理。"""
     context = TestRunContext.from_test_file(Path("tests/conftest.py"))
-    manifest = context.run_root / "runtime" / f"runtime-manifest-{uuid4().hex}.json"
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "distribution": "source-development",
-                "version": "0.0.2",
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    manifest = context.runtime_root_for_node("runtime-manifest") / f"runtime-manifest-{uuid4().hex}.json"
+    write_source_launcher_manifest(manifest, python_executable=Path(sys.executable))
     previous_manifest = os.environ.get("BOXTEAM_RUNTIME_MANIFEST")
     os.environ["BOXTEAM_RUNTIME_MANIFEST"] = str(manifest)
     try:

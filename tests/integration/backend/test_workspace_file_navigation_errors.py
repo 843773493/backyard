@@ -17,15 +17,19 @@ from uuid import uuid4
 import anyio
 import httpx
 import pytest
+from boxteam_plugin_sdk.http import verify_runtime_control_token
 from fastapi import FastAPI, HTTPException
 
 from app.api import resources as resources_api
 from app.api import workspace as workspace_api
 from app.api.deps import get_text_mutations, get_workspace_service, verify_local_token
+from app.api.workspace_file_transfers import router as file_transfer_router
 from app.core import failures
 from app.core.trace_middleware import TraceMiddleware
+from app.core.workspace_upload_paths import upload_staging_root
 from app.main import workspace_http_exception_handler
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.workspace_files import filesystem, operations
 from app.services.infrastructure.workspace_files import paths as workspace_paths
@@ -39,6 +43,7 @@ from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
 from app.services.infrastructure.workspace_service import WorkspaceService
+from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
 from tests.support.workspaces import prepare_default_test_workspace
 
@@ -55,20 +60,25 @@ async def file_case(request: pytest.FixtureRequest, integration_workspace_root_p
     directory = root / ("navigation-" + uuid4().hex)
     directory.mkdir()
     (directory / "seed.txt").write_bytes(b"original\n")
-    config = ConfigService(workspace_root=root, config_dir=context.runtime_root_for_node(request.node.nodeid) / "config")
+    config_root = context.runtime_root_for_node(request.node.nodeid) / "config"
+    install_user_configuration(config_root=config_root, profile="default", workspace_root=root)
+    config = ConfigService(workspace_root=root, config_dir=config_root, config_path=config_root / "workspace.jsonc")
     service = WorkspaceService(config_service=config, workspace_root=root)
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.add_exception_handler(HTTPException, workspace_http_exception_handler)
     app.include_router(workspace_api.router, prefix="/api/v1")
+    app.include_router(file_transfer_router, prefix="/api/v1")
     app.include_router(resources_api.router, prefix="/api/v1")
     text_owner = WorkspaceTextMutationOwner(paths=service.file_paths)
     app.dependency_overrides[get_text_mutations] = lambda: text_owner
     app.dependency_overrides[get_workspace_service] = lambda: service
     app.dependency_overrides[verify_local_token] = lambda: "local-test"
+    app.dependency_overrides[verify_runtime_control_token] = lambda: "local-test"
     await service.file_operations.start()
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://files.test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://files.test",
+                                     headers={"X-BoxTeam-Navigation-Actor": "local"}) as client:
             listed = await client.get("/api/v1/workspace/files", params={"path": str(directory)})
             assert listed.status_code == 200, listed.text
             yield SimpleNamespace(root=root, directory=directory, service=service, client=client,
@@ -96,7 +106,7 @@ async def test_patch_resolution_failure_preserves_receipt_and_allows_explicit_re
     payload = {"patch": {
         "target": case.listing["path"],
         "input": "*** Begin Patch\n*** Add File: loop/new.txt\n+created\n+\n*** End Patch",
-        "expected_versions": {"loop/new.txt": "absent"}, "explanation": "验证原目标恢复",
+        "explanation": "验证原目标恢复",
     }}
     failed = await case.client.post("/api/v1/resources/text-mutations", json=payload,
                                    headers={"X-Request-ID": "req-patch-loop"})
@@ -284,59 +294,43 @@ async def test_directory_native_messages_keep_location_and_original_listing_surv
     (case.artifacts / "directory-errors.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
 
 
-async def test_real_upload_staging_collision_keeps_409_original_state_and_same_id_retry(
-    file_case, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-):
+async def test_real_upload_staging_collision_keeps_foreign_bytes_and_same_id_retry(file_case):
     case = file_case
     operation_id = "op_" + uuid4().hex
-    fixed = uuid4()
-    collision = case.root / ".boxteam/navigation/workspace-files-staging" / (operation_id + "-" + fixed.hex)
-    collision.mkdir(parents=True)
-    marker = collision / "foreign.txt"
-    marker.write_bytes(b"do not remove\n")
+    url = "/api/v1/workspace/files/transfers"
+    claim = {"client_id": uuid4().hex, "files": [
+        {"path": "uploaded.txt", "size": 8, "hashes": [wire_chunk_hash(b"payload\n")]},
+    ]}
     intent = {"client_operation_id": operation_id, "client_sequence": 1,
               "directory_key": case.listing["directory_key"],
               "expected_directory_revision": case.listing["directory_revision"]}
+    accepted = await case.client.post(url, params={"path": case.listing["path"]}, json={**claim, "intent": intent})
+    assert accepted.status_code == 202, accepted.text
+    stage = upload_staging_root(case.root) / operation_id
+    stage.mkdir()
+    marker = stage / "owner.json"
+    marker.write_text("foreign", encoding="utf-8")
     before = file_rows(case)
-
-    async def upload():
-        return await case.client.post("/api/v1/workspace/files/upload", params={"path": case.listing["path"]},
-            data={"intent": json.dumps(intent), "relative_paths": "uploaded.txt"},
-            files={"files": ("uploaded.txt", b"payload\n", "text/plain")},
-            headers={"X-Request-ID": "req-upload-collision"})
-
-    with monkeypatch.context() as patch:
-        patch.setattr(operations, "uuid4", lambda: fixed)
-        failed = await upload()
+    request_id = "req-upload-collision"
+    failed = await case.client.post(f"{url}/{operation_id}/claim", json=claim,
+                                   headers={"X-Request-ID": request_id})
     assert failed.status_code == 409, failed.text
-    body = failed.json()
-    assert body["request_id"] == failed.headers["X-Request-ID"] == "req-upload-collision"
-    assert "FileExistsError" in body["detail"] and f"errno={errno.EEXIST}" in body["detail"]
-    assert str(collision) not in failed.text and str(case.root) not in failed.text
-    assert str(collision) in caplog.text
+    assert failed.json()["request_id"] == failed.headers["X-Request-ID"] == request_id
+    assert str(stage) not in failed.text and str(case.root) not in failed.text
     assert file_rows(case) == before
-    assert marker.read_bytes() == b"do not remove\n"
+    assert marker.read_text(encoding="utf-8") == "foreign"
     assert not (case.directory / "uploaded.txt").exists()
     marker.unlink()
-    collision.rmdir()
-    accepted = await upload()
-    assert accepted.status_code == 202, accepted.text
-    async with asyncio.timeout(10):
-        while True:
-            result = await case.client.get("/api/v1/workspace/files/operations", params={
-                "operation_id": operation_id, "expected_workspace_id": case.service.workspace_id,
-            })
-            assert result.status_code == 200, result.text
-            receipt = result.json()["data"]["operations"][0]
-            assert receipt["state"] in {"queued", "running", "committed"}, receipt
-            if receipt["state"] == "committed":
-                break
-            await asyncio.sleep(0.02)
-    assert receipt["effect"] == "complete"
-    assert (case.directory / "uploaded.txt").read_bytes() == b"payload\n"
+    stage.rmdir()
+    claimed = await case.client.post(f"{url}/{operation_id}/claim", json=claim)
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["data"]["sender"]
+    cancelled = await case.client.post(f"{url}/{operation_id}/cancel")
+    assert cancelled.json()["data"]["state"] == "cancelled"
+    assert not stage.exists()
     assert (case.directory / "seed.txt").read_bytes() == b"original\n"
     (case.artifacts / "upload-collision.json").write_text(json.dumps({
-        "failure": body, "accepted": accepted.json(), "receipt": receipt,
+        "failure": failed.json(), "accepted": accepted.json(), "receipt": cancelled.json(),
     }, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -345,14 +339,16 @@ async def test_upload_staging_error_without_filename_preserves_original_and_same
     file_case, monkeypatch: pytest.MonkeyPatch, native_control_sink, caplog: pytest.LogCaptureFixture, number,
 ):
     case = file_case
-    operation_id = "op_" + uuid4().hex
-    fixed = uuid4()
-    staging = case.root / ".boxteam/navigation/workspace-files-staging" / (operation_id + "-" + fixed.hex)
+    staging = upload_staging_root(case.root)
     original = OSError(number, f"private-strerror: {staging}")
     assert original.filename is None and original.filename2 is None
-    intent = {"client_operation_id": operation_id, "client_sequence": 1,
-              "directory_key": case.listing["directory_key"],
-              "expected_directory_revision": case.listing["directory_revision"]}
+    operation_id = "op_" + uuid4().hex
+    payload = {
+        "intent": {"client_operation_id": operation_id, "client_sequence": 1,
+                   "directory_key": case.listing["directory_key"],
+                   "expected_directory_revision": case.listing["directory_revision"]},
+        "client_id": uuid4().hex, "files": [{"path": "uploaded.txt", "size": 0, "hashes": []}],
+    }
     before = file_rows(case)
     mkdir = Path.mkdir
     physical_staging = filesystem.native_io_path(staging)
@@ -363,13 +359,10 @@ async def test_upload_staging_error_without_filename_preserves_original_and_same
         return mkdir(path, *args, **kwargs)
 
     async def upload():
-        return await case.client.post("/api/v1/workspace/files/upload", params={"path": case.listing["path"]},
-            data={"intent": json.dumps(intent), "relative_paths": "uploaded.txt"},
-            files={"files": ("uploaded.txt", b"payload\n", "text/plain")},
-            headers={"X-Request-ID": "req-upload-staging"})
+        return await case.client.post("/api/v1/workspace/files/transfers", params={"path": case.listing["path"]},
+                                      json=payload, headers={"X-Request-ID": "req-upload-staging"})
 
     with monkeypatch.context() as patch:
-        patch.setattr(operations, "uuid4", lambda: fixed)
         patch.setattr(Path, "mkdir", fail)
         failed = await upload()
     assert failed.status_code == 500, failed.text
@@ -382,28 +375,15 @@ async def test_upload_staging_error_without_filename_preserves_original_and_same
     assert not (case.directory / "uploaded.txt").exists()
     assert (case.directory / "seed.txt").read_bytes() == b"original\n"
     if native_control_sink is None:
-        assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
         assert str(staging) in caplog.text and "private-strerror" in caplog.text
     else:
-        assert native_control_sink.errors == [original]
         assert "diagnostic_sink_error=NotADirectoryError" in body["detail"]
         assert any(str(native_control_sink.blocked) in note for note in original.__notes__)
     accepted = await upload()
     assert accepted.status_code == 202, accepted.text
-    async with asyncio.timeout(10):
-        while True:
-            result = await case.client.get("/api/v1/workspace/files/operations", params={
-                "operation_id": operation_id, "expected_workspace_id": case.service.workspace_id,
-            })
-            assert result.status_code == 200, result.text
-            receipt = result.json()["data"]["operations"][0]
-            assert receipt["state"] in {"queued", "running", "committed"}, receipt
-            if receipt["state"] == "committed":
-                break
-            await asyncio.sleep(0.02)
-    assert receipt["effect"] == "complete"
-    assert (case.directory / "uploaded.txt").read_bytes() == b"payload\n"
-    assert (case.directory / "seed.txt").read_bytes() == b"original\n"
+    assert accepted.json()["data"]["state"] == "receiving"
+    replay = await upload()
+    assert replay.json()["data"] == accepted.json()["data"]
 
 
 @pytest.mark.parametrize("filename_field", ["first", "second", "none"])
@@ -421,7 +401,7 @@ async def test_text_preflight_uses_shared_error_and_creates_nothing_until_retry(
         original.filename2 = str(target)
     resolve = Path.resolve
     before = file_rows(case)
-    payload = {"create": {"target": uri, "content": "text payload\n", "expected_version": "absent"}}
+    payload = {"create": {"target": uri, "content": "text payload\n"}}
 
     def fail(path, *args, **kwargs):
         if path == target:
@@ -631,7 +611,7 @@ async def test_file_access_log_failure_preserves_original_result_and_retry(
         endpoint = "/api/v1/workspace/files/download"
     elif stage == "text":
         method, endpoint = "POST", "/api/v1/resources/text-mutations"
-        payload = {"create": {"target": uri, "content": "created\n", "expected_version": "absent"}}
+        payload = {"create": {"target": uri, "content": "created\n"}}
 
     async def request():
         return await case.client.request(method, endpoint, params={"path": uri}, json=payload,

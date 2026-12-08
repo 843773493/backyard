@@ -31,21 +31,30 @@ async def pending_gateway(tmp_path: Path) -> AsyncIterator[PendingGateway]:
     config = tmp_path / "config"
     config.mkdir()
     path = config / "gateway.jsonc"
-    path.write_text('{"config_version":1,"workspaces":[]}', encoding="utf-8")
+    path.write_text(json.dumps({
+        "config_version": 6, "extends": "builtin:gateway",
+        "settings": {"gateway": {"workspaces": []}},
+    }), encoding="utf-8")
     schema = config / "gateway_schema.jsonc"
     schema.write_bytes(Path("configs/gateway_schema.jsonc").read_bytes())
     state = GatewayStateStore(path=tmp_path / "state" / "gateway" / "gateway.sqlite")
     try:
-        initial = load_gateway_config(config_path=path, schema_path=schema, state_store=state)
+        initial = load_gateway_config(
+            config_path=path, schema_path=schema, state_store=state,
+            gateway_id="gateway_startup_test",
+        )
         service = GatewayConfigReloadService(
             state_store=state, config=initial, config_path=path,
             local_config_path=config / "gateway_local.jsonc", schema_path=schema,
             gateway_id="gateway_startup_test",
         )
         service.initialize_active_snapshot()
-        path.write_text(json.dumps({"config_version": 1, "workspaces": [], "runtime": {
-            "gateway": {"process": {"health": {"poll_interval_seconds": 1}}},
-        }}), encoding="utf-8")
+        path.write_text(json.dumps({
+            "config_version": 6, "extends": "builtin:gateway",
+            "settings": {"gateway": {"workspaces": [], "runtime": {
+                "gateway": {"process": {"health": {"poll_interval_seconds": 1}}},
+            }}},
+        }), encoding="utf-8")
         await service.reload()
         candidate_ref = service.status().candidate_ref
         assert candidate_ref is not None
@@ -103,7 +112,8 @@ async def test_startup_failure_publishes_facts_in_one_original_transaction(
     assert intent is not None and pending is not None
     assert intent.state == pending.state == "recovery_required"
     assert intent.last_error == pending.last_error
-    assert pending.last_error == "Gateway pending generation 启动失败: stage=startup, error=PermissionError, errno=13"
+    assert pending.last_error.startswith("Gateway pending generation 启动失败: stage=startup, error=PermissionError, errno=13, reason=")
+    assert str(error) in pending.last_error
     assert case.state.get_active_config_snapshot("gateway") == active
     event = case.service.list_events()[-1]
     assert event.error == pending.last_error and event.result == "recovery_required"
@@ -113,7 +123,8 @@ async def test_startup_failure_publishes_facts_in_one_original_transaction(
         assert journal is not None and journal.state == "recovery_required"
         assert journal.last_error == pending.last_error
     assert case.service.status().last_error == pending.last_error
-    assert any(record.exc_info is not None and record.exc_info[1] is error for record in caplog.records)
+    assert "stage=startup, error=PermissionError" in caplog.text
+    assert str(error.__cause__) in caplog.text
     assert error.__cause__ is not None and location in str(error.__cause__)
     # 显式重试仍消费同一候选；真正的冷启动由独立进程验收覆盖。
     retried = case.service.retry_pending_restart(candidate_ref=case.candidate_ref)
@@ -133,7 +144,8 @@ async def test_startup_failure_settles_even_when_original_log_sink_fails(
     status = pending_gateway.service.status()
     assert status.state == "recovery_required"
     assert status.last_error is not None and "diagnostic_sink_error=OSError" in status.last_error
-    assert "/private/" not in status.last_error
+    assert str(error) in status.last_error
+    assert "/private/gateway/log" not in status.last_error
     assert any("诊断日志输出失败" in note for note in error.__notes__)
 
 
@@ -204,7 +216,7 @@ async def test_watcher_preserves_owned_restart_candidate_on_ordinary_recovery(
 
     config = load_gateway_config(
         config_path=case.config_path, schema_path=case.schema_path,
-        state_store=case.state, startup=True,
+        state_store=case.state, startup=True, gateway_id=intent.gateway_id,
     )
     assert config.revision == active.effective_digest
     recovered = GatewayConfigReloadService(
@@ -242,7 +254,7 @@ async def test_changed_source_can_publish_new_candidate_after_restart_failure(
     failed = case.state.get_pending_config_candidate(config_domain="gateway", candidate_id=intent.candidate_id)
     failed_intent = case.state.get_gateway_restart_intent(candidate_ref=case.candidate_ref)
     document = json.loads(case.config_path.read_text(encoding="utf-8"))
-    document["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] = 2
+    document["settings"]["gateway"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] = 2
     case.config_path.write_text(json.dumps(document), encoding="utf-8")
     await case.service.reload()
     status = case.service.status()

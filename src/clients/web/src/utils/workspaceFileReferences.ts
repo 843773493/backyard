@@ -35,8 +35,8 @@ const COMMON_FILE_EXTENSIONS = new Set([
 const NON_TEXT_FILE_EXTENSIONS = new Set([
   "7z", "avif", "bin", "bmp", "class", "dll", "doc", "docx", "exe", "flac",
   "gif", "gz", "ico", "jpeg", "jpg", "m4a", "mov", "mp3", "mp4", "ogg", "pdf",
-  "pck", "rar", "tar", "wasm", "wav", "webm", "webp", "woff", "woff2", "zip",
-  "png",
+  "odp", "ods", "odt", "pck", "png", "ppt", "pptx", "rar", "tar", "wasm", "wav",
+  "webm", "webp", "woff", "woff2", "xls", "xlsx", "zip",
 ]);
 
 function workspaceFileExtension(path: string): string {
@@ -56,7 +56,7 @@ export function isWorkspaceTextFilePath(path: string): boolean {
   return !NON_TEXT_FILE_EXTENSIONS.has(workspaceFileExtension(path));
 }
 
-export function isLikelyWorkspaceFileReference(target: string): boolean {
+export function isLikelyWorkspaceFileReference(target: string, explicitLink = false): boolean {
   const normalized = target.trim();
   if (!normalized || /[<>]/u.test(normalized)) {
     return false;
@@ -65,10 +65,9 @@ export function isLikelyWorkspaceFileReference(target: string): boolean {
       && !/^(?:boxteam|file):\/\//i.test(normalized) && !/^[A-Za-z]:/.test(normalized)) {
     return false;
   }
-  // 文件引用只负责文本预览；二进制资源应通过文件树的下载/原始资源路径处理，
-  // 不得为了验证它们调用文本内容接口并把预期的 400 记录成前端错误。
+  // 二进制仅从显式 Markdown 链接进入下载动作；裸文本和行内代码保持原来的文本识别范围。
   if (!isWorkspaceTextFilePath(normalized)) {
-    return false;
+    return explicitLink;
   }
   if (isExplicitWorkspaceFileTarget(normalized) && !/^https?:/i.test(normalized)) {
     return true;
@@ -93,7 +92,7 @@ export function isLikelyWorkspaceFileReference(target: string): boolean {
   const match = /^[^./]+\.([a-z\d]+)(?::\d+(?::\d+)?)?(?:#L?\d+(?:-L?\d+)?)?$/iu.exec(
     normalized,
   );
-  return match ? COMMON_FILE_EXTENSIONS.has(match[1].toLowerCase()) : false;
+  return match ? explicitLink || COMMON_FILE_EXTENSIONS.has(match[1].toLowerCase()) : false;
 }
 
 export function shouldResolveWorkspaceFileReference(target: string): boolean {
@@ -141,10 +140,7 @@ export function isExplicitWorkspaceFileTarget(path: string): boolean {
 export function parseWorkspaceFileReference(
   rawTarget: string,
 ): WorkspaceFileReference | null {
-  let target = rawTarget.trim();
-  if (target.startsWith(GENERATED_REFERENCE_PREFIX)) {
-    target = new URLSearchParams(target.slice(target.indexOf("?") + 1)).get("target") ?? "";
-  }
+  const target = unwrapWorkspaceFileReferenceHref(rawTarget.trim());
   if (!target || target.startsWith("#") || target.includes("\0")) {
     return null;
   }
@@ -162,6 +158,12 @@ export function parseWorkspaceFileReference(
   }
   // 原生路径及 URI 保留原字节；解码、越界与目标平台语义都由后端 owner 决定。
   return { path: pathTarget, selection };
+}
+
+export function unwrapWorkspaceFileReferenceHref(href: string): string {
+  return href.startsWith(GENERATED_REFERENCE_PREFIX)
+    ? new URLSearchParams(href.slice(href.indexOf("?") + 1)).get("target") ?? ""
+    : href;
 }
 
 export function workspaceFileReferenceHref(target: string): string {
@@ -238,7 +240,7 @@ function transformMarkdownChildren(node: MarkdownNode): void {
       && !node.url.startsWith(GENERATED_REFERENCE_PREFIX)
       && !node.url.startsWith("#")
       && !/^(?:https?:|mailto:|tel:)/i.test(node.url)
-      && isLikelyWorkspaceFileReference(node.url)) {
+      && isLikelyWorkspaceFileReference(node.url, true)) {
     node.url = workspaceFileReferenceHref(node.url);
   }
   if (!node.children || ["code", "inlineCode", "link"].includes(node.type)) {

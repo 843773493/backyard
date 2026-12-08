@@ -1,9 +1,10 @@
+import { TranscriptTestView } from "../../tests/fixtures/transcriptView";
 import { expect, test } from "bun:test";
 import React from "react";
 import { act, create } from "react-test-renderer";
 import { MessageSearchLocation, MessageSearchLocationContext, messageRangeOffsets } from "./messageSearchLocation";
 import type { TurnMessageLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
-import ToolRow from "./ToolRow";
+import OriginalToolRow from "./ToolRow";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 
 test("码点位置在多行、emoji 和重复词原文中定位指定一次命中", () => {
@@ -44,14 +45,14 @@ test("工具命中只展开具备原 canonical 结果身份的详情，不跳到
   const item: Extract<TimelineItem, { kind: "aggregated_tool" }> = {
     kind: "aggregated_tool", id: "tool-a", toolName: "read_file", toolCallId: "shared", inputText: "", resultText: "",
     timestamp: null, rawStart: {}, rawEnd: {}, active: false,
-    responseSources: [{ part_id: "part-a", kind: "tool_result", source: { item_id: "result-a", message_sequence: 1 } }],
+    responseSources: [{ id: "part-a", kind: "tool_result", source: { item_id: "result-a", message_sequence: 1 } }],
   };
   let renderer!: ReturnType<typeof create>;
   let mounted = 0;
   act(() => { renderer = create(<MessageSearchLocationContext.Provider value={{ message, close: () => {}, onMount: () => { mounted += 1; } }}>
     <MessageSearchLocation turnId="turn-tool" />
     <ToolRow item={item} showRawDetails={false} />
-    <ToolRow item={{ ...item, id: "other-tool", responseSources: [{ part_id: "other", kind: "tool_result", source: { item_id: "result-b", message_sequence: 2 } }] }} showRawDetails={false} />
+    <ToolRow item={{ ...item, id: "other-tool", responseSources: [{ id: "other", kind: "tool_result", source: { item_id: "result-b", message_sequence: 2 } }] }} showRawDetails={false} />
   </MessageSearchLocationContext.Provider>, { createNodeMock: element => element.type === "mark" ? {} : null }); });
   try {
     expect(mounted).toBe(1);
@@ -61,3 +62,5 @@ test("工具命中只展开具备原 canonical 结果身份的详情，不跳到
       .map(button => button.props["aria-expanded"])).toEqual([true, false]);
   } finally { act(() => renderer.unmount()); }
 });
+
+function ToolRow(props: React.ComponentProps<typeof OriginalToolRow>) { return <TranscriptTestView><OriginalToolRow {...props} /></TranscriptTestView>; }

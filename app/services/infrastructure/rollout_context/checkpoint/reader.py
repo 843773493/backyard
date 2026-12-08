@@ -10,6 +10,14 @@ from typing import Literal
 from langchain_core.messages import BaseMessage
 
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
+    ContextNoticeMetadata,
+    context_notice_metadata,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
+    ItemInspectionMetadata,
+    inspect_item_metadata,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.message_search import (
     message_search_candidates,
     tool_result_metadata,
@@ -44,6 +52,15 @@ class RolloutContextReader:
 
     def __init__(self, storage: RolloutContextStore) -> None:
         self._storage = storage
+
+    def read_context_notices(self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
+                             turn_ids: list[str], execution_ids: list[str],
+                             after: tuple[int, int] = (0, -1),
+                             call_upper_bound: int | None = None,
+                             model_call_id: str | None = None, anchor: str | None = None) -> list[ContextNoticeMetadata]:
+        return context_notice_metadata(self._storage.storage._snapshot_connection(snapshot),
+            self.context_view_id(chain), turn_ids=turn_ids, execution_ids=execution_ids,
+            after=after, call_upper_bound=call_upper_bound, model_call_id=model_call_id, anchor=anchor)
 
     @asynccontextmanager
     async def read_lease(
@@ -168,6 +185,11 @@ class RolloutContextReader:
             category=category,
         )
 
+    def inspect_item_metadata(self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
+                              item_id: str | None, message_id: str | None) -> ItemInspectionMetadata | None:
+        return inspect_item_metadata(self._storage.storage._snapshot_connection(snapshot),
+            self.context_view_id(chain), item_id=item_id, message_id=message_id)
+
     def read_tool_result_metadata(
         self, snapshot: RolloutReadSnapshot, chain: ContextChain, *, after: int,
         limit: int, deadline: float, item_id: str | None = None,
@@ -207,10 +229,12 @@ class RolloutContextReader:
         anchor: RolloutTurnAnchor,
     ) -> list[BaseMessage]:
         connection = self._storage.storage._snapshot_connection(snapshot)
-        sequences = self._storage.storage._view_message_sequences_from_connection(connection, anchor.view_id)
+        sequences = self._storage.storage._view_message_sequences_from_connection(
+            connection, anchor.view_id, prefix=anchor.prefix,
+        )
         values = self._storage.checkpoints._read_messages(
             snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns,
-            [sequence for sequence in sequences if sequence <= anchor.cutoff_message_sequence],
+            sequences,
             connection=connection,
         )
         return [self._storage.storage._codec().from_dict(value) for value in values]
@@ -249,10 +273,15 @@ class RolloutContextReader:
         self,
         snapshot: RolloutReadSnapshot,
         chain: ContextChain,
-        turn_ids: Iterable[str],
+        turn_ids: Iterable[str], *, activity_before: int | None = None,
+        activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
+        outline: bool = False, include: frozenset[str] | None = None,
+        queued_turn_ids: frozenset[str] = frozenset(),
     ) -> dict[str, dict[str, object]]:
         return self._storage.storage.read_turn_projections(
-            snapshot, self.context_view_id(chain), turn_ids
+            snapshot, self.context_view_id(chain), turn_ids, activity_before=activity_before,
+            activity_limit=activity_limit, item_ids=item_ids, outline=outline, include=include,
+            queued_turn_ids=queued_turn_ids,
         )
 
     def read_projection_records_batch(
@@ -266,6 +295,7 @@ class RolloutContextReader:
         tool_kinds: Iterable[str] | None = None,
         tool_call_ids: Iterable[str] | None = None,
         required_sequences: Mapping[str, Iterable[int]] | None = None,
+        queued_roots: Mapping[str, int] | None = None,
     ) -> dict[str, list[dict[str, object]]]:
         return self._storage.checkpoints.read_indexed_records_batch(
             snapshot,
@@ -276,6 +306,7 @@ class RolloutContextReader:
             tool_kinds=tool_kinds,
             tool_call_ids=tool_call_ids,
             required_sequences=required_sequences,
+            queued_roots=queued_roots,
         )
 
     def read_turn_spans(
@@ -289,6 +320,9 @@ class RolloutContextReader:
         if not chain.ranges:
             raise RuntimeError("context view 链为空")
         return chain.ranges[-1][0]
+
+    def read_item_position(self, snapshot: RolloutReadSnapshot, chain: ContextChain, item_id: str) -> tuple[int, str | None]:
+        return self._storage.storage.read_item_position(snapshot, self.context_view_id(chain), item_id)
 
     def read_history_snapshot_bounds(
         self,
@@ -349,6 +383,11 @@ class RolloutContextReader:
             turn_ids,
         )
 
+    def read_queued_turn_roots(
+        self, snapshot: RolloutReadSnapshot, turn_ids: Iterable[str],
+    ) -> list[tuple[str, int, int]]:
+        return self._storage.storage.read_queued_turn_roots(snapshot, turn_ids)
+
     def resolve_context_turn_item_window(
         self,
         snapshot: RolloutReadSnapshot,
@@ -377,6 +416,8 @@ class RolloutContextReader:
         snapshot_upper_logical_item_ordinal: int | None,
         limit: int,
         execution_id: str | None = None,
+        item_ids: tuple[str, ...] | None = None,
+        outline: bool = False,
     ) -> InternalExecutionHistoryPage:
         """同一 view/snapshot 在 SQL 中择一，再读取有界元数据与正文页。"""
         return self._storage.storage.read_internal_execution_history_page(
@@ -389,6 +430,7 @@ class RolloutContextReader:
             snapshot_upper_logical_item_ordinal=snapshot_upper_logical_item_ordinal,
             limit=limit,
             execution_id=execution_id,
+            item_ids=item_ids, outline=outline,
         )
 
     def decode_message(

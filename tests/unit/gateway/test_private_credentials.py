@@ -8,10 +8,9 @@ from pathlib import Path
 
 import pytest
 
-import app.gateway.auth as auth_module
-import app.gateway.credentials as credentials_module
+import app.core.gateway_credentials as credentials_module
 from app.core import file_permissions
-from app.gateway.auth import get_gateway_local_token
+from app.core.gateway_credentials import get_gateway_local_token
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.identity import load_or_create_signing_key, public_key_pem
 
@@ -175,7 +174,7 @@ def test_local_token_read_errors_preserve_credentials_and_explicit_retry(
 
     with monkeypatch.context() as patch:
         if damage == "permission-missing":
-            patch.setattr(auth_module, "require_private_file_access", fail_permission)
+            patch.setattr(credentials_module, "require_private_file_access", fail_permission)
         with pytest.raises(expected) as caught:
             get_gateway_local_token()
     error = caught.value
@@ -232,11 +231,11 @@ def test_local_token_create_failure_releases_original_descriptor_without_rotatin
         raise primary
 
     with monkeypatch.context() as patch:
-        patch.setattr(auth_module.os, "open", track_open)
+        patch.setattr(credentials_module.os, "open", track_open)
         if failure == "permissions":
-            patch.setattr(auth_module, "restrict_private_path_access", fail)
+            patch.setattr(credentials_module, "restrict_private_path_access", fail)
         else:
-            patch.setattr(auth_module.os, "fdopen", fail)
+            patch.setattr(credentials_module.os, "fdopen", fail)
         with pytest.raises(type(primary)) as caught:
             get_gateway_local_token()
     if failure == "cancel":
@@ -281,8 +280,8 @@ def test_local_token_create_and_descriptor_close_failures_keep_all_causes(
 
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(auth_module.os, "fdopen", fail_open)
-            patch.setattr(auth_module.os, "close", fail_close)
+            patch.setattr(credentials_module.os, "fdopen", fail_open)
+            patch.setattr(credentials_module.os, "close", fail_close)
             with pytest.raises(ExceptionGroup) as caught:
                 get_gateway_local_token()
         failures = caught.value.exceptions
@@ -314,7 +313,7 @@ def test_local_token_creation_race_never_replaces_the_winning_credential(
         return original_open(path, flags, mode)
 
     with monkeypatch.context() as patch:
-        patch.setattr(auth_module.os, "open", concurrent_create)
+        patch.setattr(credentials_module.os, "open", concurrent_create)
         with pytest.raises(FileExistsError) as caught:
             get_gateway_local_token()
     assert caught.value.errno == errno.EEXIST and isinstance(caught.value.__cause__, FileExistsError)

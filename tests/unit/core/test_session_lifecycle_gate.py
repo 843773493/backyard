@@ -593,7 +593,8 @@ def test_schema_v4_is_rejected_without_recreating_lease_table_or_changing_rows(
     main_thread_id = make_thread_id()
     store.initialize_fence()
     store.initialize_main_thread(
-        main_thread_id, datetime.now(UTC), TEST_THREAD_GRAPH_BINDING
+        main_thread_id, datetime.now(UTC), TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.close()
     raw = sqlite3.connect(db_path)

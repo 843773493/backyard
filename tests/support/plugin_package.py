@@ -12,8 +12,10 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from functools import cache
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
+from zipfile import ZipFile
 
 import httpx
 
@@ -22,6 +24,35 @@ from app.schemas.gateway.plugin_installation import PluginInstallOperationDTO
 _INSTALL_ENDPOINT = "/api/gateway/service-plugins/install"
 _INSTALL_OPERATION_ENDPOINT = "/api/gateway/service-plugins/install-operation"
 _INSTALL_WAIT_SECONDS = 60
+
+
+def write_scene_theme(archive_path: Path, *, version: str, scene_dir: Path | None) -> None:
+    """无运行时的主题测试包；None 发布同一主题但不再贡献场景。"""
+    theme: dict[str, object] = {"id": "wallpaper", "name": "Scene wallpaper fixture"}
+    if scene_dir is not None:
+        theme["background"] = {"image": "preview.jpg", "scene": {"path": "wallpaper"}}
+    manifest = {"manifest_version": 1, "package_id": "boxteam.test-scene", "version": version,
+                "name": "Scene fixture", "extension_contract_version": 1, "plugins": [{
+                    "id": "scene", "name": "Scene fixture", "instance_scope": "gateway",
+                    "requires": [{"extension_point": "themes", "version": 1}],
+                    "contributes": {"themes": [theme]},
+                }]}
+    with ZipFile(archive_path, "w") as archive:
+        archive.writestr("plugin.jsonc", json.dumps(manifest))
+        if scene_dir:
+            archive.write(scene_dir / "preview.jpg", "preview.jpg")
+            for filename in ("project.json", "scene.pkg"):
+                archive.write(scene_dir / filename, f"wallpaper/{filename}")
+
+
+def write_prepared_node_dependencies(archive: ZipFile, prepared_root: Path) -> None:
+    """把已构建目录中的 Node 锁文件、本地制品和运行依赖一同写入测试包。"""
+    for name in ("package.json", "bun.lock"):
+        archive.write(prepared_root / name, name)
+    for directory in ("node_modules", "vendor"):
+        for file in sorted((prepared_root / directory).rglob("*")):
+            if file.is_file():
+                archive.write(file, file.relative_to(prepared_root).as_posix())
 
 
 @cache

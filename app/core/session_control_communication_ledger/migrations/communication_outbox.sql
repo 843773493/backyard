@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS communication_outbox (
     reply_to_communication_id TEXT,
     payload_hash TEXT NOT NULL,
     content TEXT NOT NULL CHECK(length(trim(content)) > 0),
-    delivery_policy TEXT NOT NULL,
+    queue_dispatch_policy TEXT NOT NULL CHECK(queue_dispatch_policy IN ('after_execution','after_execution_interrupt')),
     request_id TEXT NOT NULL,
     target_ref TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (

@@ -1,20 +1,23 @@
+import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { t } from "../../../../shared/core/i18n/index.js";
 import type {
-  NodeDebugBreakpoint,
   SessionFileChange,
   WorkspaceFileContent,
 } from "../../types/backend";
 import type { WorkspaceFileSelection } from "../../utils/workspaceFileReferences";
 import { formatByteSize } from "../../utils/format";
-import NodeDebugBreakpointGutter, {
-  type NodeDebugBreakpointDefinition,
-} from "../nodeDebug/NodeDebugBreakpointGutter";
 import WorkspaceMarkdownPreview from "./preview/WorkspaceMarkdownPreview";
+import WorkspaceCodePreview from "./preview/WorkspaceCodePreview";
+import TooltipButton from "../overlays/TooltipButton";
+import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
+import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 
 export type WorkspacePreviewTab =
   | (WorkspaceFileContent & {
       previewType: "file";
       selection: WorkspaceFileSelection | null;
+      fragment?: string;
     })
   | {
       previewType: "file-placeholder";
@@ -67,30 +70,14 @@ interface WorkspaceFilePreviewAreaProps {
   onDraftChange: (content: string) => void;
   onCancelEdit: () => void;
   onSaveEdit: () => Promise<void>;
-  onOpenWorkspacePath: (path: string) => Promise<void>;
+  onOpenWorkspacePath: (path: string, fragment?: string) => Promise<void>;
+  onOpenInEditor?: (path: string, selection: WorkspaceFileSelection | null) => void;
   onClose?: () => void;
-  debugMode?: boolean;
-  debugExecutionPath?: string | null;
-  debugExecutionLine?: number | null;
-  debugBreakpoints?: NodeDebugBreakpoint[];
-  debugActionBusy?: boolean;
-  onChangeDebugBreakpoint?: (
-    path: string,
-    line: number,
-    breakpointId: string | null,
-    definition: NodeDebugBreakpointDefinition | null,
-  ) => void;
 }
 
 // 会话 diff 可能包含数万行；一次渲染全部行会让主线程长时间阻塞。超过阈值时
 // 只渲染前 N 行，并显式提示剩余行数与展开入口，绝不静默截断。
 const MAX_RENDERED_DIFF_LINES = 2000;
-const EMPTY_DEBUG_BREAKPOINTS: NodeDebugBreakpoint[] = [];
-
-function lineRows(content: string): string[] {
-  const normalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  return normalized.split("\n");
-}
 
 function projectDiffLines(
   content: string,
@@ -159,21 +146,18 @@ export default function WorkspaceFilePreviewArea({
   onCancelEdit,
   onSaveEdit,
   onOpenWorkspacePath,
+  onOpenInEditor,
   onClose,
-  debugMode = false,
-  debugExecutionPath = null,
-  debugExecutionLine = null,
-  debugBreakpoints = EMPTY_DEBUG_BREAKPOINTS,
-  debugActionBusy = false,
-  onChangeDebugBreakpoint,
 }: WorkspaceFilePreviewAreaProps) {
-  const editorRef = useRef<HTMLTextAreaElement | null>(null);
-  const editorLineNumbersRef = useRef<HTMLDivElement | null>(null);
-  const debugExecutionLineRef = useRef<HTMLDivElement | null>(null);
   const activeTab = useMemo(
     () => tabs.find((tab) => tab.path === activePath) ?? tabs[0] ?? null,
     [activePath, tabs],
   );
+  const runtimeFrame = useRef<HTMLIFrameElement>(null);
+  const runtimeKind = activeTab?.previewType === "browser" ? "browser" : "terminal";
+  const terminalUrl = visible && activeTab?.previewType === "terminal" ? activeTab.attachUrl : null;
+  useResourceAppearance(runtimeFrame, visible && activeTab?.previewType === "browser" ? activeTab.attachUrl : terminalUrl, runtimeKind);
+  useTerminalFrameObservation(runtimeFrame, terminalUrl);
   // 展开状态按标签路径记忆：切换标签或重开同一 diff 时重置为折叠，避免上次
   // 的展开状态在另一个大 diff 上意外生效。
   const [diffFullyExpanded, setDiffFullyExpanded] = useState(false);
@@ -199,69 +183,19 @@ export default function WorkspaceFilePreviewArea({
     (!activeTab || activeTab.previewType === "file-placeholder");
   const editingActiveFile = activeTab?.previewType === "file" &&
     editingPath === activeTab.path;
+  const editorBlocked = (editingActiveFile && hasUnsavedEdit) ||
+    (savingPath !== null && savingPath === activeTab?.path);
   const activeEditorContent = activeTab?.previewType === "file"
     ? editingActiveFile ? draftContent : activeTab.content
     : "";
   const markdownActiveFile = activeTab?.previewType === "file" &&
     activeTab.language === "markdown";
-  const debugActiveFile = debugMode && activeTab?.previewType === "file";
-  const needsEditorLineRows = activeTab?.previewType === "file" && (
-    (debugActiveFile && !editingActiveFile)
-    || !markdownActiveFile
-    || markdownSourceVisible
-  );
-  const activeEditorLines = useMemo(
-    () => needsEditorLineRows ? lineRows(activeEditorContent) : [],
-    [activeEditorContent, needsEditorLineRows],
-  );
-  const activeDebugLine = debugActiveFile && activeTab.path === debugExecutionPath
-    ? debugExecutionLine
-    : null;
-  const debugBreakpointByLine = useMemo(
-    () => new Map(
-      debugBreakpoints
-        .filter((breakpoint) => breakpoint.path === activeTab?.path)
-        .map((breakpoint) => [breakpoint.actual_line ?? breakpoint.line, breakpoint]),
-    ),
-    [activeTab?.path, debugBreakpoints],
-  );
-
-  useEffect(() => {
-    if (activeTab?.previewType !== "file" || !activeTab.selection) {
-      return;
-    }
-    const editor = editorRef.current;
-    if (!editor) {
-      return;
-    }
-    const lines = lineRows(activeTab.content);
-    const start = lines
-      .slice(0, activeTab.selection.startLine - 1)
-      .reduce((offset, line) => offset + line.length + 1, 0);
-    const end = lines
-      .slice(0, activeTab.selection.endLine)
-      .reduce((offset, line) => offset + line.length + 1, 0) - 1;
-    editor.setSelectionRange(start, Math.max(start, end));
-    editor.scrollTop = Math.max(0, (activeTab.selection.startLine - 3) * 20);
-  }, [activeTab]);
-
-  useEffect(() => {
-    if (editingActiveFile) {
-      editorRef.current?.focus();
-    }
-  }, [editingActiveFile]);
-
-  useEffect(() => {
-    if (!activeDebugLine) return;
-    debugExecutionLineRef.current?.scrollIntoView({ block: "center", inline: "nearest" });
-  }, [activeDebugLine, activeTab?.path]);
-
   return (
     <section
       className={`workspace-preview-panel${visible ? "" : " preserve-mounted-hidden"}`}
       hidden={!visible}
       style={{ flexBasis: 0, flexGrow: flexRatio }}
-      aria-label={context === "changes" ? "更改代码预览区" : "文件代码预览区"}
+      aria-label={context === "changes" ? t("workspace.preview.changesRegion") : t("workspace.preview.fileRegion")}
       data-bt-surface="workspace"
     >
       <div className="workspace-preview-content">
@@ -273,27 +207,27 @@ export default function WorkspaceFilePreviewArea({
               </span>
               <span
                 className="workspace-preview-scope"
-                title={`${workspaceName || "当前工作区"} · ${sessionTitle || "当前会话"}`}
+                title={`${workspaceName || t("workspace.auxiliary.currentWorkspace")} · ${sessionTitle || t("workspace.auxiliary.currentSession")}`}
               >
-                {context === "changes" ? "会话变更" : workspaceName || "当前工作区"} · {sessionTitle || "当前会话"}
+                {context === "changes" ? t("workspace.preview.sessionChanges") : workspaceName || t("workspace.auxiliary.currentWorkspace")} · {sessionTitle || t("workspace.auxiliary.currentSession")}
               </span>
             </div>
-            <div className="workspace-preview-toolbar-actions" aria-label="文件预览操作">
-              {onClose ? <button type="button" className="auxiliary-icon-button" title="关闭文件预览" aria-label="关闭文件预览" onClick={onClose}>
+            <div className="workspace-preview-toolbar-actions" aria-label={t("workspace.preview.fileActions")}>
+              {onClose ? <button type="button" className="auxiliary-icon-button" title={t("workspace.preview.closeFilePreview")} aria-label={t("workspace.preview.closeFilePreview")} onClick={onClose}>
                 <span className="codicon codicon-close" aria-hidden="true" />
               </button> : null}
               <span className="workspace-preview-meta">
                 {activeTab.language} · {formatByteSize(activeTab.size)}
               </span>
               {activeTab.language === "markdown" ? (
-                <div className="workspace-preview-mode-switch" role="group" aria-label="Markdown 查看方式">
+                <div className="workspace-preview-mode-switch" role="group" aria-label={t("workspace.preview.markdown.viewMode")}>
                   <button
                     type="button"
                     className={markdownSourceVisible ? "active" : ""}
                     aria-pressed={markdownSourceVisible}
                     onClick={() => onMarkdownSourceChange(true)}
                   >
-                    源码
+                    {t("workspace.preview.markdown.source")}
                   </button>
                   <button
                     type="button"
@@ -301,27 +235,27 @@ export default function WorkspaceFilePreviewArea({
                     aria-pressed={!markdownSourceVisible}
                     onClick={() => onMarkdownSourceChange(false)}
                   >
-                    预览
+                    {t("workspace.preview.markdown.preview")}
                   </button>
                 </div>
               ) : null}
               {!editingActiveFile ? (
                 <button type="button" onClick={() => onBeginEdit(activeTab.path)}>
                   <span className="codicon codicon-edit" aria-hidden="true" />
-                  编辑文件
+                  {t("workspace.preview.editFile")}
                 </button>
               ) : null}
               {editingActiveFile ? (
                 <>
                   {hasUnsavedEdit ? (
-                    <span className="workspace-preview-dirty-indicator">未保存</span>
+                    <span className="workspace-preview-dirty-indicator">{t("workspace.preview.unsaved")}</span>
                   ) : null}
                   <button
                     type="button"
                     disabled={savingPath === activeTab.path}
                     onClick={onCancelEdit}
                   >
-                    取消
+                    {t("workspace.preview.cancelEdit")}
                   </button>
                   <button
                     type="button"
@@ -337,142 +271,75 @@ export default function WorkspaceFilePreviewArea({
                       }`}
                       aria-hidden="true"
                     />
-                    {savingPath === activeTab.path ? "保存中" : "保存"}
+                    {savingPath === activeTab.path ? t("workspace.preview.saving") : t("workspace.preview.save")}
                   </button>
                 </>
+              ) : null}
+              {onOpenInEditor ? (
+                <TooltipButton type="button"
+                  aria-label={t("workspace.preview.openInEditor")}
+                  aria-disabled={editorBlocked}
+                  tooltip={t(editorBlocked ? "workspace.preview.finishEditBeforeOpening" : "workspace.preview.openInEditor")}
+                  onClick={() => { if (!editorBlocked) onOpenInEditor(activeTab.path, activeTab.selection); }}
+                >
+                  <span className="codicon codicon-split-horizontal" aria-hidden="true" />
+                </TooltipButton>
               ) : null}
             </div>
           </div>
         ) : null}
         {activeTab?.previewType === "file" ? (
           <>
-            {debugActiveFile && !editingActiveFile ? (
-              <div className="workspace-preview-code-scroll workspace-debug-editor-scroll">
-                <div className="workspace-preview-code-table workspace-debug-editor-table">
-                  {activeEditorLines.map((line, index) => {
-                    const lineNumber = index + 1;
-                    const breakpoint = debugBreakpointByLine.get(lineNumber) ?? null;
-                    const current = lineNumber === activeDebugLine;
-                    return (
-                      <div
-                        ref={current ? debugExecutionLineRef : undefined}
-                        className={`workspace-preview-line workspace-debug-editor-line${current ? " current" : ""}`}
-                        key={lineNumber}
-                      >
-                        <NodeDebugBreakpointGutter
-                          className="workspace-debug-editor-gutter"
-                          path={activeTab.path}
-                          line={lineNumber}
-                          breakpoint={breakpoint}
-                          current={current}
-                          disabled={debugActionBusy || !onChangeDebugBreakpoint}
-                          onChange={(targetPath, targetLine, breakpointId, definition) => {
-                            onChangeDebugBreakpoint?.(
-                              targetPath,
-                              targetLine,
-                              breakpointId,
-                              definition,
-                            );
-                          }}
-                        />
-                        <span className="workspace-preview-line-number">{lineNumber}</span>
-                        <code className="workspace-preview-line-code">
-                          {line.length > 0 ? line : "\u00A0"}
-                        </code>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : markdownActiveFile && !markdownSourceVisible ? (
+            {markdownActiveFile && !markdownSourceVisible && !editingActiveFile ? (
               <WorkspaceMarkdownPreview
                 apiPort={apiPort}
                 workspaceId={workspaceId}
                 path={activeTab.path}
+                fragment={activeTab.fragment}
                 content={activeEditorContent}
                 onOpenWorkspacePath={onOpenWorkspacePath}
               />
-            ) : <div className="workspace-preview-text-editor-shell">
-              <div
-                ref={editorLineNumbersRef}
-                className="workspace-preview-text-editor-line-numbers"
-                aria-hidden="true"
-                style={{ width: `${Math.max(2, String(activeEditorLines.length).length) + 2}ch` }}
-              >
-                {activeEditorLines.map((_, index) => (
-                  <span key={index}>{index + 1}</span>
-                ))}
-              </div>
-              <textarea
-                ref={editorRef}
-                className="workspace-preview-text-editor"
-                aria-label={`编辑 ${activeTab.path}`}
-                value={activeEditorContent}
-                readOnly={!editingActiveFile}
-                spellCheck={false}
-                onPointerDown={() => {
-                  if (!editingActiveFile) {
-                    onBeginEdit(activeTab.path);
-                  }
-                }}
-                onScroll={(event) => {
-                  if (editorLineNumbersRef.current) {
-                    editorLineNumbersRef.current.scrollTop = event.currentTarget.scrollTop;
-                  }
-                }}
-                onChange={(event) => onDraftChange(event.target.value)}
-                onKeyDown={(event) => {
-                  if ((event.ctrlKey || event.metaKey) && event.key === "s") {
-                    event.preventDefault();
-                    if (hasUnsavedEdit && savingPath !== activeTab.path) {
-                      void onSaveEdit();
-                    }
-                    return;
-                  }
-                  if (!editingActiveFile || event.key !== "Tab") {
-                    return;
-                  }
-                  event.preventDefault();
-                  const editor = event.currentTarget;
-                  const start = editor.selectionStart;
-                  const end = editor.selectionEnd;
-                  onDraftChange(
-                    `${draftContent.slice(0, start)}\t${draftContent.slice(end)}`,
-                  );
-                  window.requestAnimationFrame(() => {
-                    editor.selectionStart = start + 1;
-                    editor.selectionEnd = start + 1;
-                  });
-                }}
-              />
-            </div>}
+            ) : <WorkspaceCodePreview
+              path={activeTab.path}
+              content={activeEditorContent}
+              language={activeTab.language}
+              readOnly={!editingActiveFile}
+              selection={activeTab.selection}
+              onChange={onDraftChange}
+              onSave={() => {
+                if (hasUnsavedEdit && savingPath !== activeTab.path) void onSaveEdit();
+              }}
+            />}
+
           </>
         ) : activeTab?.previewType === "terminal" ? (
           <iframe
+            ref={runtimeFrame}
             className="workspace-preview-terminal-frame"
             src={activeTab.attachUrl}
-            title={`终端 ${activeTab.terminalId}`}
+            title={t("workspace.runtime.frameTitle", t("workspace.runtime.terminal"), activeTab.terminalId)}
           />
         ) : activeTab?.previewType === "browser" ? (
           <iframe
+            ref={runtimeFrame}
             className="workspace-preview-terminal-frame workspace-preview-browser-frame"
             src={activeTab.attachUrl}
-            title={`浏览器 ${activeTab.browserId}`}
+            title={t("workspace.runtime.frameTitle", t("workspace.runtime.browser"), activeTab.browserId)}
           />
         ) : activeTab?.previewType === "session-diff" ? (
           <div className="workspace-preview-diff-scroll">
               {diffTruncated ? (
                 <div className="workspace-preview-truncation-notice" role="status">
                   <span>
-                    变更共 {activeDiffProjection.lineCount} 行，已只渲染前 {MAX_RENDERED_DIFF_LINES} 行以避免界面卡顿。
+                    {t("workspace.preview.diff.bounded", activeDiffProjection.lineCount, MAX_RENDERED_DIFF_LINES)}
                   </span>
                   <button
                     type="button"
                     onClick={() => setDiffFullyExpanded((value) => !value)}
                   >
                     {diffFullyExpanded
-                      ? `仅显示前 ${MAX_RENDERED_DIFF_LINES} 行`
-                      : `渲染全部 ${activeDiffProjection.lineCount} 行`}
+                      ? t("workspace.preview.diff.collapse", MAX_RENDERED_DIFF_LINES)
+                      : t("workspace.preview.diff.expand", activeDiffProjection.lineCount)}
                   </button>
                 </div>
               ) : null}
@@ -496,16 +363,16 @@ export default function WorkspaceFilePreviewArea({
         ) : (
           <div className="workspace-preview-empty">
             <span className="workspace-preview-empty-icon">▱</span>
-            <span>{showLoadingEmpty ? "正在读取文件..." : "从右侧文件树选择文件预览"}</span>
+            <span>{showLoadingEmpty ? t("workspace.preview.loadingFile") : t("workspace.preview.chooseFile")}</span>
           </div>
         )}
 
         {loadingPath ? (
-          <div className="workspace-preview-status">正在读取 {loadingPath}</div>
+          <div className="workspace-preview-status">{t("workspace.preview.readingFile", loadingPath)}</div>
         ) : null}
         {error ? (
-          <div className="workspace-preview-error" role="alert">
-            {error}
+          <div className="workspace-preview-error failure-summary bt-error-notice" role="alert">
+            {failureSummary(error)}
           </div>
         ) : null}
       </div>

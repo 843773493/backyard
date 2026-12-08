@@ -13,6 +13,7 @@ from .contracts import (
     EvaluateExpressionInput,
     LogpointInput,
     RemoveBreakpointInput,
+    SelectDebugRunInput,
     StartDebuggingInput,
     VariableNamesInput,
     VariableValuesInput,
@@ -36,6 +37,16 @@ _TOOL_REGISTRATIONS: dict[str, _ToolRegistration] = {
         description="首次进入调试时调用：返回会话方案、活动方案、断点和最新状态；不要为了取得控制权而重复启动。",
         input_model=_NoArgumentInput,
         action_name="list_debug_configurations",
+    ),
+    "list_debug_runs": _ToolRegistration(
+        description="发现当前 Thread 和本工作区有权附加的 Node 调试运行；不启动或改变运行。",
+        input_model=_NoArgumentInput,
+        action_name="list_debug_runs",
+    ),
+    "select_debug_run": _ToolRegistration(
+        description="附加到已列出的精确调试运行；传 null 仅解除附加。不会启动、终止或转移控制权。",
+        input_model=SelectDebugRunInput,
+        action_name="select_debug_run",
     ),
     "create_debug_configuration": _ToolRegistration(
         description="仅在没有匹配方案时创建并激活具名目标程序调试方案；运行中不能直接切换。",

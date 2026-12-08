@@ -16,12 +16,12 @@ import app.core.thread_creation as creation
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.thread_creation import ThreadCreationService
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_thread_creation import (
@@ -90,7 +90,7 @@ async def test_child_admission_settles_before_releasing_original_gates(
         async def queue_worker(operation, *args, **kwargs):
             if not queued.is_set():
                 tasks.append(loop.run_in_executor(None, pool_step.block))
-                await _entered(pool_step)
+                await wait_for_native_step(pool_step)
                 queued.set()
             return await worker(operation, *args, **kwargs)
 
@@ -118,13 +118,13 @@ async def test_child_admission_settles_before_releasing_original_gates(
             await asyncio.wait_for(queued.wait(), 2)
             assert not native_step.calls
         else:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
         if ending == "cancel":
             creating.cancel("取消原child准入等待")
         elif ending == "deadline":
             budget.reschedule(loop.time())
-        await _turns()
+        await yield_event_loop_turns()
         assert not creating.done() and service._key_lock(key).locked()
         assert not any(event.is_set() for event in entered)
         # 不同Session的gate仍可进入；同Session原准入不能被取消提前放行。
@@ -132,7 +132,7 @@ async def test_child_admission_settles_before_releasing_original_gates(
             assert not (owner.session_dir / ".staging" / key).exists()
         pool_step.release.set()
         if pool_wait:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         release()
         if ending == "complete":
             assert (await creating).record_state == "published"

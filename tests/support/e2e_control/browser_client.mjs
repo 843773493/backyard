@@ -490,7 +490,7 @@ export async function planGoldenLoop(sessionId, threadId) {
 }
 
 /** Web 只声明响应内容；原始 stream 资产由 Python model_stream 统一生成。 */
-export async function planChatCalls(sessionId, threadId, responses) {
+export async function planChatCalls(sessionId, threadId, responses, model = 'big-pickle', url = 'https://opencode.ai/zen/v1/chat/completions') {
   const planned = responses.map(({ label, reasoning = "", text = "", calls = [], usage }) => ({
     response_id: label,
     deltas: [
@@ -501,9 +501,11 @@ export async function planChatCalls(sessionId, threadId, responses) {
     ],
     finish_reason: calls.length ? "tool_calls" : "stop",
     ...(usage ? { usage: { prompt_tokens: usage.input, completion_tokens: usage.output,
-      total_tokens: usage.input + usage.output } } : {}),
+      total_tokens: usage.input + usage.output,
+      ...(usage.inputDetails ? { prompt_tokens_details: usage.inputDetails } : {}),
+    } } : {}),
   }));
-  return testControl({ action: "plan_chat", session_id: sessionId, thread_id: threadId, responses: planned });
+  return testControl({ action: "plan_chat", session_id: sessionId, thread_id: threadId, model, url, responses: planned });
 }
 
 export function uuidText(hex) {

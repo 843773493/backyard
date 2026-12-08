@@ -13,9 +13,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceDescriptor,
 )
-from tests.integration.backend.sessions.rollout_context.test_context_plan_registry import (
-    registry_db as registry_db,  # noqa: PLC0414 - 正式隔离工作区
-)
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414 - 真实 prepare/seal
 )
@@ -27,6 +24,9 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case,
 )
 from tests.support.api_helpers import create_session
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
+)
 
 __all__ = ["cold_fork_deadlines", "source_case"]
 
@@ -85,8 +85,9 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
     grouping = "aggregate"
     path = case.workspace / ".boxteam/workspace.jsonc"
     config = json.loads(path.read_text())
-    config["runtime"]["agent"]["run"]["mode"] = "single_agent"
-    config.setdefault("context", {})["source_messages"] = {"grouping": grouping}
+    workspace_settings = config["settings"]["workspace"]
+    workspace_settings["runtime"]["agent"]["run"]["mode"] = "single_agent"
+    workspace_settings.setdefault("context", {})["source_messages"] = {"grouping": grouping}
     path.write_text(json.dumps(config, ensure_ascii=False))
     assert await case.container.config_service.reload(idempotency_key="grouping-initial")
     session = await create_session(case.client, "混合来源分组")
@@ -98,7 +99,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
     previous = None
     for batch, active_grouping in enumerate((grouping, "separate" if grouping == "aggregate" else "aggregate")):
         if batch:
-            config["context"]["source_messages"]["grouping"] = active_grouping
+            workspace_settings["context"]["source_messages"]["grouping"] = active_grouping
             path.write_text(json.dumps(config, ensure_ascii=False))
             assert await case.container.config_service.reload(idempotency_key="grouping-switch")
         names = (f"group-{batch}-tracked", f"group-{batch}-snapshot")
@@ -138,7 +139,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
             assert selected.source_revision == ref.source_revision
             occurrence, = [index for index, message in enumerate(wire)
                            if isinstance(message.get("content"), str)
-                           and message["content"].startswith('{"protocol":"boxteam-context-sources:')
+                           and message["content"].startswith('<context_sources ')
                            and any(candidate.body == block.body for candidate in parse_source_blocks(message["content"]))]
             assert occurrence > call_index + 2
         if previous is not None:

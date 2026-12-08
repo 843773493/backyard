@@ -5,7 +5,7 @@ import binascii
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.fuzzy import is_subsequence
 from app.gateway.control.navigation import WorkspaceNavigationStore
@@ -19,6 +19,14 @@ from app.schemas.gateway.search import (
 from app.schemas.gateway_control import WorkspaceNavigationNodeDTO
 
 _MAX_DISCOVERY_NODES = 10_000
+
+
+class WorkspaceDiscoveryCursorError(ValueError):
+    """原发现 owner 的游标拒绝；HTTP 层保留原状态与错误正文。"""
+
+    def __init__(self, code: str, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.code, self.reason = code, reason
 
 
 class _DiscoveryCursor(BaseModel):
@@ -60,10 +68,17 @@ def discover_workspaces(
         try:
             raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
         except (ValueError, binascii.Error) as error:
-            raise ValueError("工作区发现 cursor 格式无效") from error
-        previous = _DiscoveryCursor.model_validate_json(raw)
+            raise WorkspaceDiscoveryCursorError("invalid_workspace_discovery_cursor", "malformed", "工作区发现 cursor 格式无效") from error
+        try:
+            previous = _DiscoveryCursor.model_validate_json(raw)
+        except ValidationError as error:
+            raise WorkspaceDiscoveryCursorError("invalid_workspace_discovery_cursor", "malformed", str(error)) from error
         if previous.model_copy(update={"offset": 0}) != state:
-            raise ValueError("工作区发现 cursor 与查询、Gateway 或登记导航版本不符，请重新发现")
+            reason = "owner_mismatch" if previous.gateway_id != state.gateway_id else "query_mismatch" if (
+                previous.query != state.query or previous.include_folders != state.include_folders
+            ) else "registry_revision" if previous.registry_revision != state.registry_revision else "navigation_revision"
+            code = "stale_workspace_discovery_cursor" if reason.endswith("revision") else "invalid_workspace_discovery_cursor"
+            raise WorkspaceDiscoveryCursorError(code, reason, "工作区发现 cursor 与查询、Gateway 或登记导航版本不符，请重新发现")
         state = previous
 
     by_target = {target.key: target for target in targets}
@@ -105,7 +120,7 @@ def discover_workspaces(
         if len(matches) > limit:
             break
     if state.offset and not matches:
-        raise ValueError("工作区发现 cursor 超出当前结果范围")
+        raise WorkspaceDiscoveryCursorError("invalid_workspace_discovery_cursor", "position_out_of_bounds", "工作区发现 cursor 超出当前结果范围")
     page = matches[:limit]
     next_offset = state.offset + len(page)
     complete = len(matches) <= limit

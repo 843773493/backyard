@@ -20,11 +20,6 @@ def test_agent_collaboration_group_collects_cross_session_tools(communication_pr
     tools = build_agent_collaboration_tools(
         session_id="ses_current",
         agent_id="default",
-        sender_agent_id="default",
-        background_task_registry=MagicMock(),
-        job_service=MagicMock(),
-        session_service=MagicMock(),
-        session_orchestrator=MagicMock(),
         session_subagent_service=MagicMock(),
         team_service=MagicMock(),
         invocation_context=ToolInvocationContext(),
@@ -52,6 +47,8 @@ def test_default_team_tool_group_exposes_board_and_session_reuse_operations():
         "create_team_member",
         "assign_team_task",
         "update_team_task",
+        "control_team_task",
+        "steer_team_task",
     ]
     schemas = {tool.name: tool.args for tool in tools}
     assert "startup_prompt" in schemas["create_team_member"]

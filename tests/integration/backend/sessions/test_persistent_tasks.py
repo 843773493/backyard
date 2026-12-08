@@ -13,6 +13,9 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import thread_resource_uri
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     ModelReplayCase,
     RestartRuntimeSourceCase,
@@ -28,8 +31,9 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 按当前文件隔离
 )
-from tests.support.api_helpers import create_session
+from tests.support.api_helpers import create_session, wait_for_opened_message
 from tests.support.e2e_control.harness import control_request
+from tests.support.goal_control import goal_control_payload
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 ROOT = "/api/v1/persistent-tasks"
@@ -48,8 +52,8 @@ def _configuration(target: str, mode: Literal["context_only", "context_and_run"]
         "condition": {"type_id": "builtin.always", "version": "1", "script": None, "rule": None, "model": None},
         "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "task-original-private：服务已经就绪。"},
         "action": {"type_id": "builtin.runtime_source", "version": "1", "target_uri": target,
-                   "delivery_mode": mode, "delivery_policy": "after_turn"},
-        "policies": {"completion": "continuous", "misfire": "skip", "match_mode": "each_match"},
+                   "delivery_mode": mode, "queue_dispatch_policy": "after_execution"},
+        "policies": {"completion": "continuous", "misfire": "skip", "match_mode": "each_match"}, "token_budget": None,
     }
 
 
@@ -91,7 +95,9 @@ async def _run(case: ModelReplayCase, task: dict, run: dict, phase: str = "deliv
             actual, = [row for row in response.json()["data"]["items"] if row["run_id"] == run["run_id"]]
             if actual["phase"] not in {"pending", "checking", "delivering"}:
                 assert actual["phase"] == phase, actual
-                return actual
+                detail = await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}")
+                assert detail.status_code == 200, detail.text
+                return detail.json()["data"]["run"]
             await asyncio.sleep(0.02)
 
 
@@ -142,7 +148,9 @@ async def test_component_validation_revision_and_real_dry_run(source_case: Runti
     updated = response.json()["data"]
     assert (updated["revision"], updated["definition_revision"]) == (2, 2)
     assert updated["configuration"] == conflict
-    assert (await case.client.get(f"{ROOT}/{task['task_id']}/runs")).json()["data"]["items"] == [actual]
+    summary, = (await case.client.get(f"{ROOT}/{task['task_id']}/runs")).json()["data"]["items"]
+    assert summary["run_id"] == actual["run_id"] and summary["definition_revision"] == actual["definition_revision"]
+    assert "result" not in summary["decision"] and "trigger_payload" not in summary
     response = await case.client.post(f"{ROOT}/{task['task_id']}/control", json={"expected_revision": 1, "action": "pause"})
     assert response.status_code == 409, response.text
     paused = await _control(case, updated, "pause")
@@ -212,9 +220,9 @@ async def test_session_task_query_uses_current_goal_work_judge_and_trigger_refer
     work_id, _, work_uri = await _target(case)
     judge_id, _, judge_uri = await _target(case)
     other_id, _, other_uri = await _target(case)
-    response = await case.client.put(f"/api/v1/sessions/{work_id}/goal", json={"objective": "会话关联目标", "status": "paused"})
+    response = await case.client.put(f"/api/v1/sessions/{work_id}/goal", json=await goal_control_payload(case.client, work_id, {"objective": "会话关联目标", "status": "paused"}))
     assert response.status_code == 200, response.text
-    goal = response.json()["data"]
+    goal = response.json()["data"]["goal"]
     configuration = _configuration(work_uri)
     configuration["condition"] = {"type_id": "builtin.model", "version": "1", "model": {"thread_uri": judge_uri, "instruction": "只在触发后判断"}}
     task = await _create(case, configuration)
@@ -269,9 +277,80 @@ async def test_run_inspection_uses_frozen_definition_after_target_and_content_ed
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_after_delivery_task_runs_accepted_work_after_automatic_completion(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, target = await _target(case)
+    configuration = _configuration(target, "context_and_run")
+    configuration["policies"]["completion"] = "after_delivery"
+    task = await _create(case, configuration)
+    tool_call_id = "automation-read"
+    user_call, task_call, task_result_call, following_call = await case.plan(session_id, [
+        {"content": "用户工作完成"},
+        _tool_reply("read_file", {"path": "README.md"}, tool_call_id),
+        {"content": "已接受的单次工作完成"},
+        {"content": "用户续发完成"},
+    ])
+    case.control.arm(user_call, "model.response_ready")
+    user = await _send(case, session_id, "先处理用户请求")
+    saver = case.container.checkpointer
+
+    def sealed(call: str, reader: RolloutCheckpointSaver):
+        # 回放屏障停在 transport 返回前；此时已封存，但流尚未提交 ModelCall 记录。
+        row, = case.sql(session_id, thread_id,
+            "SELECT assembly_id, request_hash FROM context_assemblies WHERE model_call_id=?", (call,))
+        assembly = reader.get_context_assembly(session_id, thread_id, assembly_id=row[0])
+        assert assembly.request_hash == row[1]
+        return assembly
+
+    try:
+        await asyncio.to_thread(case.control.acknowledged, user_call, "model.response_ready", 30)
+        user_wire = case.request(user_call)
+        user_seal = sealed(user_call, saver).to_dict()
+        run = await _check(case, task)
+        actual = await _run(case, task, run)
+        current = (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]
+        assert current["lifecycle"] == "complete" and current["revision"] == task["revision"] + 1
+        assert case.call_count(session_id, thread_id) == 1
+        assert "task-original-private" not in _wire_text(user_wire["messages"])
+        assert "task-original-private" not in _wire_text(user_seal["request_hash_preimage"])
+    finally:
+        case.control.release(user_call, "model.response_ready")
+    await _job(case, user["job_id"])
+    await _job(case, actual["delivery"]["job_id"])
+    task_wire = case.request(task_call)
+    task_seal = sealed(task_call, saver).to_dict()
+    following = await _send(case, session_id, "工具任务完成后再处理这条用户消息")
+    await _job(case, following["job_id"])
+    following_wire = case.request(following_call)
+    system = [message for message in user_wire["messages"] if message["role"] == "system"]
+    for wire in (task_wire, case.request(task_result_call), following_wire):
+        assert [message for message in wire["messages"] if message["role"] == "system"] == system
+        assert wire["tools"] == user_wire["tools"]
+    messages = following_wire["messages"]
+    assert messages[:len(task_wire["messages"])] == task_wire["messages"]
+    task_index, = [index for index, message in enumerate(messages)
+                   if "task-original-private" in _wire_text(message.get("content", ""))]
+    call_index, = [index for index, message in enumerate(messages)
+                   if [call["id"] for call in message.get("tool_calls", [])] == [tool_call_id]]
+    result_index, = [index for index, message in enumerate(messages) if message.get("tool_call_id") == tool_call_id]
+    answer_index, = [index for index, message in enumerate(messages)
+                     if message["role"] == "assistant" and "已接受的单次工作完成" in _wire_text(message.get("content"))]
+    following_index, = [index for index, message in enumerate(messages) if message.get("content") == "工具任务完成后再处理这条用户消息"]
+    assert task_index < call_index < result_index < answer_index < following_index
+    assert messages[task_index]["role"] == "user" and messages[result_index]["role"] == "tool"
+    assert not _wire_text(messages[result_index]["content"]).startswith("Error:")
+    assert case.call_count(session_id, thread_id) == 4
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        assert sealed(user_call, cold).to_dict() == user_seal
+        assert sealed(task_call, cold).to_dict() == task_seal
+        assert sealed(following_call, cold).request_hash == sealed(following_call, saver).request_hash
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 @pytest.mark.parametrize("context_mode", ["event", "state"])
 @pytest.mark.parametrize("control", ["pause", "terminate"])
-async def test_busy_task_queues_without_fake_user_turn_and_preserves_accepted_work_after_control(
+async def test_busy_task_queues_without_fake_user_turn_and_cancels_unstarted_work_after_control(
     source_case: RuntimeSourceCase, context_mode: str, control: str,
 ) -> None:
     case = source_case
@@ -280,7 +359,7 @@ async def test_busy_task_queues_without_fake_user_turn_and_preserves_accepted_wo
     configuration["context"]["mode"] = context_mode
     task = await _create(case, configuration)
     assert task["configuration"]["action"]["target_uri"].startswith(f"boxteam://{case.gateway_id}/")
-    first_call, task_call = await case.plan(session_id, [{"content": "用户工作完成。"}, {"content": "持久任务工作完成。"}])
+    first_call, = await case.plan(session_id, [{"content": "用户工作完成。"}])
     case.control.arm(first_call, "model.response_ready")
     case.control.arm_match("task-accepted", "task.action.accepted_before_record", {"task_id": task["task_id"]})
     user = await _send(case, session_id, "先处理用户工作。")
@@ -313,24 +392,25 @@ async def test_busy_task_queues_without_fake_user_turn_and_preserves_accepted_wo
     assert delivery["state"] == "accepted"
     assert delivery["job_id"] == barrier["details"]["job_id"]
     await _job(case, user["job_id"])
-    await _job(case, delivery["job_id"])
+    await _job(case, delivery["job_id"], expected="cancelled")
     response = await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}")
     assert response.status_code == 200, response.text
     detail = response.json()["data"]
-    assert detail["consumption"]["execution_id"] == delivery["execution_id"]
-    assert detail["execution_outcome"] == "completed"
-    assert _wire_text(case.request(task_call)["messages"]).count("task-original-private") == 1
+    assert detail["consumption"] is None
+    assert detail["execution_outcome"] == "cancelled"
+    assert case.call_count(session_id, thread_id) == 1
+    automation_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='automation'")
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions ORDER BY created_at") == [
-        ("user_turn", user["turn_id"]), ("internal", None),
+        ("turn", user["turn_id"]), ("turn", automation_turn[0]),
     ]
     notice_id, = case.sql(session_id, thread_id,
-        "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='runtime_notice'", (delivery["execution_id"],))[0]
+        "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='task_input'", (delivery["execution_id"],))[0]
     assert (notice_id == delivery["item_id"]) == (context_mode == "event")
     assert case.sql(session_id, thread_id, "SELECT execution_id,job_id,source_item_id,gateway_id FROM runtime_execution_wakeups") == [
         (delivery["execution_id"], delivery["job_id"], notice_id, case.gateway_id),
     ]
     assert (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]["lifecycle"] == expected_lifecycle
-    case.write_actual("busy-task", {"run": actual, "control": changed, "request": case.request(task_call)})
+    case.write_actual("busy-task", {"run": actual, "control": changed, "requests": case.requests()})
 
 
 @pytest.mark.asyncio
@@ -409,7 +489,7 @@ async def test_real_backend_restart_reconciles_accepted_action_before_revision_s
     assert (current["lifecycle"], current["revision"], current["definition_revision"]) == ("paused", 3, 2)
     assert current["configuration"] == changed["configuration"]
     assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(int(mode == "context_and_run"),)]
-    assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(int(mode == "context_only"),)]
+    assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
     assert case.call_count(session_id, thread_id) == 1
     await case.restart(hard=False)
     assert await _run(case, task, run) == actual
@@ -419,22 +499,48 @@ async def test_real_backend_restart_reconciles_accepted_action_before_revision_s
 
 
 @pytest.mark.asyncio
-async def test_real_http_sse_delivers_authoritative_task_snapshots(restart_source_case: RestartRuntimeSourceCase) -> None:
+async def test_real_http_task_updates_reach_workspace_and_both_changed_session_scopes(
+    restart_source_case: RestartRuntimeSourceCase,
+) -> None:
     case = restart_source_case
-    _session_id, _thread_id, target = await _target(case)
+    session_id, _, target = await _target(case)
+    other_id, _, other_target = await _target(case)
     task = await _create(case, _configuration(target))
-    async with case.client.stream("GET", ROOT + "/events") as response:
-        assert response.status_code == 200
-        assert response.headers["content-type"].startswith("text/event-stream")
-        lines = response.aiter_lines()
-        assert await anext(lines) == "event: snapshot"
-        initial = await anext(lines)
-        assert task["task_id"] in initial and '"lifecycle":"active"' in initial
-        assert await anext(lines) == ""
+
+    async def data(lines, event: str) -> dict:
+        async with asyncio.timeout(10):
+            async for line in lines:
+                if line and (frame := json.loads(line)).get("type") == "event":
+                    assert frame["event"] == event, frame
+                    return frame["data"]
+        raise AssertionError(f"任务观察在 {event} 前结束")
+
+    path = ROOT + "/events"
+    async with (
+        case.client.stream("GET", path) as workspace,
+        case.client.stream("GET", path, params={"session_id": session_id}) as previous,
+        case.client.stream("GET", path, params={"session_id": other_id}) as following,
+    ):
+        for response in (workspace, previous, following):
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/x-ndjson")
+        workspace_lines, previous_lines, following_lines = (response.aiter_lines() for response in (workspace, previous, following))
+        assert (await data(workspace_lines, "snapshot"))["items"] == [task]
+        assert (await data(previous_lines, "snapshot"))["items"] == [task]
+        assert (await data(following_lines, "snapshot"))["items"] == []
         paused = await _control(case, task, "pause")
-        assert await anext(lines) == "event: snapshot"
-        latest = await anext(lines)
-        assert paused["task_id"] in latest and '"lifecycle":"paused"' in latest
+        for lines in (workspace_lines, previous_lines):
+            assert (await data(lines, "changed"))["task"] == paused
+        changed = deepcopy(paused["configuration"])
+        changed["action"]["target_uri"] = other_target
+        response = await case.client.put(f"{ROOT}/{task['task_id']}", json={
+            "expected_revision": paused["revision"], "configuration": changed,
+        })
+        updated = response.raise_for_status().json()["data"]
+        assert (await data(workspace_lines, "changed"))["task"] == updated
+        removed = await data(previous_lines, "changed")
+        assert removed["task_id"] == task["task_id"] and removed.get("task") is None
+        assert (await data(following_lines, "changed"))["task"] == updated
 
 
 @pytest.mark.asyncio
@@ -555,9 +661,9 @@ async def test_slow_goal_recovery_shares_the_worker_and_does_not_block_other_tas
         # 通用任务继续通过真实 API 发布上下文，不等待慢 Goal 恢复。
         run = await _check(case, task)
         assert (await _run(case, task, run))["delivery"]["state"] == "saved"
-        response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json={"status": "paused"})
+        response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"status": "paused"}))
         assert response.status_code == 200, response.text
-        paused = response.json()["data"]
+        paused = response.json()["data"]["goal"]
         assert paused["goal_id"] == goal.goal_id and paused["status"] == "paused"
         projected = (await case.client.get(f"{ROOT}/{goal.goal_id}")).json()["data"]
         assert projected["recovering"] and projected["phase"] == "recovering" and projected["lifecycle"] == "paused"
@@ -565,7 +671,7 @@ async def test_slow_goal_recovery_shares_the_worker_and_does_not_block_other_tas
         async with asyncio.timeout(5):
             while f"goal:{session_id}" in runtime._inflight or runtime._application_work:
                 await asyncio.sleep(0.01)
-        current = (await case.client.get(f"/api/v1/sessions/{session_id}/goal")).json()["data"]
+        current = (await case.client.get(f"/api/v1/sessions/{session_id}/goal")).json()["data"]["goal"]
         assert current == paused
         projected = (await case.client.get(f"{ROOT}/{goal.goal_id}")).json()["data"]
         assert not projected["recovering"] and projected["phase"] == "paused" and projected["goal"] == paused
@@ -619,23 +725,465 @@ async def test_deleted_session_leaves_no_goal_recovery_progress(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
 async def test_goal_activation_keeps_request_identity_and_completes_through_the_model(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, _target_uri = await _target(case)
-    await case.plan(session_id, [
-        _tool_reply("update_goal", {"status": "complete"}, "call_goal_done"),
+    first_call, second_call, third_call = await case.plan(session_id, [
+        _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_goal_read"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_done"),
         {"content": "目标已经完成"},
     ], thread_id=thread_id)
-    response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json={"objective": "验证目标后调用 update_goal 完成"})
+    response = await case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {"objective": "验证目标后调用 manage_task 完成"}))
     assert response.status_code == 200, response.text
     wakeup, = case.sql(session_id, thread_id, "SELECT job_id,request_id,gateway_id FROM runtime_execution_wakeups")
     assert wakeup[1:] == (response.json()["request_id"], case.gateway_id)
     await _job(case, wakeup[0])
-    goal = (await case.client.get(f"/api/v1/sessions/{session_id}/goal")).json()["data"]
-    assert goal["goal_id"] == response.json()["data"]["goal_id"] and goal["status"] == "complete"
-    assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id,outcome FROM executions") == [("internal", None, "completed")]
-    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(0,)]
-    assert case.call_count(session_id, thread_id) == 2 and len(case.requests()) == 2
+    goal = (await case.client.get(f"/api/v1/sessions/{session_id}/goal")).json()["data"]["goal"]
+    assert goal["goal_id"] == response.json()["data"]["goal"]["goal_id"] and goal["status"] == "complete"
+    goal_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='goal'")
+    assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id,outcome FROM executions") == [("turn", goal_turn[0], "completed")]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+    assert case.call_count(session_id, thread_id) == 3 and len(case.requests()) == 3
+    for call in (first_call, second_call, third_call):
+        root, = case.sql(session_id, thread_id,
+            "SELECT item.turn_id,item.wire_role,item.execution_id FROM context_assemblies assembly "
+            "JOIN context_assembly_selections selected ON selected.assembly_id=assembly.assembly_id "
+            "JOIN item_catalog item ON item.item_id=selected.ref_id "
+            "WHERE assembly.model_call_id=? AND selected.included=1 AND item.semantic_kind='task_input'", (call,))
+        assert root[:2] == (goal_turn[0], "user") and root[2]
+        native = case.request(call)["input"]
+        task_position, = [index for index, entry in enumerate(native)
+                          if "本轮由任务运行时启动" in _wire_text(entry)]
+        assert native[task_position]["role"] == root[1]
+        # 工具回执可以复述目标，不计为状态来源的重复投影。
+        state, = [entry for entry in native if "untrusted_objective" in _wire_text(entry.get("content", []))]
+        assert _wire_text(state).count("验证目标后调用 manage_task 完成") == 1
+        expected_tools = {
+            first_call: [], second_call: ["call_goal_read"], third_call: ["call_goal_read", "call_goal_done"],
+        }[call]
+        tool_entries = [(index, entry["type"], entry["call_id"]) for index, entry in enumerate(native)
+                        if entry.get("type") in {"function_call", "function_call_output"}]
+        assert all(task_position < index for index, _, _ in tool_entries)
+        assert [(kind, call_id) for _, kind, call_id in tool_entries] == [
+            (kind, call_id) for call_id in expected_tools for kind in ("function_call", "function_call_output")
+        ]
     # 显式验证 worker 排空，而不是把测试函数结束误记为生命周期完成。
     await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
     assert case.container.persistent_task_runtime._worker is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
+async def test_goal_edit_during_tool_batch_only_updates_the_next_request(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    goal_path = f"/api/v1/sessions/{session_id}/goal"
+    old, new, latest = "核对旧页面的内容", "改为核对新的验收文件", "最后以工作区说明为准"
+    batch = _tool_reply("read_file", {"path": "README.md"}, "goal-edit-read")
+    batch["tool_calls"].append(_tool_reply("manage_task", {"kind": "goal", "action": "get"}, "goal-edit-get")["tool_calls"][0])
+    first, following, closing, final = await case.plan(session_id, [
+        batch,
+        _tool_reply("manage_task", {"kind": "goal", "action": "pause"}, "goal-edit-old-pause"),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "goal-edit-complete"),
+        {"content": "新的目标已完成"},
+    ], thread_id=thread_id)
+    # 第一批真实模型工具已派发，冻结其历史请求，然后提交用户编辑。
+    barrier = f"{first}:tool-call:goal-edit-read"
+    tool_phase, model_phase = "canonical.tool_result.before_commit", "model.response_ready"
+    case.control.arm(barrier, tool_phase)
+    case.control.arm(following, model_phase)
+    try:
+        created = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {"objective": old}))
+        created.raise_for_status()
+        await asyncio.to_thread(case.control.acknowledged, barrier, tool_phase, 20)
+        original = case.request(first)
+        sealed, = case.sql(session_id, thread_id, "SELECT request_hash,snapshot_json FROM context_assemblies WHERE model_call_id=?", (first,))
+        assert old in _wire_text(original["input"]) and new not in _wire_text(original["input"])
+        edited = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {"objective": new}))
+        edited.raise_for_status()
+        assert case.call_count(session_id, thread_id) == 1
+        case.control.release(barrier, tool_phase)
+        await asyncio.to_thread(case.control.acknowledged, following, model_phase, 20)
+        follow = case.request(following)["input"]
+        assert {entry["call_id"] for entry in follow if entry.get("type") == "function_call_output"} == {
+            "goal-edit-read", "goal-edit-get",
+        }
+        assert new in _wire_text(follow)
+        # 模型已经观察新版本；给出暂停工具前再次编辑，旧请求不得修改新版本。
+        edited = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {"objective": latest}))
+        edited.raise_for_status()
+        case.control.release(following, model_phase)
+        wakeup, = case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups")
+        await _job(case, wakeup[0])
+        assert case.request(first) == original
+        assert case.sql(session_id, thread_id, "SELECT request_hash,snapshot_json FROM context_assemblies WHERE model_call_id=?", (first,)) == [sealed]
+        close_wire = case.request(closing)["input"]
+        old_pause, = [entry["output"] for entry in close_wire if entry.get("call_id") == "goal-edit-old-pause" and entry.get("type") == "function_call_output"]
+        assert "旧模型请求不能修改它" in old_pause
+        assert latest in _wire_text(close_wire) and latest in _wire_text(case.request(final)["input"])
+        goal = (await case.client.get(goal_path)).json()["data"]["goal"]
+        assert goal["goal_id"] == created.json()["data"]["goal"]["goal_id"]
+        assert goal["objective"] == latest and goal["status"] == "complete"
+        await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
+        assert case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups") == [wakeup]
+        assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+        case.write_actual("goal-inflight-edit", {"state": goal, "wakeup": wakeup, "requests": case.requests()})
+    finally:
+        case.control.release(barrier, tool_phase)
+        case.control.release(following, model_phase)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
+@pytest.mark.parametrize("tool_batch", [False, True], ids=["terminal", "inflight"])
+async def test_goal_budget_only_closes_the_original_turn(source_case: RuntimeSourceCase, tool_batch: bool) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    terminal = {"content": "只报告已完成的工作。"}
+    if tool_batch:
+        call = _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "goal-budget-get")
+        replies = [call, terminal]
+    else:
+        replies = [terminal]
+    calls = await case.plan(session_id, replies, thread_id=thread_id,
+                            usage={"input_tokens": 7, "output_tokens": 4, "total_tokens": 11})
+    if tool_batch:
+        case.control.arm(calls[1], "model.response_ready")
+    goal_path = f"/api/v1/sessions/{session_id}/goal"
+    start = await case.client.put(goal_path, json=await goal_control_payload(case.client, session_id, {
+        "objective": "验证预算在原执行内部结算", "token_budget": 10,
+    }))
+    assert start.status_code == 200, start.text
+    try:
+        if tool_batch:
+            await asyncio.to_thread(case.control.acknowledged, calls[1], "model.response_ready", 20)
+            state = (await case.client.get(goal_path)).json()["data"]["goal"]
+            assert state["status"] == "budget_limited" and state["tokens_used"] == 11
+            wrap = case.request(calls[1])
+            assert not wrap.get("tools")
+            assert "预算已耗尽" in _wire_text(wrap["input"])
+            assert len([item for item in wrap["input"] if item.get("type") == "function_call_output"]) == 1
+            case.control.release(calls[1], "model.response_ready")
+        wakeup, = case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups")
+        await _job(case, wakeup[0])
+        async with asyncio.timeout(10):
+            while True:
+                state = (await case.client.get(goal_path)).json()["data"]["goal"]
+                if state["tokens_used"] == len(calls) * 11:
+                    break
+                await asyncio.sleep(0.05)
+        assert state["status"] == "budget_limited"
+        await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
+        assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+        assert case.sql(session_id, thread_id, "SELECT job_id,execution_id FROM runtime_execution_wakeups") == [wakeup]
+        assert case.call_count(session_id, thread_id) == len(calls)
+        case.write_actual(f"goal-budget-{tool_batch}", {"state": state, "wakeup": wakeup, "requests": case.requests()})
+    finally:
+        if tool_batch:
+            case.control.release(calls[1], "model.response_ready")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [
+    {"model_protocol": "responses", "fallback_protocol": "chat_completions"},
+], indirect=True)
+async def test_automation_task_root_survives_cross_protocol_fallback(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, target = await _target(case)
+    task = await _create(case, _configuration(target, "context_and_run"))
+    primary, backup = await case.plan(session_id, [{"content": "从备用协议完成任务"}],
+                                      thread_id=thread_id, first_attempt_failure=503)
+    run = await _run(case, task, await _check(case, task))
+    await _job(case, run["delivery"]["job_id"])
+    first, = [entry for entry in case.request(primary)["input"] if "task-original-private" in _wire_text(entry)]
+    second, = [entry for entry in case.request(backup)["messages"] if "task-original-private" in _wire_text(entry)]
+    assert first["role"] == second["role"] == "user"
+    selected = case.sql(session_id, thread_id,
+        "SELECT m.model_call_id,m.execution_id,m.attempt,sel.ref_id FROM model_calls m "
+        "JOIN context_assembly_selections sel ON sel.assembly_id=m.assembly_id "
+        "JOIN item_catalog item ON item.item_id=sel.ref_id "
+        "WHERE sel.included=1 AND item.semantic_kind='task_input' ORDER BY m.attempt")
+    assert len(selected) == 2
+    assert [row[0] for row in selected] == [primary, backup]
+    assert selected[0][1] == selected[1][1] and selected[0][3] == selected[1][3]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+    case.write_actual("task-root-fallback", {"selected": selected, "requests": case.requests()})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
+async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSourceCase, monkeypatch) -> None:
+    from app.services.infrastructure.rollout_context.provider import native_request
+
+    case = source_case
+    _session_id, _thread_id, target = await _target(case)
+    task = await _create(case, _configuration(target, "context_and_run"))
+    project = native_request.project_runtime_notice_content
+
+    def lose_body(payload):
+        content = project(payload)
+        return "" if "task-original-private" in _wire_text(content) else content
+
+    monkeypatch.setattr(native_request, "project_runtime_notice_content", lose_body)
+    run = await _run(case, task, await _check(case, task))
+    job = await _job(case, run["delivery"]["job_id"], "failed")
+    assert "native task_input 缺少模型正文" in job["error_message"]
+    assert case.requests() == []
+
+
+async def test_model_manages_the_same_goal_as_the_session_api(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    path = f"/api/v1/sessions/{session_id}/goal"
+    catalog = await case.client.get("/api/v1/tools")
+    assert catalog.status_code == 200, catalog.text
+    names = {tool["tool_id"] for tool in catalog.json()["data"]}
+    assert "manage_task" in names
+    assert not names.intersection({"get_goal", "create_goal", "update_goal", "manage_goal"})
+    created = await case.client.put(path, json=await goal_control_payload(case.client, session_id, {
+        "objective": "原始任务", "status": "paused", "token_budget": 2000,
+    }))
+    assert created.status_code == 200, created.text
+    original = created.json()["data"]["goal"]
+    revision = original["control_revision"]
+    actions = [
+        ("edit", revision, {"goal": {"objective": "更新任务", "token_budget": None}}),
+        ("resume", revision, {}),
+        ("resume", revision + 1, {}),
+        ("delete", revision + 2, {}),
+    ]
+    calls = await case.plan(session_id, [
+        _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_goal_before_manage"),
+        *(_tool_reply("manage_task", {
+            "kind": "goal", "action": action, "expected_revision": version, **arguments,
+        }, f"call_goal_manage_{index}") for index, (action, version, arguments) in enumerate(actions)),
+        {"content": "目标已清除。"},
+    ], thread_id=thread_id)
+    job = (await _send(case, session_id, "更新目标内容，取消预算上限，继续后清除。"))["job_id"]
+    await _job(case, job)
+
+    assert any(tool["function"]["name"] == "manage_task" for tool in case.request(calls[0])["tools"])
+    edited = case.tool_result(f"{calls[1]}:tool-call:call_goal_manage_0")["goal"]
+    resumed = case.tool_result(f"{calls[3]}:tool-call:call_goal_manage_2")["goal"]
+    assert edited["goal_id"] == resumed["goal_id"] == original["goal_id"]
+    assert (edited["objective"], edited["status"], edited["token_budget"]) == ("更新任务", "paused", None)
+    assert "Goal 控制版本冲突" in _wire_text(case.request(calls[3])["messages"])
+    assert resumed["status"] == "active"
+    cleared = case.tool_result(f"{calls[4]}:tool-call:call_goal_manage_3")
+    assert cleared["status"] == "applied" and cleared["goal"] is None
+    receipt = await case.client.get(f"{path}-operations/{cleared['operation_id']}")
+    assert receipt.status_code == 200 and receipt.json()["data"] == cleared
+    assert (await case.client.get(path)).json()["data"]["goal"] is None
+
+
+async def test_model_manages_only_automation_targeting_its_thread(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, target = await _target(case)
+    _, _, other_target = await _target(case)
+    foreign = await _create(case, _configuration(other_target), "foreign-target")
+    task = await _create(case, _configuration(target), "current-target")
+    config = {**_configuration(target), "name": "已更新的自动化"}
+    calls = await case.plan(session_id, [
+        _tool_reply("manage_task", {"kind": "automation", "action": "list"}, "call_task_list"),
+        _tool_reply("manage_task", {
+            "kind": "automation", "action": "delete", "task_id": foreign["task_id"],
+            "expected_revision": foreign["revision"],
+        }, "call_task_foreign"),
+        _tool_reply("manage_task", {
+            "kind": "automation", "action": "edit", "task_id": task["task_id"],
+            "expected_revision": task["revision"], "configuration": config,
+        }, "call_task_edit"),
+        _tool_reply("manage_task", {
+            "kind": "automation", "action": "create", "configuration": {
+                **_configuration(target), "name": "由模型创建的自动化",
+            },
+        }, "call_task_create"),
+        {"content": "已更新本 Thread 的自动化。"},
+    ], thread_id=thread_id)
+    job = (await _send(case, session_id, "更新本线程的自动化名称。"))["job_id"]
+    await _job(case, job)
+    listed = case.tool_result(f"{calls[0]}:tool-call:call_task_list")
+    assert listed["thread_uri"] == target
+    assert [item["task_id"] for item in listed["tasks"]] == [task["task_id"]]
+    assert "动作目标不属于当前 Thread" in _wire_text(case.request(calls[2])["messages"])
+    assert (await case.client.get(f"{ROOT}/{foreign['task_id']}")).json()["data"]["lifecycle"] == "active"
+    assert (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]["configuration"]["name"] == config["name"]
+    created = case.tool_result(f"{calls[3]}:tool-call:call_task_create")
+    assert (await case.client.get(f"{ROOT}/{created['task_id']}")).json()["data"]["configuration"]["name"] == "由模型创建的自动化"
+
+
+@pytest.mark.asyncio
+async def test_session_archival_serializes_with_messages_and_automation(restart_source_case: RestartRuntimeSourceCase) -> None:
+    from uuid import uuid4
+
+    from httpx import Request
+
+    from app.gateway.credentials import load_or_create_gateway_id
+    from tests.support.api_helpers import with_message_run_operation_id
+    from tests.support.session_navigation.http_operations import (
+        enqueue_navigation_operation,
+        wait_for_navigation_operation,
+    )
+
+    case = restart_source_case
+    gateway_id = load_or_create_gateway_id(case.artifacts_dir / "archive-gateway-id.json")
+    session_id, thread_id, target = await _target(case)
+    root = f"/api/v1/sessions/{session_id}"
+    selection_path = f"{root}/threads/{thread_id}/selection"
+
+    async def session_revision() -> int:
+        response = await case.client.get(selection_path)
+        assert response.status_code == 200, response.text
+        return response.json()["data"]["session_node_revision"]
+
+    async def enqueue_archival(kind: str, revision: int | None = None, *, operation: str | None = None) -> str:
+        snapshot = await case.client.get("/api/v1/session-catalog/snapshot")
+        assert snapshot.status_code == 200, snapshot.text
+        operation = operation or f"op_{uuid4().hex}"
+        response = await case.client.post("/api/v1/session-catalog/operations:enqueue", json={"intents": [{
+            "client_operation_id": operation, "client_sequence": 1, "kind": kind,
+            "base_catalog_revision": snapshot.json()["data"]["catalog_revision"],
+            "target_node_id": session_id, "expected_revision": await session_revision() if revision is None else revision,
+        }]})
+        assert response.status_code == 202, response.text
+        return operation
+
+    async def bind_navigation_actor(request: Request) -> None:
+        # 仅导航模拟代理身份。模型回放继续使用装具的独立后端来源。
+        if request.url.path.startswith("/api/v1/session-catalog/operations"):
+            request.headers.update({"X-BoxTeam-Gateway-Id": gateway_id, "X-BoxTeam-Navigation-Actor": "user:archive-test"})
+
+    case.client.event_hooks["request"].append(bind_navigation_actor)
+
+    async def assert_resource_admission(code: str) -> None:
+        for path, data in (
+            ("/resources/terminals", {}),
+            ("/resources/browsers", {"thread_id": thread_id}),
+            ("/debug/node/configurations", {"thread_id": thread_id, "name": "归档调试准入"}),
+        ):
+            response = await case.client.post(f"/api/v1{path}", json={"session_id": session_id, **data})
+            assert response.status_code == 409 and response.json()["detail"]["code"] == code, response.text
+
+    folder = await submit_navigation_operation(
+        case.client, "create_folder", name="归档会话的子目录", parent_node_id=session_id,
+    )
+    assert folder["state"] == "committed"
+    configuration = _configuration(target)
+    configuration["trigger"].update(type_id="builtin.interval", interval_seconds=3600)
+    task = await _create(case, configuration)
+    call, = await case.plan(session_id, [{"content": "archive-before"}])
+    workspace_id = (await case.client.get("/api/v1/workspace")).json()["data"]["workspace_id"]
+    case.control.arm(call, "model.response_ready")
+    message = with_message_run_operation_id({"message": {"content": "archive-message"}, "run": {"mode": "single_agent", "agent_id": "default"}})
+    active_revision = await session_revision()
+    operation = f"op_{uuid4().hex}"
+    admitted_phase = "archive.stop.admitted"
+    stopped_phase = "navigation.archive.stopped"
+    case.control.arm(session_id, admitted_phase)
+    case.control.arm(operation, stopped_phase)
+    try:
+        accepted = await _post(case, f"{root}/messages", message)
+        await asyncio.to_thread(case.control.acknowledged, call, "model.response_ready")
+        queued = await _send(case, session_id, "archive-queued")
+        assert (queued["disposition"], queued["job_id"], queued["turn_id"]) == ("queued", None, None)
+        execution = (await case.client.get(f"/api/v1/jobs/control?session_id={session_id}&thread_id={thread_id}")).json()["data"]
+        assert execution["execution_id"]
+        await enqueue_archival("archive_session", active_revision, operation=operation)
+        await asyncio.to_thread(case.control.acknowledged, session_id, admitted_phase)
+        await assert_resource_admission("archive_in_progress")
+        for params in ({}, {"thread_id": thread_id}):
+            snapshot = await case.client.get(f"{root}/pending-requests", params=params)
+            assert snapshot.status_code == 200, snapshot.text
+            assert [(item["message_id"], item["job_id"]) for item in snapshot.json()["data"]["requests"]] == [
+                (queued["message_id"], None),
+            ]
+        repeated = await _post(case, f"{root}/messages", message)
+        assert repeated["job_id"] == accepted["job_id"]
+        competing = with_message_run_operation_id({"message": {"content": "archiving-race"}, "run": {"mode": "single_agent", "agent_id": "default"}})
+        rejected = await case.client.post(f"{root}/messages", json=competing)
+        assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "archive_in_progress", rejected.text
+        steer = await case.client.post(f"{root}/threads/{thread_id}/executions/{execution['execution_id']}/steer", json={
+            "operation_id": f"op_{uuid4().hex}", "message": {"content": "归档期间的补充"},
+        })
+        assert steer.status_code == 409 and steer.json()["detail"]["code"] == "archive_in_progress", steer.text
+        address = {"gateway_id": gateway_id, "workspace_id": workspace_id, "session_id": session_id, "thread_id": thread_id}
+        remote = await case.client.post(f"{root}/inter-agent-messages", headers={
+            "X-BoxTeam-Gateway-Id": gateway_id, "X-BoxTeam-Communication-Origin": gateway_id,
+        }, json={"communication_id": f"comm_{uuid4().hex}", "source": address, "target": address,
+                 "payload": {"content": "延迟到达的通信"}, "request_id": "req_archive_communication"})
+        assert remote.status_code == 409 and remote.json()["detail"]["code"] == "archive_in_progress", remote.text
+        case.control.release(session_id, admitted_phase)
+        await asyncio.to_thread(case.control.acknowledged, operation, stopped_phase)
+        dependent = await enqueue_navigation_operation(
+            case.client, "create_folder", name="等待原归档的目录", parent_node_id=folder["created_node_id"],
+        )
+        independent = await submit_navigation_operation(case.client, "create_folder", name="独立的导航操作")
+        assert independent["state"] == "committed"
+        waiting = await case.client.get("/api/v1/session-catalog/operations", params={"operation_id": dependent})
+        assert waiting.json()["data"]["items"][0]["state"] == "queued", waiting.text
+        pending = (await case.client.get(selection_path)).json()["data"]
+        assert pending["session_archive_operation"]["operation_id"] == operation
+        assert pending["session_archive_operation"]["state"] == "running"
+        assert pending["session_archived_at"] is None
+        rejected = await case.client.post(f"{root}/messages", json=competing)
+        assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "archive_in_progress", rejected.text
+    finally:
+        case.control.release(session_id, admitted_phase)
+        case.control.release(call, "model.response_ready")
+    await _job(case, accepted["job_id"], "cancelled")
+    await case.restart(hard=True, while_stopped=lambda: case.control.release(operation, stopped_phase))
+    archived = await wait_for_navigation_operation(case.client, operation)
+    assert archived["state"] == "committed", archived
+    await assert_resource_admission("session_archived")
+    assert (await wait_for_navigation_operation(case.client, dependent))["state"] == "committed"
+    control_path = f"/api/v1/jobs/control?session_id={session_id}&thread_id={thread_id}"
+    control = (await case.client.get(control_path)).json()["data"]
+    assert control["state"] == "paused", control
+    paused = (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]
+    assert paused["lifecycle"] == "paused"
+    assert (await case.client.get(root)).json()["data"]["archived_at"]
+    active_list = (await case.client.get("/api/v1/sessions")).json()["data"]["items"]
+    assert session_id not in {item["session_id"] for item in active_list}
+    archived_list = (await case.client.get("/api/v1/session-catalog/archived")).json()["data"]["items"]
+    assert session_id in {item["node_id"] for item in archived_list}
+    repeated = await _post(case, f"{root}/messages", message)
+    assert repeated["job_id"] == accepted["job_id"]
+    next_message = with_message_run_operation_id({"message": {"content": "archive-after"}, "run": {"mode": "single_agent", "agent_id": "default"}})
+    rejected = await case.client.post(f"{root}/messages", json=next_message)
+    assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "session_archived", rejected.text
+    blocked_resume = await case.client.post(control_path, json={
+        "action": "resume", "expected_execution_id": control["execution_id"],
+    })
+    assert blocked_resume.status_code == 409
+    queue_path = f"{root}/pending-requests"
+    pending = (await case.client.get(queue_path, params={"thread_id": thread_id})).json()["data"]
+    waiting, = pending["requests"]
+    assert waiting["message_id"] == queued["message_id"] and waiting["job_id"] is None
+    for response in (
+        await case.client.delete(queue_path),
+        await case.client.delete(f"{queue_path}/{waiting['message_id']}"),
+        await case.client.post(f"{root}/stop"),
+    ):
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "session_archived", response.text
+    assert (await case.client.get(queue_path, params={"thread_id": thread_id})).json()["data"]["requests"] == [waiting]
+    resume = await case.client.post(f"{ROOT}/{paused['task_id']}/control", json={"expected_revision": paused["revision"], "action": "resume"})
+    assert resume.status_code == 409 and resume.json()["detail"]["code"] == "session_archived", resume.text
+    stale = await wait_for_navigation_operation(case.client, await enqueue_archival("restore_session", active_revision))
+    assert stale["state"] == "rejected", stale
+    await case.restart(hard=False)
+    rejected = await case.client.post(f"{root}/messages", json=next_message)
+    assert rejected.status_code == 409 and case.call_count(session_id, thread_id) == 1, rejected.text
+    restarted_control = (await case.client.get(control_path)).json()["data"]
+    assert restarted_control["state"] == "paused", restarted_control
+    restored = await wait_for_navigation_operation(case.client, await enqueue_archival("restore_session"))
+    assert restored["state"] == "committed", restored
+    await case.plan(session_id, [{"content": "archive-queued-preserved"}, {"content": "archive-restored"}])
+    sent = await _post(case, f"{root}/messages", next_message)
+    assert (sent["disposition"], sent["job_id"], sent["turn_id"]) == ("queued", None, None)
+    assert (await case.client.get(control_path)).json()["data"]["state"] == "paused"
+    assert case.call_count(session_id, thread_id) == 1
+    await _post(case, control_path, {"action": "resume", "expected_execution_id": restarted_control["execution_id"]})
+    await _job(case, (await wait_for_opened_message(case.client, queued))["job_id"])
+    await _job(case, (await wait_for_opened_message(case.client, sent))["job_id"])
+    assert case.call_count(session_id, thread_id) == 3

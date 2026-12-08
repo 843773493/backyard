@@ -11,68 +11,29 @@ from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.testing.model_stream import build_cassette, chat_completion_frames
 from configs.runtime import read_jsonc_object
-from tests.integration.backend.agents.test_debug_prompt_flow import _tool_call
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 产品装具的未授权兄弟连接
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    product_case as product_case,  # noqa: PLC0414 - 复用 Gateway／Backend／回放入口
-)
-from tests.integration.backend.agents.test_mcp_connection_control import (
-    recovery_case as recovery_case,  # noqa: PLC0414 - 本文件正式隔离工作区
-)
-from tests.support.api_helpers import create_session
+from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.approvals import (
+    approval_plan as approval_plan,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.approvals import (
+    read_approvals as read_approvals,  # noqa: PLC0414 - pytest fixture
+)
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一真实 MCP 资产
 )
-
-
-@pytest.fixture
-def approval_plan():
-    def plan(replay, session, thread, *, direct_calls=None, complete=True, call_offset=0):
-        calls = direct_calls if direct_calls is not None else [_tool_call(
-            call_index=index, name="invoke_extension_tool",
-            arguments={"tool_name": "mcp__schema__probe", "arguments": {"proof": f"approval-{index}"}},
-        ) for index in (call_offset + 1, call_offset + 2)]
-        deltas: list[dict[str, object]] = [] if direct_calls is not None else [{"tool_calls": [_tool_call(
-            call_index=call_offset, name="search_tools", arguments={"tool_ids": ["mcp__schema__probe"]},
-        )]}]
-        deltas.append({"tool_calls": calls})
-        if complete:
-            deltas.append({"content": "工具审批已按原调用逐一结算。"})
-        interactions = []
-        for index, delta in enumerate(deltas):
-            entries = build_cassette(
-                asset_id=f"mcp-approval-{index}", model="control-replay-model",
-                url="https://opencode.ai/zen/v1/chat/completions",
-                frames=chat_completion_frames(
-                    response_id=f"chatcmpl-mcp-approval-{index}", model="control-replay-model",
-                    deltas=({"role": "assistant", **delta},), finish_reason="tool_calls" if "tool_calls" in delta else "stop",
-                ),
-            ).raw["interactions"]
-            assert isinstance(entries, list) and isinstance(entries[0], dict)
-            interactions.append(entries[0])
-        return replay.control.plan_model_calls(session, thread, interactions), calls
-    return plan
-
-
-@pytest.fixture
-def read_approvals():
-    async def read(client, job):
-        for _ in range(400):
-            response = await client.get(f"/api/v1/jobs/{job}/approvals")
-            assert response.status_code == 200, response.text
-            requests = response.json()["data"]
-            if requests:
-                return requests
-            state = (await client.get(f"/api/v1/jobs/{job}")).json()["data"]
-            assert state["status"] not in {"failed", "completed", "cancelled"}, state
-            await asyncio.sleep(0.1)
-        raise TimeoutError("真实 Agent 尚未进入工具审批")
-    return read
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 产品装具的未授权兄弟连接
+)
+from tests.support.mcp.product_control import (
+    product_case as product_case,  # noqa: PLC0414 - 复用 Gateway／Backend／回放入口
+)
+from tests.support.mcp.product_control import (
+    product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式隔离工作区
+)
+from tests.support.model_stream.debug_tool_calls import _tool_call
+from tests.support.resource_owners.lease_storage import read_lease_snapshot
 
 
 @pytest.mark.parametrize("selected", ["read_file", "unknown_tool"])
@@ -81,15 +42,15 @@ async def test_direct_tool_edit_preserves_original_call_and_completes_product_ex
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("direct-approval") as original,
-        product_case(secure, original, confirmation_required=["ls"]) as (client, replay, case),
+        product_case(secure, original, confirmation_required=["glob"]) as (client, replay, case),
     ):
         (case.mount.workspace_root / "approval-proof.txt").write_text("direct-edited-file-proof", encoding="utf-8")
         session = await create_session(client, "编辑直接工具")
         thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
-        planned, calls = approval_plan(replay, session, thread, direct_calls=[_tool_call(call_index=1, name="ls", arguments={"path": "."})])
-        accepted = await client.post(f"/api/v1/sessions/{session}/messages", json={
+        planned, calls = approval_plan(replay, session, thread, direct_calls=[_tool_call(call_index=1, name="glob", arguments={"path": "."})])
+        accepted = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "列出目录，等待我的确认。"}, "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert accepted.status_code == 200, accepted.text
         job = accepted.json()["data"]["job_id"]
         approval, = await read_approvals(client, job)
@@ -104,7 +65,7 @@ async def test_direct_tool_edit_preserves_original_call_and_completes_product_ex
         records = [json.loads((replay.artifacts / f"{identity}.json").read_text()) for identity in planned]
         assert len(records) == 2
         emitting, = [message for message in records[-1]["request"]["messages"] if message.get("tool_calls")]
-        assert emitting["tool_calls"][0]["function"]["name"] == "ls"
+        assert emitting["tool_calls"][0]["function"]["name"] == "glob"
         assert json.loads(emitting["tool_calls"][0]["function"]["arguments"]) == {"path": "."}
         paired, = [message for message in records[-1]["request"]["messages"] if message.get("role") == "tool"]
         assert paired["tool_call_id"] == calls[0]["id"]
@@ -132,10 +93,10 @@ async def test_approval_resumes_original_calls_across_http_replacement(
         session = await create_session(client, "MCP 原代际工具审批")
         thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
         planned, calls = approval_plan(replay, session, thread)
-        accepted = await client.post(f"/api/v1/sessions/{session}/messages", json={
+        accepted = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "发现并发出两个独立的 probe，分别等待我的决定。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert accepted.status_code == 200, accepted.text
         job = accepted.json()["data"]["job_id"]
         approvals = await read_approvals(client, job)
@@ -143,7 +104,7 @@ async def test_approval_resumes_original_calls_across_http_replacement(
         approval = approvals[0]
         assert [action["tool_call_id"] for action in approval["actions"]] == [call["id"] for call in calls]
         assert not original.receipts.exists() and not replacement.receipts.exists()
-        before = json.loads((case.mount.workspace_root / ".boxteam/resources.json").read_text())
+        before = read_lease_snapshot(case.mount.workspace_root / ".boxteam/resources.sqlite")
         qualified = [lease for lease in before["leases"] if lease["holder_session_id"] == session
                      and lease["lease_id"].startswith("mcp-prepared:") and lease["status"] == "active"]
         assert len(qualified) == 1 and qualified[0]["holder_thread_id"] == thread
@@ -151,7 +112,7 @@ async def test_approval_resumes_original_calls_across_http_replacement(
         # 从产品配置输入替换 HTTP 连接；schema 保持相同，原资格不得迁投新 Server。
         path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
         configuration = read_jsonc_object(path)
-        mcp = configuration["mcp"]
+        mcp = configuration["settings"]["workspace"]["mcp"]
         assert isinstance(mcp, dict) and isinstance(mcp["servers"], dict)
         mcp["servers"]["schema"]["url"] = replacement.url
         path.write_text(json.dumps(configuration), encoding="utf-8")
@@ -201,7 +162,7 @@ async def test_approval_resumes_original_calls_across_http_replacement(
                 assembly = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
                 assert normalize_wire_request(record["request"]) == assembly.request_hash_preimage
                 assembly.validate_hashes()
-        after = json.loads((case.mount.workspace_root / ".boxteam/resources.json").read_text())
+        after = read_lease_snapshot(case.mount.workspace_root / ".boxteam/resources.sqlite")
         assert {lease["status"] for lease in after["leases"] if lease["holder_session_id"] == session} == {"released"}
 
 
@@ -220,18 +181,18 @@ async def test_approval_wait_obeys_current_execution_boundary(
         session = await create_session(client, f"工具审批边界 {boundary}")
         thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
         planned, calls = approval_plan(replay, session, thread)
-        response = await client.post(f"/api/v1/sessions/{session}/messages", json={
+        response = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "发出两个 probe 并等待我的逐项审批。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        })
+        }))
         assert response.status_code == 200, response.text
         job = response.json()["data"]["job_id"]
         approvals = await read_approvals(client, job)
         assert (await client.get("/api/v1/jobs/tool-approvals", params={"session_id": session, "thread_id": thread})).json()["data"] == approvals
         approval = approvals[0]
         assert len(approval["actions"]) == 2
-        ledger_path = case.mount.workspace_root / ".boxteam/resources.json"
-        leases = json.loads(ledger_path.read_text())["leases"]
+        ledger_path = case.mount.workspace_root / ".boxteam/resources.sqlite"
+        leases = read_lease_snapshot(ledger_path)["leases"]
         original_qualification = [lease for lease in leases if lease["holder_session_id"] == session
                                   and lease["lease_id"].startswith("mcp-prepared:") and lease["status"] == "active"]
         assert len(original_qualification) == 1
@@ -241,7 +202,7 @@ async def test_approval_wait_obeys_current_execution_boundary(
             assert 0 < remaining <= 60
             started = monotonic()
             for _ in range(400):
-                leases = json.loads(ledger_path.read_text())["leases"]
+                leases = read_lease_snapshot(ledger_path)["leases"]
                 original_lease = next(lease for lease in leases if lease["lease_id"] == original_qualification[0]["lease_id"])
                 if original_lease["status"] == "released":
                     assert datetime.now(UTC) >= deadline
@@ -311,5 +272,5 @@ async def test_approval_wait_obeys_current_execution_boundary(
                     assembly.validate_hashes()
         assert not original.receipts.exists()
         assert (await client.get(f"/api/v1/jobs/{job}/approvals")).json()["data"] == []
-        leases = json.loads(ledger_path.read_text())["leases"]
+        leases = read_lease_snapshot(ledger_path)["leases"]
         assert {lease["status"] for lease in leases if lease["holder_session_id"] == session} == {"released"}

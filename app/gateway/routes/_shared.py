@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import stat
 from heapq import nsmallest
 from itertools import chain, islice
 from pathlib import Path
@@ -15,24 +16,31 @@ from fastapi import (
 )
 
 from app.core.exceptions import ForbiddenError
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, mark_public_failure
 from app.core.path_utils import (
     get_gateway_root,
     is_resource_uri_input,
     resolve_native_file_path,
     safe_join,
 )
-from app.core.resource_uri import parse_resource_uri, resource_display_uri
+from app.core.resource_uri import (
+    file_uri_child,
+    parse_resource_uri,
+    resource_display_uri,
+)
 from app.gateway.config import GatewayConfigReloadService
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.managed_workspaces import list_direct_managed_workspaces
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
+from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceKey
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.runtime.windows_fs import logical_drive_roots
 from app.schemas.gateway.directory import (
     GatewayDirectoryEntryDTO,
     GatewayDirectoryListDTO,
+    GatewayMissingDirectoryDTO,
 )
 from app.schemas.gateway.workspaces import GatewayManagedWorkspaceListDTO
 
@@ -121,12 +129,15 @@ def _management_directory_uri(request: Request, root: Path) -> str:
 def _scan_local_directories(
     root_path: Path,
     limit: int,
+    *,
+    show_hidden: bool = True,
 ) -> tuple[list[Path], bool]:
     with os.scandir(root_path) as directory_iterator:
         candidate_directories = (
             entry
             for entry in directory_iterator
             if entry.is_dir(follow_symlinks=False)
+            and (show_hidden or not _is_hidden_directory(entry))
         )
         initial_directories = list(
             islice(candidate_directories, _DIRECTORY_FULL_SORT_THRESHOLD + 1)
@@ -141,12 +152,37 @@ def _scan_local_directories(
                 chain(initial_directories, candidate_directories),
                 key=_directory_entry_sort_key,
             )
-    entries = [Path(entry.path).resolve() for entry in directories[:limit]]
+    entries = [Path(entry.path) for entry in directories[:limit]]
     return entries, len(directories) > limit
+
+
+def _is_hidden_directory(entry: os.DirEntry[str]) -> bool:
+    return entry.name.startswith(".") or (
+        os.name == "nt"
+        and bool(entry.stat(follow_symlinks=False).st_file_attributes
+                 & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM))
+    )
 
 
 def _directory_entry_sort_key(entry: os.DirEntry[str]) -> tuple[str, str]:
     return entry.name.lower(), entry.name
+
+
+def directory_failure_detail(error: Exception, *, stage: str = "directory_browse") -> str:
+    # 浏览器错误只接收公开原因；实际失败路径留在 Gateway 诊断中。
+    if isinstance(error, PermissionError):
+        message = "目标设备拒绝访问目录"
+    elif isinstance(error, FileNotFoundError):
+        message = "所选目录不存在"
+    elif isinstance(error, ValueError):
+        message = "路径无效，或不属于所选设备"
+    else:
+        message = "无法读取目标设备上的目录"
+    return failure_detail(mark_public_failure(error, message), stage=stage, label="目录浏览失败")
+
+
+def _directory_address(path: Path, home: Path) -> str:
+    return str(Path("~") / path.relative_to(home)) if path.is_relative_to(home) else str(path)
 
 
 async def _directory_listing(
@@ -155,39 +191,68 @@ async def _directory_listing(
     *,
     limit: int,
     base_path: str | None = None,
+    filesystem_root: bool = False,
+    show_hidden: bool = True,
+    workspace_add: bool = False,
 ) -> GatewayDirectoryListDTO:
     def collect() -> GatewayDirectoryListDTO:
-        root = resolve_management_directory(request, raw_path or str(Path.home()), base_path=base_path)
-        if not root.exists():
-            raise HTTPException(400, "所选目录不存在")
-        if not root.is_dir():
-            raise HTTPException(400, "所选资源不是目录")
+        home = Path.home().resolve()
+        if filesystem_root:
+            location = resolve_management_directory(request, base_path) if base_path else home
+            root = Path(location.anchor)
+        else:
+            root = resolve_management_directory(request, raw_path or str(home), base_path=base_path)
+        missing = None
+        while True:
+            try:
+                mode = root.stat().st_mode
+            except FileNotFoundError as error:
+                if not workspace_add or not raw_path or root.parent == root:
+                    raise HTTPException(400, "所选目录不存在") from error
+                missing = missing or root
+                root = root.parent
+                continue
+            except NotADirectoryError as error:
+                raise HTTPException(400, "路径包含不是目录的资源") from error
+            if not stat.S_ISDIR(mode):
+                raise HTTPException(400, "所选资源不是目录")
+            break
         try:
-            entries, truncated = _scan_local_directories(root, limit)
+            entries, truncated = _scan_local_directories(root, limit, show_hidden=show_hidden)
+            volumes = logical_drive_roots() if os.name == "nt" and root.parent == root else []
         except OSError as error:
             raise HTTPException(403 if isinstance(error, PermissionError) else 400,
-                                failure_detail(error, stage="directory_scan", label="目录枚举失败")) from error
+                                directory_failure_detail(error, stage="directory_scan")) from error
+        drive_label = root.drive if len(root.drive) == 2 else ""
+        root_uri = _management_directory_uri(request, root)
         return GatewayDirectoryListDTO(
-            name=root.name or "文件系统根目录",
-            path=_management_directory_uri(request, root),
+            name=root.name or drive_label or "文件系统根目录",
+            path=root_uri,
             parent_path=_management_directory_uri(request, root.parent) if root.parent != root else None,
-            home_path=_management_directory_uri(request, Path.home().resolve()),
-            entries=[GatewayDirectoryEntryDTO(name=entry.name, path=_management_directory_uri(request, entry))
+            home_path=_management_directory_uri(request, home),
+            entries=[GatewayDirectoryEntryDTO(name=entry.name, path=_management_directory_uri(request, entry.resolve()))
                      for entry in entries],
+            volumes=[GatewayDirectoryEntryDTO(name=volume.drive, path=_management_directory_uri(request, volume))
+                     for volume in volumes if volume != root],
             truncated=truncated, limit=limit,
+            display_path=_directory_address(root, home) if workspace_add else None,
+            missing=GatewayMissingDirectoryDTO(
+                path=file_uri_child(root_uri, *missing.relative_to(root).parts),
+                display_path=_directory_address(missing, home),
+            ) if missing is not None else None,
         )
 
     return await asyncio.to_thread(collect)
 
 
 async def _managed_workspace_list(
-    registry: GatewayWorkspaceRegistry,
+    registry: GatewayWorkspaceRegistry, *, check_health: bool = True,
 ) -> GatewayManagedWorkspaceListDTO:
     return GatewayManagedWorkspaceListDTO(
         gateway_id=load_or_create_gateway_id(_gateway_root() / "identity.json"),
         gateway_name="本机 Gateway",
         connection_kind="local",
-        items=await list_direct_managed_workspaces(registry),
+        items=await list_direct_managed_workspaces(registry, check_health=check_health),
     )
 
 

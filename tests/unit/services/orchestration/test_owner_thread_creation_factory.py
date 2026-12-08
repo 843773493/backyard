@@ -68,7 +68,7 @@ async def _create_sessions(sessions_root: Path, count: int) -> list[str]:
                 "delegation": None,
                 "generation_origin": None,
                 "current_agent_id": "default",
-                "current_provider_id": "default_provider",
+                "current_model_plan_id": "default",
                 "context_source_session_id": None,
             },
         )

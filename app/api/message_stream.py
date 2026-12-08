@@ -1,36 +1,47 @@
 from __future__ import annotations
 
-import json
+import asyncio
 from collections.abc import AsyncIterator, Mapping
 from contextlib import aclosing
+from functools import partial
 from typing import Annotated
 
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from google.protobuf import json_format
 from pydantic import ValidationError
 
+from app.abstractions.job_service import JobServiceProtocol
 from app.api.deps import (
+    get_job_service,
     get_message_stream_store,
-    get_request_id,
     get_session_service,
+    get_session_turn_history_service,
     verify_local_token,
 )
 from app.api.errors import not_found_http_error
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
-)
 from app.core.exceptions import NotFoundError
 from app.protocol.codecs.message_stream import (
     message_stream_to_json,
     message_stream_to_proto,
 )
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.message_stream import MessageStreamSnapshotDTO
+from app.schemas.internal_v2.message_stream import (
+    MessageStreamSnapshotDTO,
+    TranscriptPositionDTO,
+    TranscriptSettledDTO,
+)
+from app.schemas.internal_v2.sse import event_responses
 from app.services.business.session_service import SessionService
+from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
@@ -74,17 +85,13 @@ def _parse_after_seq(after_seq: int | None, last_event_id: str | None) -> int:
     return max(parsed, 0)
 
 
-def _sse_frame(event: MessageStreamEventRecord) -> str:
+def _event_frame(event: MessageStreamEventRecord) -> str:
     value = _public_event_json(event)
-    return (
-        f"id: {value['event_seq']}\n"
-        f"event: {value['type']}\n"
-        f"data: {json.dumps(value, ensure_ascii=False, separators=(',', ':'))}\n\n"
-    )
+    return encode_event(str(value["type"]), value, id=str(value["event_seq"]))
 
 
 def _public_event_json(event: MessageStreamEventRecord) -> dict[str, object]:
-    """SSE 与 HTTP 共用的公共线格式投影。"""
+    """事件流与 HTTP 共用的公共线格式投影。"""
     event_json = message_stream_to_json(message_stream_to_proto(event))
     if event_json["type"] != "stream.snapshot":
         return event_json
@@ -101,7 +108,7 @@ def _snapshot_projection(
     *,
     event_json: Mapping[str, object] | None = None,
 ) -> MessageStreamSnapshotDTO:
-    """stream.snapshot 的唯一公共投影：SSE 控制帧与 HTTP 快照共用同一份实现。"""
+    """stream.snapshot 的唯一公共投影：事件帧与 HTTP 快照共用同一份实现。"""
     try:
         if event_json is None:
             event_json = message_stream_to_json(message_stream_to_proto(event))
@@ -156,19 +163,15 @@ def _public_snapshot(
     return _snapshot_projection(event)
 
 
-async def _stream_message_sse(
-    records: AsyncIterator[MessageStreamEventRecord],
+async def _stream_message_events(
+    records: AsyncIterator[MessageStreamEventRecord | TranscriptPositionDTO | TranscriptSettledDTO],
     *,
     request: Request,
-    heartbeat_interval_seconds: float = SSE_HEARTBEAT_INTERVAL_SECONDS,
+    heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
 ) -> AsyncIterator[str]:
-    """在真实消息流事件之间发送 SSE 注释心跳。
-
-    与 ``_stream_trace_sse``、workspace 文件流同形：事件任务与心跳超时竞争，
-    超时即发 ``: heartbeat`` 注释帧（不是业务事件），客户端断开时立即停止。
-    """
+    """消息事件与结构化心跳共用取消和收尾。"""
     async with aclosing(
-        stream_sse_with_heartbeat(
+        stream_events_with_heartbeat(
             records,
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             close_source_on_exit=True,
@@ -179,32 +182,51 @@ async def _stream_message_sse(
             if isinstance(item, str):
                 yield item
                 continue
-            yield _sse_frame(item)
-
+            if isinstance(item, TranscriptPositionDTO):
+                yield encode_event("transcript.history_version", item)
+                continue
+            if isinstance(item, TranscriptSettledDTO):
+                yield encode_event("transcript.settled", item)
+                continue
+            # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
+            if item.get("type") == "stream.snapshot":
+                yield await asyncio.to_thread(_event_frame, item)
+            else:
+                yield _event_frame(item)
 
 @router.get(
-    "/{session_id}/message-streams/availability",
-    response_model=APIResponse[dict[str, str]],
-    summary="查询 Turn 已持久化的消息流",
+    "/{session_id}/threads/{thread_id}/transcript/events",
+    response_class=StreamingResponse,
+    responses=event_responses("Thread 正文、索引版本与调度收敛", {
+        "transcript.history_version": TranscriptPositionDTO, "transcript.settled": TranscriptSettledDTO,
+    }),
 )
-async def get_message_stream_availability(
+async def thread_transcript_events(
     session_id: CanonicalSessionId,
-    turn_ids: list[str] = Query(min_length=1, max_length=4),  # noqa: B008
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    thread_id: str = Depends(_message_stream_thread),
-    store: MessageStreamStore = Depends(get_message_stream_store),  # noqa: B008
-):
+    thread_id: CanonicalThreadId,
+    request: Request,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+    history: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
+    store: Annotated[MessageStreamStore, Depends(get_message_stream_store)],
+    turn_stream_id: Annotated[str | None, Query(max_length=64)] = None,
+    after_seq: Annotated[int, Query(ge=0)] = 0,
+) -> StreamingResponse:
     try:
-        streams = await store.existing_stream_ids(
-            session_id=session_id,
-            thread_id=thread_id,
-            turn_ids=list(dict.fromkeys(turn_ids)),
-        )
+        await service.resolve_thread(session_id, thread_id)
     except (KeyError, NotFoundError) as error:
-        # 存储层先按 session_id 解析物理目录，会话缺失时抛 KeyError。
         raise not_found_http_error(error) from error
-    return APIResponse(data=streams, request_id=request_id)
+    if after_seq and not turn_stream_id:
+        raise HTTPException(400, detail="Thread 正文续点需要 turn_stream_id")
+
+    return StreamingResponse(
+        _stream_message_events(store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=turn_stream_id, after_seq=after_seq,
+            read_history_version=partial(history.transcript_version, session_id, thread_id),
+        ), request=request),
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
+    )
 
 
 @router.get(
@@ -217,12 +239,14 @@ async def stream_message_events(
     turn_id: str,
     request: Request,
     turn_stream_id: str | None = Query(default=None),
+    execution_id: str | None = Query(default=None),
     after_seq: int | None = Query(default=None, ge=0),
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
     thread_id: str = Depends(_message_stream_thread),
     store: MessageStreamStore = Depends(get_message_stream_store),  # noqa: B008
+    jobs: JobServiceProtocol = Depends(get_job_service),  # noqa: B008
 ):
     cursor = _parse_after_seq(after_seq, last_event_id)
     try:
@@ -230,11 +254,21 @@ async def stream_message_events(
             session_id=session_id,
             turn_id=turn_id,
             thread_id=thread_id,
-            turn_stream_id=turn_stream_id,
+            turn_stream_id=turn_stream_id, execution_id=execution_id,
         )
     except (KeyError, NotFoundError) as error:
         # 会话不存在由 catalog 解析器抛 KeyError，不能落成无上下文 500。
         raise not_found_http_error(error) from error
+    except MessageStreamNotFoundError as error:
+        if turn_stream_id is None:
+            active = await jobs.thread_control_snapshot(session_id, thread_id)
+            if active.job_id is not None and active.turn_id == turn_id and (
+                execution_id is None or active.execution_id == execution_id
+            ):
+                raise HTTPException(503, detail={
+                    "code": "message_stream_not_ready", "message": "已受理执行的消息流尚未建立",
+                }) from error
+        raise HTTPException(404, detail=str(error)) from error
     except (MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -258,18 +292,18 @@ async def stream_message_events(
         ) from error
 
     return StreamingResponse(
-        _stream_message_sse(
+        _stream_message_events(
             store.stream_records(
                 session_id=session_id,
                 turn_stream_id=writer.turn_stream_id,
                 after_seq=cursor,
             ),
             request=request,
-            heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
         ),
-        media_type="text/event-stream",
+        media_type="application/x-ndjson",
         headers={
-            **SSE_NO_CACHE_HEADERS,
+            **EVENT_NO_CACHE_HEADERS,
             "X-Message-Stream-ID": writer.turn_stream_id,
             "X-Request-ID": request_id,
         },
@@ -286,6 +320,7 @@ async def get_message_stream_snapshot(
     session_id: CanonicalSessionId,
     turn_id: str,
     turn_stream_id: str | None = Query(default=None),
+    execution_id: str | None = Query(default=None),
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
     thread_id: str = Depends(_message_stream_thread),
@@ -296,7 +331,7 @@ async def get_message_stream_snapshot(
             session_id=session_id,
             turn_id=turn_id,
             thread_id=thread_id,
-            turn_stream_id=turn_stream_id,
+            turn_stream_id=turn_stream_id, execution_id=execution_id,
         )
         snapshot = await store.get_state(writer.turn_stream_id)
     except (KeyError, NotFoundError) as error:
@@ -305,7 +340,8 @@ async def get_message_stream_snapshot(
     except (MessageStreamNotFoundError, MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return APIResponse(
-        data=_public_snapshot(
+        data=await asyncio.to_thread(
+            _public_snapshot,
             session_id=session_id,
             turn_id=turn_id,
             turn_stream_id=writer.turn_stream_id,
@@ -371,6 +407,6 @@ async def list_message_stream_events(
     except (MessageStreamNotFoundError, MessageStreamError, FileNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return APIResponse(
-        data=[_public_event_json(event) for event in events],
+        data=await asyncio.to_thread(lambda: [_public_event_json(event) for event in events]),
         request_id=request_id,
     )

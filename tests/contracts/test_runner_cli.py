@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -36,6 +37,7 @@ INVALID_ARGUMENTS = [
     pytest.param(["--all"], "不支持 --all", id="all-option"),
     pytest.param(["--suite=all"], "不支持 --suite=all", id="all-suite"),
     pytest.param([VALID_SUITE_ID], "未知参数", id="positional-suite"),
+    pytest.param([f"--suite={VALID_SUITE_ID}", "--perf=invalid"], "未知 performance mode", id="invalid-performance-mode"),
 ]
 
 
@@ -74,6 +76,15 @@ def synthetic_project(tmp_path: Path) -> tuple[Path, Path]:
         ],
     }
     (runner_dir / "matrix.jsonc").write_text(json.dumps(matrix), encoding="utf-8")
+    builder = tmp_path / "sdk/node/build.mjs"
+    builder.parent.mkdir(parents=True)
+    builder.write_text("import { writeFileSync } from 'node:fs';\n"
+                       "writeFileSync('sdk-build.marker', 'prepared');\n", encoding="utf-8")
+    # 正常矩阵入口会启动性能采样与报告；隔离项目也必须带上这两项真实依赖。
+    for name in ("resources.py", "report.py"):
+        target = tmp_path / "tests/harness/performance" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path.cwd() / "tests/harness/performance" / name, target)
     return tmp_path, tmp_path / "spawned.marker"
 
 
@@ -90,6 +101,7 @@ def test_invalid_cli_arguments_fail_before_starting_suite(
     assert result.returncode != 0
     assert message in result.stderr
     assert not sentinel.exists(), "非法参数启动了矩阵中的 suite 命令"
+    assert not (project / "sdk-build.marker").exists()
     assert protected_output.read_text(encoding="utf-8") == "preserve"
 
 
@@ -102,6 +114,7 @@ def test_explicit_suite_runs_its_matrix_command(
 
     assert result.returncode == 0, result.stderr
     assert sentinel.read_text(encoding="utf-8") == "spawned"
+    assert (project / "sdk-build.marker").read_text() == "prepared"
 
 
 def test_list_prints_matrix_without_starting_suite(
@@ -114,6 +127,7 @@ def test_list_prints_matrix_without_starting_suite(
     assert result.returncode == 0, result.stderr
     assert f"{VALID_SUITE_ID}\tunit\tsystem\tenabled" in result.stdout
     assert not sentinel.exists()
+    assert not (project / "sdk-build.marker").exists()
 
 
 def test_repository_matrix_lists_full_and_focused_web_suites(tmp_path: Path) -> None:
@@ -153,6 +167,14 @@ def test_bun_discovers_product_tests_without_running_upstream_or_generated_tests
     project = tmp_path / "discovery"
     project.mkdir()
     (project / "bunfig.toml").write_bytes((Path.cwd() / "bunfig.toml").read_bytes())
+    for name in (
+        "tests/harness/js/workbench-locale.ts",
+        "src/clients/shared/core/i18n/index.ts",
+        "src/clients/shared/core/i18n/messages/zh-cn.json",
+    ):
+        target = project / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path.cwd() / name, target)
     markers = tmp_path / "executed"
     markers.mkdir()
     fixtures = {
@@ -184,12 +206,37 @@ def test_bun_discovers_product_tests_without_running_upstream_or_generated_tests
     assert sorted(path.name for path in markers.iterdir()) == ["web", "workbench"]
 
 
+def test_sdk_node_tests_are_covered_by_their_declared_runtime() -> None:
+    root = Path.cwd()
+    suites = commentjson.loads((root / "tests/runner/matrix.jsonc").read_text())["suites"]
+    for layer in ("unit", "contracts", "integration"):
+        for test in sorted((root / "tests" / layer / "sdk/node").glob("*.test.mjs")):
+            source = test.read_text()
+            engine = "bun" if 'from "bun:test"' in source else "node"
+            assert f'from "{engine}:test"' in source, test
+            owners = []
+            for suite in suites:
+                command = suite.get("command", [])
+                if not suite["enabled"] or len(command) < 3 or command[1] not in {"test", "--test"}:
+                    continue
+                if any(test == root / target or (root / target).is_dir() and test.is_relative_to(root / target)
+                       for target in command[2:] if not target.startswith("-")):
+                    owners.append(suite)
+            assert len(owners) == 1, (test, [suite["id"] for suite in owners])
+            assert owners[0]["command"][:2] == [engine, "test" if engine == "bun" else "--test"], test
+            assert owners[0]["layer"] == ("contract" if layer == "contracts" else layer), test
+
+
 @pytest.fixture
 def workspace_services_project(tmp_path: Path) -> tuple[Path, Path]:
-    source = tmp_path / "src" / "workspace-services"
+    source = tmp_path / "plugins/developer-tools/tests"
     source.mkdir(parents=True)
+    for directory in ("sdk/node/tests", "src/clients/shared/web-ui/attach"):
+        (tmp_path / directory).mkdir(parents=True)
     (tmp_path / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     marker = tmp_path / "runtimes.jsonl"
+    builder = tmp_path / "sdk/node/build.mjs"
+    builder.write_text("// 仅验证测试框架分派，真实 SDK 构建由 harness 集成测试覆盖。\n", encoding="utf-8")
     for framework, runtime in [("node:test", "node"), ("bun:test", "bun")]:
         (source / f"{runtime}.test.js").write_text(
             'import { test } from ' + json.dumps(framework) + ';\n'
@@ -235,7 +282,7 @@ def test_workspace_services_reject_missing_or_mixed_framework_before_start(
     workspace_services_project: tuple[Path, Path], imports: str,
 ) -> None:
     project, marker = workspace_services_project
-    (project / "src/workspace-services/invalid.test.js").write_text(imports, encoding="utf-8")
+    (project / "plugins/developer-tools/tests/invalid.test.js").write_text(imports, encoding="utf-8")
 
     result = run_workspace_services(project, marker)
 

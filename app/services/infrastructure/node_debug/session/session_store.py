@@ -15,10 +15,13 @@ from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
     NodeDebugLaunchClaimDTO,
+    NodeDebugRunClaim,
     NodeDebugSessionManifestDTO,
+    NodeDebugWorkspaceLaunchClaimDTO,
 )
 from app.services.infrastructure.node_debug.session.thread_owner import (
     NodeDebugOwner,
+    NodeDebugRunOwner,
     SessionNodePathResolver,
     resolve_debug_thread_node,
     resolve_node_debug_owner,
@@ -39,8 +42,11 @@ class NodeDebugSessionStore:
     CONFIGURATIONS_DIRECTORY_NAME = "configurations"
     LAUNCH_CLAIM_FILE_NAME = "launch-claim.json"
 
-    def __init__(self, path_resolver: SessionNodePathResolver) -> None:
+    def __init__(
+        self, path_resolver: SessionNodePathResolver, *, workspace_debug_directory: Path | None = None,
+    ) -> None:
         self._path_resolver = path_resolver
+        self._workspace_debug_directory = workspace_debug_directory
 
     @property
     def path_resolver(self) -> SessionNodePathResolver:
@@ -135,7 +141,34 @@ class NodeDebugSessionStore:
             )
         return claim
 
-    def write_launch_claim(self, claim: NodeDebugLaunchClaimDTO) -> None:
+    def _workspace_claim_path(self, configuration_id: str) -> Path:
+        if self._workspace_debug_directory is None:
+            raise RuntimeError("调试存储未配置 Workspace 目录")
+        if re.fullmatch(r"dbgcfg_[0-9a-f]{32}", configuration_id) is None:
+            raise ValueError("Workspace 调试方案 ID 无效")
+        return self._workspace_debug_directory / "launch-claims" / f"{configuration_id}.json"
+
+    def read_run_claim(self, owner: NodeDebugRunOwner) -> NodeDebugRunClaim | None:
+        session_id, key = owner
+        if session_id is not None:
+            return self.read_launch_claim(session_id, key)
+        reference = f"workspace configuration_id={key}, artifact=launch_claim"
+        raw = self._read_payload(self._workspace_claim_path(key), reference)
+        if raw is None:
+            return None
+        claim = self._read_model_bytes(raw, NodeDebugWorkspaceLaunchClaimDTO, reference)
+        if claim.configuration_id != key:
+            raise RuntimeError(f"Workspace 调试启动登记的方案身份不匹配: {reference}")
+        return claim
+
+    def write_launch_claim(self, claim: NodeDebugRunClaim) -> None:
+        if isinstance(claim, NodeDebugWorkspaceLaunchClaimDTO):
+            self._atomic_write(
+                self._workspace_claim_path(claim.configuration_id),
+                claim.model_copy(update={"updated_at": datetime.now(UTC)}),
+                f"workspace configuration_id={claim.configuration_id}, artifact=launch_claim",
+            )
+            return
         self._assert_canonical_owner(claim.session_id, claim.thread_id)
         self._atomic_write(
             self._launch_claim_path(claim.session_id, claim.thread_id),
@@ -144,7 +177,7 @@ class NodeDebugSessionStore:
         )
 
     def list_configurations(
-        self, session_id: str, thread_id: str
+        self, session_id: str | None, thread_id: str | None
     ) -> list[NodeDebugConfigurationDTO]:
         directory = native_io_path(self._configurations_directory(session_id, thread_id))
         list_reference = (
@@ -229,9 +262,9 @@ class NodeDebugSessionStore:
 
     def read_configuration(
         self,
-        session_id: str,
+        session_id: str | None,
         configuration_id: str,
-        thread_id: str,
+        thread_id: str | None,
     ) -> NodeDebugConfigurationDTO | None:
         path = self._configuration_path(session_id, thread_id, configuration_id)
         reference = f"session_id={session_id}, thread_id={thread_id}, configuration_id={configuration_id}"
@@ -248,11 +281,12 @@ class NodeDebugSessionStore:
 
     def write_configuration(
         self,
-        session_id: str,
+        session_id: str | None,
         configuration: NodeDebugConfigurationDTO,
-        thread_id: str,
+        thread_id: str | None,
     ) -> NodeDebugConfigurationDTO:
-        self._assert_canonical_owner(session_id, thread_id)
+        if session_id is not None and thread_id is not None:
+            self._assert_canonical_owner(session_id, thread_id)
         persisted = configuration.model_copy(update={"updated_at": datetime.now(UTC)})
         self._atomic_write(
             self._configuration_path(
@@ -264,9 +298,10 @@ class NodeDebugSessionStore:
         return persisted
 
     def delete_configuration(
-        self, session_id: str, configuration_id: str, thread_id: str
+        self, session_id: str | None, configuration_id: str, thread_id: str | None
     ) -> None:
-        self._assert_canonical_owner(session_id, thread_id)
+        if session_id is not None and thread_id is not None:
+            self._assert_canonical_owner(session_id, thread_id)
         path = self._configuration_path(session_id, thread_id, configuration_id)
         try:
             native_io_path(path).unlink()
@@ -315,11 +350,17 @@ class NodeDebugSessionStore:
             / self.LAUNCH_CLAIM_FILE_NAME
         )
 
-    def _configurations_directory(self, session_id: str, thread_id: str) -> Path:
-        return self._debug_directory(session_id, thread_id) / self.CONFIGURATIONS_DIRECTORY_NAME
+    def _configurations_directory(self, session_id: str | None, thread_id: str | None) -> Path:
+        if session_id is not None and thread_id is not None:
+            debug_directory = self._debug_directory(session_id, thread_id)
+        elif session_id is None and thread_id is None and self._workspace_debug_directory is not None:
+            debug_directory = self._workspace_debug_directory
+        else:
+            raise ValueError("Node 调试配置缺少明确的存储归属")
+        return debug_directory / self.CONFIGURATIONS_DIRECTORY_NAME
 
     def _configuration_path(
-        self, session_id: str, thread_id: str, configuration_id: str
+        self, session_id: str | None, thread_id: str | None, configuration_id: str
     ) -> Path:
         if re.fullmatch(r"dbgcfg_[0-9a-f]{32}", configuration_id) is None:
             raise ValueError(

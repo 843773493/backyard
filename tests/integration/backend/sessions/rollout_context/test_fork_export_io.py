@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import sqlite3
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import Mock
@@ -17,6 +18,7 @@ from app.api import sessions
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.resource_uri import resource_display_uri, thread_resource_uri
 from app.core.session_thread_context import session_thread_owner_scope
+from app.core.sqlite_state import sqlite_file_uri
 from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -43,7 +45,7 @@ SOURCE_GATEWAY = "gateway_4aae160f813ed87bcf65a8bb8bfd3729"
 TARGET_GATEWAY = "gateway_2d2ab24c1f08e28f5f0217140c8be744"
 
 
-@pytest.mark.parametrize("fault", ["root_scan", "nested_scan", "metadata", "chunk_open", "directory_symlink",
+@pytest.mark.parametrize("fault", ["index_open", "metadata", "chunk_open", "listed_symlink",
     "receive_path", "receive_mkdir", "receive_open", "receive_write", "receive_fsync", "receive_close",
     "receive_publish", "receive_root_publish"])
 async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
@@ -63,8 +65,10 @@ async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
     canonical = _main_thread_node(context, source.session_id) / "rollout/rollout.jsonl"
     original = canonical.read_bytes()
     with session_thread_owner_scope(MutationIntentOwner(source.session_id, source.thread_id), langgraph_thread_id=source.thread_id):
-        checkpoint = context.saver.get_tuple(build_checkpoint_config(source.thread_id))
-    assert checkpoint is not None
+        head = context.saver.get_tuple(build_checkpoint_config(source.thread_id))
+        assert head is not None
+        checkpoint = context.saver.get_tuple(build_checkpoint_config(source.thread_id, checkpoint_id=head.checkpoint["id"]))
+        assert checkpoint is not None
     assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source.thread_id)
     assert assemblies
     visible = {item.session_id for item in (await target.session_service.list()).items}
@@ -84,18 +88,23 @@ async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
         armed = True
         record = payload.capture.to_record()
         root = transfer.capture_directory(context.saver._storage.storage.sessions_dir, record)
-        if fault == "directory_symlink":
-            path = root / source.session_id / "rollout/link"
-            path.symlink_to(outside, target_is_directory=True)
+        canonical_file = root / source.session_id / "rollout/rollout.jsonl"
+        if fault == "listed_symlink":
+            canonical_file.unlink()
+            path = canonical_file
+            path.symlink_to(sentinel)
             paths.append(path)
             return await dispatch(payload)
-        path = (root if fault == "root_scan" else root / source.session_id / "rollout" if fault == "nested_scan"
-                else root / payload.file_name if fault == "chunk_open" else root / source.session_id / "rollout/rollout.jsonl")
-        owner, operation = (os, "scandir") if fault.endswith("scan") else (Path, "open" if fault == "chunk_open" else "stat")
+        path = (root / transfer.TRANSFER_INDEX_NAME if fault == "index_open"
+                else root / payload.file_name if fault == "chunk_open" else canonical_file)
+        owner, operation = ((sqlite3, "connect") if fault == "index_open"
+                            else (Path, "open" if fault == "chunk_open" else "stat"))
         real = getattr(owner, operation)
 
         def denied(value, *args, **kwargs):
-            if not isinstance(value, int) and Path(value) == path and not failures:
+            match = (isinstance(value, str) and value.startswith(sqlite_file_uri(path) + "?")
+                     if fault == "index_open" else Path(value) == path)
+            if match and not failures:
                 native = PermissionError(errno.EACCES, f"原生导出拒绝 {path}", str(path))
                 failures.append(native)
                 paths.append(path)
@@ -117,7 +126,7 @@ async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
         paths.append(path)
         raise native
 
-    def receive_path(root, record, name):
+    def receive_path(root, record, name, *, stage):
         if fault == "receive_path" and root.is_relative_to(target.workspace_root) and not failures:
             real = Path.is_symlink
 
@@ -128,8 +137,8 @@ async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
 
             with monkeypatch.context() as patch:
                 patch.setattr(Path, "is_symlink", denied)
-                return artifact_file(root, record, name)
-        return artifact_file(root, record, name)
+                return artifact_file(root, record, name, stage=stage)
+        return artifact_file(root, record, name, stage=stage)
 
     def receive_root_publish(path):
         nonlocal root_syncs
@@ -223,8 +232,8 @@ async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
                  "receive_publish": "receive_publish", "receive_root_publish": "receive_publish"}.get(
                      fault, "export_chunk" if fault == "chunk_open" else "export_manifest")
         assert "artifact=fork_transfer stage=" + stage in caplog.text
-        if fault == "directory_symlink":
-            assert "符号链接目录" in caplog.text
+        if fault == "listed_symlink":
+            assert "不能经过符号链接" in caplog.text
         else:
             assert len(failures) == 1 and "PermissionError" in failed.text and "errno=13" in failed.text
         assert str(paths[0]) in caplog.text

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 from app.domain.itemized.enums import SemanticKind, TurnScope
-from app.domain.itemized.execution_admission import user_turn_admission_payload_hash
+from app.domain.itemized.execution_admission import turn_admission_payload_hash
 from app.domain.itemized.hashing import validate_hash_token
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.transaction import (
@@ -35,7 +35,7 @@ class RolloutTurnIndexMixin:
         strict_text(branch_id, field="turn_records.source_branch_id")
         strict_text(timestamp, field="turn_records.created_at")
         if (
-            item.semantic_kind != SemanticKind.USER_INPUT.value
+            item.semantic_kind not in {SemanticKind.USER_INPUT, SemanticKind.TASK_INPUT}
             or item.turn_scope != TurnScope.TURN_ROOT.value
             or item.turn_id is None
         ):
@@ -62,7 +62,7 @@ class RolloutTurnIndexMixin:
         root_item_sequence = strict_optional_non_negative_int(
             turn[3], field=f"turn_records.root_input_item_sequence: {item.turn_id}"
         )
-        accepted_ingress_id = strict_text(
+        accepted_ingress_id = strict_optional_text(
             turn[4], field=f"turn_records.accepted_ingress_id: {item.turn_id}"
         )
         acceptance_key = strict_text(
@@ -86,7 +86,7 @@ class RolloutTurnIndexMixin:
         acceptance = connection.execute(
             "SELECT session_id, thread_id, turn_id, accepted_ingress_id, "
             "acceptance_idempotency_key, payload_hash FROM turn_acceptances "
-            "WHERE accepted_ingress_id = ? AND acceptance_idempotency_key = ?",
+            "WHERE accepted_ingress_id IS ? AND acceptance_idempotency_key = ?",
             (accepted_ingress_id, acceptance_key),
         ).fetchone()
         if acceptance is None:
@@ -100,7 +100,7 @@ class RolloutTurnIndexMixin:
         acceptance_turn_id = strict_text(
             acceptance[2], field="turn_acceptances.turn_id"
         )
-        acceptance_ingress_id = strict_text(
+        acceptance_ingress_id = strict_optional_text(
             acceptance[3], field="turn_acceptances.accepted_ingress_id"
         )
         stored_acceptance_key = strict_text(
@@ -148,7 +148,7 @@ class RolloutTurnIndexMixin:
         execution_ingress_id = strict_optional_text(
             execution[7], field="executions.accepted_ingress_id"
         )
-        expected_admission_hash = user_turn_admission_payload_hash(
+        expected_admission_hash = turn_admission_payload_hash(
             session_id=session_id,
             thread_id=thread_id,
             turn_id=item.turn_id,
@@ -161,7 +161,7 @@ class RolloutTurnIndexMixin:
         if (
             execution_owner != (session_id, thread_id)
             or execution_turn_id != item.turn_id
-            or execution_origin != "user_turn"
+            or execution_origin != "turn"
             or execution_ingress_id != accepted_ingress_id
             or admission_hash != expected_admission_hash
         ):

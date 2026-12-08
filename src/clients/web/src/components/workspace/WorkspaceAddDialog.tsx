@@ -1,6 +1,6 @@
-import { lazy, Suspense, useContext } from "react";
-import { createPortal } from "react-dom";
-import { OverlayRootContext } from "../overlays/OverlayRootContext";
+import { lazy, Suspense } from "react";
+import { t } from "../../../../shared/core/i18n/index.js";
+import ModalDialog from "../overlays/ModalDialog";
 
 import type {
   AddManagedGatewayWorkspaceRequest,
@@ -19,44 +19,24 @@ export interface WorkspaceAddDialogProps {
 const WorkspaceAddDialogContent = lazy(() => import("./workspaceAddDialog/Content"));
 
 function WorkspaceAddDialogLoading({ onClose }: Pick<WorkspaceAddDialogProps, "onClose">) {
-  const overlayRoot = useContext(OverlayRootContext);
-  return createPortal(
-    <div
-      className="workspace-add-overlay"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <section
-        className="workspace-add-panel workspace-add-two-level"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="workspace-add-title"
-        aria-busy="true"
-      >
+  return (
+    <ModalDialog className="workspace-dialog workspace-add-panel" labelledBy="workspace-add-title" aria-busy="true"
+      onClose={onClose} dismissOnBackdrop>
         <header className="workspace-add-header">
-          <div className="workspace-add-dialog-heading">
-            <div>
-              <h2 id="workspace-add-title">选择工作区所在设备</h2>
-              <p>正在准备工作区选择器…</p>
-            </div>
+            <h2 id="workspace-add-title">{t("gateway.workspaceAdd.selectDevice")}</h2>
             <button
               type="button"
-              className="workspace-add-icon-button workspace-add-close-button"
-              aria-label="关闭"
+              className="workspace-add-icon-button workspace-add-close"
+              aria-label={t("gateway.workspaceAdd.close")}
               onClick={onClose}
             >
               <span className="codicon codicon-close" aria-hidden="true" />
             </button>
-          </div>
         </header>
         <div className="workspace-add-results" role="status">
-          <div className="workspace-add-state">正在加载设备列表…</div>
+          <div className="workspace-add-state">{t("gateway.workspaceAdd.preparingSelector")}</div>
         </div>
-      </section>
-    </div>,
-    overlayRoot ?? document.body,
+    </ModalDialog>
   );
 }
 

@@ -1,6 +1,6 @@
+import { t } from '../../../../../shared/core/i18n/index.js';
 import type { Session } from "../../../types/backend";
 import type { AppState } from "../../../types/frontend";
-import { cloneMaps } from "../../../state/appStateMaps";
 import { applySessionListConvergence } from "../../../state/session/sessions";
 import { appendFrontendEvent } from "../../../state/traceEvents";
 import { resetAgentStateFields } from "../../runtime/useAgentStateSnapshot";
@@ -9,7 +9,7 @@ import { resetSessionScopedFields } from "../sessionScopedState";
 export function normalizeSessionTitle(title: string): string {
   const trimmed = title.trim();
   if (!trimmed) {
-    throw new Error("会话名称不能为空");
+    throw new Error(t('navigation.sessions.nameRequired'));
   }
   return trimmed;
 }
@@ -36,8 +36,7 @@ export function applySessionSelectionTransition(
   cacheKey: string,
   eventPayload: Record<string, unknown>,
 ): void {
-  next.unreadSessionKeys.delete(cacheKey);
-  next.traceEvents = [];
+  next.threadSelection = null;
   next.llmRequestLogs = [];
   next.llmRequestLogsLoadedAt = null;
   next.llmRequestLogsLoading = previous.contentView === "requests";
@@ -47,27 +46,19 @@ export function applySessionSelectionTransition(
   next.sessionResourcesLoading = previous.contentView === "resources";
   next.sessionResourcesError = null;
   next.pendingConversations.delete(cacheKey);
+  next.pendingQueueVersions.delete(cacheKey);
   next.contentView = previous.contentView === "agent" ? "default" : previous.contentView;
-  next.status = "正在加载会话历史";
+  next.status = t('navigation.sessions.loadingHistory');
   Object.assign(next, resetAgentStateFields(next));
   appendFrontendEvent(
     next.eventQueuesBySession,
     selected.session_id,
     "session_selected",
-    "切换会话",
+    t('navigation.sessions.switchAction'),
     eventPayload,
     selected.title,
     cacheKey,
   );
-}
-
-/** 把一条会话标记为已读的唯一出口。原本 selectSession 与 selectWorkspaceSession
- * 各写一份逐字相同的 setState 块，未读判定与写回必须只有一处。 */
-export function clearUnreadSessionKey(state: AppState, cacheKey: string): AppState {
-  if (!state.unreadSessionKeys.has(cacheKey)) return state;
-  const next = cloneMaps(state);
-  next.unreadSessionKeys.delete(cacheKey);
-  return next;
 }
 
 /**

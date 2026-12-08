@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
+useRealtimeSocket();
+import { afterEach, describe, expect, jest, test } from "bun:test";
 
 import {
   listSessionTraceHistory,
@@ -6,6 +8,7 @@ import {
   streamSessionEvents,
   TraceCursorGoneError,
 } from "./sessionTraceStream";
+import { RealtimeConnectionExhaustedError } from "./realtime";
 import type { SessionStreamEvent } from "../../types/backend";
 import { gatewayWorkspaceKey } from "../workspaceIdentity";
 import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../session/sessionApiFetchMock";
@@ -16,7 +19,7 @@ const businessRequests: string[] = [];
 
 function installTraceBackend(...[handler, options]: Parameters<typeof installSessionApiFetchMock>): void {
   installSessionApiFetchMock((request) => {
-    expect(request.path === "/api/v1/workspace/observations/stream"
+    expect(/^\/api\/v1\/sessions\/[^/]+\/traces\/stream$/.test(request.path)
       || /^\/api\/v1\/sessions\/[^/]+\/traces$/.test(request.path)).toBe(true);
     const headers = new Headers(request.init?.headers);
     expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
@@ -42,7 +45,7 @@ function streamResponse(
     }),
     {
       status: 200,
-      headers: { "content-type": "text/event-stream", ...headers },
+      headers: { "content-type": "application/x-ndjson", ...headers },
     },
   );
 }
@@ -53,19 +56,9 @@ function installStreamBackend(
 ): Headers[] {
   const streamRequestHeaders: Headers[] = [];
   installTraceBackend(({ path, init }) => {
-      expect(path).toBe("/api/v1/workspace/observations/stream");
+      expect(path).toMatch(/^\/api\/v1\/sessions\/[^/]+\/traces\/stream$/);
       streamRequestHeaders.push(new Headers(init?.headers));
-      const response = responseFactory();
-      const subscriptionId = (JSON.parse(String(init?.body)) as { subscriptions: [{ subscription_id: string }] }).subscriptions[0].subscription_id;
-      const encoder = new TextEncoder();
-      const envelope = (state: string, frame?: string) => encoder.encode(`event: observation\ndata: ${JSON.stringify({
-        subscription_id: subscriptionId, state, ...(frame === undefined ? {} : { frame }),
-      })}\n\n`);
-      const body = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-        start(controller) { controller.enqueue(envelope("connected")); },
-        transform(chunk, controller) { controller.enqueue(envelope("frame", new TextDecoder().decode(chunk))); },
-      }));
-      return new Response(body, { headers: response.headers });
+      return responseFactory();
     }, { credentialToken: `test-local-token-${port}` });
   return streamRequestHeaders;
 }
@@ -91,10 +84,11 @@ function traceBlock(
   event: SessionStreamEvent,
   cursor: string = `tc1.${event.event_id}`,
 ): string {
-  return `id: ${cursor}\nevent: trace\ndata: ${JSON.stringify(event)}\n\n`;
+  return JSON.stringify({ type: "event", event: "trace", id: String(cursor), data: event }) + "\n";
 }
 
 afterEach(() => {
+  jest.useRealTimers();
   unwrapSessionApiFetch();
   const count = businessRequests.length;
   businessRequests.length = 0;
@@ -104,14 +98,16 @@ afterEach(() => {
 describe("会话 SSE 客户端", () => {
   test("心跳只刷新连接活跃时间而不产生业务事件", async () => {
     const port = 49_001;
-    installStreamBackend(port, () => streamResponse([": heartbeat\n\n"]));
+    installStreamBackend(port, () => streamResponse(['{"type":"heartbeat"}\n']));
     let activityCount = 0;
+    const controller = new AbortController();
     const received: SessionStreamEvent[] = [];
 
     await streamSessionEvents(port, "ses_heartbeat_test", {
-      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
+      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50, signal: controller.signal,
       onActivity: () => {
         activityCount += 1;
+        controller.abort();
       },
       onEvent: (event) => {
         received.push(event);
@@ -124,30 +120,49 @@ describe("会话 SSE 客户端", () => {
 
   test("无字节的半死连接触发空闲超时并取消旧响应流", async () => {
     const port = 49_002;
-    let streamCancelled = false;
+    let streamCancelled = 0;
     installStreamBackend(
       port,
       () =>
         new Response(
           new ReadableStream<Uint8Array>({
             cancel() {
-              streamCancelled = true;
+              streamCancelled += 1;
             },
           }),
           {
             status: 200,
-            headers: { "content-type": "text/event-stream" },
+            headers: { "content-type": "application/x-ndjson" },
           },
         ),
     );
 
-    await expect(
-      streamSessionEvents(port, "ses_idle_test", { workspaceId: WORKSPACE_KEY, idleTimeoutMs: 10 }),
-    ).rejects.toBeInstanceOf(SessionStreamIdleTimeoutError);
-    expect(streamCancelled).toBe(true);
+    jest.useFakeTimers();
+    const pending = streamSessionEvents(port, "ses_idle_test", {
+      workspaceId: WORKSPACE_KEY,
+      idleTimeoutMs: 10,
+    }).catch((error: unknown) => error);
+    for (let round = 0; round < 150; round += 1) await Promise.resolve();
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+      jest.advanceTimersByTime(10);
+      for (let round = 0; round < 150; round += 1) await Promise.resolve();
+      jest.advanceTimersByTime(delay);
+      for (let round = 0; round < 150; round += 1) await Promise.resolve();
+    }
+    jest.advanceTimersByTime(10);
+    for (let round = 0; round < 150; round += 1) await Promise.resolve();
+    const failure = await pending;
+    expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+    expect(failure).toMatchObject({
+      cause: {
+        path: "/api/v1/sessions/ses_idle_test/traces/stream?",
+        cause: expect.any(SessionStreamIdleTimeoutError),
+      },
+    });
+    expect(streamCancelled).toBe(7);
   });
 
-  test("重连请求携带独立trace_after且只交付服务端返回的新事件", async () => {
+  test("重连请求携带独立after_event_id且只交付服务端返回的新事件", async () => {
     const port = 49_003;
     const newEvent = traceEvent("evt_new");
     const requestHeaders = installStreamBackend(
@@ -156,13 +171,15 @@ describe("会话 SSE 客户端", () => {
     );
     const received: SessionStreamEvent[] = [];
     const receivedCursors: string[] = [];
+    const controller = new AbortController();
 
     await streamSessionEvents(port, "ses_stream_test", {
-      afterCursor: "evt_previous",
+      afterCursor: "evt_previous", signal: controller.signal,
       workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
       onEvent: (event, cursor) => {
         received.push(event);
         receivedCursors.push(cursor);
+        controller.abort();
       },
     });
 
@@ -185,10 +202,10 @@ describe("会话 SSE 客户端", () => {
 
     await expect(
       streamSessionEvents(port, "ses_stream_test", { workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50 }),
-    ).rejects.toThrow("SSE trace 重复 cursor: tc1.duplicate");
+    ).rejects.toThrow("Trace 事件 重复 cursor: tc1.duplicate");
   });
 
-  test("真实 observation 请求拒绝其它会话的 trace，且不交付事件", async () => {
+  test("真实 WS 订阅请求拒绝其它会话的 trace，且不交付事件", async () => {
     const port = 49_008;
     installStreamBackend(port, () => streamResponse([traceBlock({
       ...traceEvent("evt_foreign"), session_id: "ses_foreign",
@@ -211,11 +228,11 @@ describe("会话 SSE 客户端", () => {
     expect(received).toEqual([]);
   });
 
-  test("聚合观察者也拒绝缺少 Thread 身份的事件", async () => {
+  test("事件订阅也拒绝缺少 Thread 身份的事件", async () => {
     const port = 49_010;
     const event: Record<string, unknown> = { ...traceEvent("evt_missing_thread") };
     delete event.thread_id;
-    installStreamBackend(port, () => streamResponse([`id: scope\nevent: trace\ndata: ${JSON.stringify(event)}\n\n`]));
+    installStreamBackend(port, () => streamResponse([JSON.stringify({ type: "event", event: "trace", id: String("scope"), data: event }) + "\n"]));
     await expect(streamSessionEvents(port, "ses_stream_test", {
       workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
     })).rejects.toThrow("thread_id");
@@ -226,16 +243,18 @@ describe("会话 SSE 客户端", () => {
     installStreamBackend(
       port,
       () => streamResponse(
-        [": heartbeat\n\n"],
+        ['{"type":"heartbeat"}\n'],
         { "X-BoxTeam-Route-Revision": "gw_stream:7" },
       ),
     );
     let routeRevision = "";
+    const controller = new AbortController();
 
     await streamSessionEvents(port, "ses_stream_test", {
-      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50,
+      workspaceId: WORKSPACE_KEY, idleTimeoutMs: 50, signal: controller.signal,
       onConnected: (value) => {
         routeRevision = value ?? "";
+        controller.abort();
       },
     });
 

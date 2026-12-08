@@ -4,15 +4,35 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
+from itertools import batched, groupby
+from typing import Literal
 
 from app.domain.itemized.hashing import sha256_jcs
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutViewPrefix,
+)
+from app.services.infrastructure.rollout_context.storage.serialization import (
+    canonical_json_text,
+)
 
 Member = tuple[str, int, int, str, int, int | None]
 COLUMNS = "item_id,logical_item_ordinal,visible,source_kind,context_selected,context_ordinal"
 BLOCK_SIZE = 16
 
 
-def read_members(connection: sqlite3.Connection, view_id: str) -> list[Member]:
+def read_members(
+    connection: sqlite3.Connection, view_id: str, *, prefix: RolloutViewPrefix | None = None,
+) -> list[Member]:
+    if prefix is not None:
+        if prefix.view_id != view_id:
+            raise ValueError("成员范围与 source view 不一致")
+        return [tuple(row) for row in connection.execute(
+            f"SELECT {COLUMNS} FROM context_view_item_blocks refs "
+            "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
+            "WHERE refs.view_id=? AND refs.block_ordinal<=? AND member.logical_item_ordinal<=? "
+            "ORDER BY refs.block_ordinal,member.member_index",
+            (view_id, prefix.block_ordinal, prefix.last_included_ordinal),
+        )]
     return [tuple(row) for row in connection.execute(
         f"SELECT {COLUMNS} FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal,item_id",
         (view_id,),
@@ -48,27 +68,55 @@ def validate_block_order(connection: sqlite3.Connection) -> None:
         raise RuntimeError(f"context view 成员块为空或逻辑坐标顺序冲突: {invalid[0]}/{invalid[1]}")
 
 
-def store_block(connection: sqlite3.Connection, members: list[Member]) -> int:
+def require_member_block_hash(block_id: int, digest: str | None, rows: list[tuple]) -> None:
+    if (not rows or any(row[0] != index for index, row in enumerate(rows))
+            or sha256_jcs([list(row[1:]) for row in rows]) != digest):
+        raise ValueError(f"source-mismatch: view member block hash 不一致: {block_id}")
+
+
+def recovery_members_match(connection: sqlite3.Connection, view_id: str) -> bool:
+    """只读新 head 的选集来源，核对成员坐标并判断展示与恢复能否共用成员块。"""
+    cursor = connection.execute(
+        f"SELECT refs.block_ordinal,refs.block_id,block.content_hash,member.member_index,{COLUMNS} "
+        "FROM context_view_item_blocks refs LEFT JOIN context_membership_blocks block USING(block_id) "
+        "LEFT JOIN context_membership_items member USING(block_id) WHERE refs.view_id=? "
+        "ORDER BY refs.block_ordinal,member.member_index", (view_id,),
+    )
+    same = True
+    for (_ordinal, block_id, digest), block in groupby(cursor, key=lambda row: row[:3]):
+        rows = [row[3:] for row in block]
+        require_member_block_hash(block_id, digest, rows)
+        same = same and all(
+            visible == selected == 1 and logical == context
+            for _, _, logical, visible, _, selected, context in rows
+        )
+    return same
+
+
+def store_block(
+    connection: sqlite3.Connection, members: list[Member], *,
+    database: Literal["main", "frozen"] = "main",
+) -> int:
     """只存不可变有序块；view 级唯一性由发布入口整体检查。"""
     if not connection.in_transaction:
         raise RuntimeError("view members 写入必须位于原事务内")
     key = sha256_jcs([list(row) for row in members])
     existing = connection.execute(
-        "SELECT block_id FROM context_membership_blocks WHERE content_hash=?", (key,),
+        f"SELECT block_id FROM {database}.context_membership_blocks WHERE content_hash=?", (key,),
     ).fetchone()
     if existing is not None:
         stored = [tuple(row) for row in connection.execute(
-            f"SELECT {COLUMNS} FROM context_membership_items WHERE block_id=? ORDER BY member_index",
+            f"SELECT {COLUMNS} FROM {database}.context_membership_items WHERE block_id=? ORDER BY member_index",
             (existing[0],),
         )]
         if stored != members:
             raise ValueError(f"source-mismatch: view member block 同版本异内容: {key}")
         return existing[0]
     block = connection.execute(
-        "INSERT INTO context_membership_blocks(content_hash) VALUES (?)", (key,),
+        f"INSERT INTO {database}.context_membership_blocks(content_hash) VALUES (?)", (key,),
     ).lastrowid
     connection.executemany(
-        f"INSERT INTO context_membership_items(block_id,member_index,{COLUMNS}) VALUES (?,?,?,?,?,?,?,?)",
+        f"INSERT INTO {database}.context_membership_items(block_id,member_index,{COLUMNS}) VALUES (?,?,?,?,?,?,?,?)",
         ((block, index, *row) for index, row in enumerate(members)),
     )
     return block
@@ -85,12 +133,24 @@ def replace_members(connection: sqlite3.Connection, view_id: str, members: Itera
         values = [row[field] for row in rows if row[field] is not None]
         if len(values) != len(set(values)):
             raise sqlite3.IntegrityError(f"context_view_items 唯一坐标冲突: {view_id}/{field}")
-    blocks = [store_block(connection, rows[index:index + BLOCK_SIZE]) for index in range(0, len(rows), BLOCK_SIZE)]
     connection.execute("DELETE FROM context_view_item_blocks WHERE view_id=?", (view_id,))
-    connection.executemany(
-        "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
-        ((view_id, index, block) for index, block in enumerate(blocks)),
-    )
+    insert_ordered_members(connection, view_id, rows)
+
+
+def insert_ordered_members(connection: sqlite3.Connection, view_id: str, members: Iterable[Member]) -> None:
+    """写入空 view；调用方保证 item 和 context 坐标唯一，按 logical 坐标供给。"""
+    if not connection.in_transaction:
+        raise RuntimeError("view members 写入必须位于原事务内")
+    previous: int | None = None
+    for index, rows in enumerate(batched(members, BLOCK_SIZE)):
+        for row in rows:
+            if row[1] is None or (previous is not None and row[1] <= previous):
+                raise sqlite3.IntegrityError(f"context_view_items 逻辑坐标冲突: {view_id}")
+            previous = row[1]
+        connection.execute(
+            "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
+            (view_id, index, store_block(connection, list(rows))),
+        )
 
 
 def append_members(connection: sqlite3.Connection, view_id: str, members: Iterable[Member]) -> None:
@@ -127,13 +187,46 @@ def append_members(connection: sqlite3.Connection, view_id: str, members: Iterab
     )
 
 
-def clone_members(connection: sqlite3.Connection, source_view: str, target_view: str) -> None:
+def clone_members(
+    connection: sqlite3.Connection, source_view: str, target_view: str, *, copy_rewind_headers: bool = False,
+) -> None:
     if not connection.in_transaction:
         raise RuntimeError("view members 克隆必须位于原事务内")
     connection.execute(
-        "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) "
-        "SELECT ?,block_ordinal,block_id FROM context_view_item_blocks WHERE view_id=?",
-        (target_view, source_view),
+        "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id,rewind_root_headers_control_sequence) "
+        "SELECT ?,refs.block_ordinal,refs.block_id,CASE WHEN ? THEN COALESCE("
+        "refs.rewind_root_headers_control_sequence,CASE WHEN refs.rewind_root_headers_json IS NOT NULL THEN view.control_sequence END"
+        ") END FROM context_views view CROSS JOIN context_view_item_blocks refs ON refs.view_id=view.view_id "
+        "WHERE view.view_id=?",
+        (target_view, copy_rewind_headers, source_view),
+    )
+
+
+def set_context_selection(connection: sqlite3.Connection, view_id: str, item_id: str, *, selected: bool) -> None:
+    """只替换命中成员所在的不可变块，历史 view 的旧引用保持冻结。"""
+    if not connection.in_transaction:
+        raise RuntimeError("context selection 修改必须位于原事务内")
+    found = connection.execute(
+        "SELECT refs.block_ordinal,refs.block_id FROM context_view_item_blocks refs "
+        "JOIN context_membership_items member ON member.block_id=refs.block_id "
+        "WHERE refs.view_id=? AND member.item_id=?", (view_id, item_id),
+    ).fetchall()
+    if len(found) != 1:
+        raise ValueError(f"context selection 缺少唯一历史成员: view_id={view_id}, item_id={item_id}")
+    ordinal, block_id = found[0]
+    members = [tuple(row) for row in connection.execute(
+        f"SELECT {COLUMNS} FROM context_membership_items WHERE block_id=? ORDER BY member_index", (block_id,),
+    )]
+    current = next(row for row in members if row[0] == item_id)
+    if bool(current[4]) == selected:
+        return
+    context_ordinal = connection.execute(
+        "SELECT COALESCE(MAX(context_ordinal),-1)+1 FROM context_view_items WHERE view_id=?", (view_id,),
+    ).fetchone()[0] if selected else None
+    replacement = [(*row[:4], int(selected), context_ordinal) if row[0] == item_id else row for row in members]
+    connection.execute(
+        "UPDATE context_view_item_blocks SET block_id=? WHERE view_id=? AND block_ordinal=?",
+        (store_block(connection, replacement), view_id, ordinal),
     )
 
 
@@ -151,19 +244,28 @@ def prune_members(connection: sqlite3.Connection) -> None:
         replace_members(connection, view_id, retained)
 
 
-def migrate_members(connection: sqlite3.Connection) -> None:
-    """显式22→23事务内迁移并逐 view 核对六个字段，旧表最终由登记SQL删除。"""
-    views = connection.execute("SELECT view_id FROM context_views ORDER BY view_id").fetchall()
-    for (view_id,) in views:
-        before = connection.execute(
-            f"SELECT {COLUMNS} FROM context_view_items_legacy WHERE view_id=? ORDER BY logical_item_ordinal,item_id",
-            (view_id,),
-        ).fetchall()
-        replace_members(connection, view_id, before)
-        if read_members(connection, view_id) != [tuple(row) for row in before]:
-            raise ValueError(f"source-mismatch: view members migration 改变历史坐标: {view_id}")
-    if connection.execute(
-        "SELECT 1 FROM context_view_items_legacy old LEFT JOIN context_views v ON v.view_id=old.view_id "
-        "WHERE v.view_id IS NULL LIMIT 1",
-    ).fetchone() is not None:
-        raise ValueError("source-mismatch: view members migration 孤立view")
+def dispatched_reminder_anchors(
+    connection: sqlite3.Connection, view_id: str, item_ids: Iterable[str],
+) -> dict[str, tuple[str, int]]:
+    """从指定提醒定点查首次实际派发及其前置根，登记事实本身不给予上下文资格。"""
+    ids = tuple(item_ids)
+    if not ids:
+        return {}
+    return {item_id: (root_id, ordinal) for item_id, root_id, ordinal in connection.execute(
+        "SELECT item_id,root_id,plan_ordinal FROM ("
+        "SELECT selected.ref_id AS item_id,turn.root_input_item_id AS root_id,selected.plan_ordinal,"
+        "ROW_NUMBER() OVER (PARTITION BY selected.ref_id ORDER BY call.rowid) AS first_dispatch "
+        "FROM json_each(?) notice CROSS JOIN context_assembly_selections selected "
+        "ON selected.ref_type='canonical_item' AND selected.ref_id=notice.value AND selected.included=1 "
+        "CROSS JOIN model_calls call ON call.assembly_id=selected.assembly_id "
+        "CROSS JOIN executions execution ON execution.execution_id=call.execution_id "
+        "CROSS JOIN turn_records turn ON turn.turn_id=execution.turn_id "
+        "JOIN context_assembly_selections root ON root.assembly_id=selected.assembly_id "
+        "AND root.ref_type='canonical_item' AND root.ref_id=turn.root_input_item_id AND root.included=1 "
+        "AND root.plan_ordinal>selected.plan_ordinal "
+        "WHERE call.dispatch_state IN ('dispatched','completed','failed') "
+        "AND EXISTS (SELECT 1 FROM context_view_items member "
+        "WHERE member.view_id=? AND member.item_id=turn.root_input_item_id AND member.visible=1)"
+        ") WHERE first_dispatch=1",
+        (canonical_json_text(ids), view_id),
+    )}

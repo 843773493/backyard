@@ -50,11 +50,11 @@ async def test_release_completes_and_unlocks_peer_while_first_revision_waits(
     entered, release, peer_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
     original = bundle.transport.sync_owner_revision
 
-    async def syncing(resource_id: str, revision: int, *, for_stop: bool) -> None:
+    async def syncing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
         if resource_id == rid:
             entered.set()
             await release.wait()
-        await original(resource_id, revision, for_stop=for_stop)
+        await original(resource_id, revision, for_stop=for_stop, **revision_options)
         if resource_id == peer:
             peer_done.set()
 
@@ -241,11 +241,11 @@ async def test_release_deadline_covers_preflight_and_dispatch_without_false_rele
             await release.wait()
         return await original_get(resource_id)
 
-    async def syncing(resource_id: str, revision: int, *, for_stop: bool) -> None:
-        if resource_id == rid and ((phase == "revision" and for_stop) or (phase == "recovery" and not for_stop)):
+    async def syncing(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
+        if resource_id == rid and phase in {"revision", "recovery"} and for_stop:
             entered.set()
             await release.wait()
-        await original_sync(resource_id, revision, for_stop=for_stop)
+        await original_sync(resource_id, revision, for_stop=for_stop, **revision_options)
 
     async def deleting(resource_id: str) -> dict[str, object]:
         if resource_id == rid and phase == "delete":
@@ -273,7 +273,7 @@ async def test_release_deadline_covers_preflight_and_dispatch_without_false_rele
             async with asyncio.timeout(2):
                 while not held._waiters:
                     await asyncio.sleep(0)
-        if phase in {"revision", "delete"}:
+        if phase in {"recovery", "revision", "delete"}:
             await asyncio.wait_for(peer_done.wait(), 2)
             async with asyncio.timeout(2), owner._resource_lock(peer):
                 assert not bundle.leases.leases_for_resource(peer)
@@ -291,8 +291,11 @@ async def test_release_deadline_covers_preflight_and_dispatch_without_false_rele
         elif phase in {"prepare", "preflight_lock", "observation"}:
             assert [owner._store.get(item) for item in ids] == before
         else:
+            # 冷恢复以停止意图撤权，不等待旧执行；其它资源已通过preflight可独立完成。
+            assert phase == "recovery" and not bundle.leases.leases_for_resource(rid)
             assert owner._store.get(rid).reconciliation_status == "unknown"
-            assert all(owner._store.get(item).thread_associations == before[n].thread_associations for n, item in enumerate(ids))
+            assert owner._store.get(rid).thread_associations == before[0].thread_associations
+            assert (await owner.get_resource(peer))["status"] == "deleted"
         assert not any(owner._resource_lock(item).locked() for item in ids if held is not owner._resource_lock(item))
     finally:
         release.set()
@@ -307,6 +310,7 @@ async def test_external_cancellation_keeps_original_lease_and_single_transport_t
     rid = str((await bundle.create())["resource_id"])
     entered, release = asyncio.Event(), asyncio.Event()
     calls = []
+    original_delete = bundle.transport.delete_resource
 
     async def deleting(resource_id: str) -> dict[str, object]:
         calls.append(resource_id)
@@ -325,14 +329,17 @@ async def test_external_cancellation_keeps_original_lease_and_single_transport_t
         lease, = bundle.leases.leases_for_resource(rid)
         assert lease.lease_id == pending.lease_id and lease.status == "reconcile_required"
         assert not bundle.owner._resource_lock(rid).locked()
-        with pytest.raises(ResourceConflict):
-            await releasing()
         assert calls == [rid]
+        # 显式新尝试交给原管理停止链；取消本身不得继续原删除，也不能伪造完成。
+        monkeypatch.setattr(bundle.transport, "delete_resource", original_delete)
+        await releasing()
+        assert bundle.leases.get_lease(pending.lease_id).status == "settled"
+        assert bundle.owner._store.get(rid).reconciliation_status == "verified"
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
 
-    # 原未知资源留待管理核实；新的资源用于验证传输自身的错误归属。
+    # 旧资源已由管理链核实；新的资源用于验证传输自身的错误归属。
     error = TimeoutError("原传输截止")
     peer = str((await bundle.create(thread=bundle.sessions.thread_ids_by_session[SESSION_A][1]))["resource_id"])
 
@@ -380,6 +387,52 @@ async def test_unknown_observation_does_not_lock_peer_or_detach_before_preflight
     finally:
         release.set()
         result, = await asyncio.gather(task, return_exceptions=True)
-    assert isinstance(result, ResourceConflict)
-    assert [bundle.owner._store.get(item) for item in (rid, peer)] == before
-    assert not bundle.transport.deleted
+    assert not isinstance(result, BaseException)
+    assert set(bundle.transport.deleted) == {rid, peer}
+    assert all(bundle.owner._store.get(item).reconciliation_status == "verified" for item in (rid, peer))
+    assert not bundle.leases.leases_for_resource(rid)
+
+
+@pytest.mark.parametrize("receipt", ["verified", "unknown", "stale"])
+async def test_cleanup_uses_management_stop_to_verify_old_exited_resource(
+    bundle: TerminalOwnerFixture | BrowserOwnerFixture, releasing: Callable[[], Awaitable[int | None]],
+    monkeypatch: pytest.MonkeyPatch, receipt: str,
+) -> None:
+    resource = await bundle.create()
+    rid = str(resource["resource_id"])
+    old = bundle.leases.acquire_operation(
+        resource_id=rid, turn_stream_id="old-holder", operation_id="old-operation",
+        lease_id="old-lease", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
+    )
+    bundle.transport.records[rid].update(status="exited", reconciliation_status="reconcile_required")
+    bundle.restart()
+    original = bundle.transport.delete_resource
+
+    async def deleting(resource_id: str) -> dict[str, object]:
+        runtime = bundle.transport.records[resource_id]
+        runtime["reconciliation_status"] = "verified"
+        result = await original(resource_id)
+        result[bundle.owner.kind]["reconciliation_status"] = receipt if receipt == "unknown" else "verified"
+        if receipt == "stale":
+            result[bundle.owner.kind]["transport_owner_revision"] -= 1
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle.transport, "delete_resource", deleting)
+        if receipt == "verified":
+            await releasing()
+        else:
+            with pytest.raises((ResourceConflict, RuntimeError)):
+                await releasing()
+            assert bundle.leases.get_lease(old.lease_id).status == "reconcile_required"
+            assert bundle.owner._store.get(rid).reconciliation_status == "unknown"
+            # 原删除未核实；新的生命周期尝试沿同一管理链核实，不复用失败身份。
+            bundle.transport.records[rid]["reconciliation_status"] = "reconcile_required"
+    if receipt != "verified":
+        bundle.transport.records[rid]["reconciliation_status"] = "verified"
+        await releasing()
+    record = bundle.owner._store.get(rid)
+    assert record.status == "deleted" and record.reconciliation_status == "verified"
+    assert record.thread_associations == []
+    assert bundle.leases.get_lease(old.lease_id).status == "settled"
+    assert bundle.leases.leases_for_resource(rid) == []

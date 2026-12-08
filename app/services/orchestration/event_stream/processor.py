@@ -15,15 +15,18 @@ from app.abstractions.session_changes import (
     SessionChangesRecorderProtocol,
     StoredFileEdit,
 )
-from app.agents.graph_tool_adapter import extract_agent_tools_by_name
 from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
 from app.agents.model_tool_schema import filter_tool_event_injected_arguments
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
-from app.agents.tool_result_text import tool_output_status
-from app.core.failures import report_failure
+from app.agents.tool_node_adapter import extract_agent_tools_by_name
+from app.agents.tool_result_text import extract_tool_result_text, tool_output_status
+from app.core.failures import failure_detail
 from app.core.job_context import set_active_tool_name, set_interruptible_phase
 from app.core.job_event_bus import EventType
-from app.core.model_delta_context import AgentRunLifecycleCallbackHandler
+from app.core.model_delta_context import (
+    AgentRunLifecycleCallbackHandler,
+    AgentToolExecutionCallbackHandler,
+)
 from app.core.session_interrupt_state import SessionInterruptState
 from app.core.turn_execution_scope import (
     CancellationSignal,
@@ -40,12 +43,9 @@ from app.services.infrastructure.tool_output_store import (
 from app.services.mapping.agent_content_mapper import (
     AgentStreamContentPart,
     extract_agent_stream_content_parts,
-)
-from app.services.orchestration.activity_runtime import activity_failure_message
-from app.services.orchestration.agent_stream_helpers import (
-    extract_tool_result_text,
-    is_tracked_chat_model_event,
-    normalize_tool_args,
+    materialize_model_content_part,
+    merge_model_content_part,
+    stream_chunk_token_usage,
 )
 from app.services.orchestration.event_stream.contracts import (
     AgentEventSource,
@@ -60,9 +60,7 @@ from app.services.orchestration.event_stream.identity import (
     validate_stream_event_identity,
 )
 from app.services.orchestration.event_stream.model_events import (
-    materialize_model_content_parts,
-    merge_model_content_part,
-    stream_chunk_token_usage,
+    is_chat_model_run_name,
 )
 from app.services.orchestration.event_stream.reader import (
     iter_agent_events,
@@ -73,13 +71,14 @@ from app.services.orchestration.event_stream.tool_events import (
     SUBAGENT_TOOL_NAMES,
     activity_result_detail,
     build_tool_display_context,
+    file_edits_from_text_mutation_result,
+    normalize_tool_args,
     resource_activity_binding_from_metadata,
     stored_edit_payload,
     text_mutation_has_file_effects,
-    text_mutation_snapshots_from_result,
     tool_message_from_output,
 )
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 
 
 def _field_value(value: object, field_name: str) -> object | None:
@@ -88,16 +87,15 @@ def _field_value(value: object, field_name: str) -> object | None:
     return getattr(value, field_name, None)
 
 
-def _model_output_content(output: object) -> object | None:
-    """从 LangChain 的 model.end 输出中提取消息正文。
+def _model_output_message(output: object) -> object | None:
+    """从 LangChain 的 model.end 输出中提取原消息及其稳定身份。
 
     流式 ChatModel 的 end 事件在不同 LangChain 版本和 provider 实现中可能
     携带 AIMessage、AIMessageChunk，或 ChatResult/字典形式的 generations。
     这些都是同一次模型调用的同一个事实来源，不能因为外层类型不同而丢弃。
     """
-    content = _field_value(output, "content")
-    if content is not None:
-        return content
+    if _field_value(output, "content") is not None:
+        return output
     generations = _field_value(output, "generations")
     if not isinstance(generations, (list, tuple)):
         return None
@@ -105,7 +103,7 @@ def _model_output_content(output: object) -> object | None:
         message = _field_value(generation, "message")
         content = _field_value(message, "content")
         if content is not None:
-            return content
+            return message
     return None
 
 
@@ -144,8 +142,9 @@ async def process_agent_event_stream(
     collected_text_parts: list[str] = []
     latest_model_part_ids_in_order: list[str] = []
     latest_model_parts_by_id: dict[str, dict[str, object]] = {}
-    latest_model_visible_text_seen = False
+    latest_model_output_seen = False
     latest_model_reasoning_seen = False
+    final_message_id: str | None = None
     tool_contexts_by_run_id: dict[str, ToolEventDisplayContext] = {}
     activity_bindings_by_run_id: dict[str, tuple[tuple[str, str, str | None], ...]] = {}
     tool_scopes_by_run_id: dict[str, TurnExecutionScope] = {}
@@ -173,11 +172,13 @@ async def process_agent_event_stream(
     stream_callbacks = stream_config.get("callbacks")
     if stream_callbacks is None:
         stream_config["callbacks"] = [
+            AgentToolExecutionCallbackHandler(message_stream_runtime),
             AgentRunLifecycleCallbackHandler(message_stream_runtime)
         ]
     elif isinstance(stream_callbacks, list):
         stream_config["callbacks"] = [
             *stream_callbacks,
+            AgentToolExecutionCallbackHandler(message_stream_runtime),
             AgentRunLifecycleCallbackHandler(message_stream_runtime),
         ]
     else:
@@ -238,22 +239,35 @@ async def process_agent_event_stream(
         tracked_model_run_ids.add(run_id)
         tracked_model_run_order.append(run_id)
 
+    async def close_model_scope(run_id: str) -> None:
+        model_scope = model_scopes_by_run_id.pop(run_id, None)
+        if execution_scope is not None and model_scope is not None:
+            execution_scope.clear_active_operation(model_scope)
+            scope_token = model_scope_tokens_by_run_id.pop(run_id, None)
+            if scope_token is not None:
+                reset_current_turn_execution_scope(scope_token)
+            await model_scope.close()
+
     def record_latest_model_part(part: AgentStreamContentPart) -> None:
-        merge_model_content_part(
-            part,
-            part_ids_in_order=latest_model_part_ids_in_order,
-            parts_by_id=latest_model_parts_by_id,
+        if part.part_id not in latest_model_parts_by_id:
+            latest_model_part_ids_in_order.append(part.part_id)
+        latest_model_parts_by_id[part.part_id] = merge_model_content_part(
+            part, latest_model_parts_by_id.get(part.part_id),
         )
 
     def record_model_content_parts(parts: list[AgentStreamContentPart]) -> None:
-        nonlocal latest_model_reasoning_seen, latest_model_visible_text_seen
+        nonlocal latest_model_reasoning_seen, latest_model_output_seen
         for part in parts:
+            if part.kind == "content":
+                latest_model_output_seen = True
+                record_latest_model_part(part)
+                continue
             if part.kind == "reasoning":
                 latest_model_reasoning_seen = True
                 record_latest_model_part(part)
                 continue
             if part.text and (part.text.strip() or collected_text_parts):
-                latest_model_visible_text_seen = True
+                latest_model_output_seen = True
                 record_latest_model_part(part)
                 collected_text_parts.append(part.text)
                 SessionInterruptState.append_text(
@@ -296,17 +310,10 @@ async def process_agent_event_stream(
             if not isinstance(raw_block, Mapping):
                 continue
             block_type = raw_block.get("type")
-            if block_type not in {
-                "reasoning",
-                "reasoning_content",
-                "reasoning_items",
-                "thinking",
-                "redacted_thinking",
-                "text",
-                "output_text",
-                "refusal",
-            }:
+            if block_type in {"tool_call", "tool_call_chunk"}:
                 continue
+            if not isinstance(block_type, str) or not block_type:
+                raise ValueError("model.end content block 缺少有效 type")
             block = dict(raw_block)
             block.setdefault("id", f"{fallback_prefix}:end-output:{index}")
             block.setdefault("index", index)
@@ -340,7 +347,7 @@ async def process_agent_event_stream(
             is_model_event = (
                 isinstance(event_type, str)
                 and event_type.startswith("on_chat_model_")
-                and is_tracked_chat_model_event(name)
+                and is_chat_model_run_name(name)
             )
             is_model_failed_event = (
                 event_type == "on_custom_event" and name == MODEL_FAILED_CUSTOM_EVENT
@@ -359,6 +366,8 @@ async def process_agent_event_stream(
                 )
 
             if progress_reporter is not None:
+                if event_type == "on_chat_model_start" and is_model_event:
+                    progress_reporter("model_request_started")
                 if is_model_event:
                     progress_reporter("model")
                 elif is_model_failed_event:
@@ -369,6 +378,21 @@ async def process_agent_event_stream(
             if is_model_failed_event:
                 if not isinstance(data, dict):
                     raise TypeError("模型失败自定义事件 data 必须是 dict")
+                if data.get("completion_reason") == "steer":
+                    model_run_id = str(data["model_call_id"])
+                    boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                    if boundary is None or boundary.model_call_id != model_run_id:
+                        raise RuntimeError("模型 steer 收尾缺少原响应边界")
+                    if message_stream_runtime is not None and message_stream_runtime.current_model_call_id == model_run_id:
+                        await message_stream_runtime.steer_model(model_run_id)
+                    await close_model_scope(model_run_id)
+                    latest_model_part_ids_in_order.clear()
+                    latest_model_parts_by_id.clear()
+                    collected_text_parts.clear()
+                    latest_model_output_seen = latest_model_reasoning_seen = False
+                    final_message_id = None
+                    boundary.settled.set_result(None)
+                    continue
                 await publish(EventType.MODEL_FAILED, dict(data))
                 if message_stream_runtime is not None:
                     error_type = data.get("error_type")
@@ -389,12 +413,16 @@ async def process_agent_event_stream(
                     )
                 continue
 
-            if event_type == "on_chat_model_start" and is_tracked_chat_model_event(name):
+            if event_type == "on_chat_model_start" and is_chat_model_run_name(name):
+                model_run_id = event_run_id(event)
+                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                if boundary is not None and boundary.model_call_id == model_run_id:
+                    boundary.started = True
                 latest_model_part_ids_in_order.clear()
                 latest_model_parts_by_id.clear()
-                latest_model_visible_text_seen = False
+                latest_model_output_seen = False
                 latest_model_reasoning_seen = False
-                model_run_id = event_run_id(event)
+                final_message_id = None
                 if model_run_id:
                     track_model_run(model_run_id)
                 model_name = metadata.get("ls_model_name") or "unknown_model"
@@ -428,7 +456,7 @@ async def process_agent_event_stream(
                 )
                 continue
 
-            if event_type == "on_chat_model_stream" and is_tracked_chat_model_event(name):
+            if event_type == "on_chat_model_stream" and is_chat_model_run_name(name):
                 chunk = data.get("chunk")
                 if chunk is None:
                     continue
@@ -439,8 +467,6 @@ async def process_agent_event_stream(
                         raise RuntimeError("带 usage_metadata 的模型流事件缺少 run_id")
                     track_model_run(model_run_id)
                     model_usage_by_run_id[model_run_id] = chunk_token_usage
-                if message_stream_runtime is not None and message_stream_runtime.is_summary_candidate(event_run_id(event)):
-                    continue
                 chunk_message = _field_value(chunk, "message")
                 if chunk_message is not None:
                     content = _field_value(chunk_message, "content") or ""
@@ -451,10 +477,22 @@ async def process_agent_event_stream(
 
                 continue
 
-            if event_type == "on_chat_model_end" and is_tracked_chat_model_event(name):
+            if event_type == "on_chat_model_end" and is_chat_model_run_name(name):
                 model_run_id = event_run_id(event)
-                is_summary_candidate = message_stream_runtime is not None and message_stream_runtime.is_summary_candidate(model_run_id)
-                if not is_summary_candidate and not latest_model_visible_text_seen:
+                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                if boundary is not None and boundary.model_call_id == model_run_id:
+                    if not await asyncio.shield(boundary.decision):
+                        continue
+                else:
+                    boundary = None
+                output_message = _model_output_message(data.get("output"))
+                original_id = _field_value(output_message, "id")
+                final_message_id = original_id if isinstance(original_id, str) and original_id else None
+                end_blocks = normalize_end_output_content(
+                    _field_value(output_message, "content"),
+                    model_call_id=model_run_id,
+                )
+                if not latest_model_output_seen:
                     canonical_visible_text = (
                         message_stream_runtime.visible_text_for_model_call(model_run_id)
                         if message_stream_runtime is not None
@@ -476,12 +514,7 @@ async def process_agent_event_stream(
                             )
                         )
                     else:
-                        model_output = data.get("output")
-                        output_content = _model_output_content(model_output)
-                        end_output_blocks = normalize_end_output_content(
-                            output_content,
-                            model_call_id=model_run_id,
-                        )
+                        end_output_blocks = end_blocks
                         canonical_has_reasoning = (
                             message_stream_runtime.model_call_has_carrier(
                                 model_run_id,
@@ -501,7 +534,7 @@ async def process_agent_event_stream(
                                 block
                                 for block in end_output_blocks
                                 if block.get("type")
-                                in {"text", "output_text", "refusal"}
+                                not in {"reasoning", "reasoning_content", "reasoning_items", "thinking", "redacted_thinking"}
                             ]
                         if end_output_blocks:
                             if message_stream_runtime is not None:
@@ -512,23 +545,23 @@ async def process_agent_event_stream(
                             record_model_content_parts(
                                 extract_agent_stream_content_parts(end_output_blocks)
                             )
+                # 部分 Provider 先流式发文本，只在 model.end 给出媒体。
+                # 只补未出现的结构化来源，不重放已累计的文本／思考 delta。
+                for block, part in zip(
+                    end_blocks, extract_agent_stream_content_parts(end_blocks), strict=True,
+                ):
+                    if part.kind != "content" or part.part_id in latest_model_parts_by_id:
+                        continue
+                    if message_stream_runtime is not None:
+                        await message_stream_runtime.accept_message_chunk(
+                            AIMessageChunk(content=[block]), model_call_id=model_run_id,
+                        )
+                    record_model_content_parts([part])
                 if message_stream_runtime is not None:
                     await message_stream_runtime.finish_model()
-                    if is_summary_candidate:
-                        await message_stream_runtime.complete_model(
-                            outcome="accepted",
-                            reason="摘要候选传输完成；正文是否可用由压缩中间件校验",
-                        )
-                model_scope = model_scopes_by_run_id.pop(event_run_id(event), None)
-                if execution_scope is not None and model_scope is not None:
-                    execution_scope.clear_active_operation(model_scope)
-                    scope_token = model_scope_tokens_by_run_id.pop(
-                        event_run_id(event),
-                        None,
-                    )
-                    if scope_token is not None:
-                        reset_current_turn_execution_scope(scope_token)
-                    await model_scope.close()
+                await close_model_scope(model_run_id)
+                if boundary is not None:
+                    boundary.settled.set_result(None)
                 continue
 
             if event_type == "on_tool_start":
@@ -576,7 +609,8 @@ async def process_agent_event_stream(
                 tool_attempt_id = run_id
                 message_stream_tool_call_id: str | None = None
                 if message_stream_runtime is not None:
-                    message_stream_tool_call_id = await message_stream_runtime.tool_call_for_callback(run_id)
+                    callback_binding = await message_stream_runtime.tool_binding_for_callback(run_id)
+                    message_stream_tool_call_id = callback_binding.tool_call_id
                     message_stream_tool_call_ids_by_run_id[run_id] = message_stream_tool_call_id
                     tool_attempt_id = message_stream_runtime.resumed_tool_execution_id(
                         message_stream_tool_call_id, callback_run_id=run_id,
@@ -617,6 +651,8 @@ async def process_agent_event_stream(
                         tool_execution_id=tool_attempt_id,
                         tool_call_id=message_stream_tool_call_ids_by_run_id[run_id],
                         tool_name=display_context.tool_name,
+                        started_at=callback_binding.started_at,
+                        ui=callback_binding.ui,
                     )
                     activity_bindings: list[tuple[str, str, str | None]] = []
                     if (
@@ -696,8 +732,8 @@ async def process_agent_event_stream(
                     error = data.get("error")
                     if not isinstance(error, BaseException):
                         raise TypeError("工具错误事件缺少真实异常")
-                    failure_message = report_failure(
-                        error, detail=activity_failure_message(error, phase="tool_callback"),
+                    failure_message = failure_detail(
+                        error, stage="tool_callback", label="工具活动失败",
                     )
                     # SDK校验错误也有start/error，却没有end；不伪造ToolMessage覆盖框架处理后的结果。
                     message_stream_tool_call_ids_by_run_id.pop(run_id, None)
@@ -725,7 +761,8 @@ async def process_agent_event_stream(
                     isinstance(raw_output, ToolMessage)
                     and effective_tool_status == "success"
                 ):
-                    output = await tool_output_store.abound(
+                    output = await asyncio.to_thread(
+                        tool_output_store.limit_message,
                         session_id=session_id,
                         tool_name=display_context.tool_name,
                         tool_call_id=raw_output.tool_call_id,
@@ -744,33 +781,28 @@ async def process_agent_event_stream(
                 if display_context.invocation_tool_name == EXTENSION_TOOL_INVOKER_NAME:
                     completed_custom_tool_names.append(display_context.tool_name)
                 stored_edits: list[StoredFileEdit] = []
-                if run_id:
-                    snapshots = None
-                    has_file_effects = effective_tool_status == "success" or (
-                        display_context.tool_name in FILE_EDIT_TOOL_NAMES and text_mutation_has_file_effects(raw_result_text)
+                if (
+                    run_id
+                    and display_context.tool_name in FILE_EDIT_TOOL_NAMES
+                    and (
+                        effective_tool_status == "success"
+                        or text_mutation_has_file_effects(raw_result_text)
                     )
-                    if (
-                        display_context.tool_name in FILE_EDIT_TOOL_NAMES
-                        and has_file_effects
+                ):
+                    for observed_edit in file_edits_from_text_mutation_result(
+                        result_text=raw_result_text,
+                        workspace_root=workspace_root,
                     ):
-                        snapshots = text_mutation_snapshots_from_result(
-                            result_text=raw_result_text,
-                            workspace_root=workspace_root,
+                        stored_edit = await session_changes_service.record_tool_file_edit(
+                            session_id=session_id,
+                            turn_id=turn_id,
+                            tool_call_id=tool_call_id,
+                            execution_id=run_id,
+                            tool_name=display_context.tool_name,
+                            edit=observed_edit,
                         )
-                    if snapshots is not None and has_file_effects:
-                        for snapshot in snapshots:
-                            stored_edit = (
-                                await session_changes_service.record_tool_file_edit(
-                                    session_id=session_id,
-                                    turn_id=turn_id,
-                                    tool_call_id=tool_call_id,
-                                    execution_id=run_id,
-                                    tool_name=display_context.tool_name,
-                                    before=snapshot,
-                                )
-                            )
-                            if stored_edit is not None:
-                                stored_edits.append(stored_edit)
+                        if stored_edit is not None:
+                            stored_edits.append(stored_edit)
                 tool_attempt_id = message_stream_tool_attempt_ids_by_run_id.get(run_id, run_id)
                 payload = {
                     "part_id": tool_attempt_id,
@@ -859,10 +891,11 @@ async def process_agent_event_stream(
         token_usage = ModelTokenUsagePayload()
 
     return AgentEventStreamResult(
+        final_message_id=final_message_id,
         final_text="".join(collected_text_parts).strip(),
-        latest_model_content_blocks=materialize_model_content_parts(
-            latest_model_part_ids_in_order,
-            latest_model_parts_by_id,
+        latest_model_content_blocks=tuple(
+            materialize_model_content_part(latest_model_parts_by_id[part_id])
+            for part_id in latest_model_part_ids_in_order
         ),
         last_tool_result_text=last_tool_result_text,
         successful_tool_calls=tuple(successful_tool_calls),

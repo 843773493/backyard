@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Protocol
 
 from langchain_core.tools import BaseTool
 
-from app.abstractions.background_message_bus import BackgroundMessageBusProtocol
+from app.abstractions.background_mailbox import BackgroundMailboxProtocol
+from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.abstractions.communication import SessionCommunicationProtocol
 from app.abstractions.custom_tool_context import (
     CustomToolConfigProtocol,
@@ -19,47 +20,44 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.abstractions.session_orchestrator import SessionOrchestratorProtocol
-from app.abstractions.session_resources import (
-    BackgroundTaskRegistryProtocol,
+from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.agents.model_tool_schema import (
+    export_model_tool_json_schema,
+    get_model_tool_schema,
 )
-from app.agents.model_tool_schema import get_model_tool_schema
-from app.agents.policy import parse_custom_tool_specs
+from app.agents.policy import ParsedCustomToolSpec
 from app.agents.tool_invocation_context import ToolInvocationContext
 
 if TYPE_CHECKING:
     from app.services.business.browser_resources.owner import BrowserResourceOwner
     from app.services.business.terminal_resources.owner import TerminalResourceOwner
+    from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
     from app.services.infrastructure.mcp.connection_service import McpConnectionService
     from app.services.infrastructure.node_debug.service import NodeDebugService
 
 
 @dataclass(frozen=True, slots=True)
 class CustomToolFactoryContext:
-    session_id: str
     agent_id: str
     sender_agent_id: str
     workspace_root: Path
     background_task_registry: BackgroundTaskRegistryProtocol
-    background_message_bus: BackgroundMessageBusProtocol
+    # 扩展 factory 的公开字段名；实际依赖是持久邮箱，不是 Job 事件总线。
+    background_message_bus: BackgroundMailboxProtocol
     job_event_bus: JobEventBusProtocol
     job_service: JobServiceProtocol | None
     session_context_query_service: SessionContextQueryProtocol
     workspace_session_context_client: WorkspaceSessionContextClientProtocol
-    session_orchestrator: SessionOrchestratorProtocol
+    session_orchestrator: SessionMessageOrchestratorProtocol
     config_service: CustomToolConfigProtocol
     terminal_resource_owner: TerminalResourceOwner
     browser_resource_owner: BrowserResourceOwner
     invocation_context: ToolInvocationContext
     session_communication_service: SessionCommunicationProtocol | None = None
+    gateway_channel_client: GatewayChannelClient | None = None
     tool_options: Mapping[str, object] = field(default_factory=dict)
     node_debug_service: NodeDebugService | None = None
     mcp_connection_service: McpConnectionService | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class CustomToolBundle:
-    tools: list[BaseTool]
 
 
 class CustomToolFactory(Protocol):
@@ -97,13 +95,13 @@ def load_custom_tool_factory(factory_path: str) -> CustomToolFactory:
 
 
 def build_custom_tools(
-    specs: Iterable[object],
+    specs: Iterable[ParsedCustomToolSpec],
     *,
     context: CustomToolFactoryContext,
 ) -> list[BaseTool]:
-    """构建可由固定扩展入口调用的自定义工具集。"""
+    """消费已校验的声明构建扩展工具，检查 factory 结果与公开 schema。"""
     tools: list[BaseTool] = []
-    for spec in parse_custom_tool_specs(specs):
+    for spec in specs:
         factory = load_custom_tool_factory(spec.factory_path)
         tool = factory(replace(context, tool_options=spec.options))
         if not isinstance(tool, BaseTool):
@@ -116,63 +114,22 @@ def build_custom_tools(
                 "自定义扩展工具声明名与实际工具名不一致: "
                 f"declared={spec.name}, actual={tool.name}"
             )
-        internal_schema = tool.get_input_schema()
-        public_schema = get_model_tool_schema(tool)
-        internal_fields = set(internal_schema.model_fields)
-        public_fields = set(public_schema.model_fields)
-        hidden_fields = internal_fields - public_fields
-        if hidden_fields:
-            raise TypeError(
-                "扩展工具不得通过 ToolRuntime/InjectedToolArg 声明隐藏注入参数；"
-                "扩展工具的后端依赖必须由 CustomToolFactoryContext 容器注入并由闭包读取。"
-                f" tool_name={spec.name} hidden_fields={sorted(hidden_fields)}"
-            )
+        export_model_tool_json_schema(tool)
+        if not isinstance(tool.tool_call_schema, dict):
+            internal_schema = tool.get_input_schema()
+            public_schema = get_model_tool_schema(tool)
+            internal_fields = set(internal_schema.model_fields)
+            public_fields = set(public_schema.model_fields)
+            hidden_fields = internal_fields - public_fields
+            if hidden_fields:
+                raise TypeError(
+                    "扩展工具不得通过 ToolRuntime/InjectedToolArg 声明隐藏注入参数；"
+                    "扩展工具的后端依赖必须由 CustomToolFactoryContext 容器注入并由闭包读取。"
+                    f" tool_name={spec.name} hidden_fields={sorted(hidden_fields)}"
+                )
+        ui = spec.ui
+        if ui is not None:
+            tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
         tools.append(tool)
 
     return tools
-
-
-def build_custom_tool_bundle(
-    specs: Iterable[object],
-    *,
-    session_id: str,
-    agent_id: str,
-    sender_agent_id: str,
-    workspace_root: Path,
-    background_task_registry: BackgroundTaskRegistryProtocol,
-    background_message_bus: BackgroundMessageBusProtocol,
-    job_event_bus: JobEventBusProtocol,
-    job_service: JobServiceProtocol | None,
-    session_context_query_service: SessionContextQueryProtocol,
-    workspace_session_context_client: WorkspaceSessionContextClientProtocol,
-    session_orchestrator: SessionOrchestratorProtocol,
-    config_service: CustomToolConfigProtocol,
-    terminal_resource_owner: TerminalResourceOwner,
-    browser_resource_owner: BrowserResourceOwner,
-    invocation_context: ToolInvocationContext,
-    session_communication_service: SessionCommunicationProtocol | None = None,
-    node_debug_service: NodeDebugService | None = None,
-    mcp_connection_service: McpConnectionService | None = None,
-) -> CustomToolBundle:
-    context = CustomToolFactoryContext(
-        session_id=session_id,
-        agent_id=agent_id,
-        sender_agent_id=sender_agent_id,
-        workspace_root=workspace_root,
-        background_task_registry=background_task_registry,
-        background_message_bus=background_message_bus,
-        job_event_bus=job_event_bus,
-        job_service=job_service,
-        session_context_query_service=session_context_query_service,
-        workspace_session_context_client=workspace_session_context_client,
-        session_orchestrator=session_orchestrator,
-        config_service=config_service,
-        terminal_resource_owner=terminal_resource_owner,
-        browser_resource_owner=browser_resource_owner,
-        invocation_context=invocation_context,
-        session_communication_service=session_communication_service,
-        node_debug_service=node_debug_service,
-        mcp_connection_service=mcp_connection_service,
-    )
-    tools = build_custom_tools(specs, context=context)
-    return CustomToolBundle(tools=tools)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,10 +13,7 @@ from langchain_core.messages import (
     message_chunk_to_message,
 )
 
-from app.agents.agent_factory import (
-    build_model_from_provider,
-    build_runtime_for_agent,
-)
+from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.providers.litellm_chat import (
     BoxteamLiteLLMChatModel,
     _StreamPartState,
@@ -24,6 +23,8 @@ from app.agents.providers.openai_responses import (
 )
 from app.agents.providers.wire_finalize import (
     chat_send_params,
+    chat_wire_params,
+    responses_wire_params,
     wire_request_params,
 )
 from app.agents.upstream_request_trace import (
@@ -33,14 +34,31 @@ from app.agents.upstream_request_trace import (
     record_upstream_request,
     record_upstream_response,
 )
-from app.core.failures import is_provider_failure
-from app.services.orchestration.agent_stream_helpers import (
-    is_tracked_chat_model_event,
+from app.core.failures import is_provider_failure, public_error
+from app.core.path_utils import workspace_context
+from app.core.workspace_identity import load_or_create_workspace_id
+from app.runtime.agent_runtime import build_model_plan_candidates, prepare_agent_model
+from app.runtime.chatgpt_auth import ChatGPTCredential
+from app.runtime.network_proxy import ProxyRoutes
+from app.runtime.provider_model import (
+    build_model_from_provider,
+    provider_model_capacity,
 )
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
+from app.schemas.internal_v2.model_reference import ModelReferenceDTO
+from app.services.orchestration.event_stream.model_events import (
+    is_chat_model_run_name,
+)
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 
 
-def _provider(api_mode: str) -> dict[str, object]:
+@pytest.fixture
+def provider_workspace_scope(tmp_path):
+    """来源回放只需明确工作区身份，不创建会话或加载项目模板。"""
+    with workspace_context(load_or_create_workspace_id(tmp_path), tmp_path):
+        yield
+
+
+def _provider(api_mode: str, direct_proxy_routes: ProxyRoutes) -> dict[str, object]:
     if api_mode == "responses":
         structured_api_mode: dict[str, object] = {
             "protocol": "responses",
@@ -65,23 +83,26 @@ def _provider(api_mode: str) -> dict[str, object]:
             "supports_reasoning": {"reasoning_content": True},
         }
     return {
-        "id": "provider-test",
+        "proxy_routes": direct_proxy_routes,
+        "provider_id": "provider-test",
+        "model_id": "general",
         "endpoint": "https://example.com/v1",
         "model": "test-model",
         "api_key": "test-key",
+        "credential_source": "env:PROVIDER_TEST_KEY",
         "custom_llm_provider": "openai",
         "api_mode": structured_api_mode,
     }
 
 
-def test_chat_completions_mode_uses_litellm_chat_model():
-    model = build_model_from_provider(_provider("chat_completions"), {})
+def test_chat_completions_mode_uses_litellm_chat_model(direct_proxy_routes):
+    model = build_model_from_provider(_provider("chat_completions", direct_proxy_routes), {})
     assert isinstance(model, BoxteamLiteLLMChatModel)
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "responses", "anthropic_messages"])
-def test_input_context_capacity_sets_profile_without_changing_wire(protocol):
-    provider = _provider(protocol)
+def test_input_context_capacity_sets_profile_without_changing_wire(direct_proxy_routes, protocol):
+    provider = _provider(protocol, direct_proxy_routes)
     if protocol == "anthropic_messages":
         provider["custom_llm_provider"] = "anthropic"
         provider["api_mode"] = {
@@ -92,10 +113,14 @@ def test_input_context_capacity_sets_profile_without_changing_wire(protocol):
             },
         }
     baseline = build_model_from_provider(provider, {}, invocation_purpose="tool_test")
-    provider["api_mode"]["model_info"]["max_input_tokens"] = 400000
+    provider["api_mode"]["model_info"].update(max_input_tokens=400000, context_window=128000)
     model = build_model_from_provider(provider, {}, invocation_purpose="tool_test")
 
     assert model.profile["max_input_tokens"] == 400000
+    assert model.profile["context_window"] == 128000
+    assert model.profile["image_inputs"] is provider["api_mode"]["model_info"].get("supports_vision", False)
+    assert model.profile["audio_inputs"] is False
+    assert model.profile["video_inputs"] is False
     if protocol == "responses":
         baseline_body = baseline._responses_payload([HumanMessage("hello")], None, {})
         body = model._responses_payload([HumanMessage("hello")], None, {})
@@ -104,7 +129,35 @@ def test_input_context_capacity_sets_profile_without_changing_wire(protocol):
         body = chat_send_params(model, stream=True)
     body = wire_request_params(model, body)
     assert body == wire_request_params(baseline, baseline_body)
-    assert {"max_input_tokens", "profile", "max_tokens", "max_output_tokens"}.isdisjoint(body)
+    assert {"max_input_tokens", "context_window", "profile", "max_tokens", "max_output_tokens"}.isdisjoint(body)
+
+
+@pytest.mark.parametrize("protocol", ["chat_completions", "responses"])
+@pytest.mark.parametrize("call_parameters,expected_output", [
+    ({}, 200), ({"max_tokens": None}, None), ({"max_output_tokens": 300}, 300),
+])
+async def test_capacity_uses_final_wire_output_after_existing_overrides(
+    direct_proxy_routes, protocol, call_parameters, expected_output,
+):
+    provider = _provider(protocol, direct_proxy_routes)
+    provider["api_mode"]["model_info"].update(max_input_tokens=900, context_window=1000)
+    provider["request_options"] = {"parameters": {"max_tokens": 100}}
+    model = build_model_from_provider(provider, {"max_output_tokens": 200}, invocation_purpose="tool_test")
+    try:
+        parameters = (
+            responses_wire_params(model, kwargs=call_parameters) if protocol == "responses"
+            else chat_wire_params(model, kwargs=call_parameters)
+        )
+        capacity = provider_model_capacity(provider, request_parameters=parameters)
+        output_field = "max_output_tokens" if protocol == "responses" else "max_tokens"
+        assert parameters.get(output_field) == expected_output
+        assert (output_field in parameters) is (expected_output is not None)
+        assert capacity.output_reservation_tokens == expected_output
+        assert capacity.input_budget_tokens == (900 if expected_output is None else 1000 - expected_output)
+        assert provider_model_capacity(provider).output_reservation_tokens == 100
+        assert {"max_input_tokens", "context_window", "profile"}.isdisjoint(parameters)
+    finally:
+        await model.aclose()
 
 
 def test_litellm_output_projection_preserves_reasoning_and_provider_summary():
@@ -145,8 +198,9 @@ def test_litellm_output_projection_preserves_redacted_reasoning_payload_marker()
     ]
 
 
-def test_litellm_unified_reasoning_fields_use_ordered_carrier_blocks():
+def test_litellm_unified_reasoning_fields_use_ordered_carrier_blocks(direct_proxy_routes):
     model = BoxteamLiteLLMChatModel(
+        proxy_routes=direct_proxy_routes,
         model="openai/test-model",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -217,8 +271,8 @@ def test_litellm_unified_reasoning_fields_use_ordered_carrier_blocks():
     assert "reasoning_items" not in message.additional_kwargs
 
 
-def test_chat_completions_mode_forwards_stable_prompt_cache_key():
-    provider = _provider("chat_completions")
+def test_chat_completions_mode_forwards_stable_prompt_cache_key(direct_proxy_routes):
+    provider = _provider("chat_completions", direct_proxy_routes)
     api_mode = provider["api_mode"]
     assert isinstance(api_mode, dict)
     api_mode["request_features"] = {"prompt_cache_key": True}
@@ -229,14 +283,12 @@ def test_chat_completions_mode_forwards_stable_prompt_cache_key():
     )
 
     assert isinstance(model, BoxteamLiteLLMChatModel)
-    assert model._client_params["extra_body"] == {
-        "prompt_cache_key": "session-chat-cache"
-    }
+    assert model._client_params["prompt_cache_key"] == "session-chat-cache"
 
 
-def test_chat_completions_mode_omits_cache_key_without_capability():
+def test_chat_completions_mode_omits_cache_key_without_capability(direct_proxy_routes):
     model = build_model_from_provider(
-        _provider("chat_completions"),
+        _provider("chat_completions", direct_proxy_routes),
         {},
         prompt_cache_key="session-chat-cache",
     )
@@ -245,8 +297,8 @@ def test_chat_completions_mode_omits_cache_key_without_capability():
     assert "extra_body" not in model._client_params
 
 
-def test_chat_completions_reasoning_replay_capability_configures_model():
-    provider = _provider("chat_completions")
+def test_chat_completions_reasoning_replay_capability_configures_model(direct_proxy_routes):
+    provider = _provider("chat_completions", direct_proxy_routes)
 
     model = build_model_from_provider(provider, {})
 
@@ -254,8 +306,8 @@ def test_chat_completions_reasoning_replay_capability_configures_model():
     assert model.reasoning_content_replay is True
 
 
-def test_chat_completions_thinking_blocks_configures_model_projection():
-    provider = _provider("chat_completions")
+def test_chat_completions_thinking_blocks_configures_model_projection(direct_proxy_routes):
+    provider = _provider("chat_completions", direct_proxy_routes)
     provider["api_mode"] = {
         "protocol": "chat_completions",
         "model_info": {"supports_function_calling": True, "supports_reasoning": True},
@@ -269,9 +321,11 @@ def test_chat_completions_thinking_blocks_configures_model_projection():
     assert model.thinking_blocks_replay is True
 
 
-def test_anthropic_messages_mode_uses_litellm_chat_model():
+def test_anthropic_messages_mode_uses_litellm_chat_model(direct_proxy_routes):
     provider = {
-        "id": "anthropic-test",
+        "proxy_routes": direct_proxy_routes,
+        "provider_id": "anthropic-test",
+        "model_id": "general",
         "endpoint": "https://example.com/anthropic",
         "model": "claude-test",
         "api_key": "test-key",
@@ -295,19 +349,18 @@ def test_anthropic_messages_mode_uses_litellm_chat_model():
     assert model.thinking_blocks_replay is True
 
 
-def test_anthropic_history_projects_direct_content_to_thinking_blocks():
+def test_anthropic_history_projects_direct_content_to_thinking_blocks(direct_proxy_routes, provider_workspace_scope):
     from langchain_core.messages import AIMessage
 
     from app.agents.providers.output_normalization import build_ai_message_content
 
-    model = BoxteamLiteLLMChatModel(
-        model="claude-test",
-        api_key="test-key",
-        api_base="https://example.com/anthropic",
-        custom_llm_provider="anthropic",
-        provider_id="anthropic-test",
-        thinking_blocks_replay=True,
-    )
+    provider = _provider("chat_completions", direct_proxy_routes)
+    provider.update(model="claude-test", endpoint="https://example.com/anthropic",
+                    custom_llm_provider="anthropic", provider_id="anthropic-test")
+    provider["api_mode"] = {"protocol": "anthropic_messages", "model_info": {"supports_reasoning": True},
+                            "supports_reasoning": {"thinking_blocks": {"thinking": True, "redacted_thinking": False}}}
+    model = build_model_from_provider(provider, {}, gateway_id="gateway-test", invocation_purpose="tool_test")
+    assert model.model_source is not None
     message = AIMessage(
         content=build_ai_message_content(
             "最终回答",
@@ -317,7 +370,7 @@ def test_anthropic_history_projects_direct_content_to_thinking_blocks():
                 {"type": "redacted_thinking", "data": "sealed"},
             ],
         ),
-        response_metadata={"provider_id": "anthropic-test"},
+        response_metadata={"provider_id": "anthropic-test", "model_source": model.model_source.to_dict()},
     )
 
     projected = model._convert_messages_to_dicts([message])[0]
@@ -328,10 +381,11 @@ def test_anthropic_history_projects_direct_content_to_thinking_blocks():
     ]
 
 
-def test_anthropic_history_drops_reasoning_for_unsupported_target():
+def test_anthropic_history_keeps_public_thinking_text_without_replaying_private_blocks(direct_proxy_routes):
     from langchain_core.messages import AIMessage
 
     model = BoxteamLiteLLMChatModel(
+        proxy_routes=direct_proxy_routes,
         model="claude-test",
         api_key="test-key",
         api_base="https://example.com/anthropic",
@@ -360,7 +414,8 @@ def test_anthropic_history_drops_reasoning_for_unsupported_target():
 
     projected = model._convert_messages_to_dicts([message])[0]
 
-    assert projected["content"] == [{"type": "text", "text": "可见回答"}]
+    assert projected["content"] == [{"type": "text", "text": "思考"}, {"type": "text", "text": "可见回答"}]
+    assert "thinking_blocks" not in projected and "sealed" not in str(projected)
     assert projected["tool_calls"] == [
         {
             "type": "function",
@@ -373,39 +428,42 @@ def test_anthropic_history_drops_reasoning_for_unsupported_target():
     ]
 
 
-def test_responses_mode_uses_encrypted_reasoning_and_stable_cache_key():
+def test_responses_mode_uses_encrypted_reasoning_and_stable_cache_key(direct_proxy_routes):
     model = build_model_from_provider(
-        _provider("responses"),
+        _provider("responses", direct_proxy_routes),
         {},
         prompt_cache_key="session-123",
     )
     assert isinstance(model, BoxteamOpenAIResponsesModel)
     assert isinstance(model, BoxteamLiteLLMChatModel)
-    assert is_tracked_chat_model_event(type(model).__name__)
+    assert is_chat_model_run_name(type(model).__name__)
     assert model.responses_store is False
     assert model.responses_include == ["reasoning.encrypted_content"]
     assert model._client_params["prompt_cache_key"] == "session-123"
 
 
-def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(monkeypatch):
+def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(direct_proxy_routes, monkeypatch):
     monkeypatch.setattr(
         "app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory",
         lambda: None,
     )
     monkeypatch.setattr(
-        "app.runtime.chatgpt_auth.ensure_chatgpt_oauth_ready",
-        lambda _token_dir: None,
+        "app.runtime.chatgpt_auth.prepare_chatgpt_oauth",
+        lambda _token_dir, **_kwargs: ChatGPTCredential("test-oauth-token", None),
     )
     monkeypatch.setattr(
         "app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities",
         lambda _: False,
     )
     provider = {
-        "id": "backup_4",
+        "proxy_routes": direct_proxy_routes,
+        "provider_id": "backup_4",
+        "auth_proxy_routes": ProxyRoutes(()),
+        "model_id": "general",
         "endpoint": "https://chatgpt.com/backend-api/codex",
         "model": "gpt-5.6-luna",
         "custom_llm_provider": "chatgpt",
-        "api_mode": _provider("responses")["api_mode"],
+        "api_mode": _provider("responses", direct_proxy_routes)["api_mode"],
         "auth": {"type": "oauth", "method": "chatgpt"},
     }
 
@@ -431,80 +489,137 @@ def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(monkeypatch):
     assert payload["litellm_session_id"] == "ses_chatgpt_cache_affinity"
 
 
-def test_runtime_skips_invalid_fallback_without_blocking_selected_provider(
-    monkeypatch,
+def test_runtime_skips_invalid_fallback_without_blocking_selected_model(
+    direct_proxy_routes, monkeypatch,
 ):
     primary_model = MagicMock(spec=BaseChatModel)
-    providers = [_provider("responses"), _provider("responses")]
-    providers[0]["id"] = "selected"
-    providers[1]["id"] = "broken-fallback"
+    primary_model.model_source = None
+    primary_model.cooldown_identity = "model:selected"
+    providers = [_provider("responses", direct_proxy_routes), _provider("responses", direct_proxy_routes)]
+    providers[0]["model_id"] = "selected"
+    providers[1]["model_id"] = "broken-fallback"
+    selected = ModelReferenceDTO(provider_id="provider-test", model_id="selected")
 
     class ConfigServiceStub:
-        def get_revision(self):
-            return "config:runtime-fallback"
+        model_cooldowns = ModelCooldowns()
 
-        def get_agent_runtime_config(self, _agent_id, *, preferred_provider_id=None):
-            assert preferred_provider_id == "selected"
-            return {"providers": providers, "system_prompt": "test", "runtime_identity_description": ""}
+        def get_snapshot(self):
+            return None
 
-    def build(provider, _runtime, *, prompt_cache_key=None):
+        def use_snapshot(self, _snapshot):
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+        def expand_llm_model(self, candidate):
+            return candidate
+
+    def build(provider, _runtime, *, prompt_cache_key=None, gateway_id=None, invocation_purpose="agent"):
         assert prompt_cache_key is None
-        if provider["id"] == "broken-fallback":
+        assert gateway_id is None
+        if provider["model_id"] == "broken-fallback":
             raise ValueError("fallback 配置损坏")
         return primary_model
 
-    monkeypatch.setattr("app.agents.agent_factory.build_model_from_provider", build)
+    monkeypatch.setattr("app.runtime.provider_model.build_model_from_provider", build)
 
-    runtime = build_runtime_for_agent(
+    model_setup = prepare_agent_model(
         "default",
         config_service=ConfigServiceStub(),
-        preferred_provider_id="selected",
+        model_plan={"models": providers, "system_prompt": "test", "runtime_identity_description": "",
+                    "config_revision": "config:runtime-fallback"},
     )
 
-    assert runtime["model"] is primary_model
-    assert runtime["model_routing"]._candidates[0].provider_id == "selected"
-    assert len(runtime["model_routing"]._candidates) == 1
+    assert model_setup.model is primary_model
+    candidate = model_setup.routing_middleware._candidates[0]
+    assert (candidate.provider_id, candidate.model_id) == (selected.provider_id, selected.model_id)
+    assert len(model_setup.routing_middleware._candidates) == 1
 
 
-def test_runtime_reports_invalid_selected_provider(monkeypatch):
-    providers = [_provider("responses")]
-    providers[0]["id"] = "broken-selected"
+@pytest.mark.parametrize("oauth", [False, True], ids=["api-key", "oauth"])
+def test_plan_candidates_share_provider_cooldown_across_invocation_purposes(
+    provider_workspace_scope, direct_proxy_routes, monkeypatch, oauth,
+):
+    provider = _provider("responses", direct_proxy_routes)
+    account_id = "account-one"
+    if oauth:
+        provider.update(
+            endpoint="https://chatgpt.com/backend-api/codex", custom_llm_provider="chatgpt",
+            auth={"type": "oauth", "method": "chatgpt"}, auth_proxy_routes=direct_proxy_routes,
+            api_key="", credential_source=None,
+        )
+        monkeypatch.setattr("app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory", lambda: None)
+        monkeypatch.setattr("app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities", lambda _: False)
+        monkeypatch.setattr("app.runtime.chatgpt_auth.prepare_chatgpt_oauth",
+                            lambda _token_dir, **_kwargs: ChatGPTCredential("test-token", account_id))
+    config = SimpleNamespace(model_cooldowns=ModelCooldowns(), expand_llm_model=dict)
+    agent, = build_model_plan_candidates(config, {"models": [provider]}, gateway_id="gateway-test", release=lambda _: None)
+    derived, = build_model_plan_candidates(config, {"models": [provider]}, invocation_purpose="derived", release=lambda _: None)
+    compaction, = build_model_plan_candidates(config, {"models": [provider]}, invocation_purpose="compaction", release=lambda _: None)
+    account_id = "account-two"
+    rotated = provider if oauth else {**provider, "api_key": "different-test-key"}
+    after_rotation, = build_model_plan_candidates(config, {"models": [rotated]}, invocation_purpose="compaction", release=lambda _: None)
+
+    assert agent.cooldown is derived.cooldown is compaction.cooldown
+    assert after_rotation.cooldown is not compaction.cooldown
+
+
+def test_runtime_reports_invalid_selected_model(direct_proxy_routes, monkeypatch):
+    providers = [_provider("responses", direct_proxy_routes)]
+    providers[0]["model_id"] = "broken-selected"
 
     class ConfigServiceStub:
-        def get_revision(self):
-            return "config:runtime-fallback"
+        def get_snapshot(self):
+            return None
 
-        def get_agent_runtime_config(self, _agent_id, *, preferred_provider_id=None):
-            return {"providers": providers, "system_prompt": "test", "runtime_identity_description": ""}
+        def use_snapshot(self, _snapshot):
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+        def expand_llm_model(self, candidate):
+            return candidate
 
     monkeypatch.setattr(
-        "app.agents.agent_factory.build_model_from_provider",
+        "app.runtime.provider_model.build_model_from_provider",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("配置损坏")),
     )
 
     with pytest.raises(
         RuntimeError,
-        match="当前选择的模型配置不可用.*broken-selected.*配置损坏",
+        match="当前选择的模型配置不可用.*provider_id=provider-test, model_id=broken-selected.*配置损坏",
     ):
-        build_runtime_for_agent(
+        prepare_agent_model(
             "default",
             config_service=ConfigServiceStub(),
-            preferred_provider_id="broken-selected",
+            model_plan={"models": providers, "system_prompt": "test", "runtime_identity_description": "",
+                    "config_revision": "config:runtime-fallback"},
         )
 
 
-def test_chatgpt_provider_rejects_missing_oauth_config():
-    provider = _provider("responses")
+def test_chatgpt_provider_rejects_missing_oauth_config(direct_proxy_routes):
+    provider = _provider("responses", direct_proxy_routes)
     provider["custom_llm_provider"] = "chatgpt"
 
     with pytest.raises(ValueError, match="auth.type='oauth'"):
         build_model_from_provider(provider, {})
 
 
-def test_responses_history_replays_encrypted_reasoning_without_server_id():
+def test_chatgpt_nonstream_is_rejected_before_loading_oauth_credentials(direct_proxy_routes, monkeypatch):
+    provider = _provider("responses", direct_proxy_routes)
+    provider.update(custom_llm_provider="chatgpt", auth={"type": "oauth", "method": "chatgpt"})
+    provider["api_mode"]["streaming"] = False
+    monkeypatch.setattr("app.runtime.chatgpt_auth.ensure_chatgpt_oauth_ready",
+                        lambda *_args: pytest.fail("非流式拒绝不应加载 OAuth 凭据"))
+    with pytest.raises(ValueError, match="不能以聚合流代替非流式"):
+        build_model_from_provider(provider, {})
+
+
+def test_responses_history_replays_encrypted_reasoning_without_server_id(direct_proxy_routes, provider_workspace_scope):
     from langchain_core.messages import AIMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, gateway_id="gateway-test", invocation_purpose="tool_test")
+    assert model.model_source is not None
     message = AIMessage(
         content=[
             {
@@ -516,7 +631,7 @@ def test_responses_history_replays_encrypted_reasoning_without_server_id():
                 "summary": [],
             }
         ],
-        response_metadata={"provider_id": "provider-test"},
+        response_metadata={"provider_id": "provider-test", "model_source": model.model_source.to_dict()},
     )
     payload = model._responses_payload([message], None, {})
     assert payload["input"] == [
@@ -528,10 +643,11 @@ def test_responses_history_replays_encrypted_reasoning_without_server_id():
     ]
 
 
-def test_responses_attachment_history_drops_reasoning_output_content():
+def test_responses_attachment_history_drops_reasoning_output_content(direct_proxy_routes, provider_workspace_scope):
     from langchain_core.messages import AIMessage, HumanMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, gateway_id="gateway-test", invocation_purpose="tool_test")
+    assert model.model_source is not None
     payload = model._responses_payload(
         [
             HumanMessage(content="先处理上一条请求"),
@@ -549,7 +665,7 @@ def test_responses_attachment_history_drops_reasoning_output_content():
                     },
                     {"type": "text", "text": "上一条请求已完成"},
                 ],
-                response_metadata={"provider_id": "provider-test"},
+                response_metadata={"provider_id": "provider-test", "model_source": model.model_source.to_dict()},
             ),
             HumanMessage(
                 content=[
@@ -581,11 +697,11 @@ def test_responses_attachment_history_drops_reasoning_output_content():
 
 
 def test_responses_payload_final_boundary_drops_reintroduced_reasoning_content(
-    monkeypatch,
+    direct_proxy_routes, monkeypatch,
 ):
     from langchain_core.messages import AIMessage, HumanMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     legacy_history = [
         AIMessage(
             content=[
@@ -615,10 +731,10 @@ def test_responses_payload_final_boundary_drops_reintroduced_reasoning_content(
     assert "content" not in payload["input"][0]
 
 
-def test_responses_history_drops_unportable_provider_reasoning_id():
+def test_responses_history_drops_unportable_provider_reasoning_id(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     history = [
         HumanMessage(content="执行任务"),
         AIMessage(
@@ -648,10 +764,10 @@ def test_responses_history_drops_unportable_provider_reasoning_id():
     assert "provider_part_id" not in str(payload)
 
 
-def test_responses_history_drops_encrypted_reasoning_from_another_provider():
+def test_responses_history_drops_encrypted_reasoning_from_another_provider(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     history = [
         HumanMessage(content="跨模型继续"),
         AIMessage(
@@ -673,35 +789,21 @@ def test_responses_history_drops_encrypted_reasoning_from_another_provider():
     assert any(item.get("type") == "message" for item in payload["input"])
 
 
-def test_responses_native_projection_skips_reasoning_items_and_keeps_text():
+@pytest.mark.parametrize("text", [None, "上一轮工具调用已完成"])
+def test_responses_native_projection_omits_empty_reasoning_and_preserves_message_text(text):
     from app.services.infrastructure.rollout_context.provider.native_request import (
-        _text_blocks,
+        project_message_inputs,
     )
 
-    # 这个回归用例锁定实际会话中出现的 assistant structured_content 形状：
-    # reasoning_items 是 provider 扩展，普通 text 才是 Responses message content。
-    reasoning_and_text = [
-        {
-            "type": "reasoning_items",
-            "reasoning_items": [{"type": "reasoning", "summary": []}],
-        },
-        {"type": "text", "text": "上一轮工具调用已完成"},
-    ]
-    assert _text_blocks(reasoning_and_text, role="assistant") == [{
-        "type": "output_text",
-        "text": "上一轮工具调用已完成",
-    }]
-
-
-def test_responses_native_projection_drops_reasoning_only_assistant_content():
-    from app.services.infrastructure.rollout_context.provider.native_request import (
-        _text_blocks,
+    content = [{"type": "reasoning_items", "reasoning_items": [{"type": "reasoning", "summary": []}]}]
+    if text is not None:
+        content.append({"type": "text", "text": text})
+    inputs, losses = project_message_inputs(
+        {"type": "ai", "data": {"content": content}},
+        target_source=None, target_capabilities=frozenset({"reasoning_items"}),
     )
-
-    assert _text_blocks(
-        [{"type": "reasoning_items", "reasoning_items": [{"type": "reasoning"}]}],
-        role="assistant",
-    ) == []
+    assert inputs == ([] if text is None else [{"role": "assistant", "content": [{"type": "output_text", "text": text}]}])
+    assert losses == []
 
 
 def test_responses_native_projection_rejects_unknown_system_block():
@@ -713,10 +815,10 @@ def test_responses_native_projection_rejects_unknown_system_block():
         _text_blocks([{"type": "provider_private_extension"}], role="system")
 
 
-def test_responses_history_keeps_tool_call_when_dropping_unportable_reasoning():
+def test_responses_history_keeps_tool_call_when_dropping_unportable_reasoning(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     history = [
         HumanMessage(content="读取 README"),
         AIMessage(
@@ -754,10 +856,10 @@ def test_responses_history_keeps_tool_call_when_dropping_unportable_reasoning():
     )
 
 
-def test_responses_history_reconstructs_content_function_call_before_result():
+def test_responses_history_reconstructs_content_function_call_before_result(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     payload = model._responses_payload(
         [
             HumanMessage(content="读取 README"),
@@ -793,10 +895,10 @@ def test_responses_history_reconstructs_content_function_call_before_result():
     )
 
 
-def test_responses_history_drops_unpaired_tool_result_and_allows_continuation():
+def test_responses_history_drops_unpaired_tool_result_and_allows_continuation(direct_proxy_routes):
     from langchain_core.messages import HumanMessage, ToolMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
 
     payload = model._responses_payload(
         [
@@ -816,11 +918,11 @@ def test_responses_history_drops_unpaired_tool_result_and_allows_continuation():
     )
 
 
-def test_responses_history_drops_stale_unfinished_tool_segment_at_new_job_boundary():
+def test_responses_history_drops_stale_unfinished_tool_segment_at_new_job_boundary(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage
 
     stale_call_id = "call_mnM0tiEs03n5IxxaST3"
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     payload = model._responses_payload(
         [
             HumanMessage(content="旧 job 的任务"),
@@ -849,11 +951,11 @@ def test_responses_history_drops_stale_unfinished_tool_segment_at_new_job_bounda
     )
 
 
-def test_responses_history_drops_late_tool_result_after_job_boundary():
+def test_responses_history_drops_late_tool_result_after_job_boundary(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
     stale_call_id = "call_mnM0tiEs03n5IxxaST3"
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
 
     payload = model._responses_payload(
         [
@@ -880,11 +982,17 @@ def test_responses_history_drops_late_tool_result_after_job_boundary():
     assert "新 job 的用户消息" in serialized
 
 
-def test_responses_history_isolates_previous_tool_transactions_and_internal_reminder():
+def test_responses_history_isolates_previous_tool_transactions_and_internal_reminder(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+    from app.prompting import internal_message_factory
+
+    reminder = internal_message_factory.build(
+        kind="checkpoint_reminder", control="用户主动取消旧任务。请停止当前输出。",
+    )
+
     stale_call_id = "call_QWLcaGAtSpzygm4gaup0JyJS"
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     payload = model._responses_payload(
         [
             HumanMessage(content="旧任务"),
@@ -901,12 +1009,8 @@ def test_responses_history_isolates_previous_tool_transactions_and_internal_remi
             ),
             ToolMessage(content="旧工具结果", tool_call_id=stale_call_id),
             HumanMessage(
-                content=(
-                    "<system_reminder>\n"
-                    "用户主动取消旧任务。请停止当前输出。\n"
-                    "</system_reminder>"
-                ),
-                response_metadata={"internal": True},
+                content=reminder.content,
+                response_metadata=reminder.metadata,
             ),
             HumanMessage(content="当前任务只读取 project.godot"),
         ],
@@ -923,11 +1027,25 @@ def test_responses_history_isolates_previous_tool_transactions_and_internal_remi
     )
 
 
-def test_responses_history_recovers_from_persisted_orphan_tool_result():
+def test_responses_payload_preserves_user_literal_tag_and_tool_retry(direct_proxy_routes):
+    from langchain_core.messages import HumanMessage
+
+    from app.prompting import internal_message_factory
+
+    user = "<system_reminder>请解释这个标签</system_reminder>"
+    retry = internal_message_factory.build(kind="tool_test_retry", control="继续调用测试工具。")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
+    payload = model._responses_payload([
+        HumanMessage(content=user), HumanMessage(content=retry.content, response_metadata=retry.metadata),
+    ], None, {})
+    assert [item["content"] for item in payload["input"]] == [user, retry.content]
+
+
+def test_responses_history_recovers_from_persisted_orphan_tool_result(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
     orphan_call_id = "call_EgMF1XbUORJwSX5TTOXTBmBg"
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
 
     payload = model._responses_payload(
         [
@@ -952,11 +1070,11 @@ def test_responses_history_recovers_from_persisted_orphan_tool_result():
     assert "新 job 继续执行" in serialized
 
 
-def test_responses_history_replays_image_tool_result_as_portable_text_pair():
+def test_responses_history_replays_image_tool_result_as_portable_text_pair(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
     call_id = "call_UDf0yQNxKcvfzQMU265h0Egf"
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
     payload = model._responses_payload(
         [
             HumanMessage(content="继续处理附件任务"),
@@ -1004,10 +1122,11 @@ def test_responses_history_replays_image_tool_result_as_portable_text_pair():
     )
 
 
-def test_responses_payload_converts_image_and_replays_encrypted_reasoning():
+def test_responses_payload_converts_image_and_replays_encrypted_reasoning(direct_proxy_routes, provider_workspace_scope):
     from langchain_core.messages import AIMessage, HumanMessage
 
-    model = build_model_from_provider(_provider("responses"), {}, invocation_purpose="tool_test")
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, gateway_id="gateway-test", invocation_purpose="tool_test")
+    assert model.model_source is not None
     history = [
         HumanMessage(
             content=[
@@ -1027,7 +1146,7 @@ def test_responses_payload_converts_image_and_replays_encrypted_reasoning():
                 },
                 {"type": "text", "text": "图片中有测试图案"},
             ],
-            response_metadata={"provider_id": "provider-test"},
+            response_metadata={"provider_id": "provider-test", "model_source": model.model_source.to_dict()},
         ),
     ]
 
@@ -1110,8 +1229,9 @@ def test_responses_output_text_only_normalizes_type_without_dropping_fields():
     }
 
 
-def test_responses_stream_keeps_one_portable_reasoning_item() -> None:
+def test_responses_stream_keeps_one_portable_reasoning_item(direct_proxy_routes) -> None:
     model = BoxteamOpenAIResponsesModel(
+        proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -1165,8 +1285,9 @@ def test_responses_stream_keeps_one_portable_reasoning_item() -> None:
     }
 
 
-def test_responses_summary_delta_emits_reasoning_text_block() -> None:
+def test_responses_summary_delta_emits_reasoning_text_block(direct_proxy_routes) -> None:
     model = BoxteamOpenAIResponsesModel(
+        proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -1175,6 +1296,7 @@ def test_responses_summary_delta_emits_reasoning_text_block() -> None:
     event = SimpleNamespace(
         type="response.reasoning_summary_text.delta",
         item_id="rs_summary",
+        summary_index=0,
         delta="先读取 README",
     )
 
@@ -1196,13 +1318,17 @@ def test_responses_summary_delta_emits_reasoning_text_block() -> None:
             "text": "先读取 README",
         }
     ]
+    assert block["summary"] == [
+        {"index": 0, "type": "summary_text", "text": "先读取 README"}
+    ]
     assert isinstance(block["id"], str)
     assert block["index"] == 0
     assert block["extras"] == {"provider_part_id": "rs_summary"}
 
 
-def test_responses_empty_added_summary_does_not_emit_empty_reasoning_block() -> None:
+def test_responses_empty_added_summary_does_not_emit_empty_reasoning_block(direct_proxy_routes) -> None:
     model = BoxteamOpenAIResponsesModel(
+        proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -1229,8 +1355,9 @@ def test_responses_empty_added_summary_does_not_emit_empty_reasoning_block() -> 
     assert chunk is None
 
 
-def test_responses_interleaved_function_call_deltas_keep_call_identity() -> None:
+def test_responses_interleaved_function_call_deltas_keep_call_identity(direct_proxy_routes) -> None:
     model = BoxteamOpenAIResponsesModel(
+        proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -1328,8 +1455,9 @@ def test_responses_interleaved_function_call_deltas_keep_call_identity() -> None
 
 
 @pytest.mark.asyncio
-async def test_responses_empty_function_call_arguments_remain_incomplete_after_model_finish() -> None:
+async def test_responses_empty_function_call_arguments_remain_incomplete_after_model_finish(direct_proxy_routes) -> None:
     model = BoxteamOpenAIResponsesModel(
+        proxy_routes=direct_proxy_routes,
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -1450,22 +1578,23 @@ def test_responses_stream_terminal_event_records_complete_upstream_response():
 
 
 @pytest.mark.parametrize("event_type", ["response.failed", "error"])
-def test_responses_failure_events_are_marked_as_provider_failures(event_type: str):
+def test_responses_failure_events_are_marked_as_provider_failures(event_type: str, monkeypatch):
     model = BoxteamOpenAIResponsesModel(
         model="gpt-test",
         api_key="test-key",
         custom_llm_provider="openai",
         invocation_purpose="tool_test",
+        proxy_routes=ProxyRoutes(()),
+        streaming=True,
     )
-
-    with pytest.raises(RuntimeError, match="LiteLLM Responses 请求失败") as raised:
-        model._convert_response_event(
-            SimpleNamespace(type=event_type),
-            current_index=-1,
-            current_output_index=-1,
-            current_sub_index=-1,
-            part_state=_StreamPartState(),
-            original_schema=None,
-        )
-
-    assert is_provider_failure(raised.value)
+    monkeypatch.setattr(
+        "app.agents.providers.openai_responses.litellm.responses",
+        lambda **_kwargs: iter([SimpleNamespace(type=event_type, message="upstream exposed test-key")]),
+    )
+    try:
+        with pytest.raises(RuntimeError, match="LiteLLM Responses 请求失败") as raised:
+            list(model.stream("hi"))
+        assert is_provider_failure(raised.value)
+        assert "test-key" not in json.dumps(public_error(raised.value))
+    finally:
+        asyncio.run(model.aclose())

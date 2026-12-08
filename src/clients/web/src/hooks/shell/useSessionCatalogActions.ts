@@ -1,11 +1,12 @@
-import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
-import { useCallback, useMemo, useState } from "react";
+import { t } from '../../../../shared/core/i18n/index.js';
+import { gatewayWorkspaceKey, localDefaultWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { browserUuid } from "../../utils/browserUuid";
 import { catalogOutboxParentCreation } from "../../state/session/sessionCatalogOutbox";
 import {
   DEFAULT_SESSION_TITLE,
 } from "../../api";
 import { fetchSessionCatalogSnapshot } from "../../api/session/sessionCatalogOperations";
-import { buildSessionCatalogSyncKeys } from "../sessionResourceExplorer/resourceTreeSync";
 import { errorMessage, isErrorReported } from "../../utils/errorMessage";
 import { listGatewayWorkspaces } from "../../gatewayApi";
 import { HttpRequestError } from "../../api/http";
@@ -13,6 +14,7 @@ import type { GatewayRuntimeGroupRequest, GatewayWorkspace, Session } from "../.
 import type { SessionCatalogOutboxRuntime } from "../session/sessionCatalogOutboxRuntime";
 import { requireGatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import { useSessionForkDialog, type SessionForkDialogInput } from "./useSessionForkDialog";
+import type { SessionCreationOptions } from "../../api/session/sessions";
 
 export interface SessionNameDialogState {
   sessionId: string;
@@ -27,7 +29,6 @@ interface SessionCatalogActionsInput extends Pick<
   apiPort: number;
   activeGatewayWorkspaceId: string | null;
   activeSessionId: string | null;
-  sessionsByWorkspace: ReadonlyMap<string, Session[]>;
   gatewayWorkspaces: GatewayWorkspace[];
   confirm: (options: {
     title: string;
@@ -47,6 +48,7 @@ interface SessionCatalogActionsInput extends Pick<
     title?: string,
     workspaceId?: string | null,
     folderId?: string | null,
+    options?: SessionCreationOptions,
   ) => Promise<Session>;
   openWorkspaceSession: (workspaceId: string, sessionId: string) => Promise<void>;
   removeGatewayWorkspace: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest, force?: boolean) => Promise<void>;
@@ -71,7 +73,6 @@ export function useSessionCatalogActions({
   apiPort,
   activeGatewayWorkspaceId,
   activeSessionId,
-  sessionsByWorkspace,
   gatewayWorkspaces,
   confirm,
   setStatus,
@@ -92,13 +93,12 @@ export function useSessionCatalogActions({
   const [nameDialog, setNameDialog] = useState<SessionNameDialogState | null>(null);
   const [nameDialogSubmitting, setNameDialogSubmitting] = useState(false);
   const [nameDialogError, setNameDialogError] = useState<string | null>(null);
+  // 命令的身份检查覆盖整个原对话框；取消或 owner 接受后结束临时调用，不另存业务状态。
+  const nameDialogAction = useRef<{ assertAccess?: () => void; complete: () => void }>();
+  useEffect(() => () => nameDialogAction.current?.complete(), []);
   const [sessionCatalogRefreshVersions, setSessionCatalogRefreshVersions] =
     useState<ReadonlyMap<string, number>>(new Map());
 
-  const sessionCatalogSyncKeys = useMemo(
-    () => buildSessionCatalogSyncKeys(sessionsByWorkspace),
-    [sessionsByWorkspace],
-  );
   const invalidateSessionCatalog = useCallback((workspaceId: string) => {
     setSessionCatalogRefreshVersions((previous) => {
       const next = new Map(previous);
@@ -109,46 +109,52 @@ export function useSessionCatalogActions({
 
   const { forkSession, ...forkDialogActions } = useSessionForkDialog({
     apiPort,
-    sessionsByWorkspace,
     forkSessionContext,
     readSessionSelectionIntent,
     onForkCreated,
     invalidateSessionCatalog,
   });
 
-  const createSessionInCatalog = async (workspaceId?: string | null) => {
-    setNameDialog(null);
-    setNameDialogError(null);
-    // 顶部“新建会话”属于当前 Gateway 工作区；只有尚未激活工作区时
-    // 才回退到系统默认 home，避免从测试/远程工作区误建到 home。
+  const creationAttempt = useRef<{ identity: string; operationId: string }>();
+  const createInWorkspace = async (workspaceId: string, parentNodeId?: string) => {
+    if (workspaceId !== activeGatewayWorkspaceId) await activateGatewayWorkspace(workspaceId);
+    const identity = JSON.stringify([workspaceId, parentNodeId]);
+    const attempt = creationAttempt.current?.identity === identity ? creationAttempt.current
+      : { identity, operationId: browserUuid() };
+    creationAttempt.current = attempt;
+    try {
+      await createSession(DEFAULT_SESSION_TITLE, workspaceId, parentNodeId, { operation_id: attempt.operationId });
+    } catch (error) {
+      if (creationAttempt.current === attempt && error instanceof HttpRequestError && [400, 404, 422].includes(error.status)) {
+        creationAttempt.current = undefined;
+      }
+      throw error;
+    }
+    if (creationAttempt.current === attempt) creationAttempt.current = undefined;
+    invalidateSessionCatalog(workspaceId);
+  };
+  const createSessionInCatalog = async (workspaceId?: string | null, parentNodeId?: string) => {
+    if (!parentNodeId) {
+      nameDialogAction.current?.complete();
+      nameDialogAction.current = undefined;
+      setNameDialog(null);
+      setNameDialogError(null);
+    }
+    // 显式和已激活目标优先；只有都缺省时才使用入口 Gateway 的当前默认。
     const targetWorkspaceId = workspaceId
       ?? activeGatewayWorkspaceId
-      ?? nullableGatewayWorkspaceKey(gatewayWorkspaces.find((workspace) => workspace.system_default));
+      ?? localDefaultWorkspaceKey(gatewayWorkspaces);
     if (!targetWorkspaceId) {
-      const error = new Error("未找到默认 home 工作区，无法创建会话");
-      setStatus(`创建会话失败: ${error.message}`);
+      const error = new Error(t('navigation.sessions.defaultWorkspaceMissing'));
+      setStatus(t('navigation.sessions.createError', error.message));
       throw error;
     }
     try {
-      if (targetWorkspaceId !== activeGatewayWorkspaceId) {
-        await activateGatewayWorkspace(targetWorkspaceId);
-      }
-      await createSession(DEFAULT_SESSION_TITLE, targetWorkspaceId);
-      invalidateSessionCatalog(targetWorkspaceId);
+      await createInWorkspace(targetWorkspaceId, parentNodeId);
     } catch (error) {
-      setStatus(`创建会话失败: ${errorMessage(error)}`);
+      setStatus(t('navigation.sessions.createError', errorMessage(error)));
       throw error;
     }
-  };
-  const createSessionInFolder = async (
-    workspaceId: string,
-    folderId: string,
-  ) => {
-    if (workspaceId !== activeGatewayWorkspaceId) {
-      await activateGatewayWorkspace(workspaceId);
-    }
-    await createSession(DEFAULT_SESSION_TITLE, workspaceId, folderId);
-    invalidateSessionCatalog(workspaceId);
   };
   const createSessionFolder = async (
     workspaceId: string,
@@ -157,7 +163,7 @@ export function useSessionCatalogActions({
   ) => {
     const runtime = sessionCatalogOutboxRuntime;
     if (!runtime) {
-      throw new Error("Gateway 认证状态尚未就绪，不能新建会话文件夹");
+      throw new Error(t('navigation.catalog.authNotReadyCreateFolder'));
     }
     const workspaceTarget = requireGatewayWorkspaceRequestTarget(gatewayWorkspaces, workspaceId);
     const handle = await runtime.openWorkspace(
@@ -171,14 +177,14 @@ export function useSessionCatalogActions({
         parentCreatedByOperationId: parent?.createdBy },
       { baseCatalogRevision: catalog.catalog_revision },
     );
-    setStatus("会话文件夹已保存本地待同步变更，等待提交");
+    setStatus(t('navigation.folder.savedPending'));
     invalidateSessionCatalog(workspaceId);
     void runtime.waitForTerminal(handle, submitted.operationId)
       .then(() => invalidateSessionCatalog(workspaceId))
       .catch((error: unknown) => {
         invalidateSessionCatalog(workspaceId);
         if (!isErrorReported(error)) runtime.reportError(
-          `新建会话文件夹失败: ${errorMessage(error)}`,
+          t('navigation.folder.createFailed', errorMessage(error)),
         );
       });
   };
@@ -201,43 +207,33 @@ export function useSessionCatalogActions({
     let delegatedRemovalError: unknown;
     void (async () => {
       let groupRequest: GatewayRuntimeGroupRequest | undefined;
-      let impact = "";
       const displayed = gatewayWorkspaces.find((item) => gatewayWorkspaceKey(item) === workspaceId);
       if (displayed?.managed && displayed.connection_kind === "local") {
         const snapshot = await listGatewayWorkspaces(apiPort);
         const target = snapshot.items.find((item) => gatewayWorkspaceKey(item) === workspaceId);
-        if (!target?.managed) throw new Error("工作区已变化，请刷新后重新删除");
+        if (!target?.managed) throw new Error(t('navigation.workspace.changedBeforeDelete'));
         if (target.backend_generation) {
           const members = target.affected_workspace_ids;
           if (!members.length || !members.includes(target.workspace_id)
             || new Set(members).size !== members.length) {
-            throw new Error("Backend 完整成员合同缺失");
+            throw new Error(t('navigation.workspace.backendMembersMissing'));
           }
           groupRequest = {
             expected_backend_generation: target.backend_generation,
             expected_workspace_ids: members,
-            desired_workspace_ids: members.filter((id) => id !== target.workspace_id),
           };
-          const names = members.map((id) => {
-            const member = snapshot.items.find((item) => item.gateway_id === target.gateway_id && item.workspace_id === id);
-            if (!member) throw new Error(`Backend 成员未登记：${id}`);
-            return `• ${member.name}（${id}）`;
-          });
-          impact = `\n\n以下完整组将先排空：\n${names.join("\n")}\n${members.length === 1
-            ? "最后成员退出后将关闭 Backend。"
-            : "其余成员将一起重启，删除目标会退出 Backend。"}`;
         }
       }
       const confirmed = await confirm({
-        title: "删除工作区",
-        message: `从 Web Gateway 列表移除工作区“${workspaceName || workspaceId}”。会话文件不会被删除。${impact}`,
-        confirmText: "删除",
+        title: t('navigation.workspace.delete'),
+        message: t('navigation.workspace.deleteDescription', workspaceName || workspaceId),
+        confirmText: t('navigation.workspace.removeConfirm'),
         danger: true,
       });
       if (!confirmed) return;
       try {
         try {
-          await removeGatewayWorkspace(workspaceId, groupRequest);
+          await removeGatewayWorkspace(workspaceId);
         } catch (error) {
           delegatedRemovalError = error;
           throw error;
@@ -255,22 +251,21 @@ export function useSessionCatalogActions({
           || !("gateway_id" in error.detail) || error.detail.gateway_id !== workspaceOwnerFromKey(workspaceId).gatewayId
           || !("backend_generation" in error.detail) || error.detail.backend_generation !== groupRequest.expected_backend_generation
           || !affectedWorkspaceIds
-          || affectedWorkspaceIds.length !== groupRequest.expected_workspace_ids.length
-          || new Set(affectedWorkspaceIds).size !== groupRequest.expected_workspace_ids.length
-          || groupRequest.expected_workspace_ids.some((id) => !affectedWorkspaceIds.includes(id))) {
-          throw new Error("删除阻塞回执与已确认的 Backend 完整合同不匹配");
+          || affectedWorkspaceIds.length !== 1
+          || affectedWorkspaceIds[0] !== workspaceOwnerFromKey(workspaceId).workspaceId) {
+          throw new Error(t('navigation.workspace.deleteContractMismatch'));
         }
         const blockers = error.detail.blockers.map((blocker: unknown) => {
           if (typeof blocker !== "object" || blocker === null
-            || !("workspace_id" in blocker) || typeof blocker.workspace_id !== "string"
+            || !("workspace_id" in blocker) || blocker.workspace_id !== workspaceOwnerFromKey(workspaceId).workspaceId
             || !("resource_id" in blocker) || typeof blocker.resource_id !== "string"
-            || !("detail" in blocker)) throw new Error("删除阻塞回执缺少完整 blocker 身份");
+            || !("detail" in blocker)) throw new Error(t('navigation.workspace.deleteBlockerMissing'));
           return `${blocker.workspace_id}：${typeof blocker.detail === "string" ? blocker.detail : blocker.resource_id}`;
         });
         const forceConfirmed = await confirm({
-          title: "强制删除工作区",
-          message: `当前删除被阻塞：\n${blockers.join("\n")}\n\n确认后，原完整组内的活动任务将先记录为 interrupted，再关闭或重启 Backend 并删除目标。${impact}`,
-          confirmText: "中断任务并删除",
+          title: t('navigation.workspace.forceDelete'),
+          message: t('navigation.workspace.forceDeleteDescription', blockers.join("\n")),
+          confirmText: t('navigation.workspace.forceDeleteConfirm'),
           danger: true,
         });
         if (forceConfirmed) {
@@ -284,8 +279,8 @@ export function useSessionCatalogActions({
       }
     })().catch((error: unknown) => {
       if (error !== delegatedRemovalError) {
-        setStatus(`删除工作区失败: ${errorMessage(error)}`);
-        onError(`删除工作区失败 (${workspaceId}): ${errorMessage(error)}`);
+        setStatus(t('navigation.workspace.deleteError', errorMessage(error)));
+        onError(t('navigation.workspace.deleteOwnerError', workspaceId, errorMessage(error)));
       }
     });
   };
@@ -293,36 +288,45 @@ export function useSessionCatalogActions({
     sessionId: string,
     currentTitle: string,
     workspaceId: string,
-  ) => {
+    assertAccess?: () => void,
+  ): Promise<void> => {
+    if (nameDialogSubmitting) return Promise.reject(new Error(t('navigation.sessions.renameSubmitting')));
+    assertAccess?.();
+    nameDialogAction.current?.complete();
+    const closed = new Promise<void>((complete) => { nameDialogAction.current = { assertAccess, complete }; });
     setNameDialog({
       sessionId,
       workspaceId,
-      initialTitle: currentTitle || "新会话",
+      initialTitle: currentTitle || t('navigation.sessions.newDefaultTitle'),
     });
     setNameDialogError(null);
+    return closed;
   };
-  const removeSession = (
+  const removeSession = async (
     sessionId: string,
     title: string,
     workspaceId: string,
+    assertAccess?: () => void,
   ) => {
     const label = title || sessionId;
-    void confirm({
-      title: "永久删除会话",
-      message: `永久删除会话“${label}”。如果它包含子会话，将级联删除整棵子会话树及其消息、检查点、日志、附件和运行资源。此操作无法撤销。`,
-      confirmText: "删除",
-      danger: true,
-    }).then(async (confirmed) => {
+    try {
+      assertAccess?.();
+      const confirmed = await confirm({
+        title: t('navigation.sessions.permanentlyDelete'),
+        message: t('navigation.sessions.deleteDescription', label),
+        confirmText: t('navigation.delete'),
+        danger: true,
+      });
       if (!confirmed) {
         return;
       }
+      assertAccess?.();
       await deleteSession(sessionId, workspaceId);
-      // 生命周期动作已刷新并对账被删会话的真实父分支；会话集合变化再驱动
-      // sessionCatalogSyncKeys 刷新其余已展开分支。
-    }).catch((error: unknown) => {
-      setStatus(`删除会话失败: ${errorMessage(error)}`);
-      if (!isErrorReported(error)) onError(`删除会话失败 (${workspaceId}/${sessionId}): ${errorMessage(error)}`);
-    });
+      // 其余已加载分支由权威 navigation 版本失效。
+    } catch (error) {
+      setStatus(t('navigation.sessions.deleteError', errorMessage(error)));
+      if (!isErrorReported(error)) onError(t('navigation.sessions.deleteOwnerError', workspaceId, sessionId, errorMessage(error)));
+    }
   };
   const changeSessionParent = async (
     workspaceId: string,
@@ -338,20 +342,28 @@ export function useSessionCatalogActions({
     }
     setNameDialog(null);
     setNameDialogError(null);
+    nameDialogAction.current?.complete();
+    nameDialogAction.current = undefined;
   };
   const submitNameDialog = (title: string) => {
-    if (!nameDialog) {
+    if (!nameDialog || nameDialogSubmitting) {
       return;
     }
 
     setNameDialogSubmitting(true);
     setNameDialogError(null);
-    const action = renameSession(nameDialog.sessionId, title, nameDialog.workspaceId);
+    const dialogAction = nameDialogAction.current;
+    const action = Promise.resolve().then(() => {
+      dialogAction?.assertAccess?.();
+      return renameSession(nameDialog.sessionId, title, nameDialog.workspaceId);
+    });
 
     void action
       .then(() => {
         invalidateSessionCatalog(nameDialog.workspaceId);
         setNameDialog(null);
+        dialogAction?.complete();
+        nameDialogAction.current = undefined;
       })
       .catch((error: unknown) => {
         setNameDialogError(errorMessage(error));
@@ -367,10 +379,8 @@ export function useSessionCatalogActions({
     nameDialogSubmitting,
     nameDialogError,
     sessionCatalogRefreshVersions,
-    sessionCatalogSyncKeys,
     invalidateSessionCatalog,
     createSessionInCatalog,
-    createSessionInFolder,
     createSessionFolder,
     handleSessionFolderDeleted,
     selectAgentSession,

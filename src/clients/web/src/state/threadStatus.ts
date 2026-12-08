@@ -1,0 +1,63 @@
+import type { ConversationView } from "../types/frontend";
+import type { SessionTurnTimeline } from "./session/turnTimeline";
+import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
+
+export interface ThreadSystemNotice {
+  id: string;
+  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "history-sync" | "execution-sync";
+  message: string;
+  diagnostic?: string;
+  onDismiss?: () => void;
+  onRetry?: () => void;
+  hint?: string;
+  details?: Record<string, unknown> | null;
+  location?: TranscriptNodeKey;
+}
+
+export function threadExecutionNotice(conversation: ConversationView): ThreadSystemNotice | null {
+  const historical = conversation.displayMode === "history";
+  const failed = historical ? conversation.turnStatus === "failed" || conversation.turnStatus === "timed_out"
+    : conversation.messageStream?.streamStatus === "failed";
+  if (!failed) return null;
+  const failure = historical ? conversation.turnFailure : conversation.messageStream?.failure;
+  return {
+    id: conversation.turnId ?? conversation.conversationId,
+    kind: "execution", message: failure?.message ?? "", details: failure?.details,
+    location: conversation.turnId ? { source_ref: { kind: "turn", id: conversation.turnId }, slot: "header" } : undefined,
+  };
+}
+
+/** 当前提示随最近一次执行状态更新，排队和接收结果未知各自留在原入口。 */
+export function latestThreadExecutionNotice(conversations: readonly ConversationView[], hasNewerHistory: boolean): ThreadSystemNotice | null {
+  const latest = conversations.findLast(item => item.displayMode === "history"
+    ? !hasNewerHistory : Boolean(item.jobId && item.status !== "queued"));
+  return latest ? threadExecutionNotice(latest) : null;
+}
+
+export interface ThreadStatusInput {
+  conversations: readonly ConversationView[];
+  timeline: SessionTurnTimeline | null;
+  activeJobId: string | null;
+  active: boolean;
+  syncError?: string | null;
+}
+
+/** 只统计后端已接受的队列；提交结果未知不能冒充已排队。 */
+export function queuedThreadMessages(conversations: readonly ConversationView[]): ConversationView[] {
+  return conversations.filter(item => item.pending && item.status === "queued" && (item.jobId || item.queueThreadRevision !== undefined)
+    && !item.activeJobOverlay && item.userMessage && item.queueDispatchPolicy)
+    .sort((a, b) => (a.pendingPosition ?? Number.MAX_SAFE_INTEGER) - (b.pendingPosition ?? Number.MAX_SAFE_INTEGER));
+}
+
+/** 原始同步错误交给输出；已完成轮次的旧连接状态不产生新错误。 */
+export function threadStatusSyncError({ conversations, timeline, activeJobId, syncError }: ThreadStatusInput): string | null {
+  const historyError = syncError || timeline?.error;
+  if (historyError) return historyError;
+  const current = activeJobId ? conversations.find(item => item.jobId === activeJobId)
+    : [...conversations].reverse().find(item => item.jobId && item.status !== "queued");
+  const stream = current?.messageStream;
+  const terminal = Boolean(stream && stream.streamStatus !== "open" && stream.streamStatus !== "interrupting")
+    || current?.status === "done" || current?.status === "error" && !current.pending;
+  return !terminal && stream && ["disconnected", "gap", "retry_exhausted"].includes(stream.connectionStatus)
+    ? stream.protocolError ?? null : null;
+}

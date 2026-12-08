@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from app.agents.agent_factory import build_model_from_provider
+from app.runtime.provider_model import build_model_from_provider
 from app.services.infrastructure.config_service import ConfigService
 
 # 标记：真实 API 测试必须显式开启，避免本机残留凭据让单元测试访问网络。
@@ -47,12 +47,16 @@ def config_service():
     )
 
 
-@pytest.fixture(scope="module")
-def live_reasoning_model(config_service):
+@pytest_asyncio.fixture(scope="module")
+async def live_reasoning_model(config_service):
     """真实 Provider 直连测试由构建入口显式标记用途，不伪造 Agent binding。"""
     runtime_config = config_service.get_agent_runtime_config("default")
+    provider_config = runtime_config["models"][0]
+    provider = await config_service.resolve_llm_model({
+        "provider_id": provider_config["provider_id"], "model_id": provider_config["model_id"],
+    })
     return build_model_from_provider(
-        runtime_config["providers"][0], runtime_config, invocation_purpose="tool_test",
+        provider, runtime_config, invocation_purpose="tool_test",
     )
 
 

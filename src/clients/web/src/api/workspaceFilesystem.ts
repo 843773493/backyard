@@ -17,19 +17,19 @@ import type {
 import {
   BULK_FILE_OPERATION_TIMEOUT_MS,
   DEFAULT_API_REQUEST_TIMEOUT_MS,
-  getApiBaseUrl,
-  getGatewayToken,
   onGatewayTokenInvalidated,
   requestGatewayResponse,
   requestJson,
   unwrapApiData,
   workspaceHeader,
 } from "./http";
+import { sendWorkspaceUpload } from "./workspaceFileTransfers";
+import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
 import { awaitWithAbort } from "../utils/abortable";
 
 
 /**
- * 后端 /files/upload 与 /files/paste 的批量上限（File/Form/Field 的 max_length=100）。
+ * 工作区文件传输和文件粘贴入口的批量上限。
  * 超出时 FastAPI 返回 422 且 detail 是英文 Pydantic 校验原文，用户无法据此判断
  * 是文件数量问题，因此必须在发请求前拦住并给出可执行的中文提示。
  */
@@ -97,13 +97,14 @@ export async function getWorkspaceFiles(
   path = "",
   workspaceId?: string | null,
   signal?: AbortSignal,
-  cursor?: string | null,
+  options: { cursor?: string | null; complete?: boolean } = {},
 ): Promise<WorkspaceFileList> {
   const location = decodeFileTreePath(path);
   const query = new URLSearchParams();
   if (location.path) query.set("path", location.path);
   query.set("scope", location.scope);
-  if (cursor) query.set("cursor", cursor);
+  if (options.cursor) query.set("cursor", options.cursor);
+  if (options.complete) query.set("complete", "true");
   const suffix = query.toString();
   const workspaceFileList = unwrapApiData(await requestJson<APIResponse<WorkspaceFileList>>(
     port,
@@ -192,56 +193,45 @@ export async function uploadWorkspaceFileEntries(
   }
   assertBatchWithinLimit(files.length, "上传");
   const { query } = fileTreeLocationQuery(directoryPath);
-  const body = new FormData();
-  for (const file of files) {
-    body.append("files", file.file, file.name);
-    body.append("relative_paths", file.relativePath);
-  }
-  body.append("intent", JSON.stringify(intent));
-  // multipart 上传自行携带 FormData，只共享统一凭据与刷新重试。
-  const response = await requestGatewayResponse(
-    port,
-    `/api/v1/workspace/files/upload?${query.toString()}`,
-    {
-      method: "POST",
-      headers: workspaceHeader(workspaceId),
-      body,
-    },
-  );
-  return unwrapApiData(await response.json() as APIResponse<WorkspaceFileOperationReceipt>);
+  if (!workspaceId) throw new Error("上传需要明确的 Gateway 和工作区");
+  return sendWorkspaceUpload(port, workspaceId, files, intent, query);
 }
 
 export async function getWorkspaceFileOperations(port: number, operationIds: readonly string[], workspaceId: string,
-  backendWorkspaceId: string): Promise<WorkspaceFileOperationStatus> {
+  backendWorkspaceId: string, signal?: AbortSignal): Promise<WorkspaceFileOperationStatus> {
   const query = new URLSearchParams({ expected_workspace_id: backendWorkspaceId });
   for (const operationId of operationIds) query.append("operation_id", operationId);
   return unwrapApiData(await requestJson<APIResponse<WorkspaceFileOperationStatus>>(port,
-    `/api/v1/workspace/files/operations?${query}`, { headers: workspaceHeader(workspaceId) }));
+    `/api/v1/workspace/files/operations?${query}`, { headers: workspaceHeader(workspaceId), signal }));
 }
 
 export interface WorkspaceFileDownloadRequest {
-  url: string;
+  port: number;
+  path: string;
   headers: Record<string, string>;
   suggestedName: string;
+  workspace: string | null;
 }
 
-export async function createWorkspaceFileDownloadRequest(
+export type WorkspaceFileDownloadTarget = GatewayWorkspaceRequestTarget & { path: string; name: string };
+
+export function createWorkspaceFileDownloadRequest(
   port: number,
   path: string,
   suggestedName: string,
   workspaceId?: string | null,
-): Promise<WorkspaceFileDownloadRequest> {
-  // TODO: 下载由 FileTransferHost 以 anchor 触发浏览器原生导航，无法在本层包装成
-  // 带刷新重试的 fetch，只能沿用 getGatewayToken 取一次凭据并烘焙进 headers。降级
-  // 行为：若 Gateway 在本调用与 host 发起 fetch 之间轮换本地凭据，下载会以 host 的
-  // 普通 Error 失败且不会重试（非 HttpRequestError，调用方无法按状态码降级）；待把
-  // 下载改为经 requestGatewayResponse 由页面发起后即可与其余入口共享同一屏障。
-  const localToken = await getGatewayToken(port);
-  const { query } = fileTreeLocationQuery(path);
+  attachmentOwner?: { sessionId: string; threadId?: string },
+): WorkspaceFileDownloadRequest {
+  const query = attachmentOwner
+    ? new URLSearchParams({ path, session_id: attachmentOwner.sessionId })
+    : fileTreeLocationQuery(path).query;
+  if (attachmentOwner?.threadId) query.set("thread_id", attachmentOwner.threadId);
   return {
-    url: `${getApiBaseUrl(port)}/api/v1/workspace/files/download?${query.toString()}`,
-    headers: { "X-Local-Token": localToken, ...workspaceHeader(workspaceId) },
+    port,
+    path: `/api/v1/workspace/files/download?${query.toString()}`,
+    headers: workspaceHeader(workspaceId),
     suggestedName,
+    workspace: workspaceId ?? null,
   };
 }
 
@@ -309,12 +299,32 @@ export async function getWorkspaceRawFileBlob(
   signal?: AbortSignal,
   range?: { start: number; end?: number },
 ): Promise<Blob> {
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  const mime = await readWorkspaceRawFile(port, path, workspaceId, chunk => {
+    chunks.push(new Uint8Array(chunk));
+  }, signal, range);
+  return new Blob(chunks, { type: mime });
+}
+
+/** Blob 和原生文件 Provider 共用正文读取；订阅凭据失效直到最后一块消费结束。 */
+export async function readWorkspaceRawFile(
+  port: number,
+  path: string,
+  workspaceId: string | null | undefined,
+  onChunk: (chunk: Uint8Array) => void | Promise<void>,
+  signal?: AbortSignal,
+  range?: { start: number; end?: number },
+): Promise<string> {
   const { query } = fileTreeLocationQuery(path);
   const controller = new AbortController();
   const reading = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  const release = onGatewayTokenInvalidated(port, () => controller.abort(
-    new DOMException("Gateway 或访问凭据已改变，请重新读取文件", "AbortError"),
-  ));
+  let connected = false;
+  // 外部撤销覆盖响应头等待期；本请求的 401 刷新仍由 HTTP 屏障完成一次。
+  const release = onGatewayTokenInvalidated(port, reason => {
+    if (connected || reason !== "refresh") controller.abort(
+      new DOMException("Gateway 或访问凭据已改变，请重新读取文件", "AbortError"),
+    );
+  });
   try {
     // 复用本机凭据刷新链；凭据撤销时取消整个正文读取。
     const response = await requestGatewayResponse(
@@ -325,13 +335,43 @@ export async function getWorkspaceRawFileBlob(
         signal: reading,
       },
     );
+    connected = true;
     if (range && response.status !== 206) {
       const error = new Error("目标文件服务没有按请求返回字节范围");
       controller.abort(error);
       throw error;
     }
-    return await awaitWithAbort(response.blob(), reading);
+    const reader = response.body?.getReader();
+    if (reader) {
+      let complete = false;
+      try {
+        while (true) {
+          const { done, value } = await awaitWithAbort(reader.read(), reading);
+          reading.throwIfAborted();
+          if (done) { complete = true; break; }
+          await awaitWithAbort(Promise.resolve(onChunk(value)), reading);
+        }
+      } finally {
+        try { if (!complete) await reader.cancel(reading.reason); }
+        finally { reader.releaseLock(); }
+      }
+    }
+    reading.throwIfAborted();
+    return response.headers.get("Content-Type") ?? "";
   } finally { release(); }
+}
+
+/** 与原件 GET 共用 owner 和权限，仅取得 MIME，不下载正文。 */
+export async function getWorkspaceRawFileMimeType(
+  port: number, path: string, workspaceId?: string | null, signal?: AbortSignal,
+): Promise<string> {
+  const { query } = fileTreeLocationQuery(path);
+  const response = await requestGatewayResponse(port, `/api/v1/workspace/files/raw?${query}`, {
+    method: "HEAD", headers: workspaceHeader(workspaceId), signal,
+  });
+  const contentType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  if (!contentType) throw new Error("原文件响应缺少 MIME 类型");
+  return contentType;
 }
 
 export async function updateWorkspaceFileContent(
@@ -412,9 +452,9 @@ export async function applyFileTreeShortcutToWorkspace(
   ));
 }
 
-export async function getWorkspaceFileRoots(port: number, workspaceId: string | null): Promise<WorkspaceFileRootsDTO> {
+export async function getWorkspaceFileRoots(port: number, workspaceId: string | null, signal?: AbortSignal): Promise<WorkspaceFileRootsDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceFileRootsDTO>>(
-    port, "/api/v1/workspace/files/roots", { headers: workspaceHeader(workspaceId) },
+    port, "/api/v1/workspace/files/roots", { headers: workspaceHeader(workspaceId), signal },
   ));
 }
 

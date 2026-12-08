@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
+from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text as _now
+from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    update_pruned_checkpoint_rewind_bases,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.primitives import (
@@ -45,7 +48,7 @@ class RolloutPruningOwner:
         retained = tuple(dict.fromkeys(retain_checkpoint_ids))
         with self._host.open_read_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
             connection = snapshot.connection
-            self._host._require_v2_runtime(connection)
+            self._host._require_current_rollout_format(connection)
             meta = connection.execute(
                 "SELECT active_branch_id, projection_epoch, last_message_sequence FROM database_meta WHERE singleton_id = 1"
             ).fetchone()
@@ -124,9 +127,10 @@ class RolloutPruningOwner:
                 thread_id, checkpoint_ns, session_id=session_id
             ) as connection,
         ):
-            self._host._require_v2_runtime(connection)
-            transaction_id = uuid4().hex
+            self._host._require_current_rollout_format(connection)
+            transaction_id = create_uuid_hex()
             timestamp = _now()
+            checkpoint_ids = tuple(candidate.checkpoint_id for candidate in plan.candidates)
             connection.execute("BEGIN IMMEDIATE")
             for candidate in plan.candidates:
                 row = connection.execute(
@@ -157,6 +161,7 @@ class RolloutPruningOwner:
                     transaction_id,
                     timestamp,
                 )
+            update_pruned_checkpoint_rewind_bases(connection, checkpoint_ns, checkpoint_ids)
             connection.execute(
                 "UPDATE checkpoint_namespace_state SET projection_epoch = projection_epoch + 1, updated_at = ? WHERE checkpoint_ns = ?",
                 (timestamp, checkpoint_ns),
@@ -166,7 +171,7 @@ class RolloutPruningOwner:
                 (timestamp,),
             )
             connection.commit()
-        return tuple(candidate.checkpoint_id for candidate in plan.candidates)
+        return checkpoint_ids
 
 
 __all__ = ["RolloutPruningOwner"]

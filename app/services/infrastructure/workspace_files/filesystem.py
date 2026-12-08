@@ -5,38 +5,18 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-from collections.abc import Callable, Iterator
-from contextlib import AbstractAsyncContextManager, contextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from errno import EXDEV
 from pathlib import Path
-from typing import BinaryIO
 
 from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
-from app.core.failures import (
-    execution_failure_message,
-    failure_detail,
-    is_provider_failure,
-    mark_public_failure,
-    public_failure_message,
-    report_failure,
-)
+from app.core.failures import mark_public_failure
 from app.services.infrastructure.workspace_files.runtime import (
     rename_entry_exclusive,
 )
 from app.services.infrastructure.workspace_files.store import canonical_json, digest
-
-
-def file_access_error_detail(error: BaseException) -> str:
-    """消费原文件 owner 的说明；未登记错误只公开已知文件事实。"""
-    if is_provider_failure(error):
-        return execution_failure_message(error)
-    if (detail := public_failure_message(error)) is not None:
-        return detail
-    if isinstance(error, OSError):
-        if error.errno is not None and error.filename is not None:
-            return report_failure(error, detail=execution_failure_message(error))
-        return failure_detail(error, stage="file-access", label="目标文件系统访问失败")
-    return str(error)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,19 +28,6 @@ class PreparedFileDownload:
     metadata: os.stat_result
     temporary: bool = False
     admission: Callable[[], AbstractAsyncContextManager[None]] | None = None
-
-
-@contextmanager
-def file_access(reference: str | None, stage: str) -> Iterator[None]:
-    """原生文件访问保留原异常和目标原因，URI 继续承担资源定位。"""
-    try:
-        yield
-    except OSError as error:
-        if public_failure_message(error) is None and not is_provider_failure(error):
-            detail = (f"文件访问失败: uri={reference}, stage={stage}, "
-                      f"error={type(error).__name__}, errno={error.errno}, reason={error}")
-            mark_public_failure(error, report_failure(error, detail=detail))
-        raise
 
 
 class FileEffectUnverifiedError(RuntimeError):
@@ -101,22 +68,6 @@ def captured_source(path: Path, *, validate: Callable[[Path], None] | None = Non
             "manifest": manifest, "manifest_hash": digest(manifest)}
 
 
-def write_upload(path: Path, stream: BinaryIO) -> dict:
-    path = native_io_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    hasher = hashlib.sha256()
-    size = 0
-    with path.open("xb") as output:
-        while chunk := stream.read(1024 * 1024):
-            output.write(chunk)
-            hasher.update(chunk)
-            size += len(chunk)
-        output.flush()
-        os.fsync(output.fileno())
-    fsync_directory(path.parent)
-    return {"size": size, "hash": hasher.hexdigest()}
-
-
 def sync_tree(path: Path) -> None:
     path = native_io_path(path)
     if path.is_dir():
@@ -127,8 +78,17 @@ def sync_tree(path: Path) -> None:
         fsync_file(path)
 
 
+def _adopt_verified_file(source: str | Path, target: str | Path) -> None:
+    try:
+        os.link(source, target)
+    except OSError as error:
+        if error.errno != EXDEV:
+            raise
+        shutil.copy2(source, target)
+
+
 def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
-               source: Path | None, kind: str) -> tuple[Path, dict]:
+               source: Path | None, kind: str, adoption_manifest: dict | None = None) -> tuple[Path, dict]:
     stage_root = native_io_path(stage_root)
     source = native_io_path(source) if source is not None else None
     marker = {"operation_id": operation_id, "request_hash": request_hash}
@@ -152,6 +112,13 @@ def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
             entry.mkdir()
         else:
             entry.touch(exist_ok=False)
+    elif adoption_manifest is not None:
+        # 保留私有源直到发布回执持久化，进程退出后可由同一个已核实的 inode 重建 staging。
+        # 跨卷时只在目标同卷 staging 写一次，发布仍走同一个排他 rename。
+        if kind == "directory":
+            shutil.copytree(source, entry, copy_function=_adopt_verified_file)
+        else:
+            _adopt_verified_file(source, entry)
     elif kind == "directory":
         shutil.copytree(source, entry)
     else:
@@ -159,7 +126,7 @@ def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
     sync_tree(entry)
     fsync_directory(stage_root)
     info = entry.stat(follow_symlinks=False)
-    manifest = content_manifest(entry)
+    manifest = adoption_manifest if adoption_manifest is not None else content_manifest(entry)
     directories = {}
     def capture_directory(path: Path, value: dict) -> None:
         if value["kind"] != "directory":

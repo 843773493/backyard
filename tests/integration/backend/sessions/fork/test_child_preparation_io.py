@@ -31,12 +31,12 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container as production_fork_container,  # noqa: PLC0414
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 
@@ -81,7 +81,7 @@ async def test_product_child_fork_keeps_original_creation_until_directory_io_set
         creating = asyncio.create_task(context.forks.fork(request))
         holder = None
         try:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
             with context.forks._threads.for_owner_session(source.session_id) as service:
                 control = service.control_store
                 frozen = control.get_thread_creation_record(key)
@@ -90,7 +90,7 @@ async def test_product_child_fork_keeps_original_creation_until_directory_io_set
                 assert not control.list_initial_execution_intents()
             holder = asyncio.create_task(same_holder())
             creating.cancel("取消原fork目录等待")
-            await _turns()
+            await yield_event_loop_turns()
             assert not creating.done() and not holder_entered.is_set()
             assert canonical.read_bytes() == source_bytes
             assert (await context.sessions.get(source.session_id)).session_id == source.session_id
@@ -173,10 +173,10 @@ async def test_product_child_fork_settles_admission_before_cancel_releases_gates
         creating = asyncio.create_task(context.forks.fork(request))
         tasks: list[Awaitable[object]] = [creating]
         try:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
             tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
             creating.cancel("取消原fork准入等待")
-            await _turns()
+            await yield_event_loop_turns()
             assert not creating.done() and not any(event.is_set() for event in entered)
             assert canonical.read_bytes() == source_bytes
             release()

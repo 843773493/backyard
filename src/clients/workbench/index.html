@@ -1,28 +1,67 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Code - OSS</title>
-<link rel="icon" type="image/svg+xml" href="/out/vs/workbench/browser/media/code-icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/out/branding/favicon.png">
 <link rel="stylesheet" href="/out/main.css">
-<style>html,body,#workbench{width:100%;height:100%;margin:0;overflow:hidden}#startup-status{position:absolute;inset:0;display:grid;place-content:center;font:14px system-ui;color:#666;pointer-events:none}#startup-error{position:absolute;inset:16px;white-space:pre-wrap;overflow:auto;background:#351919;color:#fff;padding:20px;z-index:10000}#startup-error:empty,body:has(.monaco-workbench) #startup-status{display:none}</style>
+<style>
+:root { color-scheme: light dark; background: Canvas; color: CanvasText; }
+html,body,#workbench{width:100%;height:100%;margin:0;overflow:hidden}
+#startup-status, #startup-error, #startup-error button {
+  font: 400 13px/20px var(--boxteam-ui-font-family, system-ui);
+  letter-spacing: normal;
+}
+#startup-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  color: CanvasText;
+  pointer-events: none;
+}
+#startup-error {
+  position: absolute;
+  inset: 16px;
+  margin: 0;
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  background: light-dark(#fff1f1, #351919);
+  color: light-dark(#471616, #fff);
+  font-family: var(--monaco-monospace-font, ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace);
+  line-height: 1.5;
+  z-index: 10000;
+}
+#startup-error button {
+  display: block;
+  max-width: 100%;
+  min-height: 28px;
+  margin-top: 12px;
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  white-space: normal;
+  text-align: left;
+  cursor: pointer;
+}
+#startup-error button:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
+#startup-error .startup-failure-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+#startup-error:empty,body:has(.monaco-workbench) #startup-status{display:none}
+</style>
 <script>globalThis._VSCODE_FILE_ROOT = new URL('/out/', location.href).href;</script>
 </head>
-<body><div id="workbench"></div><div id="startup-status" role="status">正在加载工作台…</div><pre id="startup-error" role="alert"></pre>
-<script>
-// 在业务模块依赖图加载前显示失败，网络或模块错误不能留下白屏。
-function showStartupError(error) {
-  if (document.querySelector('.monaco-workbench')) return;
-  document.getElementById('startup-status').textContent = '工作台加载失败';
-  document.getElementById('startup-error').textContent = error instanceof Error ? error.stack ?? error.message : String(error);
-}
-window.addEventListener('error', event => {
-  if (event.target instanceof HTMLScriptElement) showStartupError(`无法加载工作台脚本：${event.target.src}`);
-  else if (event.error || event.message) showStartupError(event.error ?? event.message);
-}, true);
-window.addEventListener('unhandledrejection', event => showStartupError(event.reason));
-</script>
+<body><div id="workbench"></div><div id="startup-status" role="status"></div><pre id="startup-error" role="alert"></pre>
+<!-- boxteam-startup-failure -->
 <script type="module" src="/out/main.js"></script>
 </body>
 </html>

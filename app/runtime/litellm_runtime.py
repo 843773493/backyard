@@ -10,128 +10,188 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
+from copy import deepcopy
 from hashlib import sha256
+from importlib.metadata import distribution
 from pathlib import Path
 from threading import Event, Lock, Thread
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from app.runtime.network_proxy import ProxyRoutes
+
 if TYPE_CHECKING:
     import litellm
-    import litellm.llms.custom_httpx.llm_http_handler as litellm_http_handler
     from langchain_litellm import ChatLiteLLM
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
 
-__all__ = ["AsyncHTTPHandler", "ChatLiteLLM", "HTTPHandler", "litellm", "litellm_http_handler"]
+__all__ = ["AsyncHTTPHandler", "ChatLiteLLM", "HTTPHandler", "litellm"]
 
 logger = logging.getLogger(__name__)
 _LOCAL_ONLY = "LITELLM_LOCAL_MODEL_COST_MAP"
 _import_lock = Lock()
+_import_local_only: bool | None = None
 _runtime_lock = Lock()
 _runtime: ModelMetadataRuntime | None = None
+_owner_runtimes: dict[str, tuple[str, ModelMetadataRuntime]] = {}
+_retired_runtimes: dict[str, list[ModelMetadataRuntime]] = {}
 
 
 def _import_litellm() -> ModuleType:
+    global _import_local_only
     with _import_lock:
         if "litellm" in sys.modules:
-            return importlib.import_module("litellm")
-        previous = os.environ.get(_LOCAL_ONLY)
-        # TODO: 上游提供无网络导入参数后移除此临时开关；不修改 SDK 的下载函数。
-        os.environ[_LOCAL_ONLY] = "true"
-        try:
-            return importlib.import_module("litellm")
-        finally:
-            if previous is None:
-                os.environ.pop(_LOCAL_ONLY, None)
-            else:
-                os.environ[_LOCAL_ONLY] = previous
+            sdk = importlib.import_module("litellm")
+        else:
+            previous = os.environ.get(_LOCAL_ONLY)
+            # TODO: 上游提供无网络导入参数后移除此临时开关；不修改 SDK 的下载函数。
+            _import_local_only = (previous or "").lower() == "true"
+            os.environ[_LOCAL_ONLY] = "true"
+            try:
+                sdk = importlib.import_module("litellm")
+            finally:
+                if previous is None:
+                    os.environ.pop(_LOCAL_ONLY, None)
+                else:
+                    os.environ[_LOCAL_ONLY] = previous
+                _import_local_only = None
+        # BoxTeam 使用上游返回的用量，关闭 LiteLLM 的本地估算以免在请求中加载分词器。
+        sdk.disable_token_counter = True
+        return sdk
 
 
 def _local_only_mode() -> bool:
-    # 不能把另一个线程在首次导入期间设置的临时值当成用户配置。
-    with _import_lock:
-        return os.environ.get(_LOCAL_ONLY, "").lower() == "true"
+    # 不等待后台 SDK 导入，也不能把导入期临时值当成用户配置。
+    importing = _import_local_only
+    return importing if importing is not None else os.environ.get(_LOCAL_ONLY, "").lower() == "true"
 
 
-def _adopt_catalog(sdk: ModuleType, catalog: dict[str, object]) -> None:
-    from litellm.utils import (
-        _invalidate_model_cost_lowercase_map,
-        reapply_runtime_model_cost_registrations,
+def model_request_url(connection: Mapping[str, Any]) -> str:
+    """显式模型测试使用实际 SDK 的地址规则，不创建客户端或发起网络调用。"""
+    _import_litellm()
+    from litellm.secret_managers.main import get_secret_bool
+    from litellm.types.utils import LlmProviders
+    from litellm.utils import ProviderConfigManager
+
+    protocol = connection["api_mode"]["protocol"]
+    provider = connection["custom_llm_provider"]
+    endpoint = connection["endpoint"]
+    if protocol == "anthropic_messages":
+        # TODO: LiteLLM 将 main._complete_anthropic 的地址准备公开后直接调用它。
+        if not get_secret_bool("LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX") and not endpoint.endswith("/v1/messages"):
+            endpoint += "/v1/messages"
+        return endpoint
+    if protocol == "responses":
+        if provider == "chatgpt":
+            # TODO: SDK 提供无认证副作用的地址准备入口后直接复用；当前构造器会创建令牌目录。
+            # 与 ChatGPTResponsesAPIConfig.get_complete_url 的显式 api_base 分支一致。
+            return endpoint.rstrip("/") + "/responses"
+        config = ProviderConfigManager.get_provider_responses_api_config(provider, connection["model"], api_base=endpoint)
+        if config is None:
+            raise ValueError(f"Provider {provider} 没有 Responses 地址合同")
+        return config.get_complete_url(api_base=endpoint, litellm_params={})
+    config = ProviderConfigManager.get_provider_chat_config(connection["model"], LlmProviders(provider))
+    if config is None:
+        raise ValueError(f"Provider {provider} 没有 Chat Completions 地址合同")
+    return config.get_complete_url(api_base=endpoint, api_key=None, model=connection["model"],
+                                   optional_params={}, litellm_params={})
+
+
+def anthropic_request_body(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """用 LiteLLM 生成一次最终 Anthropic 正文，供封存和直接发送。"""
+    sdk = _import_litellm()
+    from litellm.utils import get_optional_params
+
+    params = deepcopy(dict(payload))
+    model = params.pop("model")
+    messages = params.pop("messages")
+    config = sdk.AnthropicConfig()
+    messages = config.translate_developer_role_to_system_role(
+        messages=messages, model=model, custom_llm_provider="anthropic",
+        api_base=params.get("api_base"), model_info=params.get("model_info"),
     )
-
-    # 与上游热加载合同一致；显式 register_model 必须覆盖公共目录。
-    sdk.model_cost = catalog
-    _invalidate_model_cost_lowercase_map()
-    sdk.add_known_models(model_cost_map=catalog)
-    reapply_runtime_model_cost_registrations()
+    options = get_optional_params(model=model, messages=messages, custom_llm_provider="anthropic", **params)
+    # 与原 handler 一致：流模式在完成正文转换后写入，内部控制值不进入 HTTP 正文。
+    # TODO: LiteLLM 公开 handler 的最终正文转换后，直接复用并移除此处控制字段拆分。
+    stream = options.pop("stream", None)
+    options.pop("json_mode", None)
+    options.pop("is_vertex_request", None)
+    options.pop("vertex_count_tokens_location", None)
+    body = config.transform_request(model=model, messages=messages, optional_params=options,
+                                    litellm_params={}, headers={})
+    if stream:
+        body["stream"] = True
+    return body
 
 
 class ModelMetadataRuntime:
-    """每个进程持有一个刷新任务；后台只发布缓存，后续请求才采用结果。"""
+    """同一 Workspace／有效路由共享刷新；后台只发布缓存，后续读取才采用。"""
 
     def __init__(
-        self, *, cache_root: Path, startup_wait_seconds: float = 1,
+        self, *, cache_root: Path | None, routes: ProxyRoutes | None = None,
         refresh_timeout_seconds: float = 30, freshness_seconds: float = 86400,
         retry_interval_seconds: float = 300,
     ) -> None:
-        if startup_wait_seconds < 0 or min(
+        if min(
             refresh_timeout_seconds, freshness_seconds, retry_interval_seconds,
         ) <= 0:
-            raise ValueError("模型目录等待预算必须非负，其余期限必须为正数")
+            raise ValueError("模型目录刷新期限和缓存期限必须为正数")
         self._cache_root = cache_root
-        self._startup_wait = startup_wait_seconds
+        self._routes = routes
         self._refresh_timeout = refresh_timeout_seconds
         self._freshness = freshness_seconds
         self._retry_interval = retry_interval_seconds
         self._lock = Lock()
         self._finished = Event()
-        self._sdk: ModuleType | None = None
+        self._catalog: dict[str, object] | None = None
         self._worker: Thread | None = None
         self._pending: dict[str, object] | None = None
         self._next_refresh = 0.0
         self._source_url = ""
         self._cache_path: Path | None = None
+        self._closed = False
+        self._refresh_loop: asyncio.AbstractEventLoop | None = None
+        self._refresh_task: asyncio.Task[object] | None = None
 
-    def load(self) -> ModuleType:
-        local_only = _local_only_mode()
-        first_load = False
+    def catalog(self) -> Mapping[str, object]:
+        """配置读取只加载数据文件；不导入 SDK、不联网，也不另建缓存。"""
         with self._lock:
-            if self._sdk is None:
-                self._sdk = _import_litellm()
-                first_load = True
-            sdk = self._sdk
-            if local_only:
-                return sdk
-            if not self._source_url:
-                self._source_url = sdk.model_cost_map_url
-                self._cache_path = self._cache_root / (sha256(self._source_url.encode()).hexdigest() + ".json")
-                self._load_cache()
+            if self._catalog is None:
+                bundled = distribution("litellm").locate_file("litellm/model_prices_and_context_window_backup.json")
+                self._catalog = json.loads(bundled.read_text(encoding="utf-8"))
+                self._source_url = os.environ.get("LITELLM_MODEL_COST_MAP_URL",
+                    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json")
+                self._cache_path = (self._cache_root / (sha256(self._source_url.encode()).hexdigest() + ".json")
+                                    if self._cache_root is not None else None)
+                if self._cache_path is not None and not _local_only_mode():
+                    self._load_cache()
             self._adopt_pending()
-            if time.monotonic() >= self._next_refresh and (
+            return self._catalog
+
+    def refresh(self) -> None:
+        """准备本 owner 的本地目录，再调度有界下载；SDK 导入也留在后台。"""
+        self.catalog()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("模型目录 owner 已关闭")
+            if not _local_only_mode() and self._routes is not None and time.monotonic() >= self._next_refresh and (
                 self._worker is None or not self._worker.is_alive()
             ):
                 self._finished.clear()
                 self._next_refresh = time.monotonic() + self._retry_interval
                 self._worker = Thread(target=self._refresh, name="model-metadata-refresh", daemon=True)
                 self._worker.start()
-        if first_load and self._worker is not None and not self._finished.wait(self._startup_wait):
-            logger.info("模型目录前台等待已结束，继续使用旧目录；后台刷新仍在进行")
-        with self._lock:
-            self._adopt_pending()
-        return sdk
 
     def _adopt_pending(self) -> None:
-        if self._pending is not None:
-            assert self._sdk is not None
-            _adopt_catalog(self._sdk, self._pending)
+        if self._pending is not None and not self._closed:
+            self._catalog = self._pending
             self._pending = None
 
     def _load_cache(self) -> None:
-        from litellm.litellm_core_utils.get_model_cost_map import GetModelCostMap
-
-        assert self._cache_path is not None and self._sdk is not None
+        assert self._cache_path is not None
         if not self._cache_path.exists():
             return
         try:
@@ -142,33 +202,61 @@ class ModelMetadataRuntime:
             fetched_at = cached["fetched_at"]
             if not isinstance(fetched_at, (int, float)) or not isinstance(catalog, dict):
                 raise TypeError("模型目录缓存结构无效")
-            if not GetModelCostMap.validate_model_cost_map(
-                fetched_map=catalog, backup_model_count=GetModelCostMap._get_backup_model_count(),
-            ):
-                raise ValueError("模型目录缓存未通过官方校验")
+            if not catalog or not all(isinstance(item, dict) for item in catalog.values()):
+                raise ValueError("模型目录缓存条目无效")
         except (OSError, ValueError, TypeError, KeyError) as error:
             logger.warning("模型目录缓存不可用，使用已有目录: path=%s error=%s", self._cache_path, error)
             return
-        _adopt_catalog(self._sdk, catalog)
+        self._catalog = catalog
         self._next_refresh = time.monotonic() + max(0, self._freshness - (time.time() - fetched_at))
         logger.info("已加载模型目录缓存: source=%s fetched_at=%s", self._source_url, fetched_at)
 
     async def _download(self) -> dict[str, object] | None:
+        _import_litellm()
         from litellm.litellm_core_utils.get_model_cost_map import (
             ModelCostMapReloadUnavailable,
             refetch_model_cost_map,
         )
 
-        async with asyncio.timeout(self._refresh_timeout), httpx.AsyncClient() as client:
+        assert self._routes is not None
+        verify = httpx.create_ssl_context(trust_env=True)
+        async with asyncio.timeout(self._refresh_timeout), httpx.AsyncClient(
+            verify=verify, trust_env=False, mounts=self._routes.async_mounts(verify=verify),
+        ) as client:
             result = await refetch_model_cost_map(url=self._source_url, client=client)
         if isinstance(result, ModelCostMapReloadUnavailable):
             logger.warning("模型目录后台刷新失败，保留旧目录: %s", result.reason)
             return None
         return result.model_cost_map
 
+    async def _run_download(self) -> dict[str, object] | None:
+        with self._lock:
+            if self._closed:
+                return None
+            self._refresh_loop = asyncio.get_running_loop()
+            self._refresh_task = asyncio.current_task()
+        try:
+            return await self._download()
+        finally:
+            with self._lock:
+                self._refresh_loop = self._refresh_task = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._refresh_loop is not None and self._refresh_task is not None:
+                self._refresh_loop.call_soon_threadsafe(self._refresh_task.cancel)
+
+    def close(self) -> None:
+        self.cancel()
+        if self._worker is not None:
+            self._worker.join(timeout=self._refresh_timeout + 1)
+            if self._worker.is_alive():
+                raise RuntimeError("模型目录 owner 关闭后后台刷新仍未退出")
+
     def _refresh(self) -> None:
         try:
-            catalog = asyncio.run(self._download())
+            catalog = asyncio.run(self._run_download())
             if catalog is None:
                 return
             self._save_cache(catalog)
@@ -176,6 +264,8 @@ class ModelMetadataRuntime:
                 self._pending = catalog
                 self._next_refresh = time.monotonic() + self._freshness
             logger.info("模型目录后台刷新成功，后续请求可采用新目录: source=%s", self._source_url)
+        except asyncio.CancelledError:
+            logger.debug("模型目录 owner 关闭，取消后台刷新")
         except (OSError, ValueError, TimeoutError, httpx.HTTPError) as error:
             logger.warning("模型目录后台刷新失败，保留旧目录: %s: %s", type(error).__name__, error)
         finally:
@@ -183,6 +273,7 @@ class ModelMetadataRuntime:
 
     def _save_cache(self, catalog: dict[str, object]) -> None:
         assert self._cache_path is not None
+        assert self._cache_root is not None
         self._cache_root.mkdir(parents=True, exist_ok=True)
         payload = {"source_url": self._source_url, "fetched_at": time.time(), "catalog": catalog}
         temporary: Path | None = None
@@ -196,21 +287,76 @@ class ModelMetadataRuntime:
                 temporary.unlink(missing_ok=True)
 
 
-def load_litellm() -> ModuleType:
+def _metadata_runtime() -> ModelMetadataRuntime:
     global _runtime
-    if _local_only_mode():
-        return _import_litellm()
     with _runtime_lock:
         if _runtime is None:
-            from app.core.path_utils import get_boxteam_home
+            _runtime = ModelMetadataRuntime(cache_root=None)
+        return _runtime
 
-            _runtime = ModelMetadataRuntime(cache_root=get_boxteam_home() / "cache" / "model-metadata")
-        runtime = _runtime
-    return runtime.load()
+
+def local_model_catalog(*, owner_key: str | None = None) -> Mapping[str, object]:
+    if owner_key is not None:
+        with _runtime_lock:
+            current = _owner_runtimes.get(owner_key)
+        if current is not None:
+            return current[1].catalog()
+    return _metadata_runtime().catalog()
+
+
+def refresh_model_metadata(*, owner_key: str, routes: ProxyRoutes) -> None:
+    """Workspace owner 显式准备默认出口；同值重用，换代不复用旧下载客户端。"""
+    from app.runtime.model_stream import is_model_stream_replay
+
+    if _local_only_mode():
+        return
+    replay = is_model_stream_replay()
+    from app.core.path_utils import get_boxteam_home
+
+    revision = routes.revision
+    retired = None
+    with _runtime_lock:
+        current = _owner_runtimes.get(owner_key)
+        if current is None or current[0] != revision:
+            previous = _retired_runtimes.get(owner_key, [])
+            _retired_runtimes[owner_key] = [item for item in previous if item._worker is not None and item._worker.is_alive()]
+            if current is not None:
+                retired = current[1]
+                _retired_runtimes[owner_key].append(retired)
+            identity = sha256((owner_key + "\0" + revision).encode()).hexdigest()
+            runtime = ModelMetadataRuntime(
+                cache_root=get_boxteam_home() / "cache" / "model-metadata" / identity, routes=routes,
+            )
+            _owner_runtimes[owner_key] = (revision, runtime)
+        else:
+            runtime = current[1]
+    if retired is not None:
+        retired.cancel()
+    if replay:
+        runtime.catalog()
+    else:
+        runtime.refresh()
+
+
+async def release_model_metadata(owner_key: str) -> None:
+    """Workspace 生命周期结束时移除本 owner 的当前代与尚在退出的旧下载。"""
+    with _runtime_lock:
+        current = _owner_runtimes.pop(owner_key, None)
+        runtimes = _retired_runtimes.pop(owner_key, [])
+        if current is not None:
+            runtimes.append(current[1])
+    for runtime in runtimes:
+        runtime.cancel()
+    await asyncio.gather(*(asyncio.to_thread(runtime.close) for runtime in runtimes))
+
+
+def load_litellm() -> ModuleType:
+    # SDK 全局目录只包含内置数据及显式注册，不采纳任意 Workspace 下载结果。
+    return _import_litellm()
 
 
 def prepare_model_request() -> None:
-    """请求开始前采用已完成的目录刷新，再安装显式回放 transport。"""
+    """只准备 SDK 与显式回放 transport，目录刷新由 Workspace owner 调度。"""
     from app.runtime.model_stream import ensure_model_stream_installed
 
     load_litellm()
@@ -229,7 +375,4 @@ def __getattr__(name: str) -> object:
         load_litellm()
         module = importlib.import_module("litellm.llms.custom_httpx.http_handler")
         return getattr(module, name)
-    if name == "litellm_http_handler":
-        load_litellm()
-        return importlib.import_module("litellm.llms.custom_httpx.llm_http_handler")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

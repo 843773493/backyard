@@ -1,4 +1,4 @@
-"""远端条件写入只消费目标观察；传输丢响应不能伪报未执行。"""
+"""远端文本修改只消费目标观察；传输丢响应不能伪报未执行。"""
 from __future__ import annotations
 
 import json
@@ -7,15 +7,14 @@ from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import resource_display_uri
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
-    reset_current_request_id,
-    set_current_gateway_id,
-    set_current_request_id,
-)
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.text_mutation import (
     CreateText,
@@ -46,12 +45,11 @@ def test_create_edit_and_patch_share_private_storage_rejection(transfer_case):
     case = transfer_case
     private = case.source / ".boxteam/private-original.txt"
     private.write_text("before\n", encoding="utf-8")
-    version = "sha256:" + sha256_hex(private.read_bytes())
     requests = [
-        CreateText(target=".boxteam/forbidden.txt", content="after", expected_version="absent"),
-        EditText(target=".boxteam/private-original.txt", old_string="before", new_string="after", expected_version=version),
+        CreateText(target=".boxteam/forbidden.txt", content="after"),
+        EditText(target=".boxteam/private-original.txt", old_string="before", new_string="after"),
         PatchText(target=".", input="*** Begin Patch\n*** Update File: .boxteam/private-original.txt\n@@\n-before\n+after\n*** End Patch",
-                  expected_versions={".boxteam/private-original.txt": version}, explanation=""),
+                  explanation=""),
     ]
     for request in requests:
         with pytest.raises(ResourceUriResolveError) as failure:
@@ -136,17 +134,16 @@ def test_remote_commands_publish_at_target_and_record_target_observation(transfe
     raw = b"\xef\xbb\xbfTARGET old\r\n"
     if operation != "create":
         (case.target / "file.txt").write_bytes(raw)
-    version = "sha256:" + sha256_hex(raw)
     if operation == "create":
-        command = CreateText(target=case.target_uri + "/file.txt", content="TARGET new\r\n", expected_version="absent")
+        command = CreateText(target=case.target_uri + "/file.txt", content="TARGET new\r\n")
         expected = b"TARGET new\r\n"
     elif operation == "edit":
-        command = EditText(target=case.target_uri + "/file.txt", old_string="old", new_string="new", expected_version=version)
+        command = EditText(target=case.target_uri + "/file.txt", old_string="old", new_string="new")
         expected = raw.replace(b"old", b"new")
     else:
         command = PatchText(target=case.target_uri,
             input="*** Begin Patch\n*** Update File: file.txt\n@@\n-\ufeffTARGET old\n+\ufeffTARGET new\n*** End Patch",
-            expected_versions={"file.txt": version}, explanation="远端原字节版本")
+            explanation="远端原字节版本")
         expected = raw.replace(b"old", b"new")
     authorized = []
     receipt = case.owner.execute(command, authorize=authorized.append)
@@ -170,13 +167,13 @@ def test_after_dispatch_failure_is_unknown_without_invented_diff_or_replay(trans
     case.malformed_response = failure == "malformed_response"
     case.invalid_address = failure if failure in {"target", "path", "uri"} else None
     (case.source / "file.txt").write_bytes(b"SOURCE DECOY")
-    receipt = case.owner.execute(CreateText(target=case.target_uri + "/file.txt", content="target published", expected_version="absent"))
+    receipt = case.owner.execute(CreateText(target=case.target_uri + "/file.txt", content="target published"))
     assert receipt["status"] == "error" and receipt["effect"] == "unknown" and receipt["retryable"] is False
     assert len(case.requests) == 1
     assert (case.target / "file.txt").read_bytes() == b"target published"
     assert (case.source / "file.txt").read_bytes() == b"SOURCE DECOY"
     assert receipt["target"] == receipt["files"][0]["path"] == case.target_uri + "/file.txt"
-    assert receipt["files"][0]["state"] == "unknown" and receipt["files"][0]["expected_version"] == "absent"
+    assert receipt["files"][0]["state"] == "unknown"
     assert load_text_mutation_snapshots(json.dumps(receipt), workspace_root=case.source) == []
     assert str(case.target) not in json.dumps(receipt)
     assert str(case.target) not in (case.source / ".boxteam/cache/text_mutations" / (receipt["journal_id"] + ".json")).read_text()
@@ -187,7 +184,7 @@ def test_source_permission_denial_precedes_transport_and_target_publication(tran
     def deny(_uri):
         raise PermissionError("工具规则拒绝")
     with pytest.raises(PermissionError, match="工具规则拒绝"):
-        case.owner.execute(CreateText(target=case.target_uri + "/file.txt", content="denied", expected_version="absent"), authorize=deny)
+        case.owner.execute(CreateText(target=case.target_uri + "/file.txt", content="denied"), authorize=deny)
     assert case.requests == [] and not (case.target / "file.txt").exists()
 
 
@@ -196,7 +193,7 @@ def test_target_preflight_bounds_transfer_before_publication(transfer_case):
     token = set_current_gateway_id(TARGET)
     try:
         transfer = case.target_owner.execute_transfer(TextMutationRequest.from_command(
-            CreateText(target=case.target_uri + "/file.txt", content="large" * 2048, expected_version="absent"), max_response_bytes=4096))
+            CreateText(target=case.target_uri + "/file.txt", content="large" * 2048), max_response_bytes=4096))
     finally:
         reset_current_gateway_id(token)
     assert transfer.receipt.effect == "not_executed" and transfer.receipt.code == "output_limit_exceeded"

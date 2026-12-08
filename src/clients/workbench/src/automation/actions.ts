@@ -1,4 +1,6 @@
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
+import { t, formatNumber } from '../../../shared/core/i18n/index.js';
+import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
@@ -9,11 +11,11 @@ import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { listGatewayWorkspaces } from '../../../web/src/gatewayApi.js';
 import { listPersistentTasks, type PersistentTaskDTO, type PersistentTaskConfigurationDTO } from '../../../web/src/api/persistentTasks.js';
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { availableTaskActions, taskActionLabels, requestTaskMutation, settleTaskOperation, type PersistentTaskAction, type PersistentTaskActionSource } from '../../../web/src/hooks/persistentTasks/taskActions.js';
-import { taskName } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
+import { availableTaskActions, taskActionLabels, taskActionMessageKeys, requestTaskMutation, settleTaskOperation, type PersistentTaskAction, type PersistentTaskActionSource } from '../../../web/src/hooks/persistentTasks/taskActions.js';
+import { taskName, taskType, taskLabel } from '../../../web/src/components/workspace/persistentTasks/taskPresentation.js';
 import { configurationProblem } from '../../../web/src/components/workspace/persistentTasks/TaskEditor.js';
 import { captureSearchOwner } from '../search/target.js';
-import { workspaceContext } from '../workspaceContext.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
 import { AutomationInput } from './input.js';
 import type { AutomationEditorOptions } from './pane.js';
 
@@ -33,12 +35,15 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
   const editors = accessor.get(IEditorService), quick = accessor.get(IQuickInputService);
   const dialogs = accessor.get(IDialogService), notifications = accessor.get(INotificationService);
   const initial = workspaceContext.getSnapshot(), controller = new AbortController();
-  if (!initial.gatewayId) throw new Error('Gateway 登记身份尚未加载');
+  if (!initial.gatewayId) throw new Error(t('workbench.resource.gatewayNotLoaded'));
   let invalidated = false;
   let pending: ReturnType<INotificationService['status']> | undefined;
   const release = onGatewayTokenInvalidated(0, () => { invalidated = true; });
+  const releaseContext = workspaceContext.subscribe(() => {
+    if (workspaceContext.getSnapshot().gatewayId !== initial.gatewayId) invalidated = true;
+  });
   const assertAccess = () => {
-    if (invalidated || workspaceContext.getSnapshot().gatewayId !== initial.gatewayId) throw new Error('Gateway 或访问凭据已改变，请重新选择任务');
+    if (invalidated) throw new Error(t('workbench.automation.accessChanged'));
   };
   // 显式参数在任何 await 前复制，保留所选 revision，不用新列表静默替换。
   const explicit = supplied ? { ...supplied, owner: { ...supplied.owner }, task: structuredClone(supplied.task),
@@ -46,43 +51,49 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
   try {
     let owner = explicit?.owner;
     if (!owner) {
-      if (initial.loading || initial.error) throw new Error(initial.error ?? '工作区登记信息尚未加载');
+      if (initial.loading || initial.error) throw new Error(initial.error ?? t('workbench.automation.workspacesNotLoaded'));
       const resource = EditorResourceAccessor.getCanonicalUri(editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
       if (resource?.scheme.startsWith('boxteam-') || initial.activeId !== null) owner = { ...captureSearchOwner(editors) };
       else {
         const selected = await quick.pick(initial.workspaces.map(item => ({ label: item.name,
           description: `${item.gateway_id} · ${item.workspace_id}`, owner: gatewayWorkspaceOwner(item) })),
-          { title: '选择任务所属工作区', placeHolder: '浏览不会启动、连接或激活工作区' });
+          { title: t('workbench.automation.chooseWorkspace'), placeHolder: t('workbench.automation.chooseWorkspaceHint') });
         if (!selected) return false;
+        assertAccess();
         owner = selected.owner;
       }
     }
     const routes = await listGatewayWorkspaces(0, { checkHealth: false });
     assertAccess();
     const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-    if (target.status !== 'ready') throw new Error(`任务所属工作区当前不可用（${target.status}），请明确启动或连接`);
-    const task = explicit?.task ?? (await quick.pick(
-      (await listPersistentTasks(0, target, controller.signal)).items.filter(item => automationActions(item).includes(action)).map(item => ({
-        label: taskName(item), description: `${item.application_type} · ${item.lifecycle} · revision ${item.revision}`,
-        detail: item.task_id, task: item,
-      })), { title: taskActionLabels[action], placeHolder: `${owner.gatewayId} · ${owner.workspaceId}` }))?.task;
+    if (target.status !== 'ready') throw new Error(t('workbench.automation.workspaceUnavailable', target.status));
+    let task = explicit?.task;
+    if (!task) {
+      const tasks = await listPersistentTasks(0, target, controller.signal);
+      assertAccess();
+      task = (await quick.pick(
+        tasks.items.filter(item => automationActions(item).includes(action)).map(item => ({
+          label: taskName(item), description: t('workbench.automation.taskDescription', taskType(item), taskLabel(item.lifecycle), formatNumber(item.revision)),
+          detail: item.task_id, task: item,
+        })), { title: taskActionLabels[action], placeHolder: `${owner.gatewayId} · ${owner.workspaceId}` }))?.task;
+    }
     if (!task) return false;
     assertAccess();
-    if (task.workspace_id !== owner.workspaceId) throw new Error('任务回执不属于明确选择的工作区');
+    if (task.workspace_id !== owner.workspaceId) throw new Error(t('workbench.automation.ownerMismatch'));
     if (!automationActions(task).includes(action === 'update' ? 'edit' : action)) throw new Error(
       ((action === 'edit' || action === 'update') && task.configuration && configurationProblem(task.configuration))
-      || `任务当前状态不支持${taskActionLabels[action]}`);
+      || t('workbench.automation.actionUnavailable', taskActionLabels[action]));
     if (action === 'terminate') {
-      const result = await dialogs.confirm({ type: 'warning', message: '终止持久任务？',
-        detail: '将停止后续检查与投递。已经接受的工作执行继续由执行入口管理。', primaryButton: '终止任务' });
+      const result = await dialogs.confirm({ type: 'warning', message: t('workbench.automation.terminateConfirm'),
+        detail: t('workbench.automation.terminateDetail'), primaryButton: t('tasks.action.terminate') });
       if (!result.confirmed) return false;
       assertAccess();
     }
     if (explicit?.source) {
       const source = explicit.source, sourceOwner = gatewayWorkspaceOwner(source.target);
       if (sourceOwner.gatewayId !== owner.gatewayId || sourceOwner.workspaceId !== owner.workspaceId
-        || source.task.task_id !== task.task_id || source.task.revision !== task.revision) throw new Error('任务动作句柄与冻结目标不一致');
-      if (action !== 'details' && action !== 'history' && action !== 'edit') pending = notifications.status(`正在${taskActionLabels[action]}：${taskName(task)}`);
+        || source.task.task_id !== task.task_id || source.task.revision !== task.revision) throw new Error(t('workbench.automation.sourceMismatch'));
+      if (action !== 'details' && action !== 'history' && action !== 'edit') pending = notifications.status(t('workbench.automation.actionPending', taskActionLabels[action], taskName(task)));
       return await source.run(action, explicit.configuration);
     }
     if (action === 'details' || action === 'history' || action === 'edit') {
@@ -90,17 +101,17 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
       await editors.openEditor(new AutomationInput({ ...owner }, task), options);
       return true;
     }
-    pending = notifications.status(`正在${taskActionLabels[action]}：${taskName(task)}`);
+    pending = notifications.status(t('workbench.automation.actionPending', taskActionLabels[action], taskName(task)));
     const result = await settleTaskOperation(0, target, controller.signal,
       () => { assertAccess(); return requestTaskMutation(0, target, task, action, controller.signal, explicit?.configuration); }, () => {});
     assertAccess();
     if (result.error) throw new Error(result.error);
-    if (result.succeeded) notifications.info(`${taskActionLabels[action]}已确认：${taskName(task)}`);
+    if (result.succeeded) notifications.info(t('workbench.automation.actionConfirmed', taskActionLabels[action], taskName(task)));
     return result.succeeded;
-  } finally { pending?.close(); release(); }
+  } finally { pending?.close(); release(); releaseContext(); }
 }
 
 for (const action of Object.keys(taskActionLabels) as PersistentTaskAction[]) registerAction2(class extends Action2 {
-  constructor() { super({ id: taskActionCommand(action), title: { value: taskActionLabels[action], original: taskActionLabels[action] }, f1: action !== 'update' }); }
+  constructor() { super({ id: taskActionCommand(action), title: { value: taskActionLabels[action], original: actionTitles[taskActionMessageKeys[action]] }, f1: action !== 'update' }); }
   run(accessor: ServicesAccessor, target?: AutomationCommandTarget): Promise<boolean> { return runTaskAction(accessor, action, target); }
 });

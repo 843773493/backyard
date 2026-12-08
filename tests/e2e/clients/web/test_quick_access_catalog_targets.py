@@ -13,9 +13,12 @@ import pytest
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
-from tests.support.e2e_control.harness import E2EProcessLease
+from tests.support.developer_tools import (
+    prepare_developer_tools_configuration,
+    seed_developer_tools_package,
+)
 from tests.support.paths import chromium_temporary_environment
-from tests.support.ports import e2e_port_block_for_file
+from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -36,13 +39,11 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
 @pytest.fixture
 def catalog_gateway_port(request: pytest.FixtureRequest) -> Iterator[int]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    port = e2e_port_block_for_file(Path(request.node.path)).port(20)
-    lease = E2EProcessLease(context.runtime_root_for_node(request.node.nodeid) / "gateway-port.json", (port,))
-    lease.acquire()
-    try:
-        yield port
-    finally:
-        lease.release()
+    port = e2e_ports_for_file(Path(request.node.path)).port(20)
+    (context.artifacts_dir / "port-allocation.json").write_text(
+        json.dumps({"gateway": port}) + "\n", encoding="utf-8",
+    )
+    yield port
 
 
 @pytest.mark.asyncio
@@ -52,6 +53,7 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
     e2e_workspace_config_path: str,
     catalog_gateway_port: int,
     web_workbench_assets: Path,
+    prepared_developer_tools_package: Path,
 ) -> None:
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if not chromium:
@@ -66,6 +68,11 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
     )
     install_test_workspace_config(workspace_root=other, config_path=Path(e2e_workspace_config_path),
                                   schema_path=workspace / ".boxteam/workspace_schema.jsonc")
+    gateway_url = f"http://127.0.0.1:{catalog_gateway_port}"
+    plugin_ids = frozenset({"terminal", "browser"})
+    for target_workspace in (workspace, other):
+        prepare_developer_tools_configuration(target_workspace, gateway_url, plugin_ids=plugin_ids,
+            package_version=prepared_developer_tools_package.name)
     (workspace / "uri@target.txt").write_text("URI link A\n", encoding="utf-8")
     (other / "uri@target.txt").write_text("URI link B\n", encoding="utf-8")
     (workspace / "uri-image.png").write_bytes(base64.b64decode(
@@ -79,9 +86,11 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
             f"---\nname: quick-source\ndescription: 只读来源验收\n---\n# source Skill {label}\n", encoding="utf-8",
         )
     result_path = context.artifacts_dir / "catalog-targets.json"
+    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=catalog_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        boxteam_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
@@ -107,6 +116,7 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
         assert owner["workspaceId"] != owner["secondaryOwner"]["workspaceId"]
         assert receipt["sessionOpensMain"] is True
         assert receipt["unopenedChildKeepsIdentity"] is True
+        assert receipt["sessionUsesFreshBreadcrumbAndExactOwner"] is True
         assert receipt["folderUsesFreshNavigation"] is True
         assert receipt["deletedFolderRejected"] is True
         assert receipt["folderHasNoThreadOrExecution"] is True

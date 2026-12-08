@@ -207,15 +207,14 @@ def prepare_messages(
                     langgraph_thread_id=thread_id
                 )
                 execution_id = admission.execution_id
-                if admission.execution_origin == "user_turn":
+                if admission.execution_origin == "turn":
                     if admission.turn_id is None:
                         raise RuntimeError(
-                            "user_turn execution admission 缺少 accepted turn_id"
+                            "Turn execution admission 缺少 accepted turn_id"
                         )
                     if message_role == "user" and codec.is_internal(message):
                         raise RuntimeError(
-                            "user_turn execution admission 不得写入 internal HumanMessage；"
-                            "内部通知必须使用 internal admission"
+                            "Turn execution admission 不得写入无 canonical 根的 internal HumanMessage"
                         )
                     turn_id = admission.turn_id
                 elif admission.execution_origin == "internal":

@@ -1,13 +1,13 @@
 """自有服务插件的跨语言结构由 Gateway descriptor 核对。"""
 
 import pytest
-from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
-from pydantic.json_schema import JsonSchemaValue
-
-from app.protocol.generated.boxteam.gateway.v2 import (
+from boxteam.gateway.v2 import (
     plugin_commands_pb2,
     service_plugin_pb2,
 )
+from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
+from pydantic.json_schema import JsonSchemaValue
+
 from app.protocol.openapi import assert_gateway_http_schemas
 from app.protocol.schema import descriptor_pool_from_set
 
@@ -42,3 +42,11 @@ def test_plugin_manifest_structure_is_checked_against_candidate_descriptor(
 
     assert "PluginPackageManifest" in str(caught.value)
     assert "undeclared_public_field" in str(caught.value)
+
+
+def test_background_scene_is_an_optional_versioned_asset_directory(gateway_openapi: JsonSchemaValue) -> None:
+    schemas = gateway_openapi["components"]["schemas"]
+    background = schemas["PluginThemeBackground"]
+    assert "scene" not in background["required"]
+    assert {"$ref": "#/components/schemas/PluginThemeScene"} in background["properties"]["scene"]["anyOf"]
+    assert schemas["PluginThemeScene"]["required"] == ["path"]

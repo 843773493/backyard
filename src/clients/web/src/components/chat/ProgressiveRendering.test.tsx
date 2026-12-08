@@ -1,3 +1,4 @@
+import { TranscriptTestView } from "../../tests/fixtures/transcriptView";
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -5,8 +6,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import MarkdownContent, {
   LARGE_MARKDOWN_DEFER_THRESHOLD,
 } from "./MarkdownContent";
-import ThinkingSection from "./ThinkingSection";
-import ToolRow from "./ToolRow";
+import { ProcessActivity } from "./turn/TurnActivitySummary";
+import OriginalToolRow from "./ToolRow";
+import { responseItemsToTimelineItems } from "../../state/timeline/responseItems";
 import ProgressiveUserMessage, {
   LARGE_USER_MESSAGE_RENDER_LIMIT,
 } from "./turn/ProgressiveUserMessage";
@@ -19,6 +21,16 @@ describe("渐进 Markdown 渲染", () => {
     expect(html).toContain('data-markdown-rendering="lightweight"');
     expect(html).toContain("# 标题");
     expect(html).not.toContain("<h1>");
+    expect(html.length).toBeLessThan(value.length);
+
+    const streaming = renderToStaticMarkup(<MarkdownContent value={`${value}最新尾部`} streaming />);
+    expect(streaming).toContain("最新尾部");
+    expect(streaming).not.toContain("# 标题");
+    expect(streaming).toContain("展开全文");
+    expect(streaming.length).toBeLessThan(value.length);
+    const historical = renderToStaticMarkup(<MarkdownContent value={`${value}最新尾部`} preview="tail" />);
+    expect(historical).toContain("最新尾部");
+    expect(historical).not.toContain("# 标题");
   });
 
   test("大型 Markdown 在调度后原位增强", async () => {
@@ -27,6 +39,9 @@ describe("渐进 Markdown 渲染", () => {
 
     await act(async () => {
       renderer = create(<MarkdownContent value={value} />);
+    });
+    // 先提交组件并运行 effect，再等待它注册的增强任务，避免等待先于任务注册结束。
+    await act(async () => {
       await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 10));
     });
 
@@ -35,7 +50,7 @@ describe("渐进 Markdown 渲染", () => {
     )).toHaveLength(1);
     expect(renderer!.root.findAllByType("h1")).toHaveLength(1);
     expect(renderer!.root.findAllByType("button")[0].children.join(""))
-      .toContain("渲染完整 Markdown");
+      .toContain("展开全文");
     renderer!.unmount();
   });
 
@@ -79,10 +94,52 @@ describe("渐进 Markdown 渲染", () => {
     expect(html).toContain("显示完整输入");
     expect(html).not.toContain(hiddenTail);
   });
+
+  test("长用户输入截断不留下半个 emoji，展开后恢复完整原文", async () => {
+    const content = `${"x".repeat(LARGE_USER_MESSAGE_RENDER_LIMIT - 1)}😀tail`;
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<ProgressiveUserMessage content={content} internalLabel={null} />); });
+    try {
+      const text = () => renderer.root.findByProps({ className: "chat-user-text" }).children.filter(value => typeof value === "string").join("");
+      expect(text()).toBe(`${"x".repeat(LARGE_USER_MESSAGE_RENDER_LIMIT - 1)}\n\n…`);
+      await act(async () => renderer.root.findByType("button").props.onClick());
+      expect(text()).toBe(content);
+    } finally { act(() => renderer.unmount()); }
+  });
 });
 
 describe("折叠详情按需解析", () => {
-  test("工具详情加载失败时展开并显示原因，而不是静默停在折叠态", async () => {
+  test("后续思考更新不补读已展开的实时工具失败结果", async () => {
+    const parts = [{
+      id: "live-read", kind: "tool_result" as const, projection: "streaming" as const,
+      status: "failed" as const, tool_call_id: "read-call", tool_name: "read_file",
+      result: "目录不能作为文件读取", source: { message_sequence: 0, model_call_id: "model-first" },
+    }];
+    const row = () => {
+      const [item] = responseItemsToTimelineItems(parts);
+      if (item.kind !== "aggregated_tool") throw new Error("缺少实时工具行");
+      return <ToolRow showRawDetails={false} item={item}
+        onLoadDetails={async () => { loads++; }} />;
+    };
+    let loads = 0;
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(row()); });
+    const header = () => renderer.root.findByProps({ className: "chat-tool-summary" });
+    try {
+      await act(async () => { header().props.onClick(); });
+      // 后续流帧会重新派生工具行以及补读回调。
+      await act(async () => { renderer.update(row()); });
+      expect(loads).toBe(0);
+      expect(header().props["aria-expanded"]).toBe(true);
+      expect(header().props["aria-busy"]).toBe(false);
+      expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children.join(""))
+        .toContain("目录不能作为文件读取");
+    } finally { act(() => renderer.unmount()); }
+  });
+
+  test("历史工具摘要在补读时保留预览，补读失败后显示原因", async () => {
+    let rejectDetails!: (reason: Error) => void;
+    const load = new Promise<void>((_, reject) => { rejectDetails = reject; });
     let renderer: ReactTestRenderer | null = null;
     await act(async () => {
       renderer = create(
@@ -94,15 +151,18 @@ describe("折叠详情按需解析", () => {
             toolName: "custom_tool",
             toolCallId: "call-load-failure",
             inputText: "",
-            resultText: "",
+            resultText: "已有错误摘要",
             timestamp: null,
             rawStart: {},
             rawEnd: {},
             active: false,
+            failed: true,
+            responseSources: [{
+              id: "tool-load-failure", kind: "tool_result", projection: "summary",
+              source: { item_id: "item-tool-load-failure", message_sequence: 1 },
+            }],
           }}
-          onLoadDetails={async () => {
-            throw new Error("详情读取超时");
-          }}
+          onLoadDetails={() => load}
         />,
       );
     });
@@ -112,8 +172,12 @@ describe("折叠详情按需解析", () => {
       await summary.props.onClick();
     });
 
-    // 失败必须可见：展开且带 role=alert 的原因文案，不能只留下停止的转圈。
     expect(summary.props["aria-expanded"]).toBe(true);
+    expect(summary.props["aria-busy"]).toBe(true);
+    expect(renderer!.root.findByProps({ className: "chat-tool-preview" }).children.join("")).toContain("已有错误摘要");
+    expect(renderer!.root.findByProps({ className: "codicon codicon-error" })).toBeTruthy();
+    await act(async () => { rejectDetails(new Error("详情读取超时")); });
+    expect(summary.props["aria-busy"]).toBe(false);
     const alert = renderer!.root.findAll(
       (node) => node.props.role === "alert",
     );
@@ -125,11 +189,10 @@ describe("折叠详情按需解析", () => {
   test("折叠 reasoning 不挂载完整 Markdown", () => {
     const hiddenTail = "REASONING_HIDDEN_TAIL";
     const html = renderToStaticMarkup(
-      <ThinkingSection
-        active={false}
-        completedPreview="耗时 7.1s · Item 4 项"
+      <TranscriptTestView><ProcessActivity
+        process={{kind:"turn",id:"turn"}} settled stats={{duration_ms:7100,item_count:4,first_item_sequence:1,last_item_sequence:4}}
         showRawDetails={false}
-        items={[{
+        groups={[{kind:"work",id:"group",items:[{
           kind: "aggregated_text",
           id: "reasoning-1",
           text: `${"思考 ".repeat(80)}${hiddenTail}`,
@@ -138,24 +201,36 @@ describe("折叠详情按需解析", () => {
           timestamp: null,
           eventCount: 1,
           rawEvents: [],
-        }]}
-      />,
+        }]}]}
+      /></TranscriptTestView>,
     );
 
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("codicon-chevron-right");
-    expect(html).toContain("耗时 7.1s · Item 4 项");
+    expect(html).toContain("7.1");
     expect(html).not.toContain("思考 思考");
     expect(html).not.toContain(hiddenTail);
   });
 
+  test("无 Turn 的 execution 使用同一活动标题，历史证据不启动本地时钟", () => {
+    const html = renderToStaticMarkup(<TranscriptTestView><ProcessActivity
+      process={{kind:"execution",id:"internal-execution"}} settled={false} showRawDetails={false}
+      groups={[{kind:"work",id:"internal-group",items:[{kind:"aggregated_text",id:"thinking",
+        text:"内部思考",partKind:"reasoning",active:true,timestamp:null,eventCount:1,rawEvents:[]}]}]}
+      activityItems={[{id:"thinking",kind:"thinking",startedAt:"2026-11-26T00:00:00Z",
+        sampleCurrent:false,elapsed:{elapsed_ms:5000}}]}
+    /></TranscriptTestView>);
+    expect(html).toContain("正在思考");
+    expect(html).toContain("internal-execution");
+    expect(html).not.toContain("chat-live-activity-duration");
+  });
+
   test("展开 reasoning 使用向下箭头", () => {
     const html = renderToStaticMarkup(
-      <ThinkingSection
-        active
-        completedPreview="耗时 — · Item 计数同步中"
+      <TranscriptTestView><ProcessActivity
+        process={{kind:"turn",id:"turn"}} settled={false}
         showRawDetails={false}
-        items={[{
+        groups={[{kind:"work",id:"group",items:[{
           kind: "aggregated_text",
           id: "reasoning-2",
           text: "正在思考",
@@ -164,8 +239,8 @@ describe("折叠详情按需解析", () => {
           timestamp: null,
           eventCount: 1,
           rawEvents: [],
-        }]}
-      />,
+        }]}]}
+      /></TranscriptTestView>,
     );
 
     expect(html).toContain('aria-expanded="true"');
@@ -233,3 +308,5 @@ describe("折叠详情按需解析", () => {
     renderer!.unmount();
   });
 });
+
+function ToolRow(props: React.ComponentProps<typeof OriginalToolRow>) { return <TranscriptTestView><OriginalToolRow {...props} /></TranscriptTestView>; }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.messages import last_assistant_message
 from tests.support.text import normalize_text
@@ -19,14 +20,16 @@ async def test_agent_name_matches_system_prompt_after_switch(client: httpx.Async
     assert create_response.status_code == 200
     session_data = create_response.json()["data"]
     session_id = session_data["session_id"]
-    assert session_data["current_agent_id"] == "default"
+    initial = session_data["initial_thread_selection"]
+    assert initial["agent_id"] == "default"
+    selection_path = f"/api/v1/sessions/{session_id}/threads/{initial['thread_id']}/selection"
 
     default_job_resp = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
-        json={
+        json=with_message_run_operation_id({
             "message": {"content": "请严格只输出你的英文名称，不要输出任何其他内容。"},
             "run": {"mode": "single_agent"},
-        },
+        }),
     )
     assert default_job_resp.status_code == 200
     default_job_id = default_job_resp.json()["data"]["job_id"]
@@ -38,22 +41,22 @@ async def test_agent_name_matches_system_prompt_after_switch(client: httpx.Async
     assert any(message.get("role") == "assistant" for message in messages), "默认 agent 未返回 assistant 消息"
 
     switch_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"agent_id": "coder"},
+        selection_path,
+        json={"agent_id": "coder", "expected_revision": initial["revision"]},
     )
     assert switch_response.status_code == 200
-    assert switch_response.json()["data"]["current_agent_id"] == "coder"
+    assert switch_response.json()["data"]["agent_id"] == "coder"
 
-    session_resp = await client.get(f"/api/v1/sessions/{session_id}")
+    session_resp = await client.get(selection_path)
     assert session_resp.status_code == 200
-    assert session_resp.json()["data"]["current_agent_id"] == "coder"
+    assert session_resp.json()["data"]["agent_id"] == "coder"
 
     coder_job_resp = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
-        json={
+        json=with_message_run_operation_id({
             "message": {"content": "请严格只输出你的英文名称，不要输出任何其他内容。"},
             "run": {"mode": "single_agent"},
-        },
+        }),
     )
     assert coder_job_resp.status_code == 200
     coder_job_id = coder_job_resp.json()["data"]["job_id"]
@@ -75,7 +78,7 @@ async def test_denied_tools_are_hidden_from_model(client: httpx.AsyncClient):
     assert create_response.status_code == 200
     session_data = create_response.json()["data"]
     session_id = session_data["session_id"]
-    assert session_data["current_agent_id"] == "coder"
+    assert session_data["initial_thread_selection"]["agent_id"] == "coder"
 
     prompt = (
         "请判断你是否拥有 send_message_to_session 和 edit_file 这两个工具。"
@@ -84,10 +87,10 @@ async def test_denied_tools_are_hidden_from_model(client: httpx.AsyncClient):
 
     job_resp = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
-        json={
+        json=with_message_run_operation_id({
             "message": {"content": prompt},
             "run": {"mode": "single_agent"},
-        },
+        }),
     )
     assert job_resp.status_code == 200
     job_id = job_resp.json()["data"]["job_id"]

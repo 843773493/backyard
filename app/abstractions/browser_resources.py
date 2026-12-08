@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from collections.abc import AsyncIterator
+from typing import Literal, Protocol
 
 from app.abstractions.workspace_resources import (
+    ResourceChanges,
     ResourceRequestError,
     ResourceSnapshot,
     ResourceTransport,
@@ -12,7 +14,7 @@ from app.abstractions.workspace_resources import (
 
 BrowserAction = Literal[
     "read", "navigate", "click", "hover", "type", "drag", "dialog", "screenshot", "run",
-    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock",
+    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock", "recording", "open-html", "start",
 ]
 
 
@@ -33,6 +35,7 @@ class BrowserRequestError(ResourceRequestError):
         self.path = path
         self.status = status
         self.payload = payload
+        self.operation_confirmed = False
         if method == "POST" and path == "/api/browsers" and isinstance(payload, dict):
             self.creation_receipt = payload.get("creation_receipt")
         self.code = payload.get("code") if isinstance(payload, dict) else None
@@ -64,11 +67,13 @@ class BrowserRequestError(ResourceRequestError):
 
 
 
-class BrowserTransport(ResourceTransport):
+class BrowserTransport(ResourceTransport, Protocol):
+    def changes(self) -> AsyncIterator[ResourceChanges]: ...
+
     async def create_browser(
         self, *, browser_id: str, owner_revision: int, title: str, url: str,
         viewport: dict[str, int] | None = None, device_profile: str | None = None,
-        device_orientation: str | None = None,
+        device_orientation: str | None = None, persistent: bool = False,
     ) -> ResourceSnapshot: ...
 
     async def perform(

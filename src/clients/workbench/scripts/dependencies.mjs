@@ -3,10 +3,14 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
 
+export function isBuiltinExtensionFolder(name) {
+  return name !== 'simple-browser' && name !== 'node_modules' && !name.includes('test');
+}
+
 export async function extensionDependencies(root) {
   const entries = [];
   for (const name of await readdir(join(root, 'upstream/extensions'))) {
-    if (name.includes('test')) continue;
+    if (!isBuiltinExtensionFolder(name)) continue;
     const folder = join(root, 'upstream/extensions', name);
     const manifest = await json(join(folder, 'package.json')).catch(error => {
       if (['ENOENT', 'ENOTDIR'].includes(error.code)) return undefined;

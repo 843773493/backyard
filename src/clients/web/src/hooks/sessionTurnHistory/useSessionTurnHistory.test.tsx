@@ -1,7 +1,9 @@
+import type { SetAppState } from "../contentViewLoaderTypes";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { partialBootstrapPollDelay } from "./bootstrap";
+import type { TurnHistoryLoadRequestPayload } from "../../api/session/sessionTurnHistory";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import {
@@ -15,7 +17,7 @@ import {
   SCOPE_KEY,
   WORKSPACE_KEY,
   WORKSPACE_OWNER,
-  appState,
+  appState, emptyPendingResponse,
   bootstrap,
   emptyHistoryPageResponse,
   installWindow,
@@ -31,7 +33,179 @@ afterEach(() => {
   restoreTurnHistoryTestGlobals();
 });
 
+test("并发展开普通 Turn 的同一旧快照只发一次补读，保留主历史游标", async () => {
+  installWindow(0);
+  let current = appState();
+  let history!: ReturnType<typeof useSessionTurnHistory>;
+  let revision = 1;
+  const reads: TurnHistoryLoadRequestPayload[] = [];
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), "http://127.0.0.1").pathname;
+    if (path.endsWith("/local-credential")) return Response.json({data: {token: "turn-binding"}});
+    if (path.endsWith("/pending-requests")) return emptyPendingResponse();
+    if (path.endsWith("/bootstrap")) return Response.json({
+      code: 0, message: "ok", request_id: "turn-binding-bootstrap", data: bootstrap("ready", 1),
+    });
+    if (!path.endsWith("/history")) throw new Error(`未声明的请求: ${path}`);
+    const request = JSON.parse(String(args[1]?.body));
+    reads.push(request);
+    if (request.source_view_revision && request.source_view_revision !== revision) {
+      return Response.json({detail: {code: "stale_turn_cursor", session_id: SESSION_ID,
+        cursor_epoch: 1, current_epoch: 1, message: "视图已改变"}}, {status: 409});
+    }
+    const binding = {source_view_id: `view-${revision}`, source_view_revision: revision};
+    return Response.json({code: 0, message: "ok", request_id: "turn-binding-history",
+      data: {thread_id: THREAD_ID, ...binding, projection_epoch: 1,
+        items: [{...turnDetail(revision), ...binding, revision}], before_cursor: "main-older", has_before: true}});
+  }, {preconnect: originalFetch.preconnect});
+  const timeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
+  function Harness() {
+    const [state, updateState] = React.useState(appState);
+    current = state;
+    history = useSessionTurnHistory({apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID,
+      workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, reloadNonce: 0,
+      getCurrentTimeline: timeline, setState: updateState});
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness />); await wait(60); });
+    expect(timeline()?.beforeCursor).toBe("main-older");
+    reads.length = 0;
+    revision = 2;
+    const loadOutline = () => history.loadTurnDetails(["job_latest"], null, false, ["activity_outline"],
+      undefined, {sourceViewId: "view-1", sourceViewRevision: 1, beforeCursor: "outline-older"});
+    await act(async () => { await Promise.all([loadOutline(), loadOutline()]); });
+    expect(reads).toEqual([
+      {direction: "before", turn_ids: ["job_latest"], cursor: "outline-older",
+        source_view_id: "view-1", source_view_revision: 1, include: ["activity_outline"]},
+      {direction: "around", turn_ids: ["job_latest"]},
+    ]);
+    expect(timeline()?.turnsById.job_latest.source_view_revision).toBe(2);
+    expect(timeline()?.beforeCursor).toBe("main-older");
+    expect(timeline()?.error).toBeNull();
+  } finally { act(() => renderer?.unmount()); }
+});
+
+test("execution 正文按最多四项补读，旧绑定从同一 execution 恢复", async () => {
+  installWindow(0);
+  let current = appState();
+  let history!: ReturnType<typeof useSessionTurnHistory>;
+  const batches: string[][] = [];
+  const refreshes: string[] = [];
+  let pageRevision = 1;
+  let bodyUnavailable = false;
+  const execution = { execution_id: "execution-window", job_id: "execution-job", session_id: SESSION_ID,
+    thread_id: THREAD_ID, status: "completed", created_at: "2026-07-28T00:00:00Z", updated_at: "2026-07-28T00:00:01Z",
+    display_items: Array.from({ length: 6 }, (_, index) => ({ kind: "generated_session_result", text: `report-${index}`,
+      item_id: `execution-item-${index}`, item_sequence: index + 1, logical_item_ordinal: index,
+      created_at: "2026-07-28T00:00:00Z", provenance: {} })), response_items: [] };
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), "http://127.0.0.1").pathname;
+    if (path.endsWith("/local-credential")) return Response.json({ data: { token: "execution-body-window" } });
+    if (path.endsWith("/pending-requests")) return emptyPendingResponse();
+    if (path.endsWith("/bootstrap")) return Response.json({ code: 0, message: "ok", request_id: "body-bootstrap", data: bootstrap("ready", 1) });
+    if (!path.endsWith("/history")) throw new Error(`未声明的请求: ${path}`);
+    const request = JSON.parse(String(args[1]?.body));
+    const ids: string[] | undefined = request.item_ids;
+    if (ids) {
+      expect(request.execution_id).toBe(execution.execution_id);
+      expect(request.cursor).toBeUndefined();
+      batches.push(ids);
+      if (bodyUnavailable) return Response.json({ detail: "execution 正文暂时不可读" }, { status: 500 });
+      if (request.source_view_revision !== pageRevision) {
+        return Response.json({ detail: { code: "stale_turn_cursor", session_id: SESSION_ID,
+          cursor_epoch: 1, current_epoch: 1, message: "视图已改变" } }, {status: 409});
+      }
+    } else if (request.execution_id) {
+      refreshes.push(request.execution_id);
+    }
+    return Response.json({ code: 0, message: "ok", request_id: "body-history", data: { thread_id: THREAD_ID, ...HISTORY_SOURCE_BINDING,
+      source_view_revision: pageRevision, projection_epoch: 1, items: [], internal_executions: [{ ...execution,
+        display_items: ids ? execution.display_items.filter(part => ids.includes(part.item_id)) : execution.display_items }],
+      before_cursor: ids ? null : "frozen-older", has_before: !ids } });
+  }, { preconnect: originalFetch.preconnect });
+  const getTimeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
+  function Harness() {
+    const [state, updateState] = React.useState(appState);
+    current = state;
+    history = useSessionTurnHistory({ apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID,
+      workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, reloadNonce: 0,
+      getCurrentTimeline: getTimeline, setState: updateState });
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness />); await wait(60); });
+    await act(async () => { await history.retainTurnBodies([], []); });
+    expect(current.turnTimelinesBySession.get(SCOPE_KEY)!.internalExecutions[0].display_items.every(part => part.bodyEvicted)).toBe(true);
+    await act(async () => { await history.retainTurnBodies([], execution.display_items.map(part => ({
+      executionId: execution.execution_id, itemId: part.item_id }))); });
+    expect(batches.map(ids => ids.length)).toEqual([4, 2]);
+    const timeline = current.turnTimelinesBySession.get(SCOPE_KEY)!;
+    expect(timeline.beforeCursor).toBe("frozen-older");
+    expect(timeline.internalExecutions[0].display_items.map(part => part.text)).toEqual(execution.display_items.map(part => part.text));
+    await act(async () => { await history.retainTurnBodies([], []); });
+    pageRevision = 2;
+    const window = execution.display_items.map(part => ({ executionId: execution.execution_id, itemId: part.item_id }));
+    await act(async () => { await history.retainTurnBodies([], window); });
+    const refreshed = getTimeline()!;
+    expect(refreshes.length).toBeGreaterThan(0);
+    expect(new Set(refreshes)).toEqual(new Set([execution.execution_id]));
+    expect(refreshed.generation).toBe(timeline.generation);
+    expect(refreshed.historyViewRevision).toBe(2);
+    expect(refreshed.beforeCursor).toBe("frozen-older");
+    expect(refreshed.error).toBeNull();
+    expect(refreshed.internalExecutions[0].display_items.map(part => part.text)).toEqual(execution.display_items.map(part => part.text));
+    await act(async () => { await history.retainTurnBodies([], []); });
+    bodyUnavailable = true;
+    await act(async () => { await history.retainTurnBodies([], window); });
+    expect(getTimeline()?.error).toContain("execution 正文暂时不可读");
+    expect(getTimeline()?.phase).toBe("ready");
+    expect(getTimeline()?.beforeCursor).toBe("frozen-older");
+  } finally { act(() => renderer?.unmount()); }
+});
+
 describe("useSessionTurnHistory partial bootstrap", () => {
+  test("详情超时保留已初始化时间线的订阅资格，后续详情成功可清除错误", async () => {
+    installWindow(0);
+    let current = appState();
+    let failDetails = false;
+    let history!: ReturnType<typeof useSessionTurnHistory>;
+    globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+      const path = new URL(String(args[0]), "http://127.0.0.1").pathname;
+      if (path.endsWith("/local-credential")) return Response.json({ data: { token: "history-detail-failure" } });
+      if (path.endsWith("/pending-requests")) return emptyPendingResponse();
+      if (path.endsWith("/bootstrap")) return Response.json({ code: 0, message: "ok", request_id: "detail-bootstrap", data: bootstrap("ready", 1) });
+      if (!path.endsWith("/history")) throw new Error(`未声明的请求: ${path}`);
+      if (failDetails) throw new Error(`请求超时: ${path}`);
+      return Response.json({ code: 0, message: "ok", request_id: "detail-history", data: { thread_id: THREAD_ID, ...HISTORY_SOURCE_BINDING,
+        projection_epoch: 1, items: [turnDetail(1)] } });
+    }, { preconnect: originalFetch.preconnect });
+    function Harness(): React.ReactNode {
+      history = useSessionTurnHistory({ apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID,
+        workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, reloadNonce: 0,
+        getCurrentTimeline: () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        setState: update => { current = typeof update === "function" ? update(current) : update; } });
+      return null;
+    }
+    let renderer!: ReactTestRenderer;
+    try {
+      await act(async () => { renderer = create(<Harness />); await wait(60); });
+      expect(current.turnTimelinesBySession.get(SCOPE_KEY)?.phase).toBe("ready");
+      failDetails = true;
+      await act(async () => {
+        await expect(history.loadTurnDetails(["job_latest"])).rejects.toThrow("请求超时");
+      });
+      const failed = current.turnTimelinesBySession.get(SCOPE_KEY)!;
+      expect(failed.phase).toBe("ready");
+      expect(failed.eventCursor).toBe("event-1");
+      expect(failed.error).toContain("请求超时");
+      failDetails = false;
+      await act(async () => { await history.loadTurnDetails(["job_latest"]); });
+      expect(current.turnTimelinesBySession.get(SCOPE_KEY)?.error).toBeNull();
+    } finally { act(() => renderer.unmount()); }
+  });
   test("同一 Session 的显式 Thread 在同源端口分别初始化、分页与水合", async () => {
     installWindow(0);
     const threads = [THREAD_ID, "thr_018f0000000070008000000000000002"];
@@ -44,6 +218,10 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       const thread = url.searchParams.get("thread_id") ?? threads.find((id) => url.pathname.includes(`/threads/${id}/`)) ?? null;
       const body = args[1]?.body ? JSON.parse(String(args[1].body)) : null;
       requests.push({ path: url.pathname, thread, ...(body ? { direction: body.direction } : {}) });
+      if (url.pathname.endsWith("/pending-requests")) {
+        if (!thread) throw new Error("pending 请求缺少精确 Thread");
+        return emptyPendingResponse(thread);
+      }
       if (url.pathname.endsWith("/bootstrap")) return Response.json({ code: 0, message: "ok", request_id: "bootstrap-thread", data: { ...bootstrap("ready", 1), thread_id: thread, latest_turn: null } });
       if (url.pathname.endsWith("/history")) return Response.json({ code: 0, message: "ok", request_id: "history-thread", data: { thread_id: thread, ...HISTORY_SOURCE_BINDING, projection_epoch: 1, items: [turnDetail(1)], internal_executions: [], before_cursor: "older", has_before: true } });
       throw new Error(`未声明的精确 Thread 请求: ${url}`);
@@ -61,7 +239,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       const key = `${SCOPE_KEY}::${threads[index]}`;
       expect(states[index].turnTimelinesBySession.get(key)?.threadId).toBe(threads[index]);
       await act(async () => { await readers[index].loadOlderTurns(); await readers[index].loadTurnDetails(["job_latest"], "explicit-thread-detail", true); });
-      expect(requests.filter((request) => request.thread === threads[index]).map((request) => request.direction ?? "bootstrap")).toEqual(["bootstrap", "tail", "before", "around"]);
+      expect(requests.filter((request) => request.thread === threads[index]).map((request) => request.direction ?? (request.path.endsWith("/pending-requests") ? "pending" : "bootstrap"))).toEqual(["bootstrap", "pending", "tail", "before", "around"]);
     }
     expect(requests.every((request) => request.thread !== null)).toBe(true);
     act(() => renderer.unmount());
@@ -75,6 +253,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       const path = new URL(String(args[0]), `http://127.0.0.1:${apiPort}`).pathname;
       if (path === "/api/gateway/auth/local-credential") return Response.json({ data: { token: "history-owner-token" } });
       paths.push(path);
+      if (path.endsWith("/pending-requests")) return emptyPendingResponse();
       if (path.endsWith("/bootstrap")) return Response.json({ code: 0, message: "ok", request_id: "req_owner_bootstrap",
         data: { ...bootstrap("ready", 1), latest_turn: null } });
       if (path.endsWith("/history")) return Response.json({ code: 0, message: "ok", request_id: "req_owner_page",
@@ -127,6 +306,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
             data: { token: "turn-history-scope-reset-token" },
           });
         }
+        if (path.endsWith("/pending-requests")) return emptyPendingResponse();
         if (path === `/api/v1/sessions/${SESSION_ID}/bootstrap`) {
           return Response.json({
             code: 0,
@@ -152,7 +332,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
                 status: "completed",
                 created_at: "2026-07-28T00:00:00Z",
                 updated_at: "2026-07-28T00:00:00Z",
-                display_parts: [{
+                display_items: [{
                   kind: "generated_session_result",
                   text: "子会话结果",
                   item_id: "item-internal-only",
@@ -161,7 +341,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
                   created_at: "2026-07-28T00:00:00Z",
                   provenance: {},
                 }],
-                response_parts: [],
+                response_items: [],
               }],
               projection_epoch: 1,
             },
@@ -248,6 +428,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
             data: { token: "turn-history-cached-token" },
           });
         }
+        if (path.endsWith("/pending-requests")) return emptyPendingResponse();
         if (path === `/api/v1/sessions/${SESSION_ID}/bootstrap`) {
           bootstrapCalls += 1;
           return Response.json({
@@ -332,6 +513,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       const [input, init] = args;
       const path = new URL(String(input), `http://127.0.0.1:${apiPort}`).pathname;
       if (path === "/api/gateway/auth/local-credential") return Response.json({ data: { token: "history-return-token" } });
+      if (path.endsWith("/pending-requests")) return emptyPendingResponse();
       if (path === `/api/v1/sessions/${SESSION_ID}/bootstrap`) {
         bootstrapCalls += 1;
         return Response.json({ code: 0, message: "ok", request_id: "request-return-bootstrap", data: {
@@ -363,10 +545,14 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       }
       throw new Error(`回访缓存测试收到未预期请求: ${path}`);
     }, { preconnect: originalFetch.preconnect });
+    const readTimeline = () => currentState.turnTimelinesBySession.get(currentScopeKey) ?? null;
+    const updateState: SetAppState = update => {
+      currentState = typeof update === "function" ? update(currentState) : update;
+    };
     function Harness({ scopeKey, workspaceId }: { scopeKey: string; workspaceId: string }): React.ReactNode {
       history = useSessionTurnHistory({ apiPort, sessionId: SESSION_ID, workspaceId, sessionCacheKey: scopeKey,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(currentScopeKey) ?? null,
-        reloadNonce: 0, setState: (update) => { currentState = typeof update === "function" ? update(currentState) : update; } });
+        getCurrentTimeline: readTimeline,
+        reloadNonce: 0, setState: updateState });
       return null;
     }
     let renderer!: ReactTestRenderer;
@@ -429,7 +615,6 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     let bootstrapInFlight = 0;
     let maxBootstrapInFlight = 0;
     let detailCalls = 0;
-    let messageStreamAvailabilityCalls = 0;
     globalThis.fetch = Object.assign(
       async (...args: Parameters<typeof fetch>) => {
         const [input] = args;
@@ -442,6 +627,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
             data: { token: "turn-history-test-token" },
           });
         }
+        if (path.endsWith("/pending-requests")) return emptyPendingResponse();
         if (path === `/api/v1/sessions/${SESSION_ID}/bootstrap`) {
           bootstrapCalls += 1;
           bootstrapInFlight += 1;
@@ -476,15 +662,6 @@ describe("useSessionTurnHistory partial bootstrap", () => {
             },
           });
         }
-        if (path.endsWith("/message-streams/availability")) {
-          messageStreamAvailabilityCalls += 1;
-          return Response.json({
-            code: 0,
-            message: "ok",
-            request_id: "req_availability",
-            data: {},
-          });
-        }
         throw new Error(`测试收到未预期请求: ${path}`);
       },
       { preconnect: originalFetch.preconnect },
@@ -515,7 +692,6 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     expect(bootstrapCalls).toBe(2);
     expect(maxBootstrapInFlight).toBe(1);
     expect(detailCalls).toBe(2);
-    expect(messageStreamAvailabilityCalls).toBe(0);
     expect(timeline?.projectionState).toBe("ready");
     expect(timeline?.projectionEpoch).toBe(2);
     expect(timeline?.turnsById.job_latest.items_view).toBe("full");
@@ -546,6 +722,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
             data: { token: "turn-history-cleanup-token" },
           });
         }
+        if (path.endsWith("/pending-requests")) return emptyPendingResponse();
         if (path === `/api/v1/sessions/${SESSION_ID}/bootstrap`) {
           bootstrapCalls += 1;
           return Response.json({
@@ -632,6 +809,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
             data: { token: "turn-history-abort-token" },
           });
         }
+        if (path.endsWith("/pending-requests")) return emptyPendingResponse();
         if (path === `/api/v1/sessions/${SESSION_ID}/bootstrap`) {
           bootstrapCalls += 1;
           return Response.json({

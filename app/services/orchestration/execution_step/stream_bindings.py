@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
 from app.abstractions.turn_terminal_status import (
@@ -44,6 +44,7 @@ class CanonicalItemSink:
         thread_id: str,
         checkpoint_ns: str,
         committed_item_observer: Callable[[str, str, Sequence[CanonicalItemRecord]], None] | None = None,
+        on_history_changed: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         append_items = getattr(checkpointer, "append_items", None)
         if not callable(append_items):
@@ -57,6 +58,7 @@ class CanonicalItemSink:
         self._thread_id = thread_id
         self._checkpoint_ns = checkpoint_ns
         self._committed_item_observer = committed_item_observer
+        self._on_history_changed = on_history_changed
 
     async def append(self, items: Sequence[object]) -> None:
         typed_items = tuple(
@@ -77,6 +79,8 @@ class CanonicalItemSink:
 
         # 提交与原账本确认共用一次 worker，取消不能留下仍在锁外写盘的原任务。
         await run_sync_shielded(commit)
+        if typed_items and self._on_history_changed is not None:
+            await self._on_history_changed()
 
     async def complete_tool_result(self, completion: ToolResultCompletion) -> CanonicalItemRecord:
         """实时完成只提交原 admission 的通知；payload 创建权归 Saver。"""
@@ -95,7 +99,10 @@ class CanonicalItemSink:
             self._observe_committed((item,))
             return item
 
-        return await run_sync_shielded(commit)
+        item = await run_sync_shielded(commit)
+        if self._on_history_changed is not None:
+            await self._on_history_changed()
+        return item
 
     def _observe_committed(self, items: Sequence[CanonicalItemRecord]) -> None:
         # TODO(5.4)：MCP 确认仍持目录 publication 锁，其它同步入口及关闭总期限另行收口。

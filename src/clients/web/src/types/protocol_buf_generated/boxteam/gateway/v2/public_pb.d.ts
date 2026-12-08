@@ -5,6 +5,7 @@
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
 import type { Timestamp, Value } from "@bufbuild/protobuf/wkt";
+import type { ConfigNodeInspectionDTO } from "../../common/v1/config_pb.js";
 import type { PluginInstanceView } from "./service_plugin_pb.js";
 
 /**
@@ -43,6 +44,92 @@ export declare type GatewayResourceAddressRequest = Message<"boxteam.gateway.v2.
  * Use `create(GatewayResourceAddressRequestSchema)` to create a new message.
  */
 export declare const GatewayResourceAddressRequestSchema: GenMessage<GatewayResourceAddressRequest>;
+
+/**
+ * 从精确 Thread 编辑器身份生成规范引用；不查询历史或提供访问资格。
+ *
+ * @generated from message boxteam.gateway.v2.GatewayThreadAddressRequest
+ */
+export declare type GatewayThreadAddressRequest = Message<"boxteam.gateway.v2.GatewayThreadAddressRequest"> & {
+  /**
+   * @generated from field: string local_gateway_id = 1;
+   */
+  localGatewayId: string;
+
+  /**
+   * @generated from field: string resource_gateway_id = 2;
+   */
+  resourceGatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 3;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string session_id = 4;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 5;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: optional string item_id = 6;
+   */
+  itemId?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayThreadAddressRequest.
+ * Use `create(GatewayThreadAddressRequestSchema)` to create a new message.
+ */
+export declare const GatewayThreadAddressRequestSchema: GenMessage<GatewayThreadAddressRequest>;
+
+/**
+ * 会话变更文件的当前逻辑引用；不读取正文，也不新增快照或版本字段。
+ *
+ * @generated from message boxteam.gateway.v2.GatewayChangeAddressRequest
+ */
+export declare type GatewayChangeAddressRequest = Message<"boxteam.gateway.v2.GatewayChangeAddressRequest"> & {
+  /**
+   * @generated from field: string local_gateway_id = 1;
+   */
+  localGatewayId: string;
+
+  /**
+   * @generated from field: string resource_gateway_id = 2;
+   */
+  resourceGatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 3;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string session_id = 4;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string changeset_id = 5;
+   */
+  changesetId: string;
+
+  /**
+   * @generated from field: string file_uri = 6;
+   */
+  fileUri: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayChangeAddressRequest.
+ * Use `create(GatewayChangeAddressRequestSchema)` to create a new message.
+ */
+export declare const GatewayChangeAddressRequestSchema: GenMessage<GatewayChangeAddressRequest>;
 
 /**
  * @generated from message boxteam.gateway.v2.GatewayResourceAddressDTO
@@ -94,6 +181,21 @@ export declare type GatewayResourceAddressDTO = Message<"boxteam.gateway.v2.Gate
    * @generated from field: string reference_uri = 9;
    */
   referenceUri: string;
+
+  /**
+   * @generated from field: optional string changeset_id = 10;
+   */
+  changesetId?: string | undefined;
+
+  /**
+   * @generated from field: optional string change_file_uri = 11;
+   */
+  changeFileUri?: string | undefined;
+
+  /**
+   * @generated from field: optional string item_id = 12;
+   */
+  itemId?: string | undefined;
 };
 
 /**
@@ -251,38 +353,6 @@ export declare type AddRemoteGatewayRequest = Message<"boxteam.gateway.v2.AddRem
 export declare const AddRemoteGatewayRequestSchema: GenMessage<AddRemoteGatewayRequest>;
 
 /**
- * @generated from message boxteam.gateway.v2.ChangePortForwardLabelRequest
- */
-export declare type ChangePortForwardLabelRequest = Message<"boxteam.gateway.v2.ChangePortForwardLabelRequest"> & {
-  /**
-   * @generated from field: optional string label = 1;
-   */
-  label?: string | undefined;
-};
-
-/**
- * Describes the message boxteam.gateway.v2.ChangePortForwardLabelRequest.
- * Use `create(ChangePortForwardLabelRequestSchema)` to create a new message.
- */
-export declare const ChangePortForwardLabelRequestSchema: GenMessage<ChangePortForwardLabelRequest>;
-
-/**
- * @generated from message boxteam.gateway.v2.ChangePortForwardLocalPortRequest
- */
-export declare type ChangePortForwardLocalPortRequest = Message<"boxteam.gateway.v2.ChangePortForwardLocalPortRequest"> & {
-  /**
-   * @generated from field: int64 local_port = 1;
-   */
-  localPort: bigint;
-};
-
-/**
- * Describes the message boxteam.gateway.v2.ChangePortForwardLocalPortRequest.
- * Use `create(ChangePortForwardLocalPortRequestSchema)` to create a new message.
- */
-export declare const ChangePortForwardLocalPortRequestSchema: GenMessage<ChangePortForwardLocalPortRequest>;
-
-/**
  * @generated from message boxteam.gateway.v2.CreateFederationManagedWorkspaceRequest
  */
 export declare type CreateFederationManagedWorkspaceRequest = Message<"boxteam.gateway.v2.CreateFederationManagedWorkspaceRequest"> & {
@@ -340,19 +410,35 @@ export declare type CreateGatewayManagedWorkspaceRequest = Message<"boxteam.gate
 export declare const CreateGatewayManagedWorkspaceRequestSchema: GenMessage<CreateGatewayManagedWorkspaceRequest>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PortForwardEndpoint
+ */
+export declare type PortForwardEndpoint = Message<"boxteam.gateway.v2.PortForwardEndpoint"> & {
+  /**
+   * @generated from field: string host_id = 1;
+   */
+  hostId: string;
+
+  /**
+   * @generated from field: optional string address = 2;
+   */
+  address?: string | undefined;
+
+  /**
+   * @generated from field: int64 port = 3;
+   */
+  port: bigint;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PortForwardEndpoint.
+ * Use `create(PortForwardEndpointSchema)` to create a new message.
+ */
+export declare const PortForwardEndpointSchema: GenMessage<PortForwardEndpoint>;
+
+/**
  * @generated from message boxteam.gateway.v2.CreatePortForwardRequest
  */
 export declare type CreatePortForwardRequest = Message<"boxteam.gateway.v2.CreatePortForwardRequest"> & {
-  /**
-   * @generated from field: int64 remote_port = 1;
-   */
-  remotePort: bigint;
-
-  /**
-   * @generated from field: optional int64 local_port = 2;
-   */
-  localPort?: bigint | undefined;
-
   /**
    * @generated from field: optional string protocol = 3;
    */
@@ -362,6 +448,21 @@ export declare type CreatePortForwardRequest = Message<"boxteam.gateway.v2.Creat
    * @generated from field: optional string label = 4;
    */
   label?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PortForwardEndpoint listener = 5;
+   */
+  listener?: PortForwardEndpoint | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PortForwardEndpoint destination = 6;
+   */
+  destination?: PortForwardEndpoint | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 7;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -1003,6 +1104,16 @@ export declare type GatewayConfigSourceDocumentDTO = Message<"boxteam.gateway.v2
    * @generated from field: optional boxteam.gateway.v2.GatewayConfigSourceEditDTO edit = 19;
    */
   edit?: GatewayConfigSourceEditDTO | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Struct source_inherited = 20;
+   */
+  sourceInherited?: JsonObject | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.common.v1.ConfigNodeInspectionDTO nodes = 21;
+   */
+  nodes: ConfigNodeInspectionDTO[];
 };
 
 /**
@@ -1331,6 +1442,11 @@ export declare type GatewayDiagnosticLogDTO = Message<"boxteam.gateway.v2.Gatewa
    * @generated from field: optional string error = 13;
    */
   error?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO position = 14;
+   */
+  position?: GatewayDiagnosticLogPositionDTO | undefined;
 };
 
 /**
@@ -1338,6 +1454,171 @@ export declare type GatewayDiagnosticLogDTO = Message<"boxteam.gateway.v2.Gatewa
  * Use `create(GatewayDiagnosticLogDTOSchema)` to create a new message.
  */
 export declare const GatewayDiagnosticLogDTOSchema: GenMessage<GatewayDiagnosticLogDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO
+ */
+export declare type GatewayDiagnosticLogRangeDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO"> & {
+  /**
+   * @generated from field: string file_id = 1;
+   */
+  fileId: string;
+
+  /**
+   * @generated from field: int64 start_offset = 2;
+   */
+  startOffset: bigint;
+
+  /**
+   * @generated from field: int64 end_offset = 3;
+   */
+  endOffset: bigint;
+
+  /**
+   * @generated from field: string start_cursor = 4;
+   */
+  startCursor: string;
+
+  /**
+   * @generated from field: string end_cursor = 5;
+   */
+  endCursor: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO.
+ * Use `create(GatewayDiagnosticLogRangeDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogRangeDTOSchema: GenMessage<GatewayDiagnosticLogRangeDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogCutDTO
+ */
+export declare type GatewayDiagnosticLogCutDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogCutDTO"> & {
+  /**
+   * @generated from field: int64 offset = 1;
+   */
+  offset: bigint;
+
+  /**
+   * @generated from field: int64 codepoint = 2;
+   */
+  codepoint: bigint;
+
+  /**
+   * @generated from field: string cursor = 3;
+   */
+  cursor: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogCutDTO.
+ * Use `create(GatewayDiagnosticLogCutDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogCutDTOSchema: GenMessage<GatewayDiagnosticLogCutDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO
+ */
+export declare type GatewayDiagnosticLogPositionDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO range = 1;
+   */
+  range?: GatewayDiagnosticLogRangeDTO | undefined;
+
+  /**
+   * @generated from field: string observation_id = 2;
+   */
+  observationId: string;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.GatewayDiagnosticLogCutDTO cuts = 3;
+   */
+  cuts: GatewayDiagnosticLogCutDTO[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogPositionDTO.
+ * Use `create(GatewayDiagnosticLogPositionDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogPositionDTOSchema: GenMessage<GatewayDiagnosticLogPositionDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogHistoryRequest
+ */
+export declare type GatewayDiagnosticLogHistoryRequest = Message<"boxteam.gateway.v2.GatewayDiagnosticLogHistoryRequest"> & {
+  /**
+   * @generated from field: string log_id = 1;
+   */
+  logId: string;
+
+  /**
+   * @generated from field: optional string workspace_id = 2;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string cursor = 3;
+   */
+  cursor: string;
+
+  /**
+   * @generated from field: string direction = 4;
+   */
+  direction: string;
+
+  /**
+   * @generated from field: optional int64 floor_offset = 5;
+   */
+  floorOffset?: bigint | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogHistoryRequest.
+ * Use `create(GatewayDiagnosticLogHistoryRequestSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogHistoryRequestSchema: GenMessage<GatewayDiagnosticLogHistoryRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO
+ */
+export declare type GatewayDiagnosticLogWindowDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string log_id = 2;
+   */
+  logId: string;
+
+  /**
+   * @generated from field: optional string workspace_id = 3;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string text = 4;
+   */
+  text: string;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogRangeDTO range = 5;
+   */
+  range?: GatewayDiagnosticLogRangeDTO | undefined;
+
+  /**
+   * @generated from field: bool has_newer = 6;
+   */
+  hasNewer: boolean;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO.
+ * Use `create(GatewayDiagnosticLogWindowDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogWindowDTOSchema: GenMessage<GatewayDiagnosticLogWindowDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.GatewayDiagnosticWorkspaceDTO
@@ -1848,6 +2129,18 @@ export declare type GatewayDiagnosticsDTO = Message<"boxteam.gateway.v2.GatewayD
    * @generated from field: repeated boxteam.gateway.v2.PluginRuntimeObservationDTO plugin_observations = 13;
    */
   pluginObservations: PluginRuntimeObservationDTO[];
+
+  /**
+   * 目标机器上的原生展示位置；不能作为资源 URI 或当前机器上的操作目标。
+   *
+   * @generated from field: optional string control_directory = 14;
+   */
+  controlDirectory?: string | undefined;
+
+  /**
+   * @generated from field: optional string log_directory = 15;
+   */
+  logDirectory?: string | undefined;
 };
 
 /**
@@ -1984,6 +2277,8 @@ export declare type GatewayDiagnosticLogReferenceDTO = Message<"boxteam.gateway.
   inode: string;
 
   /**
+   * 原物理行 UTF-8 字节半开区间，不能作为编辑器行号。
+   *
    * @generated from field: int64 line_start = 5;
    */
   lineStart: bigint;
@@ -1999,6 +2294,8 @@ export declare type GatewayDiagnosticLogReferenceDTO = Message<"boxteam.gateway.
   contentVersion: string;
 
   /**
+   * 去行尾 UTF-8 替换解码原文的 Unicode 码点半开区间。
+   *
    * @generated from field: int64 start_codepoint = 8;
    */
   startCodepoint: bigint;
@@ -2125,6 +2422,11 @@ export declare type GatewayDiagnosticLogLocateRequest = Message<"boxteam.gateway
    * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogReferenceDTO reference = 2;
    */
   reference?: GatewayDiagnosticLogReferenceDTO | undefined;
+
+  /**
+   * @generated from field: optional bool include_context = 3;
+   */
+  includeContext?: boolean | undefined;
 };
 
 /**
@@ -2148,9 +2450,19 @@ export declare type GatewayDiagnosticLogLocationDTO = Message<"boxteam.gateway.v
   reference?: GatewayDiagnosticLogReferenceDTO | undefined;
 
   /**
-   * @generated from field: string text = 3;
+   * @generated from field: optional string text = 3;
    */
-  text: string;
+  text?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogWindowDTO window = 4;
+   */
+  window?: GatewayDiagnosticLogWindowDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO selection = 5;
+   */
+  selection?: GatewayDiagnosticLogSelectionDTO | undefined;
 };
 
 /**
@@ -2158,6 +2470,27 @@ export declare type GatewayDiagnosticLogLocationDTO = Message<"boxteam.gateway.v
  * Use `create(GatewayDiagnosticLogLocationDTOSchema)` to create a new message.
  */
 export declare const GatewayDiagnosticLogLocationDTOSchema: GenMessage<GatewayDiagnosticLogLocationDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO
+ */
+export declare type GatewayDiagnosticLogSelectionDTO = Message<"boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO"> & {
+  /**
+   * @generated from field: int64 start_codepoint = 1;
+   */
+  startCodepoint: bigint;
+
+  /**
+   * @generated from field: int64 end_codepoint = 2;
+   */
+  endCodepoint: bigint;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayDiagnosticLogSelectionDTO.
+ * Use `create(GatewayDiagnosticLogSelectionDTOSchema)` to create a new message.
+ */
+export declare const GatewayDiagnosticLogSelectionDTOSchema: GenMessage<GatewayDiagnosticLogSelectionDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.GatewayDirectoryEntryDTO
@@ -2179,6 +2512,27 @@ export declare type GatewayDirectoryEntryDTO = Message<"boxteam.gateway.v2.Gatew
  * Use `create(GatewayDirectoryEntryDTOSchema)` to create a new message.
  */
 export declare const GatewayDirectoryEntryDTOSchema: GenMessage<GatewayDirectoryEntryDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayMissingDirectoryDTO
+ */
+export declare type GatewayMissingDirectoryDTO = Message<"boxteam.gateway.v2.GatewayMissingDirectoryDTO"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string display_path = 2;
+   */
+  displayPath: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayMissingDirectoryDTO.
+ * Use `create(GatewayMissingDirectoryDTOSchema)` to create a new message.
+ */
+export declare const GatewayMissingDirectoryDTOSchema: GenMessage<GatewayMissingDirectoryDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.GatewayDirectoryListDTO
@@ -2218,6 +2572,21 @@ export declare type GatewayDirectoryListDTO = Message<"boxteam.gateway.v2.Gatewa
    * @generated from field: string name = 7;
    */
   name: string;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.GatewayDirectoryEntryDTO volumes = 8;
+   */
+  volumes: GatewayDirectoryEntryDTO[];
+
+  /**
+   * @generated from field: optional string display_path = 9;
+   */
+  displayPath?: string | undefined;
+
+  /**
+   * @generated from field: optional boxteam.gateway.v2.GatewayMissingDirectoryDTO missing = 10;
+   */
+  missing?: GatewayMissingDirectoryDTO | undefined;
 };
 
 /**
@@ -2225,6 +2594,84 @@ export declare type GatewayDirectoryListDTO = Message<"boxteam.gateway.v2.Gatewa
  * Use `create(GatewayDirectoryListDTOSchema)` to create a new message.
  */
 export declare const GatewayDirectoryListDTOSchema: GenMessage<GatewayDirectoryListDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.WorkspaceIdentityMappingDTO
+ */
+export declare type WorkspaceIdentityMappingDTO = Message<"boxteam.gateway.v2.WorkspaceIdentityMappingDTO"> & {
+  /**
+   * @generated from field: string legacy_workspace_id = 1;
+   */
+  legacyWorkspaceId: string;
+
+  /**
+   * @generated from field: string gateway_id = 2;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 3;
+   */
+  workspaceId: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.WorkspaceIdentityMappingDTO.
+ * Use `create(WorkspaceIdentityMappingDTOSchema)` to create a new message.
+ */
+export declare const WorkspaceIdentityMappingDTOSchema: GenMessage<WorkspaceIdentityMappingDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.WorkspaceIdentityRecoveryDTO
+ */
+export declare type WorkspaceIdentityRecoveryDTO = Message<"boxteam.gateway.v2.WorkspaceIdentityRecoveryDTO"> & {
+  /**
+   * @generated from field: int32 format_version = 1;
+   */
+  formatVersion: number;
+
+  /**
+   * @generated from field: string migration_id = 2;
+   */
+  migrationId: string;
+
+  /**
+   * @generated from field: string registry_gateway_id = 3;
+   */
+  registryGatewayId: string;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.WorkspaceIdentityMappingDTO mappings = 4;
+   */
+  mappings: WorkspaceIdentityMappingDTO[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.WorkspaceIdentityRecoveryDTO.
+ * Use `create(WorkspaceIdentityRecoveryDTOSchema)` to create a new message.
+ */
+export declare const WorkspaceIdentityRecoveryDTOSchema: GenMessage<WorkspaceIdentityRecoveryDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.GatewayClientRecoveryDTO
+ */
+export declare type GatewayClientRecoveryDTO = Message<"boxteam.gateway.v2.GatewayClientRecoveryDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.WorkspaceIdentityRecoveryDTO workspace_identity = 2;
+   */
+  workspaceIdentity?: WorkspaceIdentityRecoveryDTO | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.GatewayClientRecoveryDTO.
+ * Use `create(GatewayClientRecoveryDTOSchema)` to create a new message.
+ */
+export declare const GatewayClientRecoveryDTOSchema: GenMessage<GatewayClientRecoveryDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.GatewayHealthDTO
@@ -3192,6 +3639,56 @@ export declare type GatewayManagementTargetDTO = Message<"boxteam.gateway.v2.Gat
    * @generated from field: optional string connection_error = 5;
    */
   connectionError?: string | undefined;
+
+  /**
+   * @generated from field: optional string source_owner = 6;
+   */
+  sourceOwner?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 remote_gateway_port = 7;
+   */
+  remoteGatewayPort?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string host = 8;
+   */
+  host?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 port = 9;
+   */
+  port?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string username = 10;
+   */
+  username?: string | undefined;
+
+  /**
+   * @generated from field: optional string ssh_config_host = 11;
+   */
+  sshConfigHost?: string | undefined;
+
+  /**
+   * @generated from field: optional string private_key_path = 12;
+   */
+  privateKeyPath?: string | undefined;
+
+  /**
+   * @generated from field: optional string configuration_revision = 13;
+   */
+  configurationRevision?: string | undefined;
+
+  /**
+   * @generated from field: optional string status = 14;
+   */
+  status?: string | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 15;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -3213,6 +3710,11 @@ export declare type GatewayManagementDirectoryDTO = Message<"boxteam.gateway.v2.
    * @generated from field: repeated boxteam.gateway.v2.GatewayManagementTargetDTO items = 2;
    */
   items: GatewayManagementTargetDTO[];
+
+  /**
+   * @generated from field: int64 revision = 3;
+   */
+  revision: bigint;
 };
 
 /**
@@ -3354,48 +3856,34 @@ export declare type GatewayWorkspaceListDTO = Message<"boxteam.gateway.v2.Gatewa
 export declare const GatewayWorkspaceListDTOSchema: GenMessage<GatewayWorkspaceListDTO>;
 
 /**
+ * @generated from message boxteam.gateway.v2.PortForwardProcessDTO
+ */
+export declare type PortForwardProcessDTO = Message<"boxteam.gateway.v2.PortForwardProcessDTO"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: uint32 pid = 2;
+   */
+  pid: number;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PortForwardProcessDTO.
+ * Use `create(PortForwardProcessDTOSchema)` to create a new message.
+ */
+export declare const PortForwardProcessDTOSchema: GenMessage<PortForwardProcessDTO>;
+
+/**
  * @generated from message boxteam.gateway.v2.PortForwardDTO
  */
 export declare type PortForwardDTO = Message<"boxteam.gateway.v2.PortForwardDTO"> & {
   /**
-   * @generated from field: string gateway_id = 14;
-   */
-  gatewayId: string;
-
-  /**
    * @generated from field: string forward_id = 1;
    */
   forwardId: string;
-
-  /**
-   * @generated from field: string workspace_id = 2;
-   */
-  workspaceId: string;
-
-  /**
-   * @generated from field: string connection_id = 3;
-   */
-  connectionId: string;
-
-  /**
-   * @generated from field: string remote_host = 4;
-   */
-  remoteHost: string;
-
-  /**
-   * @generated from field: int64 remote_port = 5;
-   */
-  remotePort: bigint;
-
-  /**
-   * @generated from field: string local_host = 6;
-   */
-  localHost: string;
-
-  /**
-   * @generated from field: int64 local_port = 7;
-   */
-  localPort: bigint;
 
   /**
    * @generated from field: string protocol = 8;
@@ -3418,9 +3906,39 @@ export declare type PortForwardDTO = Message<"boxteam.gateway.v2.PortForwardDTO"
   error: string;
 
   /**
-   * @generated from field: string local_url = 12;
+   * @generated from field: string gateway_id = 14;
    */
-  localUrl: string;
+  gatewayId: string;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PortForwardEndpoint listener = 15;
+   */
+  listener?: PortForwardEndpoint | undefined;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PortForwardEndpoint destination = 16;
+   */
+  destination?: PortForwardEndpoint | undefined;
+
+  /**
+   * @generated from field: bool enabled = 17;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: bool retrying = 18;
+   */
+  retrying: boolean;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.PortForwardProcessDTO service_process = 19;
+   */
+  serviceProcess?: PortForwardProcessDTO | undefined;
+
+  /**
+   * @generated from field: string service_error = 20;
+   */
+  serviceError: string;
 };
 
 /**
@@ -3437,6 +3955,16 @@ export declare type PortForwardListDTO = Message<"boxteam.gateway.v2.PortForward
    * @generated from field: repeated boxteam.gateway.v2.PortForwardDTO items = 1;
    */
   items: PortForwardDTO[];
+
+  /**
+   * @generated from field: string gateway_id = 2;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: uint32 revision = 3;
+   */
+  revision: number;
 };
 
 /**
@@ -3444,6 +3972,58 @@ export declare type PortForwardListDTO = Message<"boxteam.gateway.v2.PortForward
  * Use `create(PortForwardListDTOSchema)` to create a new message.
  */
 export declare const PortForwardListDTOSchema: GenMessage<PortForwardListDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PortForwardHostDTO
+ */
+export declare type PortForwardHostDTO = Message<"boxteam.gateway.v2.PortForwardHostDTO"> & {
+  /**
+   * @generated from field: string host_id = 1;
+   */
+  hostId: string;
+
+  /**
+   * @generated from field: string label = 2;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string description = 3;
+   */
+  description: string;
+
+  /**
+   * @generated from field: string kind = 4;
+   */
+  kind: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PortForwardHostDTO.
+ * Use `create(PortForwardHostDTOSchema)` to create a new message.
+ */
+export declare const PortForwardHostDTOSchema: GenMessage<PortForwardHostDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.PortForwardHostsDTO
+ */
+export declare type PortForwardHostsDTO = Message<"boxteam.gateway.v2.PortForwardHostsDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.PortForwardHostDTO items = 2;
+   */
+  items: PortForwardHostDTO[];
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.PortForwardHostsDTO.
+ * Use `create(PortForwardHostsDTOSchema)` to create a new message.
+ */
+export declare const PortForwardHostsDTOSchema: GenMessage<PortForwardHostsDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.ReorderGatewayWorkspacesRequest
@@ -3481,19 +4061,19 @@ export declare type SshConnectionOptionDTO = Message<"boxteam.gateway.v2.SshConn
   label: string;
 
   /**
-   * @generated from field: string host = 4;
+   * @generated from field: optional string host = 4;
    */
-  host: string;
+  host?: string | undefined;
 
   /**
-   * @generated from field: int64 port = 5;
+   * @generated from field: optional int64 port = 5;
    */
-  port: bigint;
+  port?: bigint | undefined;
 
   /**
-   * @generated from field: string username = 6;
+   * @generated from field: optional string username = 6;
    */
-  username: string;
+  username?: string | undefined;
 
   /**
    * @generated from field: optional string ssh_config_host = 8;
@@ -3520,6 +4100,11 @@ export declare type SshConnectionOptionListDTO = Message<"boxteam.gateway.v2.Ssh
    * @generated from field: repeated boxteam.gateway.v2.SshConnectionOptionDTO items = 1;
    */
   items: SshConnectionOptionDTO[];
+
+  /**
+   * @generated from field: string config_path = 2;
+   */
+  configPath: string;
 };
 
 /**
@@ -3527,6 +4112,110 @@ export declare type SshConnectionOptionListDTO = Message<"boxteam.gateway.v2.Ssh
  * Use `create(SshConnectionOptionListDTOSchema)` to create a new message.
  */
 export declare const SshConnectionOptionListDTOSchema: GenMessage<SshConnectionOptionListDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.UpdateRemoteGatewayRequest
+ */
+export declare type UpdateRemoteGatewayRequest = Message<"boxteam.gateway.v2.UpdateRemoteGatewayRequest"> & {
+  /**
+   * @generated from field: string expected_revision = 1;
+   */
+  expectedRevision: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: boxteam.gateway.v2.AddRemoteGatewayRequest connection = 3;
+   */
+  connection?: AddRemoteGatewayRequest | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 4;
+   */
+  enabled?: boolean | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.UpdateRemoteGatewayRequest.
+ * Use `create(UpdateRemoteGatewayRequestSchema)` to create a new message.
+ */
+export declare const UpdateRemoteGatewayRequestSchema: GenMessage<UpdateRemoteGatewayRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.RemoteGatewayTestRequest
+ */
+export declare type RemoteGatewayTestRequest = Message<"boxteam.gateway.v2.RemoteGatewayTestRequest"> & {
+  /**
+   * @generated from field: boxteam.gateway.v2.AddRemoteGatewayRequest connection = 1;
+   */
+  connection?: AddRemoteGatewayRequest | undefined;
+
+  /**
+   * @generated from field: optional string gateway_connection_id = 2;
+   */
+  gatewayConnectionId?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.RemoteGatewayTestRequest.
+ * Use `create(RemoteGatewayTestRequestSchema)` to create a new message.
+ */
+export declare const RemoteGatewayTestRequestSchema: GenMessage<RemoteGatewayTestRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.RemoteGatewayTestStageDTO
+ */
+export declare type RemoteGatewayTestStageDTO = Message<"boxteam.gateway.v2.RemoteGatewayTestStageDTO"> & {
+  /**
+   * @generated from field: string stage = 1;
+   */
+  stage: string;
+
+  /**
+   * @generated from field: string status = 2;
+   */
+  status: string;
+
+  /**
+   * @generated from field: int64 elapsed_ms = 3;
+   */
+  elapsedMs: bigint;
+
+  /**
+   * @generated from field: string detail = 4;
+   */
+  detail: string;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.RemoteGatewayTestStageDTO.
+ * Use `create(RemoteGatewayTestStageDTOSchema)` to create a new message.
+ */
+export declare const RemoteGatewayTestStageDTOSchema: GenMessage<RemoteGatewayTestStageDTO>;
+
+/**
+ * @generated from message boxteam.gateway.v2.RemoteGatewayTestResultDTO
+ */
+export declare type RemoteGatewayTestResultDTO = Message<"boxteam.gateway.v2.RemoteGatewayTestResultDTO"> & {
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.RemoteGatewayTestStageDTO stages = 1;
+   */
+  stages: RemoteGatewayTestStageDTO[];
+
+  /**
+   * @generated from field: int64 elapsed_ms = 2;
+   */
+  elapsedMs: bigint;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.RemoteGatewayTestResultDTO.
+ * Use `create(RemoteGatewayTestResultDTOSchema)` to create a new message.
+ */
+export declare const RemoteGatewayTestResultDTOSchema: GenMessage<RemoteGatewayTestResultDTO>;
 
 /**
  * @generated from message boxteam.gateway.v2.UpdateGatewayWorkspaceRequest
@@ -3655,9 +4344,9 @@ export declare type WebUILayoutSettingsDTO = Message<"boxteam.gateway.v2.WebUILa
   contentView?: string | undefined;
 
   /**
-   * @generated from field: optional string delivery_policy_default = 18;
+   * @generated from field: optional string queue_dispatch_policy_default = 18;
    */
-  deliveryPolicyDefault?: string | undefined;
+  queueDispatchPolicyDefault?: string | undefined;
 };
 
 /**

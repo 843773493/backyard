@@ -65,6 +65,16 @@ async def _evaluation(case: ModelReplayCase, task: dict, run: dict) -> dict:
             await asyncio.sleep(0.02)
 
 
+async def _derived_receipt(case: ModelReplayCase, session_id: str, thread_id: str, derived_task_id: str, *,
+                           status: str = "completed", wait_seconds: int = 20) -> dict:
+    response = await case.client.get(f"/api/v1/derived-executions/{derived_task_id}",
+        params={"session_id": session_id, "thread_id": thread_id, "wait_seconds": wait_seconds})
+    assert response.status_code == 200, response.text
+    receipt = response.json()["data"]
+    assert receipt["status"] == status, receipt
+    return receipt
+
+
 @pytest.mark.asyncio
 async def test_all_model_decisions_use_explicit_execution_and_only_proceed_runs_work(source_case: RuntimeSourceCase) -> None:
     case = source_case
@@ -80,15 +90,20 @@ async def test_all_model_decisions_use_explicit_execution_and_only_proceed_runs_
         actual = await _run(case, task, run, "delivered" if decision == "proceed" else "checked")
         assert actual["decision"] == {key: answer[key] for key in ["decision", "reason", "result"]}
         evaluation = actual["evaluation"]
-        wakeup = case.container.runtime_source_dispatcher.submitted(judge_id, judge_thread,
-            idempotency_key=f"persistent-task-check:{run['run_id']}")
-        assert wakeup is not None
-        assert evaluation == {"thread_uri": task["configuration"]["condition"]["model"]["thread_uri"],
-            "source_item_id": wakeup.source_item_id, "job_id": wakeup.job_id, "execution_id": wakeup.execution_id}
+        assert evaluation["thread_uri"] == judge_uri
+        assert all(evaluation.get(name) is None for name in ("source_item_id", "job_id", "execution_id"))
+        derived = await _derived_receipt(case, judge_id, judge_thread, evaluation["derived_task_id"])
+        assert derived["source_last_ref"] is None
+        handle = case.container.background_task_registry.get_handle(judge_id, evaluation["derived_task_id"])
+        assert handle.metadata["request_context"]["request_id"] == run["request_id"]
+        assert await case.container.job_service.list(session_id=judge_id) == []
+        checkpoint = case.container.checkpointer
+        assert checkpoint.derived_execution_reference(judge_id, thread_id=judge_thread,
+            execution_id=derived["result"]["execution_id"]).task_id == evaluation["derived_task_id"]
         request = _wire_text(case.request(judge_call))
         assert run["run_id"] in request and task["configuration"]["context"]["content"] in request
         assert "只返回一个JSON对象" in request
-        assert actual["request_id"] == wakeup.request_id
+        assert actual["request_id"] == run["request_id"]
         current = (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]
         assert current["lifecycle"] == (decision if decision in {"complete", "needs_attention"} else "active")
         if decision == "proceed":
@@ -160,26 +175,37 @@ async def test_busy_judge_serializes_checks_and_uses_only_final_model_output(sou
     intermediate = _tool_reply("read_file", {"path": "model-condition.txt"}, "check-read")
     intermediate["content"] = "这段中间说明不是最终判断。"
     _, final_call = await case.plan(judge_id, [intermediate, {"content": json.dumps(_answer(run, "wait"))}])
+    case.control.arm(final_call, "model.response_ready")
     _release_match(case, "queued-first")
     evaluation = await _evaluation(case, task, run)
-    queued = (await case.client.get(f"/api/v1/jobs/{evaluation['job_id']}")).json()["data"]
-    assert queued["status"] == "queued" and case.call_count(judge_id, judge_thread) == 1
-    await case.container.persistent_task_runtime.stop()
-    await case.container.persistent_task_runtime.start()
-    case.control.arm_match("second-launch", "task.check.started_before_launch", {"task_id": task["task_id"]})
-    case.control.release(busy_call, "model.response_ready")
     try:
-        await _job(case, busy["job_id"])
+        await asyncio.to_thread(case.control.acknowledged, final_call, "model.response_ready", 30)
+        await _derived_receipt(case, judge_id, judge_thread, evaluation["derived_task_id"], status="running", wait_seconds=0)
+        assert [job.job_id for job in await case.container.job_service.list(session_id=judge_id)] == [busy["job_id"]]
+        await case.container.persistent_task_runtime.stop()
+        await case.container.persistent_task_runtime.start()
+        case.control.arm_match("second-launch", "task.check.started_before_launch", {"task_id": task["task_id"]})
+        await case.plan(judge_id, [{"content": json.dumps(_answer(second, "wait"))}])
+        case.control.release(final_call, "model.response_ready")
         actual = await _run(case, task, run, "checked")
         await asyncio.to_thread(case.control.acknowledged_match, "second-launch")
         assert actual["decision"]["decision"] == "wait" and actual["evaluation"] == evaluation
         assert "真正的检查材料" in _wire_text(case.request(final_call))
-        await case.plan(judge_id, [{"content": json.dumps(_answer(second, "wait"))}])
     finally:
         _release_match(case, "second-launch")
+        case.control.release(busy_call, "model.response_ready")
+    await _job(case, busy["job_id"])
     following = await _run(case, task, second, "checked")
-    assert following["evaluation"]["execution_id"] != evaluation["execution_id"]
+    assert following["evaluation"]["derived_task_id"] != evaluation["derived_task_id"]
     assert case.call_count(judge_id, judge_thread) == 4 and case.call_count(work_id, work_thread) == 0
+
+    invalid = await _begin(case, task, "intermediate-decision")
+    intermediate["content"] = json.dumps(_answer(invalid, "proceed"))
+    await case.plan(judge_id, [intermediate, {"content": "没有给出最终判断。"}])
+    _release_match(case, "intermediate-decision")
+    failed = await _run(case, task, invalid, "failed")
+    assert failed["decision"] is None and failed["delivery"] is None
+    assert case.call_count(judge_id, judge_thread) == 6 and case.call_count(work_id, work_thread) == 0
 
 
 @pytest.mark.asyncio
@@ -241,16 +267,29 @@ async def test_cancelled_model_check_is_failure_without_work_or_other_task_damag
     work_id, work_thread, work_uri = await _target(case)
     task = await _create(case, _model_configuration(work_uri, judge_uri))
     run = await _begin(case, task, "cancel-check")
-    case.control.arm_match("cancel-runtime", "thread.runtime.acquired", {"session_id": judge_id})
+    case.control.arm_match("cancel-runtime", "task.check.before_derived_start", {"task_id": task["task_id"]})
     _release_match(case, "cancel-check")
     await asyncio.to_thread(case.control.acknowledged_match, "cancel-runtime")
     evaluation = await _evaluation(case, task, run)
-    response = await case.client.post(f"/api/v1/jobs/{evaluation['job_id']}/control", json={"action": "cancel"})
+    derived_id = evaluation["derived_task_id"]
+    response = await case.client.post(f"/api/v1/derived-executions/{derived_id}/cancel",
+                                      json={"session_id": judge_id, "thread_id": judge_thread})
     assert response.status_code == 200, response.text
     _release_match(case, "cancel-runtime")
-    await _job(case, evaluation["job_id"], expected="cancelled")
+    await _derived_receipt(case, judge_id, judge_thread, derived_id, status="cancelled")
     actual = await _run(case, task, run, "failed")
     assert actual["decision"] is None and actual["delivery"] is None and "未成功" in actual["error"]
+    revoked = await _create(case, _model_configuration(work_uri, judge_uri), "revoked-task")
+    run = await _begin(case, revoked, "revoke-check")
+    case.control.arm_match("revoke-runtime", "task.check.before_derived_start", {"task_id": revoked["task_id"]})
+    _release_match(case, "revoke-check")
+    await asyncio.to_thread(case.control.acknowledged_match, "revoke-runtime")
+    try:
+        await _control(case, revoked, "pause")
+    finally:
+        _release_match(case, "revoke-runtime")
+    actual = await _run(case, revoked, run, "suppressed")
+    assert actual["decision"] is None and actual["delivery"] is None
     healthy = await _create(case, _configuration(work_uri), "independent-task")
     assert (await _run(case, healthy, await _check(case, healthy)))["delivery"]["state"] == "saved"
     assert case.call_count(judge_id, judge_thread) == case.call_count(work_id, work_thread) == 0
@@ -268,12 +307,13 @@ async def test_model_acceptance_hard_restart_reuses_original_result_and_executio
     case.control.arm_match("accepted", "task.check.model_accepted_before_record", {"task_id": task["task_id"]})
     _release_match(case, "model-restart")
     barrier = await asyncio.to_thread(case.control.acknowledged_match, "accepted")
-    await _job(case, barrier["details"]["job_id"])
+    derived_id = barrier["details"]["derived_task_id"]
+    completed = await _derived_receipt(case, judge_id, judge_thread, derived_id)
     assert "task-original-private" in _wire_text(case.request(judge_call))
     await case.restart(hard=True, while_stopped=lambda: _release_match(case, "accepted"))
     actual = await _run(case, task, run)
-    assert actual["evaluation"]["execution_id"] == barrier["details"]["execution_id"]
-    assert actual["evaluation"]["source_item_id"] == barrier["details"]["item_id"]
+    assert actual["evaluation"]["derived_task_id"] == derived_id
+    assert await _derived_receipt(case, judge_id, judge_thread, derived_id) == completed
     assert actual["request_id"] == run["request_id"] and actual["definition_revision"] == run["definition_revision"]
     await _job(case, actual["delivery"]["job_id"])
     assert run["run_id"] in _wire_text(case.request(work_call))

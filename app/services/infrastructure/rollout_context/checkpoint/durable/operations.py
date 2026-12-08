@@ -9,8 +9,8 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
+from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
@@ -22,12 +22,6 @@ from app.services.infrastructure.rollout_context.activation.reads import (
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
 )
-from app.services.infrastructure.rollout_context.storage.catalog.message_groups import (
-    find_message_locator,
-)
-from app.services.infrastructure.rollout_context.storage.catalog.unreferenced_content import (
-    collect_unreferenced_content,
-)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_text,
@@ -37,6 +31,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutManifest,
+        RolloutTurnAnchor,
     )
 
 
@@ -53,7 +48,7 @@ class RolloutCheckpointOperationsMixin:
         source_anchor: str | None,
         source_view_id: str | None = None,
         source_turn_id: str | None = None,
-        base_message_sequence: int | None = None,
+        frozen_anchor: RolloutTurnAnchor | None = None,
         anchor_mode: str = "inclusive",
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
     ) -> tuple[RolloutManifest, str]:
@@ -74,14 +69,6 @@ class RolloutCheckpointOperationsMixin:
         source_turn_id = strict_optional_text(
             source_turn_id, field="context_boundary.source_turn_id"
         )
-        base_message_sequence = (
-            strict_non_negative_int(
-                base_message_sequence,
-                field="context_boundary.base_message_sequence",
-            )
-            if base_message_sequence is not None
-            else None
-        )
         anchor_mode = strict_text(anchor_mode, field="context_boundary.anchor_mode")
         if anchor_mode not in {"inclusive", "before"}:
             raise ValueError("context anchor_mode 必须是 inclusive 或 before")
@@ -94,15 +81,26 @@ class RolloutCheckpointOperationsMixin:
             connection.execute("BEGIN IMMEDIATE")
             resolved = None
             if source_turn_id is not None:
+                if frozen_anchor is not None:
+                    active_view, revision = connection.execute(
+                        "SELECT branch.head_view_id,meta.history_view_revision "
+                        "FROM checkpoint_namespace_state namespace JOIN branches branch "
+                        "ON branch.branch_id=namespace.active_branch_id "
+                        "JOIN database_meta meta ON meta.singleton_id=1 WHERE namespace.checkpoint_ns=?",
+                        (checkpoint_ns,),
+                    ).fetchone()
+                    if (active_view, revision) != (frozen_anchor.active_view_id, frozen_anchor.history_view_revision):
+                        raise ValueError("replay-source-conflict: 读取后 active view 或源范围已变化")
                 resolved = self._resolve_turn_anchor_connection(
                     connection,
                     source_turn_id,
                     checkpoint_ns=checkpoint_ns,
                     anchor_mode=anchor_mode,
                 )
+                if frozen_anchor is not None and resolved != frozen_anchor:
+                    raise ValueError("replay-source-conflict: 读取后 active view 或源范围已变化")
                 source_checkpoint_id = resolved.checkpoint_id
                 source_view_id = resolved.view_id
-                base_message_sequence = resolved.cutoff_message_sequence
                 source_anchor = None
             source = self._checkpoint_row(
                 connection,
@@ -124,52 +122,29 @@ class RolloutCheckpointOperationsMixin:
             source_view_id = source_view_id or strict_text(
                 source[6], field="checkpoints.view_id"
             )
-            source_sequences = self._storage._view_message_sequences(
-                thread_id,
-                checkpoint_ns,
-                source_view_id,
-                connection=connection,
-            )
-            cutoff = len(source_sequences)
-            if base_message_sequence is not None:
-                cutoff = 0
-                for sequence_index, sequence in enumerate(source_sequences):
-                    if sequence <= base_message_sequence:
-                        cutoff = sequence_index + 1
+            prefix = None if resolved is None else resolved.prefix
             if source_anchor is not None:
-                anchor_row = find_message_locator(connection, source_anchor, sequences=source_sequences)
-                if anchor_row is None:
-                    raise KeyError(f"rewind anchor 不存在: {source_anchor}")
-                try:
-                    anchor_sequence = strict_non_negative_int(
-                        anchor_row[0], field="messages.message_sequence"
-                    )
-                    anchor_index = source_sequences.index(anchor_sequence)
-                except ValueError as error:
-                    raise KeyError(
-                        f"rewind anchor 不属于 source view: {source_anchor}"
-                    ) from error
-                cutoff = anchor_index + (1 if anchor_mode == "inclusive" else 0)
-            visible_sequences = source_sequences[:cutoff]
-            # rewind/compaction 必须保留被切断/隐藏的 sealed assembly 的精确
-            # activation snapshot/ref：这些引用写入同一 control event，后续
-            # restore 只读该引用，永不解析当前 URI 或 Registry。没有任何 sealed
-            # activation 绑定时不写该键，schema 缺失或陈旧则直接失败。
-            activation_refs = read_activation_refs_for_view(
-                connection,
-                session_id=session_id,
-                thread_id=thread_id,
-                view_id=source_view_id,
+                prefix = self._resolve_message_prefix(connection, source_view_id, source_anchor, anchor_mode)
+            visible_sequences = self._storage._view_message_sequences_from_connection(
+                connection, source_view_id, prefix=prefix,
             )
             # 在创建目标 view/branch 前验证 tool protocol closure：
             # 冲突时旧 active view 与全部状态保持零副作用。
-            ToolProtocolBoundary(connection, source_sequences).validate(cutoff)
+            cutoff = len(visible_sequences)
+            tools = ToolProtocolBoundary(connection, visible_sequences)
+            if source_anchor is not None and not tools.is_safe(cutoff):
+                # 原消息入口的冲突回执还要提供切点之后的最近安全位置。
+                # 只有实际发生冲突才读取修复建议所需的完整消息坐标。
+                source_sequences = self._storage._view_message_sequences_from_connection(connection, source_view_id)
+                if source_sequences[:cutoff] == visible_sequences:
+                    ToolProtocolBoundary(connection, source_sequences).validate(cutoff)
+            tools.validate(cutoff)
             timestamp = _now()
             old_active_branch, _projection_epoch = self._storage._namespace_state(
                 connection, checkpoint_ns
             )
             history_only = boundary == "history_replay"
-            branch_id = old_active_branch if history_only else "branch-" + uuid4().hex[:12]
+            branch_id = old_active_branch if history_only else "branch-" + create_uuid_hex()
             view_id = self._storage._create_view(
                 connection,
                 branch_id,
@@ -177,6 +152,13 @@ class RolloutCheckpointOperationsMixin:
                 visible_sequences,
                 timestamp,
                 view_kind=boundary,
+                parent_prefix=prefix,
+            )
+            activation_refs = read_activation_refs_for_view(
+                connection,
+                session_id=session_id,
+                thread_id=thread_id,
+                view_id=source_view_id if prefix is None else view_id,
             )
             if history_only:
                 # history view 是显式只读投影，不能替换 execution head。
@@ -210,6 +192,7 @@ class RolloutCheckpointOperationsMixin:
                 "source_anchor": source_anchor,
                 "source_turn_id": source_turn_id,
                 "source_view_id": source_view_id,
+                "source_item_id": None if prefix is None else prefix.item_id,
                 "anchor_mode": anchor_mode,
                 "cutoff_message_sequence": (
                     visible_sequences[-1] if visible_sequences else None
@@ -228,7 +211,7 @@ class RolloutCheckpointOperationsMixin:
                 view_id,
                 source_checkpoint_value,
                 control_payload,
-                uuid4().hex,
+                create_uuid_hex(),
                 timestamp,
             )
             cursor = connection.execute(
@@ -263,7 +246,6 @@ class RolloutCheckpointOperationsMixin:
                 )
                 consumer = self.consume_context_epoch_rebuild_intent if consume_epoch_intent is None else consume_epoch_intent
                 consumer(intent, connection)
-                collect_unreferenced_content(connection)
             connection.commit()
             return self._storage._manifest_from_connection(connection, checkpoint_ns), view_id
 
@@ -295,6 +277,7 @@ class RolloutCheckpointOperationsMixin:
         checkpoint_ns: str = "",
         turn_id: str,
         anchor_mode: str = "inclusive",
+        frozen_anchor: RolloutTurnAnchor | None = None,
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
     ) -> RolloutManifest:
         """只接受用户 Turn 锚点，内部解析实际 source view/checkpoint。"""
@@ -306,6 +289,7 @@ class RolloutCheckpointOperationsMixin:
             source_anchor=None,
             source_turn_id=turn_id,
             anchor_mode=anchor_mode,
+            frozen_anchor=frozen_anchor,
             consume_epoch_intent=consume_epoch_intent,
         )
         return manifest

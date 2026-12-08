@@ -1,0 +1,47 @@
+.button-with-icon {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.button-with-icon:hover:enabled {
+  background-color: var(--bt-button-hover-background, var(--bt-toolbar-hover-background, color-mix(in srgb, ButtonText 12%, ButtonFace)));
+}
+
+.button-with-icon:enabled:active {
+  background-color: var(--bt-toolbar-active-background, color-mix(in srgb, ButtonText 20%, ButtonFace));
+}
+
+.button-with-icon:focus-visible {
+  outline: 1px solid var(--bt-focus-border, Highlight);
+  outline-offset: 1px;
+}
+
+.button-with-icon:disabled {
+  color: var(--bt-text-disabled, GrayText);
+}
+
+.button-with-icon > .codicon {
+  flex: none;
+  font-size: 16px;
+}
+
+.button-with-icon > .button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 宿主决定工具栏的尺寸、排序与溢出；按钮在容器变窄时保留焦点和可访问名称。 */
+.button-with-icon[data-compact-label] {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  justify-content: center;
+}
+
+@container bt-action-toolbar (inline-size < 260px) {
+  .button-with-icon[data-compact-label] > .button-label { display: none; }
+}

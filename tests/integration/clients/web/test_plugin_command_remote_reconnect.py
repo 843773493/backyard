@@ -19,17 +19,11 @@ from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.gateway.test_target_gateway_routing import (
-    TargetGatewayNetwork,
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_network as target_gateway_network,  # noqa: PLC0414
-)
-from tests.integration.gateway.test_target_gateway_routing import (
-    target_gateway_port as target_gateway_port,  # noqa: PLC0414
-)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin, native_plugin_target
+from tests.support.target_gateway_network import (
+    TargetGatewayNetwork,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -88,9 +82,9 @@ import sys, os, asyncio, json
 sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
 from fastapi import FastAPI
 import uvicorn
-from app.core.logging_config import configure_application_logging
+from boxteam_plugin_sdk.logging import configure_application_logging
 from app.core.trace_middleware import TraceMiddleware
-from app.runtime.plugin_commands import plugin_command_router
+from boxteam_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='remote-command-reconnect-proof')
 calls = 0
 async def execute(arguments, context):
@@ -137,7 +131,8 @@ asyncio.run(server.serve())
         return saved
 
     def bind_plugin(document: dict[str, object]) -> None:
-        plugins = document.setdefault("plugins", {})
+        gateway_settings = document.setdefault("settings", {}).setdefault("gateway", {})
+        plugins = gateway_settings.setdefault("plugins", {})
         assert isinstance(plugins, dict)
         plugins["runtime"] = {"entries": [{
             "package_id": "proof.remote-command-ui", "plugin_id": "commands",
@@ -147,7 +142,7 @@ asyncio.run(server.serve())
             "commands": {"output": str(output.resolve())},
         }}}
         principal_ref = principal_ref_for_gateway(gateway_a)
-        document["permissions"] = {"federation": {"default_effect": "deny", "rules": [
+        gateway_settings["permissions"] = {"federation": {"default_effect": "deny", "rules": [
             {"capability": capability, "effect": "allow", "principal_ref": principal_ref}
             for capability in ("read", "send")
         ]}}
@@ -220,8 +215,12 @@ asyncio.run(server.serve())
     executions = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
     assert len(executions) == 2 and len({item["call_id"] for item in executions}) == 2, receipt
     assert [item["count"] for item in executions] == [1, 2], receipt
-    assert receipt["subscriptionScopes"] == [None, network.workspace_id]
-    assert all(item["request_count"] == 2 and item["old_stream_closed"] for item in receipt["subscriptionReceipts"])
+    assert receipt["subscriptionScopes"] == [network.workspace_id]
+    assert receipt["subscriptionReceipts"] == [{
+        "scope": network.workspace_id, "request_count": 2,
+        "old_stream_closed": True, "current_stream_open": True,
+    }]
     assert len(receipt["calls"]) == 2
-    assert all(call["gateway_id"] == gateway_b and call["gateway_connection_id"] == connection_id for call in receipt["calls"])
+    assert all(call["gateway_id"] == gateway_b and call["gateway_connection_id"] == connection_id
+        and "workspace_id" not in call for call in receipt["calls"])
     assert receipt["executionsBeforeSecondCall"] == 1

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
 
+from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
 from app.domain.itemized.mutation_intents import RebuildContextEpochIntent
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
@@ -41,6 +42,7 @@ class RolloutAppendWriter:
         new_versions: ChannelVersions,
         branch_id: str | None = None,
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
+        compaction_intent: ApplyCompactionCandidateIntent | None = None,
     ) -> None:
         self._storage.checkpoints.append_checkpoint(
             thread_id=thread_id,
@@ -52,6 +54,7 @@ class RolloutAppendWriter:
             messages_state=messages_state,
             branch_id=branch_id,
             consume_epoch_intent=consume_epoch_intent,
+            compaction_intent=compaction_intent,
             new_versions=new_versions,
         )
 
@@ -101,8 +104,12 @@ class RolloutAppendWriter:
         job_id: str,
         status: str,
         checkpoint_ns: str = "",
+        interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         return self._storage.executions.mark_job_terminal_status(
             session_id=session_id, thread_id=thread_id,
             job_id=job_id, status=status, checkpoint_ns=checkpoint_ns,
+            interrupt_request_id=interrupt_request_id,
+            failure=failure,
         )

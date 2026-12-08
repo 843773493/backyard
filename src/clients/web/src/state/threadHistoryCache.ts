@@ -9,7 +9,7 @@ export interface ThreadHistoryOwner {
 }
 
 interface HistorySnapshot {
-  version: 1;
+  version: 3;
   owner: ThreadHistoryOwner;
   timeline: SessionTurnTimeline;
   savedAt: number;
@@ -37,9 +37,24 @@ export class ThreadHistoryCache {
   private readonly pending = new Map<string, { snapshot: HistorySnapshot; timer: ReturnType<typeof setTimeout>; onError: (error: unknown) => void }>();
   private readonly writes = new Set<Promise<CacheWriteFailure | undefined>>();
 
+  /** 只读原有界索引和当前内存元数据，不为查看用量加载历史正文。 */
+  async inspect(owner: ThreadHistoryOwner) {
+    const key = snapshotKey(owner);
+    const index = await readBrowserView<Record<string, { bytes: number; savedAt: number }>>(indexKey(owner));
+    const memory = this.memory.get(key);
+    return {
+      persisted: index?.[key] ?? null,
+      memory: memory ? { bytes: memory.bytes, savedAt: memory.savedAt } : null,
+      pending: this.pending.has(key),
+      maximumEntries: MAX_ENTRIES,
+      maximumBytes: MAX_BYTES,
+    };
+  }
+
   async read(owner: ThreadHistoryOwner, scopeKey: string): Promise<SessionTurnTimeline | null> {
     const key = snapshotKey(owner);
     let cached = this.memory.get(key);
+    const source = cached ? "memory" : "indexeddb";
     if (!cached) {
       let reading = this.reads.get(key);
       if (!reading) {
@@ -55,27 +70,48 @@ export class ThreadHistoryCache {
     }
     // 读取数据库期间可能已有更晚的后端快照到达，不能用迟到读取覆盖它。
     const snapshot = this.memory.get(key) ?? cached;
-    if (!snapshot) return null;
-    if (snapshot.version !== 1 || snapshotKey(snapshot.owner) !== key || snapshot.timeline.threadId !== owner.threadId) {
+    if (!snapshot) {
+      console.debug("会话历史展示缓存未命中", { owner, source });
+      return null;
+    }
+    if (snapshot.version !== 3) {
+      // 镜像可由 canonical history 重建；只失效此条，草稿及其它恢复记录不参与淘汰。
+      await this.remove(owner);
+      console.warn("会话历史展示缓存格式已失效，将重新同步", { owner, version: snapshot.version });
+      return null;
+    }
+    if (snapshotKey(snapshot.owner) !== key || snapshot.timeline.threadId !== owner.threadId) {
       throw new Error("浏览器历史缓存版本或 Thread 归属不一致");
     }
     this.rememberSnapshot(key, snapshot);
-    return { ...snapshot.timeline, scopeKey, restoredFromCache: true };
+    console.debug("会话历史展示缓存命中，等待权威同步", { owner, source, savedAt: snapshot.savedAt,
+      bytes: snapshot.bytes, projectionEpoch: snapshot.timeline.projectionEpoch, historyViewRevision: snapshot.timeline.historyViewRevision });
+    return this.asPersistedTimeline(snapshot, scopeKey);
+  }
+
+  /** 同一页面内返回已加载的窗口，仍由后端校准它的版本。 */
+  readLoadedWindow(owner: ThreadHistoryOwner, scopeKey: string): SessionTurnTimeline | undefined {
+    const key = snapshotKey(owner);
+    const snapshot = this.memory.get(key);
+    if (snapshot?.timeline.phase !== "ready") return undefined;
+    return { ...snapshot.timeline, scopeKey };
   }
 
   remember(owner: ThreadHistoryOwner, timeline: SessionTurnTimeline, onError: (error: unknown) => void): void {
-    if (timeline.phase !== "ready" || timeline.projectionState !== "ready" || timeline.restoredFromCache || timeline.error) return;
+    if (timeline.phase !== "ready" || timeline.projectionState !== "ready" || timeline.restoredFromCache || timeline.error || timeline.loadingBefore || timeline.loadingAfter) return;
     if (timeline.threadId !== owner.threadId) throw new Error("保存历史缓存时 Thread 归属不一致");
     const key = snapshotKey(owner);
     const previous = this.memory.get(key);
     if (previous && isOlder(timeline, previous.timeline)) return;
-    if (previous && previous.timeline.turnsById === timeline.turnsById
+    if (previous?.timeline.phase === "ready" && previous.timeline.turnsById === timeline.turnsById
       && previous.timeline.internalExecutions === timeline.internalExecutions
       && previous.timeline.beforeCursor === timeline.beforeCursor && previous.timeline.afterCursor === timeline.afterCursor
-      && previous.timeline.historyViewRevision === timeline.historyViewRevision && previous.timeline.projectionEpoch === timeline.projectionEpoch) return;
-    const snapshot: HistorySnapshot = { version: 1, owner, savedAt: Date.now(), bytes: 0,
-      timeline: { ...timeline, phase: "bootstrapping", restoredFromCache: true, generation: 0,
-        activeJobs: [], eventCursor: null, loadingBefore: false, loadingAfter: false, loadingDetailIds: [], error: null } };
+      && previous.timeline.historyViewRevision === timeline.historyViewRevision && previous.timeline.projectionEpoch === timeline.projectionEpoch
+      && previous.timeline.eventCursor === timeline.eventCursor) return;
+    const snapshot: HistorySnapshot = { version: 3, owner, savedAt: Date.now(), bytes: 0,
+      timeline: { ...timeline, generation: 0,
+        bodyWindowTurnIds: undefined,
+        activeJobs: [], loadingDetailIds: [] } };
     snapshot.bytes = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
     this.rememberSnapshot(key, snapshot);
     const pending = this.pending.get(key);
@@ -109,12 +145,12 @@ export class ThreadHistoryCache {
         await updateBrowserViewCache<HistorySnapshot>(key, indexKey(pending.snapshot.owner), previous => {
           if (previous && (isOlder(pending.snapshot.timeline, previous.timeline)
             || (!isOlder(previous.timeline, pending.snapshot.timeline) && previous.savedAt > pending.snapshot.savedAt))) return previous;
-          return pending.snapshot;
+          return { ...pending.snapshot, timeline: this.asPersistedTimeline(pending.snapshot, pending.snapshot.timeline.scopeKey) };
         }, { entries: MAX_ENTRIES, bytes: MAX_BYTES });
       } catch (error) {
         // 保留失败快照，允许用户在原生窗口中重试关闭，而不是把失败伪装成已持久化。
         if (this.memory.get(key) === pending.snapshot && !this.pending.has(key)) this.pending.set(key, pending);
-        console.error("保存会话历史缓存失败", error);
+        console.error("保存会话历史缓存失败", pending.snapshot.owner, error);
         pending.onError(error);
         return { error };
       } finally {
@@ -123,6 +159,10 @@ export class ThreadHistoryCache {
     })();
     this.writes.add(write);
     return write;
+  }
+
+  private asPersistedTimeline(snapshot: HistorySnapshot, scopeKey: string): SessionTurnTimeline {
+    return { ...snapshot.timeline, scopeKey, phase: "bootstrapping", restoredFromCache: true, eventCursor: null };
   }
 
   async remove(owner: ThreadHistoryOwner): Promise<void> {
@@ -135,6 +175,7 @@ export class ThreadHistoryCache {
     this.pending.delete(key);
     this.memory.delete(key);
     await updateBrowserViewCache<HistorySnapshot>(key, indexKey(owner), () => undefined, { entries: MAX_ENTRIES, bytes: MAX_BYTES });
+    console.debug("已清除会话历史展示缓存", { owner });
   }
 
   private rememberSnapshot(key: string, snapshot: HistorySnapshot): void {

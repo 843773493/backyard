@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
+from app.abstractions.state_conflict import ClientStateConflictError
+
 _GRAPH_BINDING_FIELDS: Final[frozenset[str]] = frozenset(
     {
         "graph_id",
@@ -79,4 +81,17 @@ class ThreadGraphBindingRecord:
         )
 
 
-__all__ = ["ThreadGraphBindingRecord"]
+@dataclass(frozen=True, slots=True)
+class ThreadSelection:
+    """Thread 的 Agent 和模型方案，以及只随这两个值变更的版本。"""
+
+    agent_id: str
+    model_plan_id: str
+    revision: int = 1
+
+
+class ThreadSelectionChangedError(ClientStateConflictError):
+    """提交基于一个已过期的 Thread 选择版本。"""
+
+
+__all__ = ["ThreadGraphBindingRecord", "ThreadSelection", "ThreadSelectionChangedError"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -22,13 +23,101 @@ from configs.boxteam import (
     install_source_development_configuration,
     install_user_configuration,
 )
-from configs.installer import validate_config_resource_pair
+from configs.installer import install_bundled_plugins, validate_config_resource_pair
+from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
 
 def _load_jsonc_object(path: Path) -> dict[str, object]:
     payload = commentjson.loads(path.read_text(encoding="utf-8"))
     assert isinstance(payload, dict)
     return payload
+
+
+def _legacy_aggregate_config() -> dict[str, object]:
+    return {
+        "config_version": 4,
+        "gateway": {"workspaces": []},
+        "llm": {"providers": {"primary": {
+            "defaults": {"endpoint": "https://example.invalid/v1", "custom_llm_provider": "openai", "api_key": ""},
+            "models": {"default": {"model": "example-model"}},
+        }}},
+        "default_agent": "default",
+        "agents": {"default": {
+            "name": "Default", "instructions": {"system_prompt": "Test agent."},
+            "model": {"primary": {"provider_id": "primary", "model_id": "default"}},
+        }},
+    }
+
+
+def test_bundled_plugin_install_is_idempotent_and_does_not_change_switches(tmp_path: Path) -> None:
+    archive = tmp_path / "builtin.zip"
+    manifest = {"manifest_version": 1, "package_id": "example.builtin", "version": "1.0.0",
+                "name": "Builtin", "extension_contract_version": 1,
+                "plugins": [{"id": "guide", "name": "Guide", "instance_scope": "workspace",
+                    "requires": [{"extension_point": "skills", "version": 1}],
+                    "contributes": {"skills": [{"id": "guide", "path": "guide"}]}}]}
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("plugin.jsonc", json.dumps(manifest))
+        output.writestr("guide/SKILL.md", "---\nname: guide\ndescription: Test guidance\n---\nUse guide.\n")
+    home = tmp_path / "home"
+    entries = [{"package_id": "example.builtin", "package_version": "1.0.0", "archive": str(archive)}]
+    assert install_bundled_plugins(boxteam_home=home, packages=entries) == ["example.builtin@1.0.0"]
+    config = home / "config/gateway.jsonc"
+    config.parent.mkdir()
+    switches = '{"config_version":6,"extends":"builtin:gateway","settings":{"gateway":{"plugins":{"workspace_defaults":{"entries":[]}}}}}\n'
+    config.write_text(switches)
+    # 重复核实同一来源仍幂等，也不把空模板重新变成启用。
+    assert install_bundled_plugins(boxteam_home=home, packages=entries) == []
+    assert config.read_text() == switches
+
+
+def test_development_restart_preserves_plugin_choices_and_environment(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".env").write_text("NEW_VALUE=1\n")
+    shutil.copytree(Path.cwd() / "configs", project / "configs", ignore=shutil.ignore_patterns("__pycache__"))
+    config_root = tmp_path / "home/config"
+    install_source_development_configuration(project_root=project, config_root=config_root)
+    document = _load_jsonc_object(config_root / "gateway.jsonc")
+    document["settings"].setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
+    saved = json.dumps(document)
+    (config_root / "gateway.jsonc").write_text(saved)
+    (config_root / ".env").write_text("USER_VALUE=2\n")
+    install_source_development_configuration(project_root=project, config_root=config_root)
+    assert (config_root / "gateway.jsonc").read_text() == saved
+    assert (config_root / ".env").read_text() == "USER_VALUE=2\n"
+
+
+def test_first_install_follows_bundled_version_without_rewriting_existing_defaults(tmp_path: Path) -> None:
+    config_root = tmp_path / "home/config"
+    bundled = [{"package_id": "boxteam.developer-tools", "package_version": "0.1.0-dev.actual-content"}]
+    install_user_configuration(config_root=config_root, profile="default", bundled_packages=bundled)
+    document = _load_jsonc_object(config_root / "gateway.jsonc")
+    entries = document["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
+    assert entries and all(entry["package_version"] == BUNDLED_PLUGIN_VERSION for entry in entries)
+    entries[0]["enabled"] = False
+    entries[1]["package_version"] = bundled[0]["package_version"]
+    saved = json.dumps(document)
+    (config_root / "gateway.jsonc").write_text(saved)
+    bundled[0]["package_version"] = "0.1.0-dev.other-content"
+    install_user_configuration(config_root=config_root, profile="default", bundled_packages=bundled)
+    assert (config_root / "gateway.jsonc").read_text() == saved
+
+
+def test_bundled_selector_does_not_guess_or_replace_exact_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal", "package_version": BUNDLED_PLUGIN_VERSION}
+    monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
+    with pytest.raises(ValueError, match="未提供内置插件"):
+        resolve_plugin_version(entry)
+    with pytest.raises(ValueError, match="固定插件"):
+        resolve_plugin_version({**entry, "pinned": True})
+    for version in ("0.1.1+bundle.old", "0.1.1+bundle.new"):
+        manifest = tmp_path / version
+        manifest.write_text(json.dumps({"bundled_plugins": [{"package_id": entry["package_id"], "package_version": version}]}))
+        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
+        assert resolve_plugin_version(entry)["package_version"] == version
+        exact = {**entry, "package_version": "0.1.1+bundle.old"}
+        assert resolve_plugin_version(exact) is exact
 
 
 def _default_custom_tool_names(config: dict[str, object]) -> set[str]:
@@ -90,6 +179,10 @@ def test_development_templates_enable_development_capabilities_and_docker_gatewa
     gateway_dev = _load_jsonc_object(Path("configs/gateway_dev.jsonc"))
     workspace = _load_jsonc_object(Path("configs/workspace_inline.jsonc"))
     workspace_dev = _load_jsonc_object(Path("configs/workspace_dev.jsonc"))
+    gateway = gateway["settings"]["gateway"]
+    gateway_dev = gateway_dev["settings"]["gateway"]
+    workspace = workspace["settings"]["workspace"]
+    workspace_dev = workspace_dev["settings"]["workspace"]
 
     assert gateway["workspaces"] == []
     assert gateway_dev["workspaces"][0]["enabled"] is True  # type: ignore[index]
@@ -121,7 +214,7 @@ def test_development_templates_enable_development_capabilities_and_docker_gatewa
         "evaluate_expression",
     }
     assert debugging_tools <= _default_custom_tool_names(workspace)
-    assert debugging_tools <= _default_custom_tool_names(workspace_dev)
+    assert "default_agent" not in workspace_dev and "agents" not in workspace_dev
 
 
 def test_initialize_user_configuration_only_creates_missing_configs(
@@ -139,7 +232,9 @@ def test_initialize_user_configuration_only_creates_missing_configs(
     )
 
     assert existing.read_text(encoding="utf-8") == '{"owned_by_user": true}\n'
-    assert result.created_config_paths == (config_root / "workspace.jsonc",)
+    assert result.created_config_paths == (
+        config_root / "gateway_local.jsonc", config_root / "workspace.jsonc", config_root / "workspace_local.jsonc",
+    )
     assert (config_root / "gateway_schema.jsonc").is_file()
     assert (config_root / "workspace_schema.jsonc").is_file()
 
@@ -159,7 +254,9 @@ def test_force_rebuild_replaces_both_user_configs(tmp_path: Path) -> None:
 
     assert set(result.created_config_paths) == {
         config_root / "gateway.jsonc",
+        config_root / "gateway_local.jsonc",
         config_root / "workspace.jsonc",
+        config_root / "workspace_local.jsonc",
     }
     assert "stale" not in _load_jsonc_object(config_root / "gateway.jsonc")
     assert "stale" not in _load_jsonc_object(config_root / "workspace.jsonc")
@@ -188,6 +285,32 @@ def test_repeated_install_does_not_revalidate_or_rewrite_unchanged_resources(
     write.assert_not_called()
 
 
+def test_explicit_workspace_initialization_writes_only_its_default_parent_chain(tmp_path: Path) -> None:
+    config_root = tmp_path / "home/config"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    other = tmp_path / "unselected-workspace"
+    other.mkdir()
+    install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    assert _load_jsonc_object(config_root / "workspace.jsonc") == {
+        "$schema": "./workspace_schema.jsonc", "config_version": 6,
+        "extends": "builtin:workspace", "settings": {},
+    }
+    assert _load_jsonc_object(config_root / "workspace_local.jsonc") == {
+        "$schema": "./workspace_schema.jsonc", "config_version": 6,
+        "extends": "user:workspace", "settings": {},
+    }
+    path = workspace / ".boxteam/workspace.jsonc"
+    assert _load_jsonc_object(path) == {
+        "config_version": 6, "extends": "user:workspace_local", "settings": {},
+    }
+    assert not (other / ".boxteam").exists()
+    custom = '{"config_version":6,"extends":"custom.jsonc","settings":{}}\n'
+    path.write_text(custom)
+    install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    assert path.read_text() == custom
+
+
 def test_changed_schema_is_validated_before_replacing_installed_resources(
     tmp_path: Path,
 ) -> None:
@@ -195,7 +318,9 @@ def test_changed_schema_is_validated_before_replacing_installed_resources(
     sources = project / "configs"
     sources.mkdir(parents=True)
     for domain in ("gateway", "workspace"):
-        (sources / f"{domain}_inline.jsonc").write_text('{"enabled": true}')
+        source = ('{"config_version": 6, "settings": {}}'
+                  if domain == "gateway" else '{"config_version":4,"settings":{}}')
+        (sources / f"{domain}_inline.jsonc").write_text(source)
         (sources / f"{domain}_schema.jsonc").write_text('{"type": "object"}')
     config_root = tmp_path / "config"
     install_user_configuration(config_root=config_root, profile="default", project_root=project)
@@ -235,12 +360,13 @@ def test_source_development_install_uses_dev_profiles_and_source_env(
     result = install_source_development_configuration(
         project_root=source_project_root,
         config_root=config_root,
+        force=True,
     )
 
     assert result.env_path is not None
     assert result.env_path.read_text(encoding="utf-8") == "BOXTEAM_TEST=source\n"
-    assert _load_jsonc_object(config_root / "gateway.jsonc")["workspaces"][0]["enabled"] is True  # type: ignore[index]
-    assert _load_jsonc_object(config_root / "workspace.jsonc")["development"] == {"test_tools": True}
+    assert _load_jsonc_object(config_root / "gateway.jsonc")["settings"]["gateway"]["workspaces"][0]["enabled"] is True  # type: ignore[index]
+    assert _load_jsonc_object(config_root / "workspace.jsonc")["settings"]["workspace"]["development"] == {"test_tools": True}
 
 
 def test_install_source_development_configuration_requires_source_env(
@@ -270,12 +396,12 @@ def test_generator_main_installs_both_domains(
     main()
 
     output = json.loads(capsys.readouterr().out)
-    assert len(output["config_paths"]) == 2
+    assert len(output["config_paths"]) == 4
     assert (boxteam_home / "config" / "gateway.jsonc").is_file()
     assert (boxteam_home / "config" / "workspace.jsonc").is_file()
 
 
-def test_cli_migrate_splits_legacy_user_configuration(
+def test_cli_migrate_preserves_legacy_user_configuration_without_release_baseline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -283,10 +409,7 @@ def test_cli_migrate_splits_legacy_user_configuration(
     boxteam_home = tmp_path / "boxteam-home"
     config_root = boxteam_home / "config"
     config_root.mkdir(parents=True)
-    legacy = _load_jsonc_object(Path("configs/workspace_inline.jsonc"))
-    legacy.pop("$schema")
-    legacy["config_version"] = 4
-    legacy["gateway"] = {"workspaces": []}
+    legacy = _legacy_aggregate_config()
     (config_root / "boxteam.jsonc").write_text(
         json.dumps(legacy, ensure_ascii=False),
         encoding="utf-8",
@@ -306,17 +429,13 @@ def test_cli_migrate_splits_legacy_user_configuration(
 
     from configs.boxteam import main
 
-    main()
-
-    output = json.loads(capsys.readouterr().out)
-    assert output["valid"] is True
-    assert output["migrated_user_layout"] is True
-    assert (config_root / "gateway.jsonc").is_file()
-    assert (config_root / "workspace.jsonc").is_file()
-    assert not (config_root / "boxteam.jsonc").exists()
+    before = {path: path.read_bytes() for path in config_root.rglob("*") if path.is_file()}
+    with pytest.raises(ValueError, match="缺少已验收升级基线"):
+        main()
+    assert {path: path.read_bytes() for path in config_root.rglob("*") if path.is_file()} == before
 
 
-def test_cli_initialize_rejects_implicit_legacy_layout_migration(
+def test_cli_initialize_preserves_legacy_layout_without_release_baseline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -324,7 +443,9 @@ def test_cli_initialize_rejects_implicit_legacy_layout_migration(
     config_root = boxteam_home / "config"
     config_root.mkdir(parents=True)
     legacy_path = config_root / "boxteam.jsonc"
-    legacy_path.write_text('{"config_version": 4}\n', encoding="utf-8")
+    legacy = _legacy_aggregate_config()
+    original = json.dumps(legacy).encode()
+    legacy_path.write_bytes(original)
     monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
     monkeypatch.setattr(
         "sys.argv",
@@ -340,12 +461,10 @@ def test_cli_initialize_rejects_implicit_legacy_layout_migration(
 
     from configs.boxteam import main
 
-    with pytest.raises(RuntimeError, match="普通初始化不会自动迁移"):
+    with pytest.raises(ValueError, match="缺少已验收升级基线"):
         main()
-
-    assert legacy_path.is_file()
-    assert not (config_root / "gateway.jsonc").exists()
-    assert not (config_root / "workspace.jsonc").exists()
+    assert list(config_root.iterdir()) == [legacy_path]
+    assert legacy_path.read_bytes() == original
 
 
 def test_cli_initialize_rejects_old_home_layout_without_moving_any_files(
@@ -380,7 +499,7 @@ def test_cli_initialize_rejects_old_home_layout_without_moving_any_files(
 
     from configs.boxteam import main
 
-    with pytest.raises(RuntimeError, match="普通初始化不会自动迁移"):
+    with pytest.raises(ValueError, match="缺少已验收升级基线"):
         main()
 
     assert {path: path.read_bytes() for path in original_files} == original_files
@@ -427,3 +546,30 @@ def test_install_gateway_development_assets_is_idempotent(tmp_path: Path) -> Non
     if os.name != "nt":
         assert private_key.stat().st_mode & 0o777 == 0o600
     assert (home / ".ssh" / SSH_KNOWN_HOSTS_NAME).is_file()
+
+
+def test_bundled_directory_and_zip_keep_original_source_identity(tmp_path: Path) -> None:
+    directory = tmp_path / "package"
+    directory.mkdir()
+    manifest = {"manifest_version": 1, "package_id": "example.sources", "version": "1.0.0",
+                "name": "Sources", "extension_contract_version": 1,
+                "plugins": [{"id": "guide", "name": "Guide", "instance_scope": "workspace",
+                    "requires": [{"extension_point": "skills", "version": 1}],
+                    "contributes": {"skills": [{"id": "guide", "path": "guide"}]}}]}
+    (directory / "plugin.jsonc").write_text(json.dumps(manifest), encoding="utf-8")
+    (directory / "guide").mkdir()
+    (directory / "guide/SKILL.md").write_text("---\nname: guide\ndescription: Guide\n---\nGuide.\n", encoding="utf-8")
+    archive = tmp_path / "package.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        for source in directory.rglob("*"):
+            if source.is_file():
+                output.write(source, source.relative_to(directory).as_posix())
+    identity = {"package_id": manifest["package_id"], "package_version": manifest["version"]}
+    for source, other in (({"directory": str(directory)}, {"archive": str(archive)}),
+                          ({"archive": str(archive)}, {"directory": str(directory)})):
+        home = tmp_path / next(iter(source))
+        assert install_bundled_plugins(boxteam_home=home, packages=[identity | source]) == ["example.sources@1.0.0"]
+        assert install_bundled_plugins(boxteam_home=home, packages=[identity | source]) == []
+        with pytest.raises(RuntimeError, match="摘要冲突"):
+            install_bundled_plugins(boxteam_home=home, packages=[identity | other])
+        assert install_bundled_plugins(boxteam_home=home, packages=[identity | source]) == []

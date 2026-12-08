@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-  applyMessageStreamEvent,
-  applyMessageStreamSnapshot,
+  applyMessageStreamEvent as reduceMessageStreamEvent,
   createMessageStreamState,
-  messageStreamToResponseParts,
+  messageStreamToResponseItems,
   type MessageStreamEvent,
   type MessageStreamState,
   type MessageStreamToolExecution,
@@ -11,6 +10,33 @@ import {
 } from "../messageStream/index";
 import { isTerminalStatus } from "../messageStream/state";
 import { validateMessageStreamSnapshotPayload } from "../../api/stream/messageStreamSnapshot";
+
+function freezeInput(value: unknown): void {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  for (const child of Object.values(value)) freezeInput(child);
+}
+
+// 既有生命周期、乱序和终态用例同时证明归约不会改写此前状态或输入事件。
+function applyMessageStreamEvent(current: MessageStreamState, message: MessageStreamEvent): MessageStreamState {
+  freezeInput(current);
+  freezeInput(message);
+  return reduceMessageStreamEvent(current, message);
+}
+
+test("工具参数增量保留旧快照，完整空对象替换未完成参数", () => {
+  const initial = createMessageStreamState("ses_1", "turn_1", "", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
+  const first = applyMessageStreamEvent(initial, event(1, "tool_call.delta", {
+    tool_call_id: "call", tool_name: "read_file", arguments_delta: "{", arguments_complete: false,
+  }));
+  const second = applyMessageStreamEvent(first, event(2, "tool_call.delta", {
+    tool_call_id: "call", arguments_delta: "}", arguments: {}, arguments_complete: true,
+  }));
+  expect(first.toolCalls.call?.arguments).toEqual({ raw: "{" });
+  expect(second.toolCalls.call?.arguments).toEqual({});
+  expect(second.toolCalls.call?.tool_name).toBe("read_file");
+  expect(second.toolCalls.call).not.toHaveProperty("arguments_delta");
+});
 
 function event(
   seq: number,
@@ -43,6 +69,78 @@ function event(
 }
 
 describe("message stream reducer", () => {
+  test("steer 只闭合旧模型调用，原消息流继续活动", () => {
+    const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
+    const started = applyMessageStreamEvent(initial, event(1, "model.started", { model_call_id: "old", attempt: 1, model: "primary" }));
+    const closed = applyMessageStreamEvent(started, event(2, "model.failed", {
+      model_call_id: "old", attempt: 1, outcome: "interrupted", completion_reason: "steer",
+      error_code: "steer", message: "补充要求", retryable: false,
+    }));
+    expect(closed.streamStatus).toBe("open");
+    expect(closed.failure).toBeNull();
+    expect(closed.agentLoopStatus).toBe("validating");
+    expect(closed.activeState).toBeNull();
+    expect(closed.modelCalls.old?.completion_reason).toBe("steer");
+    const next = applyMessageStreamEvent(closed, event(3, "model.started", { model_call_id: "new", attempt: 2, model: "primary" }));
+    expect(next.currentModelCallId).toBe("new");
+    expect(next.agentLoopStatus).toBe("model_running");
+  });
+
+  test("执行事件缺少真实身份时明确失败，不伪造调用或执行ID", () => {
+    const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
+    for (const payload of [{ tool_call_id: "call" }, { tool_execution_id: "exec" }]) {
+      expect(() => applyMessageStreamEvent(initial, event(1, "tool.started", payload))).toThrow("工具执行事件缺少");
+      expect(initial.toolExecutions).toEqual([]);
+    }
+  });
+
+  test("工具执行起止来自源端观察，缺来源不使用事件镜像时间补齐", () => {
+    for (const startedAt of ["2026-11-23T01:00:00Z", undefined]) {
+      const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
+      const started = applyMessageStreamEvent(initial, {
+        ...event(1, "tool.started", { tool_execution_id: "exec", tool_call_id: "call", tool_name: "read", started_at: startedAt }),
+        emitted_at: "2026-11-23T01:00:05Z",
+      });
+      const finished = applyMessageStreamEvent(started, {
+        ...event(2, "tool.completed", {
+          tool_execution_id: "exec", tool_call_id: "call", tool_name: "read", status: "completed", outcome: "success",
+          execution_completed_at: "2026-11-23T01:00:10Z",
+        }),
+        emitted_at: "2026-11-23T01:00:20Z",
+      });
+      expect(finished.toolExecutions[0]?.started_at).toBe(startedAt);
+      expect(finished.toolExecutions[0]?.execution_completed_at).toBe("2026-11-23T01:00:10Z");
+      expect(finished.toolExecutions[0]?.completed_at).toBe("2026-11-23T01:00:20Z");
+      const refreshed = applyMessageStreamEvent(initial, event(3, "stream.snapshot", {
+        snapshot_seq: 3, stream_status: "open", agent_loop_status: "validating", current_attempt: 1,
+        tool_executions: finished.toolExecutions, resumable: true,
+      }));
+      expect(refreshed.toolExecutions[0]?.started_at).toBe(startedAt);
+      expect(refreshed.toolExecutions[0]?.execution_completed_at).toBe("2026-11-23T01:00:10Z");
+    }
+  });
+
+  test("原失联提交允许后续已提交取消修正，旧快照保留失败", () => {
+    const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
+    const failed = applyMessageStreamEvent(initial, event(1, "stream.failed", {
+      code: "execution_lost", message: "原执行丢失", details: { stage: "agent_execution" },
+      terminal_commit_id: 10, terminal_outcome: "execution_lost",
+    }));
+    expect(failed.failure?.details).toEqual({ stage: "agent_execution" });
+    const sameCommit = applyMessageStreamEvent(failed, event(2, "stream.interrupted", {
+      status: "interrupted", terminal_commit_id: 10, terminal_outcome: "cancelled",
+    }));
+    expect(sameCommit).toBe(failed);
+    const corrected = applyMessageStreamEvent(failed, event(2, "stream.interrupted", {
+      status: "interrupted", terminal_commit_id: 11, terminal_outcome: "cancelled",
+    }));
+    expect(corrected.streamStatus).toBe("interrupted");
+    expect(corrected.failure).toBeNull();
+    expect(corrected.terminalCommitId).toBe(11);
+    expect(failed.streamStatus).toBe("failed");
+    expect(failed.failure?.message).toBe("原执行丢失");
+  });
+
   test("同一 Session 的 sibling 在首帧前独立缓存，晚到终态不进入另一个 thread", () => {
     const main = createMessageStreamState("ses_1", "turn_1", "strm_1", "workspace::ses_1", "thr_main");
     const child = createMessageStreamState("ses_1", "turn_1", "strm_1", "workspace::ses_1", "thr_child");
@@ -209,7 +307,7 @@ describe("message stream reducer", () => {
     expect(duplicated.lastEventSeq).toBe(6);
     expect(duplicated).toBe(state);
     expect(duplicated.blocks.map((block) => block.text)).toEqual(["先思考", "回答"]);
-    expect(messageStreamToResponseParts(duplicated).map((part) => part.text)).toEqual([
+    expect(messageStreamToResponseItems(duplicated).map((part) => part.text)).toEqual([
       "先思考",
       "回答",
     ]);
@@ -332,25 +430,6 @@ describe("message stream reducer", () => {
     expect(stale.lastEventSeq).toBe(3);
     expect(stale).toBe(state);
     expect(stale.blocks[0]?.text).toBe("新内容");
-
-    const staleSnapshotEvent = event(2, "stream.snapshot", {
-      snapshot_seq: 2,
-      stream_status: "open",
-      agent_loop_status: "model_running",
-      current_attempt: 1,
-      resumable: true,
-    });
-    if (staleSnapshotEvent.type !== "stream.snapshot") {
-      throw new Error("测试快照事件类型不匹配");
-    }
-    const staleSnapshot = applyMessageStreamSnapshot(state, {
-      ...staleSnapshotEvent.payload,
-      session_id: state.sessionId,
-      thread_id: state.threadId,
-      turn_id: state.turnId,
-      turn_stream_id: state.turnStreamId,
-    });
-    expect(staleSnapshot).toBe(state);
   });
 
   test("stream.failed 和 stream.interrupted 都是明确终态", () => {
@@ -408,10 +487,8 @@ describe("message stream reducer", () => {
     expect(changed.protocolError).toContain("turn_stream_id");
   });
 
-  test("同一 tool_call 的 reconciled 收口 execution 不再渲染第二个工具", () => {
-    // 复现后端竞态契约：请求边界 ToolMessage 先完成 canonical 结果，
-    // 迟到的 on_tool_start/on_tool_end 再写一条 reconciled_tool_message
-    // 收口事件。投影必须折叠成一个逻辑工具。
+  test("事件输入同一调用的第二attempt时明确拒绝，不再挑选其中一个结果", () => {
+    // 当前后端只允许一次scoped调用对应一个attempt；迟到事件不能增加执行。
     let state = createMessageStreamState("ses_1", "turn_1", "", "test-workspace::ses_1", "thr_00000000400070008000000000000002");
     state = applyMessageStreamEvent(state, event(1, "model.started", {
       model_call_id: "mc_1",
@@ -457,16 +534,7 @@ describe("message stream reducer", () => {
       completion_reason: "reconciled_tool_message",
       result: "README 内容",
     }));
-    const parts = messageStreamToResponseParts(state);
-    const kinds = parts.map((part) => part.kind);
-    expect(kinds.filter((kind) => kind === "tool_call")).toHaveLength(1);
-    expect(kinds.filter((kind) => kind === "tool_result")).toHaveLength(1);
-    expect(parts.find((part) => part.kind === "tool_call")?.tool_name).toBe("read_file");
-    expect(parts.find((part) => part.kind === "tool_call")?.arguments).toBe(
-      '{"path":"README.md"}',
-    );
-    // 折叠后保留 canonical execution 的时序位置：工具在最终正文之前。
-    expect(kinds).toEqual(["tool_call", "tool_result", "text"]);
+    expect(() => messageStreamToResponseItems(state)).toThrow("同一工具调用存在多个attempt");
   });
 
   test("工具结果未知时保留可展示的未知事实", () => {
@@ -489,7 +557,7 @@ describe("message stream reducer", () => {
     }));
     expect(state.toolExecutions[0]?.status).toBe("completed");
     expect(state.toolExecutions[0]?.outcome).toBe("outcome_unknown");
-    const parts = messageStreamToResponseParts({
+    const parts = messageStreamToResponseItems({
       ...state,
       toolExecutions: [{
         ...state.toolExecutions[0]!,
@@ -534,7 +602,7 @@ describe("message stream reducer", () => {
       expect(state.toolExecutions[0]?.status).toBe("completed");
       expect(state.toolExecutions[0]?.outcome).toBe(item.expected);
 
-      const parts = messageStreamToResponseParts(state);
+      const parts = messageStreamToResponseItems(state);
       const toolPart = parts.find((part) => part.kind === "tool_call");
       expect(toolPart?.status).toBe(item.expectedStatus);
       expect(toolPart?.outcome_unknown).toBe(item.expected === "outcome_unknown");
@@ -633,7 +701,7 @@ describe("message stream reducer", () => {
       tool_name: "unknown_tool",
     }));
 
-    const toolPart = messageStreamToResponseParts(state).find(
+    const toolPart = messageStreamToResponseItems(state).find(
       (part) => part.kind === "tool_call",
     );
     expect(toolPart?.tool_name).toBe("unknown_tool");
@@ -698,7 +766,7 @@ describe("message stream reducer", () => {
     }));
 
     expect(state.blocks[0]?.projection).toBe("intermediate");
-    expect(messageStreamToResponseParts(state)).toEqual([]);
+    expect(messageStreamToResponseItems(state)).toEqual([]);
   });
 
   test("tool_call 未完成且没有执行结果时单独展示为失败调用", () => {
@@ -716,7 +784,7 @@ describe("message stream reducer", () => {
       completion_reason: "user_interrupt",
       arguments_complete: false,
     }));
-    const part = messageStreamToResponseParts(state).find(
+    const part = messageStreamToResponseItems(state).find(
       (item) => item.tool_call_id === "call_incomplete",
     );
     expect(part?.status).toBe("cancelled");
@@ -786,7 +854,7 @@ describe("message stream reducer", () => {
       partial: true,
       completion_reason: "user_interrupt",
     }));
-    const parts = messageStreamToResponseParts(state);
+    const parts = messageStreamToResponseItems(state);
     expect(parts[0]?.final).toBe(false);
     expect(parts[0]?.partial).toBe(true);
     expect(parts[0]?.completion_reason).toBe("user_interrupt");
@@ -960,13 +1028,13 @@ describe("message stream reducer", () => {
       "compaction_2",
     ]);
     expect(Object.keys(state.modelCalls)).toEqual(["model_2", "model_1"]);
-    const parts = messageStreamToResponseParts(state);
-    expect(parts.map((part) => part.part_id)).toEqual([
+    const parts = messageStreamToResponseItems(state);
+    expect(parts.map((part) => part.id)).toEqual([
       "block_1",
       "call_1",
       "block_2",
-      "exec_2",
-      "exec_2:result",
+      "call_2",
+      "call_2:result",
     ]);
     expect(parts[1]?.arguments).toBe('{"command":"first"}');
     expect(state.blocks[0]?.started_seq).toBe(4);
@@ -1696,8 +1764,8 @@ describe("message stream reducer", () => {
       expect(eventBlock.completion_reason).toBe("stream_completed");
       expect(eventBlock.partial).toBe(false);
     }
-    expect(messageStreamToResponseParts(eventState)).toEqual(
-      messageStreamToResponseParts(snapshotState),
+    expect(messageStreamToResponseItems(eventState)).toEqual(
+      messageStreamToResponseItems(snapshotState),
     );
   });
 
@@ -1930,7 +1998,7 @@ describe("activity completion_reason 与 tool 展示状态", () => {
       // state 层必须与后端 tool.completed 的归一结果一致：completed。
       expect(state.toolExecutions[0]?.status).toBe("completed");
       // 展示层才是"结果未知/提供方出错不能当作成功"的降级语义。
-      const toolPart = messageStreamToResponseParts(state)
+      const toolPart = messageStreamToResponseItems(state)
         .find((part) => part.kind === "tool_call");
       expect(toolPart?.status).toBe(item.displayStatus);
     }
@@ -2561,8 +2629,8 @@ describe("block model_call_id 还原", () => {
     for (const field of blockFields) {
       expect(snapshotBlock?.[field]).toBe(eventBlock?.[field]);
     }
-    expect(messageStreamToResponseParts(snapshotState)).toEqual(
-      messageStreamToResponseParts(eventState),
+    expect(messageStreamToResponseItems(snapshotState)).toEqual(
+      messageStreamToResponseItems(eventState),
     );
   });
 });

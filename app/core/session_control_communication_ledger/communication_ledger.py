@@ -36,6 +36,7 @@ from .schema import (
     COMMUNICATION_OUTBOX_TABLE_DDL,
     IDX_COMMUNICATION_INBOX_TARGET_ACCEPTED_DDL,
 )
+from .withdrawals import WithdrawalsMixin
 
 __all__ = [
     "COMMUNICATION_INBOX_TABLE_DDL",
@@ -53,6 +54,7 @@ class CommunicationLedgerMixin(
     InboxWritesMixin,
     ReadsMixin,
     CommunicationObservationMixin,
+    WithdrawalsMixin,
 ):
     """SessionControlStore 的跨 Session 通信 ledger 方法族。
 

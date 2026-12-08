@@ -17,59 +17,18 @@ from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
-)
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_data,
-)
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_port_reservations as metadata_port_reservations,  # noqa: PLC0414
-)
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-
-
-@pytest.fixture(autouse=True)
-def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
-
-
-async def prepare_webview_files(
-    client: httpx.AsyncClient, context: TestRunContext, workspace: Path,
-) -> dict[str, str]:
-    current = await metadata_data(client, "/api/gateway/workspaces")
-    owner = current["active_workspace"]
-    client.headers.update({"X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                           "X-BoxTeam-Workspace-Id": owner["workspace_id"]})
-    roots = await metadata_data(client, "/api/v1/workspace/files/roots")
-    directory = workspace / "webview-cache"
-    directory.mkdir()
-    (directory / "preview.md").write_text(
-        '# 原 Webview 缓存\n\n<link rel="stylesheet" href="./style.css">\n\n'
-        '<link rel="stylesheet" href="./retained.css">\n\n'
-        '<p class="cache-probe">原文件 CSS 与字体</p>\n', encoding="utf-8",
-    )
-    (directory / "retained.css").write_text(
-        '.cache-probe { background-color: rgb(90, 91, 92); }\n', encoding="utf-8",
-    )
-    (directory / "style.css").write_text(
-        '@font-face { font-family: CacheProbe; src: url("./font.ttf"); }\n'
-        '.cache-probe { font-family: CacheProbe; color: rgb(17, 34, 51); }\n', encoding="utf-8",
-    )
-    shutil.copyfile(context.project_root / "src/clients/workbench/node_modules/@vscode/codicons/dist/codicon.ttf",
-                    directory / "font.ttf")
-    return {"gatewayId": owner["gateway_id"], "workspaceId": owner["workspace_id"],
-            "rootUri": roots["workspace_uri"], "directory": str(directory)}
-
-
-def assert_webview_result(result_path: Path) -> dict:
-    result = json.loads(result_path.read_text())
-    assert result["phase"] == "complete" and result["pageErrors"] == []
-    assert len(result["eviction"]["removed"]) == len(result["eviction"]["restored"]) == 2
-    assert any("/webview-cache/retained.css" in entry["url"] for entry in result["eviction"]["retained"])
-    assert result["restart"]["before"] == result["restart"]["after"]
-    return result
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
+)
+from tests.support.workbench.webview_cache import (
+    assert_webview_result,
+    prepare_webview_files,
+)
+from tests.support.workbench.webview_cache import (
+    metadata_web_assets as metadata_web_assets,  # noqa: PLC0414
+)
 
 
 @pytest.mark.asyncio

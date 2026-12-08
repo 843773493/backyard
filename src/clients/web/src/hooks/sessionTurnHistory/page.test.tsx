@@ -12,6 +12,7 @@ import type { TurnHistoryPage } from "../../types/backend";
 import type { LoadAroundTurn } from "../../api/session/sessionTurnHistory";
 import type { TurnMessageLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { useAroundTurnLoader, useInitialTurnLoader, useOlderTurnLoader } from "./page";
+import { useContextNoticeLoader } from "./contextNotices";
 import { turnDetail } from "./testFixtures";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
@@ -131,6 +132,17 @@ function aroundHarness(port: number, respond: (request: AroundRequest) => Respon
 }
 
 describe("指定 Turn 的真实 history reader", () => {
+  test("上下文定位选择传给原 history 请求；没有目标标记时立即失败，不改写当前窗口", async () => {
+    const context = {model_call_id:"target-call",anchor:"before_model_call"};
+    const harness = aroundHarness(9151, () => aroundResponse(aroundPage("turn-anchor")));
+    await act(async () => { await expect(harness.load("turn-anchor",undefined,undefined,undefined,undefined,undefined,context))
+      .rejects.toThrow(); });
+    expect(harness.requests).toHaveLength(1);
+    expect(harness.requests[0].body.anchor_context).toEqual(context);
+    expect(harness.timeline().orderedTurnIds).toEqual([]);
+    expect(harness.timeline().loadingBefore).toBe(false);
+    expect(harness.timeline().loadingAfter).toBe(false);
+  });
   test("消息引用沿 around 核验，定位原文只返回调用方而不进入时间线缓存", async () => {
     const located: TurnMessageLocationDTO = { turn_id: "turn-found", role: "user", content: "😀定位词",
       reference: { item_id: "item-found", content_hash: "opaque", start_codepoint: 1, end_codepoint: 4 } };
@@ -159,6 +171,41 @@ describe("指定 Turn 的真实 history reader", () => {
     expect(harness.timeline().loadingAfter).toBe(false);
     expect(harness.timeline().hasAfter).toBe(true);
     expect(harness.timeline().afterCursor).toBe("after-anchor");
+  });
+
+  test("历史在定位响应回来前推进，重新读取同一目标后才交付原文", async () => {
+    const original: TurnMessageLocationDTO = { turn_id: "turn-found", role: "user", content: "原文",
+      reference: { item_id: "item-found", content_hash: "opaque", start_codepoint: 0, end_codepoint: 2 } };
+    const first = deferredHistory();
+    const reached = deferredHistory();
+    const fresh = { source_view_id: HISTORY_SOURCE_BINDING.source_view_id, source_view_revision: 2 };
+    let attempts = 0;
+    const harness = aroundHarness(9152, () => {
+      const page = aroundPage("turn-found", { located_message: original });
+      if (++attempts === 1) { reached.resolve(new Response()); return first.promise; }
+      return aroundResponse({ ...page, ...fresh, items: page.items.map(turn => ({ ...turn, ...fresh })) });
+    });
+
+    const result = harness.load("turn-found", undefined, original.reference);
+    await reached.promise;
+    harness.replaceTimeline({ ...harness.timeline(), historyViewRevision: 2 });
+    first.resolve(aroundResponse(aroundPage("turn-found", { located_message: original })));
+    await expect(result).resolves.toEqual(original);
+    expect(harness.requests).toHaveLength(2);
+    expect(harness.requests[1].body).toEqual(harness.requests[0].body);
+    expect(harness.timeline().orderedTurnIds).toEqual(["turn-found"]);
+    expect(harness.timeline().loadingBefore).toBe(false);
+    expect(harness.timeline().loadingAfter).toBe(false);
+  });
+
+  test("重读仍落后时只结束本次定位，并保留已显示的历史", async () => {
+    const harness = aroundHarness(9153, () => aroundResponse(aroundPage("turn-found")));
+    const previous = { ...applyTurnHistoryPage(harness.timeline(), aroundPage("turn-current"), "around"), historyViewRevision: 2 };
+    harness.replaceTimeline(previous);
+
+    await expect(harness.load("turn-found")).rejects.toThrow("定位期间会话历史再次更新");
+    expect(harness.requests).toHaveLength(2);
+    expect(harness.timeline()).toEqual(previous);
   });
 
   test("后一次跳转取消前一次，迟到成功不能回写旧目标", async () => {
@@ -257,23 +304,21 @@ describe("指定 Turn 的真实 history reader", () => {
     ["过期投影", { projection_epoch: 1 }, "历史版本已变化"],
   ] satisfies Array<[string, Partial<TurnHistoryPage>, string]>)("%s明确拒绝，不能以tail回退伪装跳转成功", async (_name, overrides, message) => {
     const harness = aroundHarness(9143, () => aroundResponse(aroundPage("turn-anchor", overrides)));
+    const before = { ...harness.timeline(), error: "已有历史加载失败" };
+    harness.replaceTimeline(before);
     await expect(harness.load("turn-anchor")).rejects.toThrow(message);
     expect(harness.requests).toHaveLength(1);
-    expect(harness.timeline().orderedTurnIds).toEqual([]);
-    expect(harness.timeline().error).toContain(message);
-    expect(harness.timeline().loadingBefore).toBe(false);
-    expect(harness.timeline().loadingAfter).toBe(false);
+    expect(harness.timeline()).toEqual(before);
   });
 
   test("网络失败保留已有正文，并向调用方拒绝以显示跳转错误", async () => {
     const harness = aroundHarness(9144, () => { throw new TypeError("Failed to fetch"); });
-    harness.replaceTimeline(applyTurnHistoryPage(harness.timeline(), aroundPage("turn-existing"), "around"));
-    await expect(harness.load("turn-new")).rejects.toThrow();
-    expect(harness.timeline().orderedTurnIds).toEqual(["turn-existing"]);
-    expect(harness.timeline().error).toBeNull();
-    expect(harness.timeline().loadingBefore).toBe(false);
-    expect(harness.timeline().loadingAfter).toBe(false);
-    expect(harness.state().status).toContain("可继续重试");
+    const before = applyTurnHistoryPage(harness.timeline(), aroundPage("turn-existing"), "around");
+    harness.replaceTimeline(before);
+    const status = harness.state().status;
+    await expect(harness.load("turn-new")).rejects.toThrow("Failed to fetch");
+    expect(harness.timeline()).toEqual(before);
+    expect(harness.state().status).toBe(status);
   });
 
   test("指定目标404只拒绝导航，保留ready历史、详情与游标供原事件流继续使用", async () => {
@@ -312,6 +357,7 @@ async function runPageCase({
   reactState = false,
   timeline,
   historyRequests,
+  beforeApply,
 }: {
   port: number;
   response: () => Response;
@@ -319,10 +365,11 @@ async function runPageCase({
   reactState?: boolean;
   timeline?: ReturnType<typeof createSessionTurnTimeline>;
   historyRequests?: { count: number };
+  beforeApply?: (state: AppState) => void;
 }): Promise<AppState> {
   installWindow(port);
   let currentState = state(timeline);
-  let loadOlder: (() => Promise<void>) | null = null;
+  let loadOlder: ReturnType<typeof useOlderTurnLoader> | null = null;
   let abortRequest: (() => void) | null = null;
   globalThis.fetch = Object.assign(
     async (...args: Parameters<typeof fetch>) => {
@@ -373,7 +420,7 @@ async function runPageCase({
     renderer = create(<Harness />);
   });
   await act(async () => {
-    await loadOlder!();
+    await loadOlder!(beforeApply && (() => beforeApply(currentState)));
   });
   renderer!.unmount();
   return currentState;
@@ -708,9 +755,13 @@ describe("Turn 历史分页 epoch 协调", () => {
   });
 
   test("React 异步批处理 setState 时仍使用当前游标发起请求", async () => {
+    const historyRequests = { count: 0 };
+    const captured: Array<[number, boolean | undefined]> = [];
     const result = await runPageCase({
       port: 9114,
       reactState: true,
+      historyRequests,
+      beforeApply: state => captured.push([historyRequests.count, state.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore]),
       response: () => Response.json({
         code: 0,
         message: "ok",
@@ -726,6 +777,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       }),
     });
 
+    expect(captured).toEqual([[1, true]]);
     expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore).toBe(false);
     expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(false);
   });
@@ -740,7 +792,6 @@ describe("Turn 历史分页 epoch 协调", () => {
         session_id: SESSION_ID,
         workspace_id: WORKSPACE_ID,
         title: "page 测试",
-        current_agent_id: "default",
         created_at: "2026-07-28T00:00:00Z",
         updated_at: "2026-07-28T00:00:00Z",
       },
@@ -784,4 +835,46 @@ describe("Turn 历史分页 epoch 协调", () => {
     expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.beforeCursor).toBeNull();
     expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore).toBe(false);
   });
+});
+
+test("上下文续读使用原 history 入口且不自动排空、不推进 Turn 游标", async () => {
+  installWindow(9178);
+  const requests: Record<string, unknown>[] = [];
+  const initial = { ...turnDetail(2), ...HISTORY_SOURCE_BINDING,
+    response_items: [{ kind: "context_notice" as const, id: "context-page-1", projection: "summary" as const,
+      source: { message_sequence: 0 }, context_anchor: "before_user_message" as const,
+      context_content_ref: { kind: "item", item_id: "notice-page-1" }, context_cursor: "context-page-next" }] };
+  let current = state({ ...createSessionTurnTimeline(SCOPE_KEY, 1), threadId: THREAD_ID, phase: "ready",
+    projectionEpoch: 2, historyViewRevision: 1, turnsById: { [initial.turn_id]: initial },
+    orderedTurnIds: [initial.turn_id], beforeCursor: "turn-page-before", hasBefore: true });
+  globalThis.fetch = Object.assign(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (String(_input).includes("/api/gateway/auth/local-credential")) return Response.json({ data: { token: "token-context" } });
+    expect(String(_input)).toContain(`/sessions/${SESSION_ID}/threads/${THREAD_ID}/history`);
+    requests.push(JSON.parse(String(init?.body)));
+    return aroundResponse(aroundPage(initial.turn_id, { items: [], summaries: [], context_notices: [
+      { owner_id: initial.turn_id, owner_kind: "turn", items: [{ ...initial.response_items[0],
+        id: "context-page-2", context_cursor: "context-page-last" }] },
+    ] }));
+  }, { preconnect: originalFetch.preconnect });
+  const generationRef = { current: 1 }, controller = new AbortController();
+  const refresh = () => { throw new Error("有效续页不应重新初始化历史"); };
+  let load!: (cursor: string) => Promise<void>;
+  function Harness() {
+    load = useContextNoticeLoader({ apiPort: 9178, sessionId: SESSION_ID, workspaceId: WORKSPACE_KEY,
+      sessionCacheKey: SCOPE_KEY, generationRef, requestSignal: controller.signal,
+      getCurrentTimeline: () => current.turnTimelinesBySession.get(SCOPE_KEY)!, refreshTurnHistory: refresh,
+      setState: update => { current = typeof update === "function" ? update(current) : update; } });
+    return null;
+  }
+  act(() => { aroundRenderer = create(<Harness />); });
+  expect(requests).toHaveLength(0);
+  await act(async () => { await load("context-page-next"); });
+  expect(requests).toEqual([{ context_cursor: "context-page-next" }]);
+  const timeline = current.turnTimelinesBySession.get(SCOPE_KEY)!;
+  expect(timeline.beforeCursor).toBe("turn-page-before");
+  expect(timeline.hasBefore).toBe(true);
+  expect(timeline.turnsById[initial.turn_id].response_items?.map(part => part.id)).toEqual(["context-page-1", "context-page-2"]);
+  expect(timeline.turnsById[initial.turn_id].response_items?.[0].context_cursor).toBeNull();
+  expect(timeline.turnsById[initial.turn_id].response_items?.[1].context_cursor).toBe("context-page-last");
+  expect(requests).toHaveLength(1);
 });

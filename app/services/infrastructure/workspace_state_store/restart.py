@@ -150,6 +150,7 @@ class WorkspaceStateStoreRestartMixin:
             current_state = str(pending[2])
             if current_state == "discarded":
                 connection.execute("COMMIT")
+                self.config_event_notifications.notify()
                 result = self.get_pending_config_candidate(
                     config_domain="workspace", candidate_id=candidate_id
                 )
@@ -299,6 +300,7 @@ class WorkspaceStateStoreRestartMixin:
                     ),
                 )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         except Exception:
             connection.rollback()
             raise

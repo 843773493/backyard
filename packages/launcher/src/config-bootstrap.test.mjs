@@ -24,19 +24,22 @@ describe("config bootstrap", () => {
     expect(defaultBoxteamHome("npm", fixtureUserHome)).toBe(
       path.join(fixtureUserHome, ".boxteams"),
     );
+    expect(defaultBoxteamHome("standalone", fixtureUserHome)).toBe(defaultBoxteamHome("npm", fixtureUserHome));
   });
 
   test("使用 manifest Python 执行缺失初始化", () => {
     const calls = [];
     const runtime = {
       distribution: "npm",
-      pythonExecutable: fixturePythonExecutable,
+      pythonExecutable: fixturePythonExecutable, node: {source: "bundled", executable: "/target/node"},
+      bundledPlugins: [{package_id: "boxteam.developer-tools", package_version: "0.1.0", archive: "/target/developer-tools.zip"}],
       applicationRoot: fixtureApplicationRoot,
     };
     const result = initializeUserConfiguration({
       runtime,
       environment: {
         BOXTEAM_HOME: fixtureBoxteamHome,
+        PYTHONIOENCODING: "ascii",
         BOXTEAM_INSTALL_DEVELOPMENT_ASSETS: "1",
         BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE: "1",
       },
@@ -51,9 +54,11 @@ describe("config bootstrap", () => {
     });
 
     expect(calls[0].command).toBe(fixturePythonExecutable);
-    expect(calls[0].args).toEqual(["-m", "configs.boxteam"]);
+    expect(calls[0].args).toEqual(["-m", "configs.boxteam", "--bundled-plugins", JSON.stringify(runtime.bundledPlugins)]);
+    expect(calls[0].options.env.BOXTEAM_NODE_BIN).toBe("/target/node");
     expect(calls[0].options.cwd).toBe(fixtureApplicationRoot);
     expect(calls[0].options.env.BOXTEAM_HOME).toBe(fixtureBoxteamHome);
+    expect(calls[0].options.env.PYTHONIOENCODING).toBe("utf-8");
     expect(calls[0].options.env.BOXTEAM_INSTALL_DEVELOPMENT_ASSETS).toBe("1");
     expect(calls[0].options.env.BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE).toBe("1");
     expect(result.output).toContain('"created":true');
@@ -64,7 +69,7 @@ describe("config bootstrap", () => {
     initializeUserConfiguration({
       runtime: {
         distribution: "source-development",
-        pythonExecutable: fixtureSourcePython,
+        pythonExecutable: fixtureSourcePython, node: {source: "launcher", executable: null}, bundledPlugins: [],
         applicationRoot: fixtureSourceRoot,
       },
       environment: {
@@ -79,7 +84,7 @@ describe("config bootstrap", () => {
 
     expect(calls[0].options.env.BOXTEAM_INSTALL_DEVELOPMENT_ASSETS).toBe("1");
     expect(calls[0].options.env.BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE).toBe("1");
-    expect(calls[0].args).toEqual(["-m", "configs.boxteam"]);
+    expect(calls[0].args).toEqual(["-m", "configs.boxteam", "--bundled-plugins", "[]"]);
   });
 
   test("内置 Python 初始化失败不会静默继续", () => {
@@ -87,7 +92,7 @@ describe("config bootstrap", () => {
       initializeUserConfiguration({
         runtime: {
           distribution: "npm",
-          pythonExecutable: fixturePythonExecutable,
+          pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
           applicationRoot: fixtureApplicationRoot,
         },
         environment: {},
@@ -112,7 +117,7 @@ describe("config bootstrap", () => {
         initializeUserConfiguration({
           runtime: {
             distribution: "npm",
-            pythonExecutable: fixturePythonExecutable,
+            pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
             applicationRoot: fixtureApplicationRoot,
           },
           environment: { BOXTEAM_HOME: fixtureBoxteamHome },
@@ -136,7 +141,7 @@ describe("config bootstrap", () => {
     initializeUserConfiguration({
       runtime: {
         distribution: "npm",
-        pythonExecutable: fixturePythonExecutable,
+        pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
         applicationRoot: fixtureApplicationRoot,
       },
       environment: {},
@@ -150,7 +155,7 @@ describe("config bootstrap", () => {
     expect(calls[0].args).toEqual([
       "-m",
       "configs.boxteam",
-      "--force",
+      "--force", "--bundled-plugins", "[]",
     ]);
   });
 });

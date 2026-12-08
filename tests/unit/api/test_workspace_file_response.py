@@ -14,10 +14,10 @@ from starlette.responses import Response
 
 from app.api.workspace_file_response import WorkspaceFileResponse
 from app.core.atomic_fs import native_io_path
+from app.core.failures import file_access_error_detail
 from app.core.http_cache import NoStoreErrorsMiddleware
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
-    file_access_error_detail,
 )
 
 

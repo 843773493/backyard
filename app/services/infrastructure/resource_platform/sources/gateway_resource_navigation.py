@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
+from boxteam_plugin_sdk.request_context import require_current_request_id
 from pydantic import ValidationError
 
 from app.core.failures import (
@@ -16,34 +17,28 @@ from app.core.failures import (
     mark_public_failure,
     public_failure_message,
 )
-from app.core.resource_uri import (
-    ResourceUriGrammarError,
-    parse_resource_uri,
-    resource_display_uri,
-)
-from app.core.trace_middleware import require_current_request_id
-from app.gateway.federation.errors import (
+from app.core.resource_uri import parse_resource_uri
+from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_MALFORMED_FRAME,
     FederationError,
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.resource_navigation import (
-    ResourceNavigationNodeDTO,
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
     ResourceFileOperationError,
-    ResourceNavigation,
+    check_navigation_deadline,
     navigation_deadline,
     navigation_deadline_at,
+    qualify_navigation_result,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
-    resource_navigation_node,
 )
 
 
@@ -62,7 +57,7 @@ def navigation_http_error(error: httpx.HTTPStatusError, *, uri: str, request_id:
 
 async def send_navigation_request(outgoing: httpx.Request, *, deadline: float) -> httpx.Response:
     """HTTPX 分阶段 timeout 之外，整个发送/读取共用原调用总期限。"""
-    ResourceNavigation._check_deadline(deadline)
+    check_navigation_deadline(deadline)
     try:
         async with asyncio.timeout(max(0, deadline - time.monotonic())):
             async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
@@ -77,62 +72,6 @@ def send_navigation_request_sync(outgoing: httpx.Request, *, deadline: float) ->
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="file-navigation") as executor:
         return executor.submit(context.run, asyncio.run, send_navigation_request(outgoing, deadline=deadline)).result()
 
-
-def qualify_navigation_result(
-    result: ResourceNavigationResultDTO, *, uri: str, gateway_id: str,
-) -> ResourceNavigationResultDTO:
-    """各边界共用归属校验；文件匹配必须属于已返回节点及原请求根。"""
-    root = parse_resource_uri(uri, local_gateway_id=gateway_id)
-    try:
-        resource_navigation_node(root, resource_shape=result.node.resource_shape)
-    except ResourceUriResolveError as error:
-        raise FederationError(FEDERATION_MALFORMED_FRAME, "导航响应的节点形态不符合资源根合同") from error
-
-    canonical_root = root
-    if result.node.canonical_uri is not None:
-        try:
-            canonical_root = parse_resource_uri(result.node.canonical_uri, local_gateway_id=gateway_id)
-        except ResourceUriGrammarError as error:
-            raise FederationError(FEDERATION_MALFORMED_FRAME, "文件规范引用包含非法 URI") from error
-        if (root.kind != "files" or canonical_root.gateway_authority is not None
-                or (canonical_root.scope, canonical_root.scope_id, canonical_root.kind) != (root.scope, root.scope_id, root.kind)
-                or len(canonical_root.tail_segments) != len(root.tail_segments)
-                or canonical_root.tail_segments[:1] != root.tail_segments[:1]):
-            raise FederationError(FEDERATION_MALFORMED_FRAME, "文件规范引用改变资源根或归属")
-
-    def qualify_uri(value: str, *, child: bool, canonical: bool = False) -> str:
-        try:
-            resource = parse_resource_uri(value, local_gateway_id=gateway_id)
-        except ResourceUriGrammarError as error:
-            raise FederationError(FEDERATION_MALFORMED_FRAME, "导航响应包含非法 URI") from error
-        if resource.gateway_authority is not None or (resource.scope, resource.scope_id, resource.kind) != (root.scope, root.scope_id, root.kind):
-            raise FederationError(FEDERATION_MALFORMED_FRAME, "导航响应改变资源归属")
-        tail = resource.tail_segments
-        boundary = canonical_root if canonical else root
-        same_file = result.node.resource_shape == "file" and tail == boundary.tail_segments
-        if (not child and tail != boundary.tail_segments) or (child and not same_file and (len(tail) <= len(boundary.tail_segments) or tail[:len(boundary.tail_segments)] != boundary.tail_segments)):
-            raise FederationError(FEDERATION_MALFORMED_FRAME, "导航响应越出请求根")
-        return resource_display_uri(scope=resource.scope, scope_id=resource.scope_id, kind=resource.kind,
-            tail_segments=tail, gateway_authority=None if canonical else gateway_id)
-
-    file_uris = {node.uri for node in result.entries if node.resource_shape == "file"}
-    if any(match.uri not in file_uris for match in (*result.matches, *result.contexts)):
-        raise FederationError(FEDERATION_MALFORMED_FRAME, "搜索匹配没有对应的文件节点")
-    def qualify_node(node: ResourceNavigationNodeDTO, *, child: bool) -> ResourceNavigationNodeDTO:
-        canonical = node.canonical_uri
-        if canonical is not None and (result.node.canonical_uri is None or (
-            canonical != result.node.canonical_uri + node.uri[len(result.node.uri):]
-        )):
-            raise FederationError(FEDERATION_MALFORMED_FRAME, "文件节点的规范引用与本次根不配对")
-        return node.model_copy(update={"uri": qualify_uri(node.uri, child=child),
-            "canonical_uri": None if canonical is None else qualify_uri(canonical, child=child, canonical=True)})
-
-    return result.model_copy(update={
-        "node": qualify_node(result.node, child=False),
-        "entries": tuple(qualify_node(node, child=True) for node in result.entries),
-        "matches": tuple(match.model_copy(update={"uri": qualify_uri(match.uri, child=True)}) for match in result.matches),
-        "contexts": tuple(line.model_copy(update={"uri": qualify_uri(line.uri, child=True)}) for line in result.contexts),
-    })
 
 
 class GatewayResourceNavigation:
@@ -161,7 +100,7 @@ class GatewayResourceNavigation:
         gateway_id, outgoing = self._request(request, deadline=deadline)
         response = send_navigation_request_sync(outgoing, deadline=deadline)
         result = self._response(response, request, outgoing.headers["X-Request-ID"], gateway_id)
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result
 
     async def navigate(self, request: ResourceNavigationRequest, *, deadline: float | None = None) -> ResourceNavigationResultDTO:
@@ -169,7 +108,7 @@ class GatewayResourceNavigation:
         gateway_id, outgoing = self._request(request, deadline=deadline)
         response = await send_navigation_request(outgoing, deadline=deadline)
         result = self._response(response, request, outgoing.headers["X-Request-ID"], gateway_id)
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result
 
     @staticmethod

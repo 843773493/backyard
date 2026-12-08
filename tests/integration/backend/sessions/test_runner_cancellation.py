@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from app.domain.itemized.execution_queue import ExecutionQueueInput
 import asyncio
 import json
 import sqlite3
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -19,12 +16,14 @@ from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.graph.message import add_messages
 
 from app.abstractions.turn_terminal_status import ToolResultCompletion
-from app.agents.graph_binding import compute_capability_profile_hash
-from app.agents.tools.custom_invocation import (
-    create_extension_tool_invoker_tool,
-    seal_extension_catalog_binding_from_tools,
+from app.agents.execution_checkpoint import (
+    checkpoint_accepted_execution_input,
 )
-from app.container import AppContainer, build_app_container
+from app.agents.graph_binding import compute_capability_profile_hash
+from app.agents.tools.extension_invocation import (
+    create_extension_catalog_resolver_from_tools,
+    create_extension_tool_invoker_tool,
+)
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_prefixed_id
@@ -33,26 +32,19 @@ from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.thread_creation import ThreadCreationService
-from app.core.trace_middleware import get_current_gateway_id, get_current_request_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
-    UserExecutionIdentity,
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.prompting.factory import PromptSection, internal_message_factory
 from app.schemas.event import JobStartedEvent, JobStartedPayload
-from app.schemas.internal_v2.common import JobStatus, MessageRole
+from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.job import JobControlRequest
-from app.schemas.internal_v2.message import MessageDTO
-from app.schemas.internal_v2.session import SessionCreateRequest
-from app.services.business.reasoning_checkpoint_service import (
-    persist_user_message_checkpoint,
-)
 from app.services.infrastructure.message_stream_store import (
     RECOVERED_TOOL_RESULT_UNKNOWN,
+    MessageStreamNotFoundError,
     MessageStreamStore,
     MessageStreamWriter,
 )
@@ -68,141 +60,28 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.infrastructure.runtime_service import RuntimeService
 from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
-from app.services.orchestration.message_stream_runtime import MessageStreamRuntime
-from app.services.orchestration.session_title_service import SessionTitleService
-from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.rollout_test_workspace import (
-    prepare_rollout_workspace,
+from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
+from app.services.orchestration.workspace_runtime_lifecycle import (
+    WorkspaceRuntimeLifecycleService,
 )
-
-
-@dataclass(frozen=True)
-class RunnerCase:
-    container: AppContainer
-    workspace: Path
-
-    @property
-    def saver(self) -> RolloutCheckpointSaver:
-        return self.container.checkpointer
-
-
-@pytest.fixture
-def runner_case(
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-) -> RunnerCase:
-    workspace = prepare_rollout_workspace(request)
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
-    container = build_app_container(project_root=Path.cwd(), workspace_root=workspace)
-    monkeypatch.setattr(
-        SessionTitleService,
-        "maybe_auto_title_before_first_message",
-        AsyncMock(),
-    )
-    container.job_service._execution_cancel_timeout_seconds = 0.02
-    container.job_service._job_startup_timeout_seconds = 10
-    container.job_service._job_timeout_seconds = 10
-    return RunnerCase(container, workspace)
-
-
-async def _session(case: RunnerCase) -> tuple[str, str]:
-    session = await case.container.session_service.create(
-        SessionCreateRequest(title="Runner 取消")
-    )
-    return (
-        session.session_id,
-        case.container.session_service.path_resolver.main_thread_id(session.session_id),
-    )
-
-
-def _message(
-    origin: str,
-) -> tuple[str, str, dict[str, object], InternalExecutionIntent | None]:
-    message_id = create_prefixed_id("msg")
-    if origin == "user":
-        return message_id, "真实准入输入", {}, None
-    prepared = internal_message_factory.build(
-        kind="generated_session_result",
-        control="内部任务已完成",
-        sections=(
-            PromptSection("control_context", {"source": "runner_test"}),
-            PromptSection("generated_session_result", "真实内部输入"),
-        ),
-        display_content="内部任务已完成。",
-    )
-    return (
-        message_id,
-        prepared.content,
-        prepared.metadata,
-        InternalExecutionIntent(
-            message_id=message_id,
-            execution_id=create_prefixed_id("exe"),
-            admission_idempotency_key=create_prefixed_id("adm"),
-        ),
-    )
-
-
-async def _start_job(case: RunnerCase, origin: str, session_id: str, thread_id: str):
-    message_id, content, metadata, intent = _message(origin)
-    binding = intent or case.container.job_service.reserve_user_execution_identity()
-    created_at = datetime.now(UTC)
-    if isinstance(binding, UserExecutionIdentity):
-        queued_message = MessageDTO(
-                message_id=message_id, session_id=session_id, thread_id=thread_id,
-                role=MessageRole.user, content=content, metadata=metadata,
-                created_at=created_at, updated_at=created_at,
-            )
-        case.container.message_service.accept_user_message(
-            queued_message,
-            execution_identity=binding, queue_input=ExecutionQueueInput(
-            execution_binding=binding, message_id=queued_message.message_id, agent_id="default",
-            provider_id=None, delivery_policy="after_turn", gateway_id=get_current_gateway_id(),
-            request_id=get_current_request_id(),
-            created_at=queued_message.created_at.isoformat(),
-        ),
-        )
-    dispatch = await case.container.job_service.start_job(
-        session_id,
-        content,
-        thread_id=thread_id,
-        message_id=message_id,
-        message_created_at=created_at.isoformat(),
-        message_metadata=metadata,
-        execution_binding=binding,
-    )
-    return case.container.job_service._jobs[dispatch.job_id]
-
-
-def _facts(
-    case: RunnerCase, session_id: str, thread_id: str
-) -> tuple[list[tuple], list[tuple], int]:
-    root = case.saver._storage.storage.root(session_id, thread_id=thread_id)
-    database_path = root / "index.sqlite"
-    if not database_path.exists() and not database_path.is_symlink():
-        return [], [], 0
-    if database_path.is_symlink() or not database_path.is_file():
-        raise RuntimeError(f"测试 rollout index 必须是普通文件：{database_path}")
-    with sqlite3.connect(database_path) as connection:
-        executions = connection.execute(
-            "SELECT execution_id, execution_origin, turn_id, outcome FROM executions"
-        ).fetchall()
-        turns = connection.execute(
-            "SELECT turn_id, status FROM turn_records"
-        ).fetchall()
-        commits = connection.execute("SELECT COUNT(*) FROM storage_commits").fetchone()[
-            0
-        ]
-    return executions, turns, commits
+from tests.support.api_helpers import running_job_dispatch_snapshot
+from tests.support.rollout.execution import (
+    RunnerCase,
+    _admit,
+    _facts,
+    _session,
+    _start_job,
+)
+from tests.support.rollout.execution import (
+    runner_case as runner_case,  # noqa: PLC0414 - pytest fixture
+)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin", ["user", "internal"])
-@pytest.mark.parametrize("window", ["input_consumption", "admission_readback"])
-async def test_job_cancel_waits_for_real_admission_settlement(
+@pytest.mark.parametrize("window", ["input_consumption", "admission_read"])
+async def test_job_cancel_waits_for_execution_input_and_admission_reads(
     runner_case: RunnerCase,
     monkeypatch: pytest.MonkeyPatch,
     origin: str,
@@ -213,7 +92,7 @@ async def test_job_cancel_waits_for_real_admission_settlement(
     if window == "input_consumption":
         from app.services.orchestration.execution_step import runner
 
-        original = runner.persist_user_message_checkpoint
+        original = runner.checkpoint_accepted_execution_input
 
         def blocked_write(*args, **kwargs):
             if threading.current_thread() is not threading.main_thread() and not entered.is_set():
@@ -222,36 +101,39 @@ async def test_job_cancel_waits_for_real_admission_settlement(
                     raise TimeoutError("测试 Saver writer 屏障未释放")
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(runner, "persist_user_message_checkpoint", blocked_write)
+        monkeypatch.setattr(runner, "checkpoint_accepted_execution_input", blocked_write)
     else:
         from app.services.orchestration.execution_step import runner
 
-        admission_written = threading.Event()
-        original_write = runner.persist_user_message_checkpoint
+        input_consumption = threading.local()
+        original_write = runner.checkpoint_accepted_execution_input
 
-        def mark_admission_written(*args, **kwargs):
-            result = original_write(*args, **kwargs)
-            admission_written.set()
-            return result
+        def mark_input_consumption(*args, **kwargs):
+            input_consumption.active = True
+            try:
+                return original_write(*args, **kwargs)
+            finally:
+                input_consumption.active = False
 
         monkeypatch.setattr(
-            runner, "persist_user_message_checkpoint", mark_admission_written
+            runner, "checkpoint_accepted_execution_input", mark_input_consumption
         )
-        original = runner_case.saver.execution_admission_for_job
+        reader_name = "accepted_user_message" if origin == "user" else "accepted_internal_message"
+        original = getattr(runner_case.saver, reader_name)
 
         def blocked_read(*args, **kwargs):
             if (
-                admission_written.is_set()
+                getattr(input_consumption, "active", False)
                 and threading.current_thread() is not threading.main_thread()
                 and not entered.is_set()
             ):
                 entered.set()
                 if not release.wait(10):
-                    raise TimeoutError("测试 admission 读回屏障未释放")
+                    raise TimeoutError("测试 admission 读取屏障未释放")
             return original(*args, **kwargs)
 
         monkeypatch.setattr(
-            runner_case.saver, "execution_admission_for_job", blocked_read
+            runner_case.saver, reader_name, blocked_read
         )
     job = await _start_job(runner_case, origin, session_id, thread_id)
     try:
@@ -342,81 +224,23 @@ async def test_cancel_waits_for_durable_stream_open_and_closes_returned_writer(
     )
 
 
-def _admit(
-    case: RunnerCase, session_id: str, thread_id: str, origin: str
-) -> ExecutionAdmission:
-    message_id, content, metadata, intent = _message(origin)
-    binding = intent or UserExecutionIdentity(
-        job_id=create_prefixed_id("job"),
-        turn_id=create_prefixed_id("turn"),
-        admission_idempotency_key=create_prefixed_id("adm"),
-    )
-    job_id = (
-        binding.job_id
-        if isinstance(binding, UserExecutionIdentity)
-        else create_prefixed_id("job")
-    )
-    created_at = datetime.now(UTC)
-    if isinstance(binding, UserExecutionIdentity):
-        queued_message = MessageDTO(
-                message_id=message_id, session_id=session_id, thread_id=thread_id,
-                role=MessageRole.user, content=content, metadata=metadata,
-                created_at=created_at, updated_at=created_at,
-            )
-        case.container.message_service.accept_user_message(
-            queued_message,
-            execution_identity=binding, queue_input=ExecutionQueueInput(
-            execution_binding=binding, message_id=queued_message.message_id, agent_id="default",
-            provider_id=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
-            created_at=queued_message.created_at.isoformat(),
-        ),
-        )
-        human = case.saver.accepted_user_message(
-            session_id, thread_id=thread_id, job_id=job_id, message_id=message_id,
-        )
-    else:
-        human = HumanMessage(
-            id=message_id, content=content,
-            response_metadata={
-                "message_id": message_id, "created_at": created_at.isoformat(),
-                "message_metadata": metadata,
-            },
-        )
-        case.saver.admit_internal_execution(
-            session_id, thread_id=thread_id, job_id=job_id, intent=binding, message=human,
-            queue_input=ExecutionQueueInput(
-                execution_binding=binding, message_id=message_id, agent_id="default",
-                provider_id=None, delivery_policy="after_turn", gateway_id=None, request_id=None,
-                created_at=created_at.isoformat(),
-            ),
-        )
-        human = case.saver.accepted_internal_message(session_id, thread_id=thread_id, job_id=job_id, message_id=message_id, intent=binding)
-    with session_thread_owner_scope(
-        MutationIntentOwner(session_id=session_id, thread_id=thread_id),
-        langgraph_thread_id=thread_id,
-    ):
-        persist_user_message_checkpoint(
-            checkpointer=case.saver,
-            session_id=session_id,
-            thread_id=thread_id,
-            job_id=job_id,
-            admission_idempotency_key=binding.admission_idempotency_key,
-            execution_intent=intent,
-            message=human,
-        )
-    return case.saver.execution_admission_for_job(
-        session_id, thread_id=thread_id, job_id=job_id
-    )
-
-
 async def _settle_local_recovery_claim(case: RunnerCase, admission: ExecutionAdmission) -> None:
     """局部恢复 fixture 领取并启动原准入；无活 writer 时释放 holder，进程退出另有专项。"""
-    store = case.container.pending_request_store
+    store = case.container.execution_queue_service
     record = await store.record(admission.session_id, admission.thread_id, admission.job_id)
     claim = await store.claim(record)
     assert claim is not None
     try:
         await claim.start()
+        with session_thread_owner_scope(
+            MutationIntentOwner(admission.session_id, admission.thread_id),
+            langgraph_thread_id=admission.thread_id,
+        ):
+            checkpoint_accepted_execution_input(
+                checkpointer=case.saver, session_id=admission.session_id,
+                thread_id=admission.thread_id, job_id=admission.job_id,
+                message_id=record.input.message_id, execution_binding=record.input.execution_binding,
+            )
     finally:
         await claim.close()
 
@@ -434,6 +258,7 @@ async def test_control_corrects_execution_lost_and_failed_preserves_recovery(fro
 ) -> None:
     session_id, thread_id = await _session(runner_case)
     admission = _admit(runner_case, session_id, thread_id, origin)
+    await _settle_local_recovery_claim(runner_case, admission)
     model_call_id = str(uuid4())
     manager = ContextSourceManager(
         owner=ContextSourceOwnerKey(session_id, thread_id),
@@ -514,6 +339,7 @@ async def test_completed_execution_absorbs_late_job_control(
 ) -> None:
     session_id, thread_id = await _session(runner_case)
     admission = _admit(runner_case, session_id, thread_id, origin)
+    await _settle_local_recovery_claim(runner_case, admission)
     model_call_id = str(uuid4())
     plan_creation_idempotency_key = f"cancellation-terminal:{model_call_id}"
     manager = ContextSourceManager(
@@ -611,7 +437,7 @@ async def test_cancelled_runtime_input_failure_preserves_only_accepted_facts(
 
     from app.services.orchestration.execution_step import runner
 
-    monkeypatch.setattr(runner, "persist_user_message_checkpoint", rejected_write)
+    monkeypatch.setattr(runner, "checkpoint_accepted_execution_input", rejected_write)
     job = await _start_job(runner_case, origin, session_id, thread_id)
     try:
         assert await asyncio.to_thread(entered.wait, 3), job.error_message
@@ -631,12 +457,12 @@ async def test_cancelled_runtime_input_failure_preserves_only_accepted_facts(
         assert turns == [(job.execution_binding.turn_id, "cancelled")]
         assert runner_case.saver.accepted_user_message(
             session_id, thread_id=thread_id, job_id=job.job_id, message_id=job.message_id,
-        ).content == "真实准入输入"
+        )[1].content == "真实准入输入"
     else:
         assert turns == []
         assert runner_case.saver.accepted_internal_message(
             session_id, thread_id=thread_id, job_id=job.job_id, message_id=job.message_id, intent=job.execution_binding,
-        ).content == job.message
+        )[1].content == job.message
 
 
 @pytest.mark.asyncio
@@ -652,7 +478,12 @@ async def test_restart_rejects_same_job_started_owner_drift(
                 job_id="job-owner-conflict",
                 timestamp=datetime.now(UTC),
                 payload=JobStartedPayload(
-                    session_id=session_id, thread_id=owner_thread
+                    session_id=session_id,
+                    thread_id=owner_thread,
+                    dispatch=running_job_dispatch_snapshot(
+                        session_id, owner_thread, "job-owner-conflict",
+                        queued_job_count=0, queue_snapshot_version=0,
+                    ),
                 ),
             ),
         )
@@ -671,10 +502,11 @@ async def test_restart_rejects_started_trace_missing_owner(
         )
         / "logs"
         / "traces"
-        / "events.jsonl"
+        / "trace.sqlite"
     )
     trace_file.parent.mkdir(parents=True, exist_ok=True)
-    trace_file.write_text(
+    from tests.support.trace_storage import inject_trace_record
+    inject_trace_record(trace_file,
         json.dumps(
             {
                 "event_id": create_prefixed_id("evt"),
@@ -685,7 +517,6 @@ async def test_restart_rejects_started_trace_missing_owner(
             }
         )
         + "\n",
-        encoding="utf-8",
     )
     with pytest.raises(RuntimeError, match="Trace 事件协议无效"):
         await runner_case.container.runtime_service.reconcile_stale_executions()
@@ -771,21 +602,25 @@ async def test_restart_restores_original_child_before_provider_dispatch(
             job_id=admission.job_id,
             timestamp=datetime.now(UTC),
             payload=JobStartedPayload(
-                session_id=session_id, thread_id=child.child_thread_id
+                session_id=session_id,
+                thread_id=child.child_thread_id,
+                dispatch=running_job_dispatch_snapshot(
+                    session_id, child.child_thread_id, admission.job_id,
+                    queued_job_count=0, queue_snapshot_version=0,
+                ),
             ),
         ),
     )
     restarted = RolloutCheckpointSaver(sessions_root)
-    runtime = RuntimeService(
+    runtime = WorkspaceRuntimeLifecycleService(
         workspace_id=runner_case.container.workspace_service.workspace_id,
-        workspace_root=runner_case.workspace,
         job_service=runner_case.container.job_service,
         background_task_registry=runner_case.container.background_task_registry,
         trace_event_store=runner_case.container.trace_event_store,
         message_stream_store=runner_case.container.message_stream_store,
         terminal_status_writer=restarted,
         pending_tool_checkpoint_id=runner_case.container.agent_execution_service.pending_tool_checkpoint_id,
-        pending_request_store=runner_case.container.pending_request_store,
+        execution_queue_service=runner_case.container.execution_queue_service,
     )
     await _settle_local_recovery_claim(runner_case, admission)
     try:
@@ -830,7 +665,7 @@ async def started_tool_attempt(
             owner=ContextSourceOwnerKey(session_id, thread_id), control_state_port=saver,
         )
         envelope = create_extension_tool_invoker_tool(
-            [], catalog_binding_resolver=seal_extension_catalog_binding_from_tools([]),
+            [], catalog_binding_resolver=create_extension_catalog_resolver_from_tools([]),
         )
         producer = registered_tool_set_producer_factory([envelope])
         producer.freeze_structured_output_tools({})
@@ -898,10 +733,20 @@ async def started_tool_attempt(
         call_id = stream.claim_tool_call_id(snapshot.model_call_id, provider_id)
         assert call_id == f"{snapshot.model_call_id}:tool-call:{provider_id}"
         attempt_id = str(uuid4())
-        await stream.start_tool(tool_execution_id=attempt_id, tool_call_id=call_id, tool_name="task")
+        await stream.start_tool(
+            tool_execution_id=attempt_id, tool_call_id=call_id, tool_name="task",
+            started_at=datetime.now(UTC).isoformat(),
+        )
     await runner_case.container.trace_event_store.append(session_id, JobStartedEvent(
         event_id=create_prefixed_id("evt"), job_id=admission.job_id, timestamp=datetime.now(UTC),
-        payload=JobStartedPayload(session_id=session_id, thread_id=thread_id),
+        payload=JobStartedPayload(
+            session_id=session_id,
+            thread_id=thread_id,
+            dispatch=running_job_dispatch_snapshot(
+                session_id, thread_id, admission.job_id,
+                queued_job_count=0, queue_snapshot_version=0,
+            ),
+        ),
     ))
     completion = ToolResultCompletion(
         model_call_id=snapshot.model_call_id, tool_call_id=call_id,
@@ -925,6 +770,11 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     """冷恢复不重放工具、不覆盖真终态，后继 internal 的真实 prepare 配对闭合。"""
     admission, completion, stream_id, fixed, frozen, selected, provider_parameters, _stream = started_tool_attempt
     session_id, thread_id = admission.session_id, admission.thread_id
+    started_events = await runner_case.container.message_stream_store.list_events(
+        session_id=session_id, turn_stream_id=stream_id,
+    )
+    started_event, = [event for event in started_events if event["type"] == "tool.started"]
+    assert started_event["tool_attempt_id"] == completion.tool_attempt_id
     sessions_root = runner_case.workspace / ".boxteam" / "sessions"
     request_first = committed_outcome is not None and committed_outcome.startswith("request_")
     outcome = committed_outcome.removeprefix("request_") if request_first else committed_outcome or "unknown"
@@ -980,15 +830,16 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         path_resolver=get_session_path_resolver(sessions_root),
         workspace_id=runner_case.container.workspace_service.workspace_id,
     )
-    runtime = RuntimeService(
+    with pytest.raises(MessageStreamNotFoundError, match="消息流不存在"):
+        await cold_streams.list_events(session_id=session_id, turn_stream_id=create_prefixed_id("strm"))
+    runtime = WorkspaceRuntimeLifecycleService(
         workspace_id=runner_case.container.workspace_service.workspace_id,
-        workspace_root=runner_case.workspace,
         job_service=runner_case.container.job_service,
         background_task_registry=runner_case.container.background_task_registry,
         trace_event_store=runner_case.container.trace_event_store,
         message_stream_store=cold_streams, terminal_status_writer=restarted,
         pending_tool_checkpoint_id=runner_case.container.agent_execution_service.pending_tool_checkpoint_id,
-        pending_request_store=runner_case.container.pending_request_store,
+        execution_queue_service=runner_case.container.execution_queue_service,
     )
     assert await runtime.reconcile_stale_executions() == 2
     terminals = [item for item in restarted._storage.storage.read_items(session_id, thread_id)
@@ -1005,14 +856,23 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         "producer_kind": "tool", "producer_id": completion.tool_attempt_id,
         "invocation_id": completion.model_call_id,
     }
-    assert terminal.payload == {
+    expected_payload = {
         "tool_call_id": completion.tool_call_id,
         "tool_invocation_id": completion.tool_invocation_id,
         "tool_attempt_id": completion.tool_attempt_id,
         "result_id": completion.tool_attempt_id, "name": "invoke_extension_tool",
-        "content": content, "tool_outcome": outcome,
+        "content": projected_content, "tool_outcome": outcome,
         "execution_confirmed": outcome != "unknown",
     }
+    if committed is None:
+        expected_payload["tool_execution"] = {
+            "session_id": session_id, "thread_id": thread_id, "turn_stream_id": stream_id,
+            "tool_invocation_id": completion.tool_invocation_id,
+            "tool_attempt_id": completion.tool_attempt_id, "tool_execution_id": completion.tool_attempt_id,
+            "started_seq": started_event["event_seq"], "started_at": started_event["payload"]["started_at"],
+            "execution_completed_at": None, "status": "failed", "outcome": "outcome_unknown",
+        }
+    assert terminal.payload == expected_payload
     if committed is not None:
         assert terminal.to_dict() == committed.to_dict()
         assert jsonl_path.read_bytes() == original_bytes
@@ -1032,7 +892,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     event, = completed
     assert event["event_id"] == f"tool-terminal:{terminal.item_id}"
     assert event["tool_attempt_id"] == completion.tool_attempt_id
-    assert event["payload"]["result"] == content
+    assert event["payload"]["result"] == projected_content
     assert event["payload"]["outcome"] == (
         "outcome_unknown" if outcome == "unknown" else "success" if outcome == "success" else "provider_error"
     )
@@ -1053,6 +913,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
 
     following = _admit(runner_case, session_id, thread_id, "internal")
     assert following.turn_id is None and following.execution_id != admission.execution_id
+    await _settle_local_recovery_claim(runner_case, following)
     cold = RolloutCheckpointSaver(sessions_root)
     with (
         session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
@@ -1082,7 +943,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
                 message_id=message_id, execution_id=following.execution_id,
                 admission_idempotency_key=following.admission_idempotency_key,
             ),
-        )
+        )[1]
         # 与 graph 的消息 reducer 一致：先恢复 checkpoint，再合入本次已接受输入。
         request_messages = tuple(add_messages(restored_messages, [internal_input]))
         frozen_request_messages = [message.model_dump(mode="json") for message in request_messages]

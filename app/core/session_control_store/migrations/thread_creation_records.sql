@@ -23,8 +23,10 @@ CREATE TABLE IF NOT EXISTS thread_creation_records (
     child_created_at TEXT NOT NULL,
     record_created_at TEXT NOT NULL,
     record_updated_at TEXT NOT NULL,
-    purpose TEXT NOT NULL CHECK(purpose IN ('task','fork')),
+    purpose TEXT NOT NULL CHECK(purpose IN ('task','fork','workspace_copy')),
     request_intent_json TEXT,
     fork_delivery_request_id TEXT CHECK(fork_delivery_request_id IS NULL OR (purpose='fork' AND length(fork_delivery_request_id)>0)),
-    fork_completion_json TEXT
+    fork_completion_json TEXT,
+    initial_agent_id TEXT NOT NULL CHECK (length(initial_agent_id) > 0),
+    initial_model_plan_id TEXT NOT NULL CHECK (length(initial_model_plan_id) > 0)
 )

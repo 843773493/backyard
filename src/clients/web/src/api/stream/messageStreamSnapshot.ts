@@ -12,7 +12,7 @@ import type { JsonObject } from "@bufbuild/protobuf";
 import { isRecord } from "../../utils/jsonDisplay";
 
 type WireToolExecutionStatus = "running" | "completed" | "failed";
-type WireToolExecutionOutcome = "success" | "provider_error" | "execution_lost" | "outcome_unknown";
+type WireToolExecutionOutcome = "success" | "provider_error" | "execution_lost" | "outcome_unknown" | "cancelled";
 type WireActivityStatus = "running" | "waiting" | "stopping" | "completed" | "failed" | "unknown";
 type WireActivityOutcome = "success" | "user_interrupt" | "provider_error" | "execution_lost" | "outcome_unknown";
 
@@ -66,17 +66,13 @@ type WireStreamSnapshot = Omit<Partial<StreamSnapshot>,
 
 export type MessageStreamSnapshot = WireStreamSnapshot;
 
-export type MessageStreamSnapshotResponse = MessageStreamSnapshot & {
-  session_id: string;
-  thread_id: string;
-  turn_id: string;
-  turn_stream_id: string;
-  workspace_id?: string;
-};
-
 const SNAPSHOT_FIELDS = new Set([
   "workspace_id",
   "snapshot_seq",
+  "terminal_commit_id",
+  "terminal_outcome",
+  "execution_id",
+  "started_at",
   "stream_status",
   "agent_loop_status",
   "current_model_call_id",
@@ -94,37 +90,10 @@ const SNAPSHOT_FIELDS = new Set([
   "recovery",
 ]);
 
-export function validateMessageStreamSnapshot(value: unknown): MessageStreamSnapshotResponse {
-  if (!isRecord(value)) throw new Error("消息流快照必须是对象");
-  for (const field of Object.keys(value)) {
-    if (!SNAPSHOT_FIELDS.has(field) && !["session_id", "thread_id", "turn_id", "turn_stream_id"].includes(field)) {
-      throw new Error(`消息流快照包含未知字段: ${field}`);
-    }
-  }
-  const requiredStrings = ["session_id", "thread_id", "turn_id", "turn_stream_id"] as const;
-  for (const field of requiredStrings) {
-    if (typeof value[field] !== "string" || value[field].length === 0) {
-      throw new Error(`消息流快照 ${field} 必须是非空字符串`);
-    }
-  }
-  const payload = { ...value };
-  delete payload.session_id;
-  delete payload.thread_id;
-  delete payload.turn_id;
-  delete payload.turn_stream_id;
-  validateSnapshotPayload(payload, true);
-  return value as unknown as MessageStreamSnapshotResponse;
-}
-
 export function validateMessageStreamSnapshotPayload(value: unknown): MessageStreamSnapshot {
   if (!isRecord(value)) throw new Error("消息流快照必须是对象");
-  validateSnapshotPayload(value, false);
-  return value as unknown as MessageStreamSnapshot;
-}
-
-function validateSnapshotPayload(value: Record<string, unknown>, allowIdentityFields: boolean): void {
   for (const field of Object.keys(value)) {
-    if (!SNAPSHOT_FIELDS.has(field) && !(allowIdentityFields && ["session_id", "thread_id", "turn_id", "turn_stream_id"].includes(field))) {
+    if (!SNAPSHOT_FIELDS.has(field)) {
       throw new Error(`消息流快照包含未知字段: ${field}`);
     }
   }
@@ -151,13 +120,14 @@ function validateSnapshotPayload(value: Record<string, unknown>, allowIdentityFi
   if (value.workspace_id !== undefined && typeof value.workspace_id !== "string") {
     throw new Error("消息流快照 workspace_id 必须是字符串");
   }
+  return value as unknown as MessageStreamSnapshot;
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-function isStreamStatus(value: unknown): value is MessageStreamSnapshotResponse["stream_status"] {
+function isStreamStatus(value: unknown): value is MessageStreamSnapshot["stream_status"] {
   return value === "open"
     || value === "interrupting"
     || value === "completed"

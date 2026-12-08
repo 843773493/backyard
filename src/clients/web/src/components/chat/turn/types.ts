@@ -1,4 +1,6 @@
-import type { AttachmentRef, DeliveryPolicy, MessageReplayRequest } from "../../../types/backend";
+import type { ProcessDetailSelection } from "../../../api/session/sessionTurnHistory";
+import type { AttachmentRef, MessageReplayRequest } from "../../../types/backend";
+import type { QuickForkDestination } from "../../../types/frontend";
 import type { TurnHistoryInclude } from "../../../api/session/sessionTurnHistory";
 
 export type LoadTurnDetails = (
@@ -7,26 +9,21 @@ export type LoadTurnDetails = (
   refreshAfterInFlight?: boolean,
   include?: TurnHistoryInclude[],
   toolCallIds?: string[],
+    selection?: ProcessDetailSelection,
 ) => Promise<void>;
 
-export type LoadToolDetails = (turnId: string, toolCallId: string) => Promise<void>;
 
 export interface ChatTurnHandlers {
   onForkConversation?: (point: {
     workspaceId: string; sessionId: string; threadId: string; sourceViewId: string; sourceViewRevision: number;
-    turnId?: string; itemId?: string;
+    turnId?: string; itemId?: string; quickDestination?: QuickForkDestination;
   }) => void;
-  onReplayTurn: (
+  onReplayTurn?: (
     targetMessageId: string,
     action: MessageReplayRequest["action"],
     displayContent: string,
     content?: string,
     attachments?: AttachmentRef[],
-  ) => Promise<void>;
-  onRemovePending: (messageId: string) => Promise<void>;
-  onChangePendingPolicy: (
-    messageId: string,
-    policy: DeliveryPolicy,
-    expectedSnapshotVersion?: number,
+    skillRefs?: string[],
   ) => Promise<void>;
 }

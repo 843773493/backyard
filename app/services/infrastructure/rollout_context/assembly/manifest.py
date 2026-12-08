@@ -7,12 +7,7 @@ from collections.abc import Iterable
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.identity.refs import selection_ref_identity
-from app.domain.itemized.serde.assembly import parse_context_selection_entry
-from app.domain.itemized.serde.registry import parse_contribution
 from app.domain.itemized.serialization import ordered_selection
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    read_snapshot_manifest,
-)
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     optional_detail_ref_key,
 )
@@ -45,7 +40,7 @@ def _frozen_source_refs(
 ) -> tuple[dict[str, tuple[str, str]], frozenset[str]]:
     """只冻结实时来源 cut；候选正文由独立的 canonical provenance 审计。"""
     binding = snapshot.seal_binding
-    if binding is None or snapshot.selection_policy == "summary_candidate":
+    if binding is None or snapshot.selection_policy == "derived_request":
         return {}, frozenset()
     contributions = {source.contribution_id: source for source in snapshot.contributions}
     selected_sources = {
@@ -83,6 +78,15 @@ def _frozen_source_refs(
             sources[ref.ref_id] = selected[ref.ref_id]
     if set(sources) != set(selected):
         raise RuntimeError("source-cut-frontier-conflict: 存在没有真实注入的 source selection")
+    # 不同来源之间的 root 排序可以改变，但同一来源的历次 revision
+    # 必须保持 selection 中的真实注入顺序，供只恢复控制态的读者使用。
+    last_selection_position = {}
+    selection_positions = {ref_id: position for position, ref_id in enumerate(selected)}
+    for ref_id, (source_id, _) in sources.items():
+        position = selection_positions[ref_id]
+        if position <= last_selection_position.get(source_id, -1):
+            raise RuntimeError("source-cut-frontier-conflict: 同一来源的 selection 顺序与冻结请求不一致")
+        last_selection_position[source_id] = position
     return sources, frozenset(roots)
 
 
@@ -91,74 +95,55 @@ class ContextAssemblyManifestMixin:
 
     @staticmethod
     def _read_source_cut_frontiers(
-        connection: sqlite3.Connection, assembly_id: str,
+        connection: sqlite3.Connection, assembly_id: str, *, require_prefix: bool = False,
     ) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str | None]]]:
-        """继承来源位置只消费封存的来源身份和位置，不恢复旧请求正文。"""
-        row = connection.execute(
-            "SELECT assembly.snapshot_json, assembly.session_id, assembly.thread_id, "
-            "assembly.plan_id, assembly.plan_hash, assembly.request_hash, assembly.status, "
-            "plan.plan_state, plan.assembly_id FROM context_assemblies AS assembly "
-            "LEFT JOIN context_plans AS plan ON plan.session_id=assembly.session_id "
-            "AND plan.thread_id=assembly.thread_id AND plan.plan_id=assembly.plan_id "
+        """用同一封存事务写入的来源索引恢复控制坐标，完整快照留给显式审计。"""
+        owner = connection.execute(
+            "SELECT assembly.session_id,assembly.thread_id,assembly.status,plan.plan_state,plan.assembly_id "
+            "FROM context_assemblies assembly LEFT JOIN context_plans plan "
+            "ON plan.session_id=assembly.session_id AND plan.thread_id=assembly.thread_id AND plan.plan_id=assembly.plan_id "
             "WHERE assembly.assembly_id=?", (assembly_id,),
         ).fetchone()
-        if row is None:
+        if owner is None:
             raise KeyError(f"context assembly 不存在: {assembly_id}")
-        require_historical_scope(connection, row[1], row[2])
-        manifest = read_snapshot_manifest(row[0])
-        exact_row(
-            (*row[1:6], assembly_id, row[7], row[8]),
-            (*(manifest[key] for key in ("session_id", "thread_id", "plan_id", "plan_hash", "request_hash")),
-             manifest["assembly_id"], "sealed", assembly_id),
-            field="source-cut predecessor identity",
-        )
-        if row[6] not in {"sealed", "terminal"} or manifest["sealed"] is not True:
+        require_historical_scope(connection, *owner[:2])
+        if owner[2] not in {"sealed", "terminal"} or owner[3:] != ("sealed", assembly_id):
             raise RuntimeError("source-cut-frontier-conflict: predecessor 尚未封存")
-        if manifest["selection_policy"] == "summary_candidate" or manifest["seal_binding"] == {"literal": None}:
-            return {}, {}
-        contributions = {
-            source.contribution_id: source for raw in manifest["contributions"]
-            for source in (parse_contribution(raw),)
-        }
-        sources, frontiers, expected = {}, {}, {}
-        for raw in manifest["selection"]:
-            if raw["ref"]["ref_type"] != "request_only":
-                continue
-            entry = parse_context_selection_entry(raw)
-            ref = entry.ref
-            if ref.ref_id in expected or (ref.session_id, ref.thread_id, ref.plan_id, entry.assembly_id) != (*row[1:4], assembly_id):
-                raise RuntimeError("source-cut-frontier-conflict: predecessor 来源身份重复或归属不一致")
-            source = contributions[entry.contribution_id] if entry.contribution_id is not None else None
-            expected[ref.ref_id] = (
-                int(entry.included), entry.availability, ref.thread_id, entry.source_revision,
-                entry.contribution_id, _json(source.binding_manifest()) if source is not None else None,
-            )
-            if entry.included and entry.availability == "available" and source is not None and source.source_binding is not None:
-                if entry.source_revision != source.source_revision:
-                    raise RuntimeError("source-cut-frontier-conflict: predecessor 来源 revision 不一致")
-                sources[ref.ref_id] = (source.source_binding.source_ref, source.source_revision)
+        sources, frontiers = {}, {}
         rows = connection.execute(
-            "SELECT selection.ref_id, selection.included, selection.availability, selection.ref_thread_id, "
-            "selection.source_revision, selection.contribution_id, contribution.binding_manifest_json, "
-            "selection.source_cut_position_kind, selection.source_cut_item_id "
-            "FROM context_assembly_selections AS selection LEFT JOIN context_assembly_contributions AS contribution "
-            "ON contribution.assembly_id=selection.assembly_id AND contribution.contribution_id=selection.contribution_id "
-            "WHERE selection.assembly_id=? AND selection.ref_type='request_only'", (assembly_id,),
-        ).fetchall()
-        for ref_id, *values in rows:
-            if ref_id not in expected:
-                raise RuntimeError("source-cut-frontier-conflict: predecessor 出现未封存来源")
-            exact_row(tuple(values[:-2]), expected.pop(ref_id), field="source-cut predecessor source")
-            kind, item_id = values[-2:]
-            if ref_id not in sources:
+            "SELECT selected.plan_ordinal,selected.ref_id,selected.ref_thread_id,selected.source_revision,selected.contribution_id,"
+            "ref.ref_id,ref.source_revision,ref.contribution_id,contribution.contribution_id,contribution.source_revision,"
+            "json_extract(contribution.binding_manifest_json,'$.source_binding.source_ref'),"
+            "selected.source_cut_position_kind,selected.source_cut_item_id "
+            "FROM context_assembly_selections selected LEFT JOIN assembly_item_refs ref "
+            "ON ref.assembly_id=selected.assembly_id AND ref.ref_type=selected.ref_type "
+            "AND ref.ref_id=selected.ref_id AND ref.ref_thread_id=selected.ref_thread_id "
+            "LEFT JOIN context_assembly_contributions contribution ON contribution.assembly_id=selected.assembly_id "
+            "AND contribution.contribution_id=selected.contribution_id "
+            "WHERE selected.assembly_id=? AND selected.ref_type='request_only' AND selected.included=1 "
+            "AND selected.availability='available'",
+            (assembly_id,),
+        )
+        # 先用 (assembly_id, ref_type) 缩小范围，再按封存顺序排列来源。
+        # SQL ORDER BY plan_ordinal 会让 SQLite 沿 ordinal 索引遍历整个 assembly。
+        for row in sorted(rows, key=lambda value: value[0]):
+            (_, ref_id, thread_id, revision, contribution_id, indexed_ref, indexed_revision,
+             indexed_contribution, bound_contribution, bound_revision, source_id, kind, item_id) = row
+            exact_row((indexed_ref, thread_id, indexed_revision, indexed_contribution, bound_contribution),
+                      (ref_id, owner[1], revision, contribution_id, contribution_id),
+                      field="source-cut predecessor source")
+            if source_id is None:
                 exact_row((kind, item_id), (None, None), field="source-cut unbound source")
+                continue
+            exact_row((bound_revision,), (revision,), field="source-cut predecessor revision")
+            if kind is None and item_id is None and not require_prefix:
                 continue
             item_id = optional_text(item_id, field="source-cut.source_cut_item_id")
             if kind not in {"start", "after_canonical"} or (kind == "start") != (item_id is None):
                 raise RuntimeError("source-cut-frontier-conflict: predecessor 来源位置字段不一致")
+            sources[ref_id] = (required_text(source_id, field="source-cut.source_id"),
+                               required_text(revision, field="source-cut.source_revision"))
             frontiers[ref_id] = (kind, item_id)
-        if expected:
-            raise RuntimeError("source-cut-frontier-conflict: predecessor 精确来源位置不完整")
         return sources, frontiers
 
     def _context_source_cut_frontiers(
@@ -182,13 +167,33 @@ class ContextAssemblyManifestMixin:
             if entry.included and entry.ref.ref_type == "canonical_item"
             and entry.ref.thread_id == snapshot.thread_id
         }
+        admission_root = None
+        if snapshot.turn_id is not None:
+            admission_root = connection.execute(
+                "SELECT turn.root_input_item_id FROM turn_records AS turn CROSS JOIN item_catalog AS item "
+                "ON item.item_id=turn.root_input_item_id AND item.turn_id=turn.turn_id "
+                "AND item.semantic_kind IN ('user_input','task_input') AND item.turn_scope='turn_root' "
+                "WHERE turn.session_id=? AND turn.thread_id=? AND turn.turn_id=?",
+                (snapshot.session_id, snapshot.thread_id, snapshot.turn_id),
+            ).fetchone()
+            if admission_root is None:
+                raise RuntimeError("source-cut-frontier-conflict: 来源 freeze 缺少当前 Turn 的可见 canonical admission root")
+        # 从实际封存成员及 admission root 反查冻结 view，不枚举 seal 没有使用的成员。
+        ids = canonical_ids if admission_root is None else canonical_ids | {admission_root[0]}
         view_rows = connection.execute(
-            "SELECT item_id, source_kind FROM context_view_items "
-            "WHERE view_id = ? AND visible = 1 ORDER BY logical_item_ordinal",
-            (snapshot.active_view_id,),
+            "SELECT member.item_id,member.source_kind FROM json_each(?) selected "
+            "CROSS JOIN context_membership_items member INDEXED BY membership_items_identity ON member.item_id=selected.value "
+            "CROSS JOIN context_view_item_blocks refs INDEXED BY view_item_blocks_source "
+            "ON refs.block_id=member.block_id AND refs.view_id=? "
+            "WHERE member.visible=1 ORDER BY member.logical_item_ordinal",
+            (_json(sorted(ids)), snapshot.active_view_id),
         ).fetchall()
         visible = {required_text(row[0], field="source-cut.item_id") for row in view_rows}
-        for item_id in canonical_ids - visible:
+        applied_inputs = tuple(item_id for (item_id,) in connection.execute(
+            "SELECT 'item-'||composer_message_id FROM execution_queue "
+            "WHERE composer_assembly_id=? ORDER BY queue_position,composer_received_commit_id", (snapshot.assembly_id,),
+        ))
+        for item_id in canonical_ids - visible - set(applied_inputs):
             pending = connection.execute(
                 "SELECT semantic_kind, turn_scope, turn_id FROM item_catalog WHERE item_id = ?",
                 (item_id,),
@@ -202,25 +207,9 @@ class ContextAssemblyManifestMixin:
             for item_id, source_kind in view_rows
             if item_id in canonical_ids and source_kind == "canonical"
         ]
-        if snapshot.turn_id is not None:
-            admission_root = connection.execute(
-                "SELECT turn.root_input_item_id, item.turn_id, item.semantic_kind, item.turn_scope "
-                "FROM turn_records AS turn LEFT JOIN item_catalog AS item "
-                "ON item.item_id = turn.root_input_item_id "
-                "WHERE turn.session_id = ? AND turn.thread_id = ? AND turn.turn_id = ?",
-                (snapshot.session_id, snapshot.thread_id, snapshot.turn_id),
-            ).fetchone()
-            if (
-                admission_root is None
-                or not isinstance(admission_root[0], str)
-                or not admission_root[0]
-                or admission_root[1:] != (snapshot.turn_id, "user_input", "turn_root")
-                or not any(
-                    item_id == admission_root[0] and source_kind == "canonical"
-                    for item_id, source_kind in view_rows
-                )
-            ):
-                raise RuntimeError("source-cut-frontier-conflict: 来源 freeze 缺少当前 Turn 的可见 canonical admission root")
+        if admission_root is not None and (admission_root[0], "canonical") not in view_rows:
+            raise RuntimeError("source-cut-frontier-conflict: 来源 freeze 缺少当前 Turn 的可见 canonical admission root")
+        canonical.extend(item_id for item_id in applied_inputs if item_id not in visible)
         new_frontier = ("after_canonical", canonical[-1]) if canonical else ("start", None)
         binding = snapshot.seal_binding
         predecessor_id = binding.previous_assembly_id

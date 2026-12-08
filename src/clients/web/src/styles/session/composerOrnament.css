@@ -1,0 +1,100 @@
+/* 五组素材由同一外观 owner 发布；图片按真实比例缩放，装饰始终不接收输入。 */
+.composer-ornament {
+  --bottom-vine-span: 20%;
+  display: var(--boxteam-theme-composer-ornament-display, none);
+  position: absolute;
+  inset: -3px;
+  z-index: 0;
+  pointer-events: none;
+}
+.composer-ornament::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 8px);
+  width: clamp(104px, 24cqi, 180px);
+  aspect-ratio: var(--boxteam-theme-composer-ornament-center-ratio);
+  transform: translateX(-50%);
+  background: var(--boxteam-theme-composer-ornament-center) no-repeat center / contain;
+}
+.composer-ornament-band {
+  position: absolute;
+  display: flex;
+}
+.composer-ornament-band.top {
+  left: 10%;
+  top: 0;
+  width: 80%;
+  aspect-ratio: var(--boxteam-theme-composer-ornament-band-ratio);
+  transform: translateY(-50%);
+}
+.composer-ornament-band:is(.bottom-left, .bottom-right) {
+  bottom: 10px;
+  width: var(--bottom-vine-span);
+  height: clamp(10px, 2cqi, 16px);
+  transform: translateY(50%);
+}
+.composer-ornament-band.bottom-left { left: 0; }
+.composer-ornament-band.bottom-right { right: 0; }
+.composer-ornament-cap {
+  flex: 0 0 var(--boxteam-theme-composer-ornament-cap-width);
+  height: 100%;
+  background: var(--boxteam-theme-composer-ornament-cap) no-repeat left center / auto 100%;
+}
+.composer-ornament-cap.right { transform: scaleX(-1); }
+.composer-ornament-band:not(.top) .composer-ornament-cap { background-size: contain; }
+.composer-ornament-body {
+  flex: 1;
+  height: 100%;
+  background: var(--boxteam-theme-composer-ornament-body) repeat-x left center / auto 100%;
+}
+.composer-ornament-corner {
+  /* 宽窗保留外垂效果，分屏缩回，别让相邻花藤在分隔线上挤成一簇。 */
+  --corner-overhang: clamp(-24px, calc(24px - 6cqi), -9px);
+  position: absolute;
+  bottom: 3px;
+  height: min(calc(100% - 24px), clamp(72px, 18cqi, 128px));
+  aspect-ratio: calc(var(--boxteam-theme-composer-ornament-corner-ratio) / 2);
+  background: var(--boxteam-theme-composer-ornament-corner) no-repeat left bottom / 200% 100%;
+}
+/* 两段 L 形花藤分别占图集的一半，沿底角内收，不覆盖上方贴图。 */
+.composer-ornament-corner.left {
+  left: var(--corner-overhang);
+}
+.composer-ornament-corner.right {
+  right: var(--corner-overhang);
+  background-position: right bottom;
+}
+.composer-ornament-edging {
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  height: 8px;
+  opacity: .85;
+  background: var(--boxteam-theme-composer-ornament-edging) repeat-x left center / auto 100%;
+}
+.composer-ornament-edging.top { top: 8px; }
+.composer-ornament-edging.bottom {
+  left: var(--bottom-vine-span);
+  right: var(--bottom-vine-span);
+  bottom: 7px;
+  transform: scaleY(-1);
+}
+@container composer (width < 400px) {
+  .composer-ornament-edging { left: 34px; right: 34px; height: 6px; }
+}
+/* 仅改变绘制顺序，不为两侧花饰增设留白或交互区域。 */
+:host-context(.boxteam-theme-composer-ornament) .new-chat-input-area { isolation: isolate; }
+:host-context(.boxteam-theme-composer-ornament) .new-chat-input-area > :is(.composer-copy, .composer-actions) {
+  position: relative;
+  z-index: 1;
+}
+:host-context(.boxteam-theme-composer-ornament) .composer-surface.new-chat-input-container {
+  padding: var(--boxteam-theme-composer-ornament-clearance, 0px) 0 0;
+}
+:host-context(.boxteam-theme-composer-ornament) .composer-copy.sessions-chat-editor {
+  padding: var(--boxteam-theme-composer-ornament-input-padding, 8px 10px 0);
+}
+:host-context(.boxteam-theme-composer-ornament) .sessions-chat-toolbar {
+  padding: var(--boxteam-theme-composer-ornament-toolbar-padding, 4px 6px 6px);
+}

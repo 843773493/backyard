@@ -5,19 +5,23 @@ from __future__ import annotations
 import asyncio
 from asyncio import timeout
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from typing import Annotated, Literal
 from urllib.error import URLError
 
 import httpx
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
 from app.abstractions.browser_resources import BrowserRequestError
+from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.api.browser_preview import preview_callback
 from app.api.deps import (
     get_browser_resource_owner,
     get_configured_skill_sources,
     get_gateway_skill_sources,
-    get_request_id,
+    get_message_service,
     get_resource_navigation,
     get_terminal_resource_owner,
     get_text_mutations,
@@ -25,15 +29,24 @@ from app.api.deps import (
     get_workspace_service,
     verify_local_token,
 )
+from app.api.errors import state_conflict_error
+from app.core.exceptions import ForbiddenError
 from app.core.resource_uri import (
     ResourceUriGrammarError,
     workspace_agent_spec_display_uri,
 )
 from app.core.trace_middleware import require_current_gateway_id
-from app.gateway.federation.errors import FederationError
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.federation import FederationError
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.skill_sources import GatewaySkillSourcesMetadataDTO
 from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.message import ComposerSkillDTO
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationBudget,
     ResourceNavigationRequest,
@@ -45,6 +58,7 @@ from app.schemas.internal_v2.skill_sources import (
     SkillSourcesMetadataDTO,
     SkillSourcesRefreshDTO,
 )
+from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.text_mutation import (
     TextMutationReceiptDTO,
     TextMutationRequest,
@@ -55,11 +69,14 @@ from app.schemas.internal_v2.workspace_resource import (
     BrowserResourceOperationRequest,
     ResourceTransportGrantDTO,
     TerminalResourceCreateRequest,
+    WorkspaceResourceChangesDTO,
     WorkspaceResourceCommandRequest,
     WorkspaceResourceDTO,
     WorkspaceResourceListDTO,
 )
+from app.services.business.browser_resources.html_preview import source_for_html
 from app.services.business.browser_resources.owner import BrowserResourceOwner
+from app.services.business.message_service import MessageService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.business.workspace_resources.facts import public_error
 from app.services.business.workspace_resources.owner import (
@@ -67,6 +84,13 @@ from app.services.business.workspace_resources.owner import (
     WorkspaceResourceOwner,
 )
 from app.services.business.workspace_resources.records import ThreadRef
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    NAVIGATION_DEADLINE_HEADER,
+    ResourceFileOperationError,
+    check_navigation_deadline,
+    navigation_deadline,
+    reserve_navigation_envelope,
+)
 from app.services.infrastructure.resource_platform.sources.configured_skill_sources import (
     ConfiguredSkillSources,
 )
@@ -77,10 +101,7 @@ from app.services.infrastructure.resource_platform.sources.gateway_skill_sources
     GatewaySkillSources,
 )
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    NAVIGATION_DEADLINE_HEADER,
-    ResourceFileOperationError,
     ResourceNavigation,
-    navigation_deadline,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -94,6 +115,28 @@ from app.services.infrastructure.workspace_files.text_transfer import (
 from app.services.infrastructure.workspace_service import WorkspaceService
 
 router = APIRouter(prefix="/resources", tags=["resources"])
+
+@router.get("/events", response_class=StreamingResponse, responses=event_responses("工作区资源变更", {"resources_changed": WorkspaceResourceChangesDTO}))
+async def workspace_resource_events(
+    _: Annotated[str, Depends(verify_local_token)],
+    terminal: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
+    browser: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    kind: Literal["terminal", "browser"] = "terminal",
+):
+    owner = terminal if kind == "terminal" else browser
+    return StreamingResponse(_stream_resource_changes(owner), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
+
+
+async def _stream_resource_changes(owner: WorkspaceResourceOwner):
+    async with aclosing(stream_events_with_heartbeat(
+        owner.changes(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+    )) as changes:
+        async for item in changes:
+            if isinstance(item, str):
+                yield item
+            else:
+                payload = {"resource_ids": None if item is None else sorted(item)}
+                yield encode_event("resources_changed", payload)
 
 
 @contextmanager
@@ -112,6 +155,15 @@ def _navigation_errors() -> Iterator[None]:
         raise HTTPException(400, detail={"owner": "resource_navigation", "type": type(error).__name__, "errno": getattr(error, "errno", None)}) from error
 
 
+@router.get("/composer-skills", response_model=APIResponse[list[ComposerSkillDTO]], summary="选择仅随本条消息发送的 Skill")
+async def list_composer_skills(
+    service: Annotated[MessageService, Depends(get_message_service)],
+    query: Annotated[str, Query(max_length=256)] = "",
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+) -> APIResponse[list[ComposerSkillDTO]]:
+    return APIResponse(data=await service.list_composer_skills(query), request_id=request_id)
+
+
 @router.get("/local-skills", response_model=APIResponse[LocalSkillsMetadataDTO], summary="发现工作区本地 Skill 文件")
 async def list_local_skills(
     request: Request, budget: Annotated[ResourceNavigationBudget, Query()],
@@ -124,7 +176,7 @@ async def list_local_skills(
         envelope = APIResponse(data=result, request_id=request_id)
         if len(envelope.model_dump_json().encode("utf-8")) > budget.max_response_bytes:
             raise ResourceFileOperationError("output_limit_exceeded", "导航响应及请求回执超过总字节上限", reason="response_byte_limit")
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return envelope
 
 
@@ -174,13 +226,14 @@ async def navigate_resource(
     with _navigation_errors():
         try:
             deadline = navigation_deadline(body, deadline_at=request.headers.get(NAVIGATION_DEADLINE_HEADER))
-            result = await owner.navigate(body, local_gateway_id=require_current_gateway_id("资源导航"), deadline=deadline)
+            result = await owner.navigate(reserve_navigation_envelope(body, request_id),
+                local_gateway_id=require_current_gateway_id("资源导航"), deadline=deadline)
             envelope = APIResponse(data=result, request_id=request_id)
             if len(envelope.model_dump_json().encode("utf-8")) > body.max_response_bytes:
                 raise ResourceFileOperationError(
                     "output_limit_exceeded", "导航响应及请求回执超过总字节上限", reason="response_byte_limit",
                 )
-            ResourceNavigation._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             return envelope
         except FederationError as error:
             raise HTTPException(409, detail=error.to_wire()) from error
@@ -223,6 +276,8 @@ async def mutate_text(
 def _owner_errors() -> Iterator[None]:
     try:
         yield
+    except SessionArchiveConflictError as error:
+        raise state_conflict_error(error) from error
     except ResourceConflict as error:
         raise HTTPException(409, detail=str(error)) from error
     except KeyError as error:
@@ -294,19 +349,43 @@ async def create_browser(
     return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)
 
 
-@router.post("/{resource_id}/browser-operation", response_model=APIResponse[dict[str, object]])
-async def browser_operation(
-    *, resource_id: str, body: BrowserResourceOperationRequest,
-    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+@router.post("/browsers/persistent/open", response_model=APIResponse[WorkspaceResourceDTO])
+async def open_persistent_browser(
+    *, request_id: Annotated[str, Depends(get_request_id)],
+    _: Annotated[str, Depends(verify_local_token)],
     owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
 ):
     with _owner_errors():
-        result = await owner.perform(
-            resource_id, action=body.action, payload=body.payload,
-            expected_revision=body.expected_revision,
-            thread=None if body.thread is None else ThreadRef(**body.thread.model_dump()),
-            holder_id=f"request:{request_id}", operation_id=request_id,
-        )
+        result = await owner.open_persistent(holder_id=f"request:{request_id}", operation_id=request_id)
+    return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)
+
+
+@router.post("/{resource_id}/browser-operation", response_model=APIResponse[dict[str, object]])
+async def browser_operation(
+    *, resource_id: str, body: BrowserResourceOperationRequest, request: Request,
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    workspace: Annotated[WorkspaceService, Depends(get_workspace_service)],
+):
+    async def prepare_html():
+        uri = body.payload.get("uri")
+        if not isinstance(uri, str):
+            raise HTTPException(400, detail="打开 HTML 需要选择工作区文件")
+        with _navigation_errors():
+            return await asyncio.to_thread(source_for_html, workspace, uri, resource_id=resource_id,
+                revision=body.expected_revision, callback=preview_callback(request, workspace.workspace_id))
+
+    try:
+        with _owner_errors():
+            result = await owner.perform(
+                resource_id, action=body.action, payload=body.payload,
+                expected_revision=body.expected_revision,
+                thread=None if body.thread is None else ThreadRef(**body.thread.model_dump()),
+                holder_id=f"request:{request_id}", operation_id=request_id,
+                prepare_html=prepare_html if body.action == "open-html" else None,
+            )
+    except ForbiddenError as error:
+        raise HTTPException(403, detail=str(error)) from error
     result["browser"] = WorkspaceResourceDTO.from_owner(result["browser"])
     return APIResponse(data=result, request_id=request_id)
 
@@ -314,12 +393,12 @@ async def browser_operation(
 @router.get("/{resource_id}", response_model=APIResponse[WorkspaceResourceDTO])
 async def get_resource(
     *,
-    resource_id: str,
+    resource_id: str, include_output: bool = Query(True),
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     owner: Annotated[WorkspaceResourceOwner, Depends(get_workspace_resource_owner)],
 ):
     with _owner_errors():
-        result = await owner.get_resource(resource_id)
+        result = await owner.get_resource(resource_id, include_output=include_output)
     return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)
 
 

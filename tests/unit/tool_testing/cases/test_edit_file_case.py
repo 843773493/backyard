@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -55,7 +54,6 @@ def test_prepare_copies_seed_and_selects_real_edit_file_tool(
     assert prepared.tool.name == "edit_file"
     assert set(prepared.tool.tool_call_schema.model_json_schema()["properties"]) == {
         "file_path",
-        "expected_version",
         "old_string",
         "new_string",
         "replace_all",
@@ -76,10 +74,6 @@ async def test_real_edit_file_tool_and_evaluate(
 
     arguments = {
             "file_path": case.workspace_relative_path,
-            "expected_version": "sha256:"
-            + sha256(
-                (attempt_root / case.workspace_relative_path).read_bytes()
-            ).hexdigest(),
             "old_string": case.old_string,
             "new_string": case.new_string,
             "replace_all": case.replace_all,

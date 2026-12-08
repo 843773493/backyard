@@ -1,26 +1,51 @@
 from __future__ import annotations
 
+from contextlib import aclosing
 from typing import Annotated
 from urllib.parse import urlencode
 
 import httpx
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
 from app.core.failures import failure_detail
 from app.core.path_utils import get_gateway_root
-from app.core.trace_middleware import get_request_id
-from app.gateway.auth import verify_gateway_token
+from app.gateway.auth import (
+    GatewayAuthContext,
+    verify_gateway_access,
+    verify_gateway_token,
+)
 from app.gateway.control.generator_import import import_session_generators
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.control.resource_catalog import GatewayResourceCatalogService
-from app.gateway.control.workspace_discovery import discover_workspaces
+from app.gateway.control.workspace_discovery import (
+    WorkspaceDiscoveryCursorError,
+    discover_workspaces,
+)
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.diagnostics import collect_gateway_diagnostics
 from app.gateway.federation import request_remote_gateway_management
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
+from app.gateway.federation.policy import (
+    federation_capability_allowed,
+    require_federation_capability,
+)
+from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry, get_workspace_navigation_store
-from app.schemas.gateway.diagnostics import GatewayDiagnosticsDTO
+from app.gateway.server.management_routes import remote_management_stream
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_MEDIA_TYPE,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.schemas.gateway.diagnostics import (
+    GatewayDiagnosticsDTO,
+    GatewayInstanceResourcesDTO,
+)
 from app.schemas.gateway.search import GatewayWorkspaceDiscoveryResultsDTO
 from app.schemas.gateway_control import (
     GatewayResourceListDTO,
@@ -32,6 +57,7 @@ from app.schemas.gateway_control import (
     WorkspaceNavigationTreeDTO,
 )
 from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.sse import event_responses
 
 router = APIRouter(prefix="/api/gateway", tags=["gateway-control"])
 
@@ -70,6 +96,7 @@ async def get_gateway_diagnostics(
     workspace_id: str | None = Query(default=None),
     log_id: str | None = Query(default=None),
     tail_lines: int = Query(default=300, ge=20, le=1000),
+    include_tail: bool = Query(default=True),
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
@@ -93,7 +120,7 @@ async def get_gateway_diagnostics(
                 registry,
                 selected_workspace_id=workspace_id,
                 selected_log_id=log_id,
-                tail_lines=tail_lines,
+                tail_lines=tail_lines, include_tail=include_tail,
                 service_plugins=getattr(request.app.state, "service_plugins", None),
                 observation=getattr(request.app.state, "runtime_observation", None),
             )
@@ -119,6 +146,7 @@ async def get_gateway_diagnostics(
         ).get(gateway_connection_id)
         params = {
             "tail_lines": str(tail_lines),
+            "include_tail": str(include_tail).lower(),
             **(
                 {"workspace_id": workspace_id}
                 if workspace_id is not None
@@ -171,6 +199,49 @@ async def get_gateway_diagnostics(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get(
+    "/diagnostics/resources/stream",
+    response_class=StreamingResponse,
+    responses=event_responses(
+        "目标 Gateway 整实例运行时资源快照", {"snapshot": GatewayInstanceResourcesDTO},
+        models={"GatewayInstanceResourcesDTO": GatewayInstanceResourcesDTO},
+    ),
+)
+async def stream_gateway_instance_resources(
+    request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+    target_gateway_id: Annotated[str | None, Header(alias=TARGET_GATEWAY_ID_HEADER)] = None,
+    gateway_connection_id: str | None = None,
+):
+    require_federation_capability(request, auth, "read")
+    try:
+        remote = await remote_management_stream(
+            request, gateway_id=parse_target_gateway_id(target_gateway_id) or registry.gateway_id,
+            gateway_connection_id=gateway_connection_id, auth=auth,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    if remote is not None:
+        return remote
+
+    async def events():
+        async with aclosing(stream_events_with_heartbeat(
+            request.app.state.gateway_instance_resources.snapshots(),
+            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        )) as source:
+            async for chunk in source:
+                if not federation_capability_allowed(request, auth, "read"):
+                    return
+                yield chunk if isinstance(chunk, str) else encode_event("snapshot", chunk)
+
+    return StreamingResponse(events(), media_type=EVENT_MEDIA_TYPE, headers=EVENT_NO_CACHE_HEADERS)
+
+
 @router.get("/search/workspaces", response_model=APIResponse[GatewayWorkspaceDiscoveryResultsDTO])
 async def discover_gateway_workspaces(
     request: Request,
@@ -189,7 +260,10 @@ async def discover_gateway_workspaces(
             query=query, limit=limit, cursor=cursor, include_folders=include_folders,
         )
     except (ValueError, LookupError) as error:
-        raise HTTPException(409, detail={"owner": "workspace_discovery", "message": str(error)}) from error
+        detail: dict[str, str | bool] = {"owner": "workspace_discovery", "message": str(error)}
+        if isinstance(error, WorkspaceDiscoveryCursorError):
+            detail.update(code=error.code, reason=error.reason, retryable=False)
+        raise HTTPException(409, detail=detail) from error
     return APIResponse(data=result, request_id=request_id)
 
 

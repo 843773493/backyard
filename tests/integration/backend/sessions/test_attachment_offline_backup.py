@@ -25,11 +25,16 @@ from app.services.infrastructure.attachment_blob_catalog.migration.preflight imp
     BackupSource,
     checked_path,
     file_digest,
+    read_database,
+)
+from app.services.infrastructure.external_resource_leases import (
+    ExternalResourceLeaseLedger,
 )
 from tests.integration.backend.sessions.attachment_migration.legacy_inputs import (
     BODY,
     BackupCase,
 )
+from tests.support.resource_owners.lease_storage import read_lease_snapshot
 
 MODULE = "app.services.infrastructure.attachment_blob_catalog.migration"
 
@@ -57,8 +62,35 @@ def cli(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, "-m", MODULE, *args], capture_output=True, text=True, timeout=40, check=False)
 
 
+def test_schema3_migration_rejects_original_workspace_with_unsupported_history(legacy_schema3_inputs, tmp_path: Path) -> None:
+    workspace, receipt = legacy_schema3_inputs("queued")
+    index = workspace / receipt["index"]
+    paths = (
+        workspace / ".boxteam/navigation/session-catalog.sqlite",
+        workspace / ".boxteam/attachments/catalog.sqlite",
+        workspace / receipt["original"],
+        index,
+        index.with_name("rollout.jsonl"),
+    )
+    before = {path: file_digest(path) for path in paths}
+    output = tmp_path / "snapshot"
+    for mode in (("--preview",), ("--output", str(output))):
+        result = cli("prepare", "--workspace", str(workspace), *mode)
+        assert result.returncode != 0
+        assert "离线迁移不支持该库版本: owner=session_catalog" in result.stderr
+        assert {path: file_digest(path) for path in paths} == before
+        assert not output.exists()
+
+
 async def test_prepare_and_verify_via_cli_preserve_product_history_and_pending_input(backup_case: BackupCase) -> None:
     case = backup_case
+    ledger_path = case.workspace / ".boxteam/resources.sqlite"
+    ledger = ExternalResourceLeaseLedger(state_path=ledger_path)
+    ledger.register_external(resource_id="stopped-terminal", kind="terminal", lifetime_scope="workspace")
+    lease = ledger.acquire_operation(resource_id="stopped-terminal", turn_stream_id="turn", operation_id="operation")
+    ledger.release(lease.lease_id)
+    ledger.update_external_state("stopped-terminal", lifetime_scope="workspace", status="stopped")
+    original_ledger = read_lease_snapshot(ledger_path)
     source_hash = file_digest(case.original)
     result = cli("prepare", "--workspace", str(case.workspace), "--output", str(case.output))
     assert result.returncode == 0, result.stderr
@@ -77,6 +109,12 @@ async def test_prepare_and_verify_via_cli_preserve_product_history_and_pending_i
     assert file_digest(case.original) == source_hash
     with closing(sqlite3.connect(root / "attachments/catalog.sqlite")) as connection:
         assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+    with read_database(case.output / "data/resources.sqlite", frozen=True) as connection:
+        restored_ledger = {section: [json.loads(row[0]) for row in connection.execute(
+            f"SELECT payload FROM resource_{section} ORDER BY rowid"
+        )] for section in ("records", "leases")}
+    assert restored_ledger == original_ledger
+    assert read_lease_snapshot(ledger_path) == original_ledger
     assert not list(case.output.rglob("*-wal"))
     assert not list(case.output.rglob("*-shm"))
     manifest = json.loads((case.output / "manifest.json").read_bytes())
@@ -173,14 +211,14 @@ async def test_released_external_lease_requires_its_resource_record(backup_case:
 async def test_owner_creation_before_ledger_registration_blocks_offline_backup(
     legacy_case_factory, kind: str,
 ) -> None:
-    case = legacy_case_factory(kind)
+    case = await legacy_case_factory(kind)
     source = case.workspace / f".boxteam/{kind}-resources.json"
     original = source.read_bytes()
     (record,) = json.loads(original)["records"]
     assert record["status"] == "creating" and record["reconciliation_status"] == "reconcile_required"
-    ledger = case.workspace / ".boxteam/resources.json"
+    ledger = case.workspace / ".boxteam/resources.sqlite"
     if ledger.exists():
-        assert record["resource_id"] not in {row["resource_id"] for row in json.loads(ledger.read_bytes())["records"]}
+        assert record["resource_id"] not in {row["resource_id"] for row in read_lease_snapshot(ledger)["records"]}
     with pytest.raises(RuntimeError, match="外部资源 owner 尚未收敛"):
         backup.prepare_backup(case.workspace, case.output)
     assert not case.output.exists()

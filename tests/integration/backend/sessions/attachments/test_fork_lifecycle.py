@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -89,11 +88,10 @@ async def test_directory_claim_and_release_share_holder_before_target_publicatio
     # 真实条件修改再显式删除回到基线；原 holder 保护交接，竞争从持久待处理事实开始。
     with store.directory_access(identity):
         temporary = file_uri_child(store.directory_uri(identity), "derived", "handoff.txt")
-        created = container.text_mutations.execute(CreateText(target=temporary, content="temporary", expected_version="absent"))
+        created = container.text_mutations.execute(CreateText(target=temporary, content="temporary"))
         assert created["status"] == "success"
         deleted = container.text_mutations.execute(PatchText(
             target=store.directory_uri(identity), input="*** Begin Patch\n*** Delete File: derived/handoff.txt\n*** End Patch",
-            expected_versions={"derived/handoff.txt": "sha256:" + hashlib.sha256(b"temporary").hexdigest()},
             explanation="显式恢复初始基线，验证 fork 与工作副本释放的原 holder 交接",
         ))
         assert deleted["status"] == "success"
@@ -103,14 +101,14 @@ async def test_directory_claim_and_release_share_holder_before_target_publicatio
         import json
         import sys
         from pathlib import Path
-        from app.core.path_utils import build_session_catalog_components
+        from app.core.session_catalog_components import build_session_catalog_components
         from app.core.workspace_identity import read_workspace_id
         from app.services.infrastructure.attachment_blob_catalog.store import AttachmentBlobStore
         from app.services.infrastructure.external_resource_leases import ExternalResourceLeaseLedger
         root = Path(sys.argv[1])
         catalog = build_session_catalog_components(root / ".boxteam/sessions", read_workspace_id(root))
         store = AttachmentBlobStore(root, path_resolver=catalog.resolver,
-            leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.json"))
+            leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"))
         try:
             result = asyncio.run(store.process_pending_directories())
             print(json.dumps({"released": result}), flush=True)

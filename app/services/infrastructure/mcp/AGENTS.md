@@ -10,14 +10,15 @@
 - MCP Server 连接生命周期、工具目录 relist/通知消费/generation lease 与调用、状态查询。插件 MCP 通过 Gateway 已登记的插件服务连接，不直接创建 stdio 子进程。
 - `connection_service.py` 协调持久连接意图、短观察、deadline、取消与私有 OAuth 回调；实际网络及目录仍由原 Owner 发布。`operation_store.py` 只使用唯一 WorkspaceStateStore，持久幂等 alias 与安全状态，不保存授权 URL、code、state 或 token。运行时断开不改 JSONC，重启仍按已启用配置创建新连接；遗留操作只对账，不重放交换。
 - `session_runtime.py` 在每个 Server 的原 task 中创建、初始化并关闭 SDK session；现有 LifetimeScope 持有关闭与排空回调，外层启动／关闭 task 不拥有 SDK CancelScope。插件 MCP 经 Gateway 精确路由到插件实例，插件进程由 Gateway 插件运行时持有；MCP owner 不登记插件 PID。目录发布和通知 fencing 仍只由 `McpCatalogOwner` 决定。
-- 自有 MCP stdio bridge 的唯一源码归 `resources/plugins/mcp-stdio/bridge.py`；Backend 只沿 Gateway Streamable HTTP 接入，不维护进程或传输副本。`invocation.py` 仅传递当前调用进度与取消投递事实，不充当持久 invocation lease；取消通知投递成功不代表远端停止。
+- 自有 MCP stdio bridge 的唯一源码归 `plugins/mcp-stdio/bridge.py`；Backend 只沿 Gateway Streamable HTTP 接入，不维护进程或传输副本。`invocation.py` 仅传递当前调用进度与取消投递事实，不充当持久 invocation lease；取消通知投递成功不代表远端停止。
 - 管理视图在原 runtime 失败／关闭期间保留唯一已知 descriptors，执行准入与 connection_ref 仍只来自真实 running；主动断开依唯一 publication.definitions 的 disconnected readiness 保持工具列表为空，不建立第二目录或状态源。
-- `mcp.catalog/*` 目录事件合同的发布接线。
+- `mcp.catalog/*` 目录事件合同的发布接线。完整目录读取统一消费 `McpCatalogPublication`；Owner 的 `_committed_catalog_revision` 只标记最近成功发布，不能用失败候选的 unavailable publication 代替，不再保存第二份工具快照。
 - MCP Tool 名称映射和 LangChain 适配。
 - `tool_adapter.py` 是 SDK 完整分页和调用的唯一工具适配入口；公开参数不能与 Python 注入参数重名后被吞掉，协议结果继续复用现有库转换，不另写传输协议。
 - 扩展目录 binding（ExtensionCatalogBindingRef）与目录 generation lease 的维护。
 - 扩展工具的有界分组导航和显式 `model_visible` 完整定义指引，以及经 `McpCatalogOwner` 的唯一发布回调，把同 revision 的指引父行、typed members 与完整定义 facets 原子发布到既有 ResourceRegistry；父行正文不混入完整目录或 provenance。
-- `tool_definitions.py` 只从原 activation 恢复完整定义；`tool_search.py` 负责确定性匹配、逐项结果与有界分页，不访问当前网络目录或执行候选。定义正文和来源沿现有资源 body store/Saver 保存，不增设 schema 库。
+- `tool_definitions.py` 构造实时工具定义与 Skill 关联，`catalog_publication.py` 将 Owner publication 原子发布到资源平台；`frozen_catalog.py` 从原 activation 恢复完整定义与分派身份，读取不反向依赖实时发布；`tool_search.py` 负责确定性匹配、逐项结果与有界分页，不访问当前网络目录或执行候选。定义正文和来源沿现有资源 body store/Saver 保存，不增设 schema 库。
+- 工具定义的 `contract_payload` 只含描述、参数 schema、kind 和 group；`resource_payload` 是实际冻结并参与资源 revision 的完整正文，包含原正文中的 Skill 关联。搜索和自动指引使用契约视图，资源发布与恢复摘要校验使用资源正文，不能互换。
 - 扩展 dispatch binding（ExtensionDispatchBindingRef）从已封存的目录 payload/members 派生；targets 是 members 的只读视图，不保存第二份权威映射。
 - MCP 可执行 typed member 的 revision 保存 Owner 实例与连接代际组成的精确 connection_ref；已验证定义在断开／SDK 再授权时由同一 publication 保留，以 `mcp-catalog-only:v1:disconnected|authorization_required` 表达目录专用成员，不进入执行 targets。定义正文与 readiness 同批冻结，目录语义 revision 独立保存，搜索 cursor 同时约束 readiness；不建立目录缓存或借其它会话重建当前事实。Agent 运行时只经 Owner 解析执行目标，不捕获初始 MCP 工具，也不按同名同 schema 迁投新连接。
 - `execution_handles.py` 属于原目录 Owner，只保留精确连接的短期对象引用；模型发送前经冻结 activation 登记有界资格，响应后保留实际输出的信封调用，既有 HITL edit 仍可选择原封存目录内的目标。期限由同一 MCP 配置族的 `supervision.sealed_call_timeout_seconds` 控制，不在重试中续期。

@@ -26,7 +26,7 @@ export function dispatchToConversationProjection(
   dispatch: JobDispatchSnapshot,
 ): Pick<
   ConversationView,
-  | "deliveryPolicy"
+  | "queueDispatchPolicy"
   | "enqueueSequence"
   | "pendingPosition"
   | "queueSnapshotVersion"
@@ -35,7 +35,7 @@ export function dispatchToConversationProjection(
   | "blockedByJobId"
 > {
   return {
-    deliveryPolicy: dispatch.delivery_policy ?? undefined,
+    queueDispatchPolicy: dispatch.queue_dispatch_policy ?? undefined,
     enqueueSequence: dispatch.enqueue_sequence ?? undefined,
     pendingPosition: dispatch.queued_jobs_ahead,
     queueSnapshotVersion: dispatch.queue_snapshot_version,
@@ -45,15 +45,28 @@ export function dispatchToConversationProjection(
   };
 }
 
-/** 把后端 dispatch 的活动 Job 写回会话级运行态镜像；dispatch 未给出活动 Job 时保持现状。 */
+/** dispatch 推进原队列水位；终态只清理同一 Job 的活动镜像。 */
 export function writeDispatchActiveJob(
   activeJobMap: Map<string, string>,
   dispatch: JobDispatchSnapshot,
   mapKey: string,
+  queueVersions: Map<string, Map<string, number>>,
 ): void {
+  if (!confirmQueueVersion(queueVersions, mapKey, dispatch.thread_id, dispatch.queue_snapshot_version)) return;
   if (dispatch.active_job_id) {
     activeJobMap.set(mapKey, dispatch.active_job_id);
+  } else if (["completed", "failed", "cancelled", "timed_out"].includes(dispatch.job_status)
+    && activeJobMap.get(mapKey) === dispatch.job_id) {
+    activeJobMap.delete(mapKey);
   }
+}
+
+function confirmQueueVersion(versions: Map<string, Map<string, number>>, scope: string, threadId: string, version: number | undefined): boolean {
+  if (!threadId || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) throw new Error("队列快照缺少精确 Thread 或有效水位");
+  const current = versions.get(scope);
+  if (version < (current?.get(threadId) ?? 0)) return false;
+  versions.set(scope, new Map(current).set(threadId, version));
+  return true;
 }
 
 export function pendingSnapshotToConversations(
@@ -69,24 +82,21 @@ export function pendingSnapshotToConversations(
     throw new Error("主视图待处理快照包含范围之外的消息");
   }
   const orderedRequests = [...pendingRequests].sort(
-    (left, right) => left.enqueue_sequence - right.enqueue_sequence,
+    (left, right) => left.position - right.position,
   );
   const conversations: ConversationView[] = [];
   for (const request of orderedRequests) {
-    // 内部准入的 turn_id 明确为空；其展示只来自 standalone history envelope。
-    if (request.turn_id === null) {
+    // 无 Turn 的内部执行隐藏，未领取的用户输入仍是可编辑队列行。
+    if (request.turn_id === null && request.operation_id == null) {
       continue;
     }
-    const messageUpdatedAt = request.message_metadata?.updated_at;
-    if (typeof messageUpdatedAt !== "string" || !messageUpdatedAt) {
-      throw new Error(`待处理消息缺少 canonical updated_at: message_id=${request.message_id}`);
-    }
-    conversations.push({
-      conversationId: request.message_id,
-      displayMode: "live" as const,
-      sessionId: request.session_id,
-      threadId: request.thread_id,
-      userMessage: {
+    let userMessage: ConversationView["userMessage"] = null;
+    if (!request.task_trigger) {
+      const messageUpdatedAt = request.message_metadata?.updated_at;
+      if (typeof messageUpdatedAt !== "string" || !messageUpdatedAt) {
+        throw new Error(`待处理消息缺少 canonical updated_at: message_id=${request.message_id}`);
+      }
+      userMessage = {
         message_id: request.message_id,
         session_id: request.session_id,
         thread_id: request.thread_id,
@@ -96,22 +106,34 @@ export function pendingSnapshotToConversations(
         metadata: {
           ...request.message_metadata,
           source: "pending",
-          job_id: request.job_id,
-          delivery_policy: request.delivery_policy,
+          ...(request.job_id ? { job_id: request.job_id } : {}),
+          queue_dispatch_policy: request.queue_dispatch_policy,
         },
         created_at: request.message_created_at,
         updated_at: messageUpdatedAt,
-      },
+      };
+    }
+    conversations.push({
+      conversationId: request.message_id,
+      displayMode: "live" as const,
+      sessionId: request.session_id,
+      threadId: request.thread_id,
+      userMessage,
       assistantMessages: [],
       events: [],
       status: "queued",
       jobId: request.job_id,
       turnId: request.turn_id ?? undefined,
+      executionId: request.execution_id ?? undefined,
+      taskTrigger: request.task_trigger ?? undefined,
       pending: true,
-      deliveryPolicy: request.delivery_policy,
+      queueOperationId: request.operation_id ?? undefined,
+      queueDispatchPolicy: request.queue_dispatch_policy,
       enqueueSequence: request.enqueue_sequence,
       waitingReason: request.waiting_reason,
       queueSnapshotVersion: snapshot.snapshot_version,
+      queueThreadRevision: snapshot.thread_revision ?? undefined,
+      queueReorderable: request.reorderable,
       pendingPosition: request.position,
       source: "pending",
     });
@@ -123,7 +145,8 @@ export function writePendingSnapshot(
   pendingMap: Map<string, ConversationView[]>,
   activeJobMap: Map<string, string>,
   snapshot: PendingRequestList,
-  mapKey: string = snapshot.session_id,
+  mapKey: string,
+  queueVersions: Map<string, Map<string, number>>,
 ) {
   const incomingConversations = pendingSnapshotToConversations(snapshot);
   const existingPending = pendingMap.get(mapKey) ?? [];
@@ -133,16 +156,7 @@ export function writePendingSnapshot(
   )) {
     throw new Error("待处理快照与既有 live 对话的 Session/thread 范围不一致");
   }
-  let existingSnapshotVersion = 0;
-  for (const conversation of existingPending) {
-    existingSnapshotVersion = Math.max(
-      existingSnapshotVersion,
-      conversation.queueSnapshotVersion ?? 0,
-    );
-  }
-  if ((snapshot.snapshot_version ?? 0) < existingSnapshotVersion) {
-    return;
-  }
+  if (!confirmQueueVersion(queueVersions, mapKey, snapshot.thread_id ?? "", snapshot.snapshot_version)) return;
   const existingPendingByJobId = new Map<string, ConversationView>();
   for (const conversation of existingPending) {
     if (conversation.jobId && !existingPendingByJobId.has(conversation.jobId)) {
@@ -170,10 +184,10 @@ export function writePendingSnapshot(
       ...conversation,
       assistantMessages: live.assistantMessages,
       events: live.events,
-      status: terminal ? live.status
+      status: terminal || live.status === "running" ? live.status
         : conversation.jobId === snapshot.active_job_id ? "running" : conversation.status,
       pending: !terminal,
-      activeJobOverlay: !terminal && conversation.jobId === snapshot.active_job_id,
+      activeJobOverlay: !terminal && (live.activeJobOverlay || conversation.jobId === snapshot.active_job_id),
     });
   }
   const existingActiveConversation = snapshot.active_job_id
@@ -190,7 +204,7 @@ export function writePendingSnapshot(
       ...existingActiveConversation,
       pending: true,
       pendingPosition: undefined,
-      deliveryPolicy: undefined,
+      queueDispatchPolicy: undefined,
       activeJobOverlay: true,
     });
   }
@@ -208,7 +222,10 @@ export function writePendingSnapshot(
       retainedConversationKeys.add(key);
     }
   }
+  const receivedOperations = new Set((snapshot.requests ?? []).map(request => request.operation_id));
   for (const conversation of existingPending) {
+    if (conversation.pendingSubmissionId && !conversation.jobId
+      && !receivedOperations.has(conversation.pendingSubmissionId)) retainIfUnmatched(conversation);
     if (
       conversation.pending
       && conversation.source === "pending"
@@ -240,7 +257,8 @@ export function writePendingSnapshot(
   );
   if (snapshot.active_job_id) {
     activeJobMap.set(mapKey, snapshot.active_job_id);
-  } else {
+  } else if (!snapshotConversations.some(conversation => conversation.jobId === activeJobMap.get(mapKey)
+    && conversation.status === "running")) {
     activeJobMap.delete(mapKey);
   }
 }
@@ -268,9 +286,12 @@ export function syncActiveJobConversation(
     ? {
         ...conversation,
         turnId: activeTurn?.turn_id ?? conversation.turnId,
+        executionId: activeTurn?.execution_id ?? conversation.executionId,
+        turnStartedAt: activeTurn?.started_at ?? conversation.turnStartedAt,
+        taskTrigger: activeTurn?.task_trigger ?? conversation.taskTrigger,
         pending: true,
         pendingPosition: undefined,
-        deliveryPolicy: undefined,
+        queueDispatchPolicy: undefined,
         activeJobOverlay: true,
       }
     : conversation);
@@ -284,6 +305,9 @@ export function syncActiveJobConversation(
       sessionId,
       threadId,
       turnId: activeTurn.turn_id,
+      executionId: activeTurn.execution_id ?? undefined,
+      turnStartedAt: activeTurn.started_at ?? undefined,
+      taskTrigger: activeTurn.task_trigger ?? undefined,
       userMessage: null,
       assistantMessages: [],
       events: [],

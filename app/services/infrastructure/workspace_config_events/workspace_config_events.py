@@ -24,9 +24,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import TYPE_CHECKING, cast
 
 from app.core.sqlite_state import utc_now_text
+from app.services.infrastructure.config.event_cursor import ConfigEventNotifications
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventCursorGoneError,
@@ -73,6 +75,11 @@ FROM config_events AS e
 """
 
 class WorkspaceConfigEventMixin:
+    @cached_property
+    def config_event_notifications(self) -> ConfigEventNotifications:
+        return ConfigEventNotifications()
+
+
     if TYPE_CHECKING:
         _database: SQLiteStateDatabase
 
@@ -249,6 +256,7 @@ class WorkspaceConfigEventMixin:
             connection.execute("BEGIN IMMEDIATE")
             record = self._insert_config_event(connection, event)
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
             return record
         except Exception:
             connection.rollback()
@@ -662,15 +670,18 @@ class WorkspaceConfigEventMixin:
                 first=first if first is not None else latest,
             )
 
-    def prune_config_events(self, *, config_domain: str, retention_days: int = 30) -> int:
+    def prune_config_events(
+        self, *, config_domain: str, retention_days: int = 30, retain_from: int | None = None,
+    ) -> int:
         if retention_days < 1:
             raise ValueError("配置事件保留天数必须大于 0")
         cutoff = (datetime.now(UTC) - timedelta(days=retention_days)).isoformat()
         connection = self._database.connection()
         try:
             cursor = connection.execute(
-                "DELETE FROM config_events WHERE config_domain = ? AND occurred_at < ?",
-                (config_domain, cutoff),
+                "DELETE FROM config_events WHERE config_domain = ? AND occurred_at < ? "
+                "AND (? IS NULL OR event_seq < ?)",
+                (config_domain, cutoff, retain_from, retain_from),
             )
             return int(cursor.rowcount)
         finally:

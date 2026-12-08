@@ -18,19 +18,17 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
+from tests.support.api_helpers import (
+    create_session,
+    read_llm_request_logs,
+    with_message_run_operation_id,
+)
+from tests.support.api_waiters import wait_for_job_done
+from tests.support.mcp.plugin_lifecycle import (
     McpPluginCase,
     _plugin,
     _publish,
 )
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_case as mcp_plugin_case,  # noqa: PLC0414 - 使用真实 Gateway/Backend 产品装具。
-)
-from tests.integration.gateway.test_mcp_plugin_lifecycle import (
-    mcp_plugin_tool_restrictions as mcp_plugin_tool_restrictions,  # noqa: PLC0414 - mcp_plugin_case 的 fixture 依赖
-)
-from tests.support.api_helpers import create_session
-from tests.support.api_waiters import wait_for_job_done
 from tests.support.plugin_package import install_plugin_async
 from tests.support.trace import get_trace_payload
 
@@ -170,14 +168,14 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
         "gateway_id": case.gateway_id,
         "workspace_id": case.workspace_id,
         "package_id": "boxteam.mcp-stdio",
-        "package_version": "0.1.0",
+        "package_version": case.package_version,
         "plugin_id": "stdio",
         "service_id": "mcp",
     }
     await _publish(case, {
         "plugins": {
             "runtime": {"entries": [{
-                "package_id": "boxteam.mcp-stdio", "package_version": "0.1.0",
+                "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
                 "plugin_id": "stdio", "enabled": True,
             }]},
             "configuration": {"values": {"boxteam.mcp-stdio": {
@@ -260,13 +258,13 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
     request_id = "codex-tui-mcp-agent-call"
     response = await case.client.post(
         f"/api/v1/sessions/{session}/messages",
-        json={
+        json=with_message_run_operation_id({
             "message": {"content": (
                 "必须通过 invoke_extension_tool 调用 mcp__tui-mcp__list_sessions，"
                 "arguments={}；调用完成后说明已经读取会话列表。"
             )},
             "run": {"mode": "single_agent", "agent_id": "default"},
-        },
+        }),
         headers={"X-Request-ID": request_id},
     )
     response.raise_for_status()
@@ -275,9 +273,8 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
     admission = response.json()["data"]
     await wait_for_job_done(case.client, admission["job_id"], max_attempts=120)
 
-    logs_response = await case.client.get(f"/api/v1/sessions/{session}/llm-request-logs")
-    logs_response.raise_for_status()
-    invocation = _required_tool_call(logs_response.json()["data"], name="invoke_extension_tool")
+    logs = await read_llm_request_logs(case.client, session)
+    invocation = _required_tool_call(logs, name="invoke_extension_tool")
     invocation_arguments = json.loads(invocation["arguments"])
     assert invocation_arguments == {"tool_name": tool_id, "arguments": {}}
     traces_response = await case.client.get(f"/api/v1/sessions/{session}/traces")

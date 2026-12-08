@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.schemas.internal_v2.session import SessionDTO
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
 )
@@ -54,7 +54,9 @@ class ResourceOwnerSessionsFake:
         )
 
     @asynccontextmanager
-    async def session_write_admission(self, session_id: str) -> AsyncIterator[None]:
+    async def session_write_admission(
+        self, session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
+    ) -> AsyncIterator[None]:
         if session_id in self.closed:
             raise ValueError("Session 准入已关闭")
         if session_id not in self.thread_ids_by_session:
@@ -66,7 +68,7 @@ class ResourceOwnerSessionsFake:
         return SessionDTO(session_id=session_id, workspace_id=WORKSPACE_ID,
                           resource_identity=session_resource_identity(WORKSPACE_ID, session_id),
                           uri=session_resource_uri(WORKSPACE_ID, session_id), scope="workspace",
-                          title="测试会话", current_agent_id="default",
+                          title="测试会话",
                           created_at=datetime(2026, 10, 5, tzinfo=UTC),
                           updated_at=datetime(2026, 10, 5, tzinfo=UTC),
                           thread_id=self.thread_ids_by_session[session_id][0])

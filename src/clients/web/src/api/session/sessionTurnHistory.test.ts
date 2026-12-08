@@ -75,7 +75,6 @@ describe("Turn 历史 API client", () => {
             session_id: "ses_api",
             workspace_id: OWNER.workspaceId,
             title: "API 测试",
-            current_agent_id: "default",
             created_at: "2026-07-28T00:00:00Z",
             updated_at: "2026-07-28T00:00:00Z",
           },

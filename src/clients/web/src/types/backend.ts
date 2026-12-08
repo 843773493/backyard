@@ -1,6 +1,9 @@
 // 该文件是前端业务类型适配层，封装后端实际返回结构。
 // 本目录业务代码统一从这里导入类型；后端 DTO 直接别名到生成文件，避免手写协议漂移。
 import type {
+  SessionGoalDTO as ProtocolSessionGoalDTO,
+  SessionGoalSnapshotDTO as ProtocolSessionGoalSnapshotDTO,
+  SessionGoalOperationResultDTO as ProtocolSessionGoalOperationResultDTO,
   WorkspaceResourceDTO,
   SessionCatalogNodeDTO,
   SessionCatalogPageDTO,
@@ -8,15 +11,22 @@ import type {
   SessionCatalogSearchResultDTO,
   SessionCatalogSearchResultsDTO,
   SessionCatalogExportDTO,
+  ThreadExecutionControlDTO as ProtocolThreadExecutionControlDTO,
 } from "./protocol_generated/boxteam/workspace/v2/public";
 import type { ConfigSourceDTO, ConfigSourcesDTO, Session, SessionResource } from "./protocol";
 
 export type {
-  WorkspaceObservationFrameDTO,
-  WorkspaceObservationSubscription,
+  LLMRequestLogSummaryDTO,
 } from "./protocol_generated/boxteam/workspace/v2/public";
 
+export type ThreadExecutionControlDTO = Omit<ProtocolThreadExecutionControlDTO, "job_id" | "execution_id" | "state"> & {
+  job_id: string | null;
+  execution_id: string | null;
+  state: "idle" | "running" | "pausing" | "paused";
+};
+
 export type {
+  ExecutionSteerRequest,
   ToolApproval,
   ToolApprovalAction,
   ToolApprovalDecision,
@@ -24,6 +34,10 @@ export type {
   ToolApprovalSubmitRequest,
   ToolApprovalCommand,
   Agent,
+  ModelReference,
+  ConfiguredModel,
+  ModelPlan,
+  ModelPlans,
   AgentStateMessages,
   ConfigSourceDTO,
   ConfigSourcesDTO,
@@ -46,6 +60,8 @@ export type {
   MessageReplayAccepted,
   MessageReplayRequest,
   MessageRunAccepted,
+  ComposerDelivery,
+  ComposerInputAccepted,
   MessageRunRequest,
   PendingRequest,
   PendingRequestList,
@@ -58,6 +74,7 @@ export type {
   SessionCompactResult,
   SessionForkRequest,
   SessionForkResult,
+  SessionForkOrigin,
   SessionForkSourcePoint,
   SessionForkMode,
   SessionForkCreationKind,
@@ -65,15 +82,15 @@ export type {
   SessionForkResourceChoice,
   SessionForkOwnerReference,
   SessionInformationSnapshot,
-  InterruptSessionResult,
   InternalDisplayProvenance,
-  InternalExecutionDisplayPart,
+  InternalExecutionDisplayItem,
   InternalExecutionHistory,
   InternalExecutionStatus,
   SessionResource,
   SessionResourceControlResult,
   SessionResourceList,
-  SessionUpdateRequest,
+  ThreadSelectionDTO,
+  ThreadSelectionUpdateRequest,
   SessionTurnBootstrap,
   StaleTurnCursorError,
   StaleTurnReferenceError,
@@ -86,7 +103,7 @@ export type {
   TurnHistoryPage,
   TurnJobSummary,
   TurnPage,
-  TurnResponsePart,
+  TurnResponseItem,
   TurnResponseSource,
   TurnSummary,
   TurnThinkingBlock,
@@ -136,10 +153,10 @@ export type {
   NodeDebugVariableDTO as NodeDebugVariable,
 } from "./protocol_generated/boxteam/workspace/v2/public";
 export type { AttachmentRef } from "./protocol";
-export type DeliveryPolicy =
-  | "after_turn"
-  | "after_tool_result"
-  | "after_interrupt";
+export type QueueDispatchPolicy =
+  | "after_execution"
+
+  | "after_execution_interrupt";
 
 export type SessionGoalStatus =
   | "active"
@@ -149,28 +166,31 @@ export type SessionGoalStatus =
   | "budget_limited"
   | "complete";
 
-export interface SessionGoal {
-  goal_id: string;
-  session_id: string;
-  thread_id: string;
-  objective: string;
+export type SessionGoal = Omit<ProtocolSessionGoalDTO,
+  "status" | "token_budget" | "tokens_used" | "time_used_seconds" | "revision" | "created_at" | "updated_at"> & {
   status: SessionGoalStatus;
   token_budget: number | null;
   tokens_used: number;
   time_used_seconds: number;
+  revision: number;
   created_at: string;
-  /** 当前 Goal 记录最近一次写入时刻，含设置、用量记账和续跑标记写入或失败回滚；fork 初值取目标 Session 冻结创建时刻。revision 仅随普通设置更新递增。 */
   updated_at: string;
-}
+};
+export type SessionGoalSnapshotDTO = Omit<ProtocolSessionGoalSnapshotDTO, "goal"> & { goal?: SessionGoal | null };
+export type SessionGoalOperationResultDTO = Omit<ProtocolSessionGoalOperationResultDTO, "goal"> & { goal?: SessionGoal | null };
 
-export type { SessionGoalClearResultDTO } from "./protocol_generated/boxteam/workspace/v2/public";
-
-export interface SessionGoalUpdateRequest {
+export type SessionGoalUpdateRequest = {
   objective?: string;
   status?: SessionGoalStatus;
   token_budget?: number | null;
   replace?: boolean;
-}
+  expected_control_revision?: number;
+};
+
+export type SessionGoalWriteRequest = SessionGoalUpdateRequest & {
+  operation_id: string;
+  expected_control_revision: number;
+};
 export type {
   MessageDTO,
   SessionInformationSnapshotDTO,
@@ -240,7 +260,7 @@ import type {
   WebUIWorkspaceBottomPanelSettingsDTO,
   WebUIWorkspaceFileTreeSettingsDTO,
 } from "./gatewayProtocol";
-export type { ActivateGatewayWorkspaceResultDTO } from "./gatewayProtocol";
+export type { ActivateGatewayWorkspaceResultDTO, GatewayClientRecoveryDTO } from "./gatewayProtocol";
 import type {
   GatewayResourceDTO,
   GatewayResourceListDTO,
@@ -253,7 +273,6 @@ import type {
 } from "./gatewayProtocol";
 export type { TraceEventDTO as SessionStreamEvent } from "../protocol/jsonTypes";
 // Session SSE 已切换到 Protobuf adapter；旧 JSON DTO 仅作为业务兼容返回类型保留。
-export type { SessionExecutionSse } from "./protocol_buf_generated/boxteam/workspace/v2/session_stream_pb";
 
 export type LLMRequestLogRecord = Omit<
   LLMRequestLogRecordDTO,
@@ -405,10 +424,7 @@ export type GatewayPortForwardStatus = PortForwardDTO["status"];
 export type GatewayPortForward = PortForwardDTO;
 export type GatewayPortForwardList = PortForwardListDTO;
 export type CreateGatewayPortForwardRequest = import("./gatewayProtocol").CreatePortForwardRequest;
-export type ChangeGatewayPortForwardLocalPortRequest =
-  import("./gatewayProtocol").ChangePortForwardLocalPortRequest;
-export type ChangeGatewayPortForwardLabelRequest =
-  import("./gatewayProtocol").ChangePortForwardLabelRequest;
+
 
 export type GatewayManagedWorkspace = Required<GatewayManagedWorkspaceDTO>;
 export type GatewayManagedWorkspaceList = Omit<
@@ -488,33 +504,33 @@ export type GatewayRuntimeStateResult = Omit<
 export type GatewayHealth = GatewayHealthDTO;
 export type DevelopmentRuntimeRestartResult = DevelopmentRuntimeRestartDTO;
 
-interface AddSshGatewayWorkspaceRequestBase {
+interface AddRemoteGatewayConnectionRequestBase {
   name?: string | null;
   remote_gateway_port: number;
 }
 
-export interface AddSshGatewayWorkspaceFromConnectionRequest
-  extends AddSshGatewayWorkspaceRequestBase {
+export interface AddRemoteGatewayConnectionFromConnectionRequest
+  extends AddRemoteGatewayConnectionRequestBase {
   connection_id: string;
 }
 
-export interface AddSshGatewayWorkspaceFromConfigRequest
-  extends AddSshGatewayWorkspaceRequestBase {
+export interface AddRemoteGatewayConnectionFromConfigRequest
+  extends AddRemoteGatewayConnectionRequestBase {
   ssh_config_host: string;
 }
 
-export interface AddSshGatewayWorkspaceManualRequest
-  extends AddSshGatewayWorkspaceRequestBase {
+export interface AddRemoteGatewayConnectionManualRequest
+  extends AddRemoteGatewayConnectionRequestBase {
   host: string;
   port: number;
   username: string;
   private_key_path: string;
 }
 
-export type AddSshGatewayWorkspaceRequest =
-  | AddSshGatewayWorkspaceFromConnectionRequest
-  | AddSshGatewayWorkspaceFromConfigRequest
-  | AddSshGatewayWorkspaceManualRequest;
+export type AddRemoteGatewayConnectionRequest =
+  | AddRemoteGatewayConnectionFromConnectionRequest
+  | AddRemoteGatewayConnectionFromConfigRequest
+  | AddRemoteGatewayConnectionManualRequest;
 
 export type UpdateGatewayWorkspaceRequest = GeneratedUpdateGatewayWorkspaceRequest;
 export type ReorderGatewayWorkspacesRequest = GeneratedReorderGatewayWorkspacesRequest;
@@ -578,9 +594,11 @@ export type GatewayDirectoryEntry = Required<GatewayDirectoryEntryDTO>;
 
 export type GatewayDirectoryList = Omit<
   Required<GatewayDirectoryListDTO>,
-  "parent_path"
+  "parent_path" | "display_path" | "missing"
 > & {
   parent_path?: string | null;
+  display_path?: string | null;
+  missing?: GatewayDirectoryListDTO["missing"] | null;
 };
 
 export type WorkspaceNavigationNode = DeepRequired<WorkspaceNavigationNodeDTO>;

@@ -34,28 +34,18 @@ from app.services.infrastructure.workspace_files.text_patch.parser import (
 )
 
 
-def _expected_versions(patch: str, root: Path) -> dict[str, str]:
-    # 原功能用例在调用前明确观察原文件；冲突用例另传冻结的旧版本。
-    versions = {}
-    for name in identify_files_affected(patch):
-        path = (root / name).resolve()
-        versions[name] = "sha256:" + sha256(path.read_bytes()).hexdigest() if path.is_relative_to(root) and path.is_file() else "absent"
-    return versions
-
-
-def _apply(patch: str, *, explanation: str = "单元测试补丁", expected_versions: dict[str, str] | None = None) -> dict[str, object]:
-    versions = _expected_versions(patch, get_workspace_root().resolve()) if expected_versions is None else expected_versions
+def _apply(patch: str, *, explanation: str = "单元测试补丁") -> dict[str, object]:
     root = get_workspace_root().resolve()
     owner = WorkspaceTextMutationOwner(paths=WorkspaceFilePaths(
         workspace=root, workspace_id=load_or_create_workspace_id(root), bindings=None))
-    return owner.execute(PatchText(input=patch, explanation=explanation, expected_versions=versions, target="."))
+    return owner.execute(PatchText(input=patch, explanation=explanation, target="."))
 
 
 def test_apply_patch_schema_matches_vscode_required_parameters(text_mutations_factory, empty_workspace_scope) -> None:
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(empty_workspace_scope[1]))
     schema = tool.args_schema.model_json_schema()
 
-    assert schema["required"] == ["input", "explanation", "expected_versions"]
+    assert schema["required"] == ["input", "explanation"]
     assert "src/main.py" in tool.description
     assert "/absolute/path" not in tool.description
     with pytest.raises(ValidationError):
@@ -86,7 +76,6 @@ async def test_patch_filename_failure_does_not_echo_native_path(
     arguments = {
         "input": f"*** Begin Patch\n*** Add File: first.txt\n+first\n*** Add File: {filename}\n+blocked\n*** End Patch",
         "explanation": "验证整批路径预检失败", "target": str(root),
-        "expected_versions": {"first.txt": "absent", filename: "absent"},
     }
     wire = await tool.ainvoke(arguments) if asynchronous else tool.invoke(arguments)
     result = json.loads(wire)
@@ -122,7 +111,7 @@ async def test_async_patch_lifecycle_stays_on_owning_loop(text_mutations_factory
     with model_tool_invocation_scope("model_patch", "call_patch"):
         result = await tool.ainvoke({"type": "tool_call", "id": "call_patch", "name": "apply_patch", "args": {
             "input": "*** Begin Patch\n*** Add File: async.txt\n+async\n*** End Patch",
-            "explanation": "异步条件发布", "expected_versions": {"async.txt": "absent"},
+            "explanation": "异步条件发布",
         }}, config={"callbacks": [callback]})
     assert json.loads(result.content)["effect"] == "completed"
     actual_loop, model_call_id, tool_call_id, run_id = starts[0]
@@ -219,7 +208,7 @@ def test_apply_patch_matches_unicode_punctuation_and_trailing_whitespace(
 ) -> None:
     workspace_root = empty_workspace_scope[1]
     target = workspace_root / "copy.txt"
-    target.write_text("title — old   \nnext\n", encoding="utf-8")
+    target.write_text("title — old   \nnext\nsecond — old   \nlast\n", encoding="utf-8")
 
     result = _apply(
         """*** Begin Patch
@@ -228,30 +217,42 @@ def test_apply_patch_matches_unicode_punctuation_and_trailing_whitespace(
 -title - old
 +title - new
  next
+@@
+-second - old
++second - new
+ last
 *** End Patch"""
     )
 
     assert int(result["fuzz"]) & int(Fuzz.IGNORED_TRAILING_WHITESPACE)
-    assert target.read_text(encoding="utf-8") == "title - new\nnext\n"
+    assert target.read_text(encoding="utf-8") == "title - new\nnext\nsecond - new\nlast\n"
 
 
+@pytest.mark.parametrize("first, second, accepted", [
+    ("first", "seconx", True), ("first", "secon", True), ("first", "seconds", True),
+    ("fxrst", "seconx", False),
+])
 def test_apply_patch_uses_edit_distance_for_conservative_context_match(
-    empty_workspace_scope: tuple[str, Path],
+    empty_workspace_scope: tuple[str, Path], first: str, second: str, accepted: bool,
 ) -> None:
     workspace_root = empty_workspace_scope[1]
     target = workspace_root / "fuzzy.txt"
     target.write_text("first\nsecond\nthird\n", encoding="utf-8")
 
-    result = _apply(
-        """*** Begin Patch
+    patch = f"""*** Begin Patch
 *** Update File: fuzzy.txt
 @@
- first
--seconx
+ {first}
+-{second}
 +changed
  third
 *** End Patch"""
-    )
+    if not accepted:
+        with pytest.raises(InvalidContextError):
+            _apply(patch)
+        assert target.read_text(encoding="utf-8") == "first\nsecond\nthird\n"
+        return
+    result = _apply(patch)
 
     assert int(result["fuzz"]) & int(Fuzz.EDIT_DISTANCE_MATCH)
     assert target.read_text(encoding="utf-8") == "first\nchanged\nthird\n"
@@ -467,7 +468,6 @@ def test_apply_patch_tool_returns_json_result(text_mutations_factory,
 +created by tool
 *** End Patch""",
             "explanation": "工具调用 smoke",
-            "expected_versions": {"tool.txt": "absent"},
         }
     )
 
@@ -480,7 +480,7 @@ def test_apply_patch_tool_returns_json_result(text_mutations_factory,
     published, = result["files"]
     assert published == {
         "path": result["target"] + "/tool.txt", "operation": "add", "state": "published",
-        "expected_version": "absent", "intended_version": "sha256:" + sha256(b"created by tool").hexdigest(),
+        "intended_version": "sha256:" + sha256(b"created by tool").hexdigest(),
         "exists": True, "content_hash": "sha256:" + sha256(b"created by tool").hexdigest(),
     }
     assert (workspace_root / "tool.txt").read_text(encoding="utf-8") == "created by tool"
@@ -505,7 +505,6 @@ def test_apply_patch_tool_rejects_success_when_write_does_not_change_bytes(text_
 +same
 *** End Patch""",
             "explanation": "不应报告无变化补丁成功",
-            "expected_versions": {"same.txt": "sha256:" + sha256(b"same\n").hexdigest()},
         }
     )
 
@@ -542,7 +541,6 @@ def test_apply_patch_tool_rejects_success_when_written_bytes_are_not_expected(te
 +after
 *** End Patch""",
                 "explanation": "拒绝错位写入结果",
-                "expected_versions": {"target.txt": "sha256:" + sha256(b"before\n").hexdigest()},
             }
         )
     )
@@ -573,7 +571,6 @@ def test_apply_patch_uses_explicit_workspace_for_write_and_journal(text_mutation
 +written to explicit workspace
 *** End Patch""",
                 "explanation": "验证显式工作区路径",
-                "expected_versions": {"explicit-root-target.txt": "absent"},
             }
         )
     )
@@ -621,7 +618,6 @@ def test_apply_patch_tool_rejects_automatic_retry_for_invalid_patch(text_mutatio
 +two
 *** End Patch""",
             "explanation": "重复路径重试 smoke",
-            "expected_versions": {"same.txt": "sha256:" + sha256(b"same\n").hexdigest()},
         }
     )
 
@@ -634,33 +630,28 @@ def test_apply_patch_tool_rejects_automatic_retry_for_invalid_patch(text_mutatio
 
 
 @pytest.mark.parametrize("operation", ["delete", "move"])
-def test_stale_source_version_rejects_entire_patch(empty_workspace_scope, operation):
+def test_patch_uses_current_source_content(empty_workspace_scope, operation):
     root = empty_workspace_scope[1]
     source = root / "source.txt"
-    original = b"\xef\xbb\xbfold\r\n"
-    source.write_bytes(original)
+    source.write_bytes(b"old\n")
     declaration = "*** Delete File: source.txt" if operation == "delete" else "*** Update File: source.txt\n*** Move to: destination.txt\n@@\n-old\n+new"
-    patch = "*** Begin Patch\n*** Add File: untouched.txt\n+must not publish\n" + declaration + "\n*** End Patch"
-    versions = _expected_versions(patch, root)
-    source.write_bytes(b"external\n")
-    with pytest.raises(RuntimeError, match="版本冲突"):
-        _apply(patch, expected_versions=versions)
-    assert source.read_bytes() == b"external\n"
-    assert not (root / "untouched.txt").exists() and not (root / "destination.txt").exists()
-    assert not list((root / ".boxteam/cache/text_mutations").glob("*.json"))
+    patch = "*** Begin Patch\n*** Add File: untouched.txt\n+created\n" + declaration + "\n*** End Patch"
+    source.write_bytes(b"old\nexternal change elsewhere\n")
+    result = _apply(patch)
+    assert result["status"] == "success"
+    assert not source.exists() and (root / "untouched.txt").read_text() == "created"
+    if operation == "move":
+        assert (root / "destination.txt").read_text() == "new\nexternal change elsewhere\n"
 
 
-def test_move_destination_absence_is_checked_before_any_publication(empty_workspace_scope):
+def test_move_matches_current_source_without_destination_version(empty_workspace_scope):
     root = empty_workspace_scope[1]
     (root / "source.txt").write_bytes(b"old\n")
-    (root / "destination.txt").write_bytes(b"do not overwrite\n")
-    patch = "*** Begin Patch\n*** Update File: source.txt\n*** Move to: destination.txt\n@@\n-old\n+new\n*** End Patch"
-    versions = _expected_versions(patch, root)
-    versions["destination.txt"] = "absent"
-    with pytest.raises(RuntimeError, match="版本冲突"):
-        _apply(patch, expected_versions=versions)
-    assert (root / "source.txt").read_bytes() == b"old\n"
-    assert (root / "destination.txt").read_bytes() == b"do not overwrite\n"
+    (root / "destination.txt").write_bytes(b"previous destination\n")
+    result = _apply("*** Begin Patch\n*** Update File: source.txt\n*** Move to: destination.txt\n@@\n-old\n+new\n*** End Patch")
+    assert result["status"] == "success"
+    assert not (root / "source.txt").exists()
+    assert (root / "destination.txt").read_bytes() == b"new\n"
 
 
 def test_move_source_delete_failure_preserves_published_destination(empty_workspace_scope, monkeypatch):
@@ -740,38 +731,32 @@ def test_external_restore_after_publication_is_unknown_not_unexecuted(empty_work
 
 
 @pytest.mark.parametrize("input_form", ["relative", "absolute", "uri"])
-def test_patch_root_inputs_share_owner_and_preserve_raw_crlf_version(text_mutations_factory, empty_workspace_scope, input_form):
+def test_patch_root_inputs_share_owner_and_preserve_raw_crlf(text_mutations_factory, empty_workspace_scope, input_form):
     root = empty_workspace_scope[1]
     directory = root / "nested"
     directory.mkdir()
-    raw = b"\xef\xbb\xbfalpha\r\nbeta\r\n"
     target = directory / "file.txt"
-    target.write_bytes(raw)
+    target.write_bytes(b"\xef\xbb\xbfalpha\r\nbeta\r\n")
     from app.core.resource_uri import resource_display_uri
-    from app.core.workspace_identity import load_or_create_workspace_id
     uri = resource_display_uri(scope="workspace", scope_id=load_or_create_workspace_id(root), kind="files", tail_segments=("root", "nested"))
     address = {"relative": "nested", "absolute": str(directory), "uri": uri}[input_form]
     patch = "*** Begin Patch\n*** Update File: file.txt\n@@\n-beta\n+gamma\n*** End Patch"
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(root))
-    wrong = json.loads(tool.invoke({"input": patch, "explanation": "拒绝显示文本版本", "target": address,
-        "expected_versions": {"file.txt": "sha256:" + sha256(raw.replace(b"\r\n", b"\n")).hexdigest()}}))
-    assert wrong["code"] == "revision_conflict" and wrong["effect"] == "not_executed"
-    result = json.loads(tool.invoke({"input": patch, "explanation": "原字节条件更新", "target": address,
-        "expected_versions": {"file.txt": "sha256:" + sha256(raw).hexdigest()}}))
+    result = json.loads(tool.invoke({"input": patch, "explanation": "按当前文本更新", "target": address}))
     assert result["status"] == "success" and result["target"] == uri
     expected = b"\xef\xbb\xbfalpha\r\ngamma\r\n"
     assert target.read_bytes() == expected
-    assert result["files"][0]["content_hash"] == "sha256:" + sha256(expected).hexdigest()
     assert str(root) not in json.dumps(result)
 
 
-def test_patch_rejects_missing_move_destination_precondition(empty_workspace_scope):
+def test_patch_context_mismatch_rejects_entire_batch(empty_workspace_scope):
     root = empty_workspace_scope[1]
-    (root / "source.txt").write_bytes(b"old\n")
-    with pytest.raises(DiffError, match="覆盖全部"):
-        _apply("*** Begin Patch\n*** Update File: source.txt\n*** Move to: target.txt\n@@\n-old\n+new\n*** End Patch",
-               expected_versions={"source.txt": "sha256:" + sha256(b"old\n").hexdigest()})
-    assert (root / "source.txt").read_bytes() == b"old\n" and not (root / "target.txt").exists()
+    source = root / "source.txt"
+    source.write_bytes(b"external replacement\n")
+    with pytest.raises(DiffError):
+        _apply("*** Begin Patch\n*** Add File: first.txt\n+created\n*** Update File: source.txt\n@@\n-old\n+new\n*** End Patch")
+    assert source.read_bytes() == b"external replacement\n"
+    assert not (root / "first.txt").exists()
 
 
 def test_lock_release_failure_does_not_erase_confirmed_publication(empty_workspace_scope, monkeypatch):
@@ -798,7 +783,7 @@ def test_patch_invalid_or_private_root_fails_before_publication(text_mutations_f
     root = empty_workspace_scope[1]
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(root))
     result = json.loads(tool.invoke({"input": "*** Begin Patch\n*** Add File: forbidden.txt\n+private\n*** End Patch", "explanation": "边界拒绝",
-                                    "target": target, "expected_versions": {"forbidden.txt": "absent"}}))
+                                    "target": target}))
     assert result["status"] == "error" and result["effect"] == "not_executed"
     assert not (root / "forbidden.txt").exists() and not (root / ".boxteam/forbidden.txt").exists()
     if target.startswith("boxteam:"):

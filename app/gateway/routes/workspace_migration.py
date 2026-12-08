@@ -1,0 +1,292 @@
+"""用明确的源、目标路由转交会话数据迁移，不读写工作区存储。"""
+
+from __future__ import annotations
+
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, TypeVar
+
+import httpx
+from boxteam_plugin_sdk.http import get_request_id
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from pydantic import ValidationError
+
+from app.core.gateway_credentials import get_gateway_local_token
+from app.gateway.auth import verify_gateway_token
+from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.routes._shared import get_registry
+from app.gateway.server.workspace_proxy import _http_client
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.gateway.workspaces import (
+    GatewayWorkspaceCopyConfirmation,
+    GatewayWorkspaceCopyPreviewDTO,
+)
+from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.session_navigation.copy_scope import (
+    BeginWorkspaceCopy,
+    SessionCopyCapturePlan,
+    SessionCopyScope,
+    WorkspaceCopyFailure,
+    WorkspaceCopyNodeRequest,
+    WorkspaceCopyStatus,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from app.gateway.registry import WorkspaceRouteLease, WorkspaceTarget
+
+router = APIRouter(prefix="/api/gateway/workspaces/{workspace_id}", dependencies=[Depends(verify_gateway_token)])
+CopyOperationId = Annotated[str, Path(pattern=r"^copy_[0-9a-f]{32}$")]
+T = TypeVar("T")
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationRoute:
+    target: WorkspaceTarget
+    url: str
+    lease: WorkspaceRouteLease
+    generation: str
+
+
+class WorkspaceMigrationTransport:
+    """按步骤重新准入二端；既不持全组锁，也不为人工重试占住路由。"""
+
+    def __init__(
+        self, request: Request, registry: GatewayWorkspaceRegistry,
+        request_id: str,
+    ) -> None:
+        self.registry = registry
+        self.request = request
+        self.client = _http_client(request)
+        self.request_id = request_id
+        self.headers = {
+            "X-Request-ID": request_id, "X-BoxTeam-Gateway-Id": registry.gateway_id,
+            "X-Local-Token": get_gateway_local_token(),
+        }
+
+    def source_id(self, workspace_id: str, target_id: str) -> str:
+        if workspace_id == target_id:
+            raise HTTPException(400, "请选择两个不同的本机托管工作区")
+        # 已提交的回执允许来源下线或移除后查询；显式的远程路由仍一律拒绝。
+        gateway = self.request.headers.get(TARGET_GATEWAY_ID_HEADER)
+        if (gateway is not None and gateway != self.registry.gateway_id
+                or self.request.headers.get("X-BoxTeam-Workspace-Id", workspace_id) != workspace_id):
+            raise HTTPException(400, "迁移只接受本机 Gateway 的明确工作区身份")
+        return workspace_id
+
+    @contextmanager
+    def routes(self, *workspace_ids: str) -> Iterator[tuple[MigrationRoute, ...]]:
+        with ExitStack() as stack:
+            routes = []
+            for workspace_id in workspace_ids:
+                key = (self.registry.gateway_id, workspace_id)
+                try:
+                    target = self.registry.resolve(key)
+                except LookupError as error:
+                    raise HTTPException(404, str(error)) from error
+                if target.connection_kind != "local" or not target.managed:
+                    raise HTTPException(400, "只可在本机托管工作区之间复制会话数据")
+                try:
+                    url = self.registry.resolve_service_url(key, "workspace_api")
+                    owner = self.registry.backend_owner(key)
+                    if owner is None:
+                        raise LookupError("工作区没有已启动的托管 Backend")
+                    lease = self.registry.acquire_route_reference(key, streaming=False)
+                except (LookupError, RuntimeError) as error:
+                    raise HTTPException(409, str(error)) from error
+                stack.callback(self.registry.release_route_reference, lease, streaming=False)
+                routes.append(MigrationRoute(target, url, lease, owner.contract.generation))
+            if len(routes) == 2 and routes[0].target.root_path == routes[1].target.root_path:
+                raise HTTPException(400, "源和目标不能共用物理根")
+            yield tuple(routes)
+
+    def check_routes(self, routes: tuple[MigrationRoute, ...], generations: tuple[str, ...]) -> None:
+        for route, generation in zip(routes, generations, strict=True):
+            try:
+                if route.lease.invalidated.is_set() or route.generation != generation:
+                    raise LookupError("工作区代次或路由已变化")
+                key = route.target.key
+                owner = self.registry.backend_owner(key)
+                if owner is None or owner.contract.generation != generation or self.registry.resolve_service_url(key, "workspace_api") != route.url:
+                    raise LookupError("工作区 owner 已变化")
+            except (LookupError, RuntimeError) as error:
+                raise HTTPException(409, "工作区运行路由已变化；请确认后重试同一迁移批次") from error
+
+    async def call(
+        self, route: MigrationRoute, method: str, path: str, model: type[T], *,
+        payload: dict | None = None, query: dict | None = None,
+    ) -> T:
+        url = f"{route.url}/api/internal/workspaces/{route.target.workspace_id}/session-catalog{path}"
+        try:
+            response = await self.client.request(
+                method, url, headers=self.headers, json=payload, params=query,
+                timeout=300 if path.endswith("/step/prepare") else self.client.timeout,
+            )
+        except httpx.RequestError as error:
+            raise HTTPException(502, "无法确认工作区执行结果；可使用原批次重试") from error
+        if response.headers.get("X-Request-ID") != self.request_id:
+            raise HTTPException(502, "工作区迁移响应的 request_id 不一致")
+        if response.is_error:
+            try:
+                failure = response.json()
+                detail = failure.get("detail") or failure.get("message")
+            except ValueError:
+                detail = None
+            raise HTTPException(response.status_code, detail or "工作区迁移请求失败")
+        try:
+            result = APIResponse[model].model_validate_json(response.content)
+        except ValidationError as error:
+            raise HTTPException(502, "工作区迁移响应不符合协议") from error
+        if result.request_id != self.request_id or result.data is None:
+            raise HTTPException(502, "工作区迁移响应缺少本次请求的数据")
+        return result.data
+
+    async def read_scope(self, route: MigrationRoute, revision: int | None = None) -> SessionCopyScope:
+        scope = await self.call(route, "GET", "/copy-scope", SessionCopyScope,
+                                query={"expected_catalog_revision": revision} if revision is not None else None)
+        if scope.workspace_id != route.target.workspace_id:
+            raise HTTPException(502, "会话目录不属于所选来源工作区")
+        return scope
+
+    async def status(self, route: MigrationRoute, path: str, source_id: str) -> WorkspaceCopyStatus:
+        status = await self.call(route, "GET", path, WorkspaceCopyStatus)
+        if (status.source_workspace_id, status.target_workspace_id, status.operation_id) != (
+            source_id, route.target.workspace_id, path.rsplit("/", 1)[-1],
+        ):
+            raise HTTPException(409, "迁移批次与源或目标工作区不匹配")
+        return status
+
+
+def get_transport(
+    request: Request,
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> WorkspaceMigrationTransport:
+    return WorkspaceMigrationTransport(request, registry, request_id)
+
+
+CopyTransport = Annotated[WorkspaceMigrationTransport, Depends(get_transport)]
+
+
+@router.get("/migration-preview", response_model=APIResponse[GatewayWorkspaceCopyPreviewDTO])
+async def preview_workspace_session_copy(
+    workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
+    transport: CopyTransport,
+) -> APIResponse[GatewayWorkspaceCopyPreviewDTO]:
+    source_id = transport.source_id(workspace_id, target_workspace_id)
+    with transport.routes(source_id, target_workspace_id) as routes:
+        scope = await transport.read_scope(routes[0])
+        generations = tuple(route.generation for route in routes)
+        transport.check_routes(routes, generations)
+    sessions = [node for node in scope.nodes if node.kind == "session"]
+    return APIResponse(data=GatewayWorkspaceCopyPreviewDTO(
+        source_workspace_id=source_id, target_workspace_id=target_workspace_id,
+        source_catalog_revision=scope.catalog_revision,
+        source_backend_generation=generations[0], target_backend_generation=generations[1],
+        session_count=len(sessions), archived_session_count=sum(node.archived_at is not None for node in sessions),
+        unavailable_session_count=len(scope.unavailable_session_ids), folder_count=len(scope.nodes) - len(sessions),
+    ), request_id=transport.request_id)
+
+
+@router.get("/migrations/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def get_workspace_session_copy(
+    workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
+    operation_id: CopyOperationId, transport: CopyTransport,
+) -> APIResponse[WorkspaceCopyStatus]:
+    source_id = transport.source_id(workspace_id, target_workspace_id)
+    with transport.routes(target_workspace_id) as (target,):
+        status = await transport.status(target, f"/copies/{operation_id}", source_id)
+    return APIResponse(data=status, request_id=transport.request_id)
+
+
+@router.delete("/migrations/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def cancel_workspace_session_copy(
+    workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
+    operation_id: CopyOperationId, transport: CopyTransport,
+) -> APIResponse[WorkspaceCopyStatus]:
+    source_id = transport.source_id(workspace_id, target_workspace_id)
+    path = f"/copies/{operation_id}"
+    with transport.routes(target_workspace_id) as routes:
+        (target,) = routes
+        await transport.status(target, path, source_id)
+        transport.check_routes(routes, (target.generation,))
+        status = await transport.call(target, "DELETE", path, WorkspaceCopyStatus)
+    return APIResponse(data=status, request_id=transport.request_id)
+
+
+@router.put("/migrations/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+async def run_workspace_session_copy(
+    workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
+    operation_id: CopyOperationId, transport: CopyTransport,
+    confirmation: GatewayWorkspaceCopyConfirmation | None = None,
+) -> APIResponse[WorkspaceCopyStatus]:
+    source_id = transport.source_id(workspace_id, target_workspace_id)
+    path = f"/copies/{operation_id}"
+    with transport.routes(target_workspace_id) as (target,):
+        try:
+            status = await transport.status(target, path, source_id)
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            status = None
+    if status is not None and confirmation is not None and status.source_catalog_revision != confirmation.source_catalog_revision:
+        raise HTTPException(409, "同一迁移批次不能改变已确认的来源范围")
+    if status is not None and (status.cancelled or not any(
+        row.status in {"pending", "retryable"} for row in (status.root, *status.entries)
+    )):
+        return APIResponse(data=status, request_id=transport.request_id)
+
+    with transport.routes(source_id, target_workspace_id) as routes:
+        source, target = routes
+        generations = (source.generation, target.generation)
+        if status is None:
+            if confirmation is None:
+                raise HTTPException(409, "首次迁移前需要确认来源范围")
+            transport.check_routes(routes, (
+                confirmation.source_backend_generation, confirmation.target_backend_generation,
+            ))
+            scope = await transport.read_scope(source, confirmation.source_catalog_revision)
+            transport.check_routes(routes, generations)
+            status = await transport.call(target, "PUT", path, WorkspaceCopyStatus, payload=BeginWorkspaceCopy(
+                source=scope, folder_name=f"{source.target.name[:480]} · 导入的会话",
+            ).model_dump(mode="json"))
+    for row in (status.root, *status.entries):  # 目标 owner 按冻结的父级优先顺序返回。
+        if row.status not in {"pending", "retryable"}:
+            continue
+        with transport.routes(source_id, target_workspace_id) as routes:
+            source, target = routes
+            transport.check_routes(routes, generations)
+            input_data = WorkspaceCopyNodeRequest(source_node_id=row.source_node_id)
+            try:
+                if row.kind == "session":
+                    if not row.has_plan:
+                        input_data.plan = await transport.call(
+                            source, "GET", f"/copy-source/{row.source_node_id}", SessionCopyCapturePlan,
+                            query={"expected_node_revision": row.source_revision},
+                        )
+                    transport.check_routes(routes, generations)
+                    await transport.call(target, "POST", path + "/step/prepare", bool, payload=input_data.model_dump(mode="json"))
+                    transport.check_routes(routes, generations)
+                step = "folder" if row.kind == "folder" else "publish"
+                await transport.call(target, "POST", path + f"/step/{step}", bool,
+                                     payload={"source_node_id": row.source_node_id})
+            except HTTPException as error:
+                # 鉴权、链路异常和提交结果未知都中断本次传送；不要伪造单项终态。
+                detail = error.detail
+                if isinstance(detail, dict) and detail.get("code") == "workspace_copy_cancelled":
+                    break
+                if row.source_node_id is None or error.status_code not in {404, 409, 422}:
+                    raise
+                transport.check_routes(routes, generations)
+                message = detail.get("message") if isinstance(detail, dict) else detail
+                await transport.call(target, "POST", path + "/failure", bool, payload=WorkspaceCopyFailure(
+                    source_node_id=row.source_node_id, message=str(message or "无法复制此节点")[:2000],
+                    retryable=isinstance(detail, dict) and detail.get("code") in {
+                        "workspace_copy_source_busy", "workspace_copy_parent_pending",
+                    },
+                ).model_dump(mode="json"))
+    with transport.routes(target_workspace_id) as (target,):
+        status = await transport.status(target, path, source_id)
+    return APIResponse(data=status, request_id=transport.request_id)

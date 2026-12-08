@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app import main
 from app.core.path_utils import workspace_context
-from app.core.shielded_cleanup import run_cleanup_shielded
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceBusyError,
@@ -18,13 +18,13 @@ from app.services.infrastructure.browser_manager_client import BrowserManagerCli
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
-from tests.integration.backend.sessions.test_attachment_maintenance import (
-    maintenance_case as maintenance_case,  # noqa: PLC0414
-)
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
+    maintenance_case as maintenance_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
 
@@ -71,7 +71,7 @@ def residency_scan_boundary(
         else:
             await original_sleep(delay)
 
-    async def empty_snapshot(_client: TerminalManagerClient | BrowserManagerClient) -> list[dict[str, object]]:
+    async def empty_snapshot(_client: TerminalManagerClient | BrowserManagerClient, **query) -> list[dict[str, object]]:
         return []
 
     monkeypatch.setattr(ThreadResidencyTracker, "sweep", sweep)
@@ -96,7 +96,7 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
     selected = maintenance_case.containers[-1]
     service = selected.agent_execution_service
     worker = service._sweep_task
-    assert worker is not None
+    assert isinstance(worker, asyncio.Task)
     try:
         backend = main.app.state.workspace_lifespan
         workspace = next(item for item in backend.workspaces if item.container is selected)
@@ -157,7 +157,13 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
             failure, = failures
             assert isinstance(failure, IsADirectoryError) and worker.exception() is failure
             runtime_error, = caught.value.exceptions
-            assert isinstance(runtime_error, ExceptionGroup) and runtime_error.exceptions == (failure,)
+            assert isinstance(runtime_error, ExceptionGroup)
+            maintenance_error, = runtime_error.exceptions
+            assert isinstance(maintenance_error, ExceptionGroup)
+            task_error, = maintenance_error.exceptions
+            assert isinstance(task_error, RuntimeError)
+            assert "task=maintenance:thread-runtime-residency" in str(task_error)
+            assert task_error.__cause__ is failure
             assert workspace.pending_close_stage == "runtime.shutdown" and not workspace.closed
             assert workspace._owner is owner and service._sweep_task is None
             assert not activity.store._database._closed and locator.is_dir()

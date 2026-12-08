@@ -216,7 +216,7 @@ def sink_commit_case(
             checkpoint_ns=CHECKPOINT_NAMESPACE, committed_item_observer=observer,
         ),
         item=item, completion=completion,
-        admission=ExecutionAdmission(SESSION_ID, THREAD_ID, "execution-1", "job-1", "admission-1", "user_turn", "turn-1"),
+        admission=ExecutionAdmission(SESSION_ID, THREAD_ID, "execution-1", "job-1", "admission-1", "turn", "turn-1"),
     )
 
 

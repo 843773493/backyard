@@ -1,77 +1,58 @@
 import React from "react";
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create } from "react-test-renderer";
 import ComposerModelControl from "./ComposerModelControl";
 
-describe("ComposerModelControl", () => {
-  test("展示当前实际模型和可选 provider", () => {
-    const html = renderToStaticMarkup(
-      <ComposerModelControl
-        controlRef={React.createRef<HTMLDivElement>()}
-        providers={[
-          {
-            provider_id: "primary",
-            model: "model-primary",
-            custom_llm_provider: "openai",
-            workspace_default: true,
-            available: true,
-          },
-          {
-            provider_id: "backup",
-            model: "model-backup",
-            custom_llm_provider: "openrouter",
-            workspace_default: false,
-            available: true,
-          },
-        ]}
-        currentProviderId="backup"
-        open
-        disabled={false}
-        onToggle={() => undefined}
-        onClose={() => undefined}
-        onSelect={() => undefined}
-        onSetWorkspaceDefault={() => undefined}
-        onKeyDown={() => undefined}
-      />,
-    );
+const ready = { invalid: false, pending: false, unconfirmed: false };
 
-    expect(html).toContain('aria-label="选择模型，当前：model-backup"');
-    expect(html).toContain("model-primary");
-    expect(html).toContain("primary · openai");
-    expect(html).toContain("model-primary 已是工作区默认模型");
-    expect(html).toContain('aria-pressed="true"');
-    expect(html).toContain('aria-checked="true"');
-    expect(html).toContain("backup · openrouter");
+describe("ComposerModelControl", () => {
+  test("Agent 默认方案只显示默认，实际名称留在悬停提示", () => {
+    const renderer = create(<ComposerModelControl {...ready} isAgentDefault name="通用方案" onOpen={() => {}} />);
+    try {
+      expect(renderer.root.findAllByType("span").at(1)?.children).toEqual(["默认"]);
+      expect(renderer.root.findByType("button").props["aria-label"]).toContain("通用方案");
+    } finally { act(() => renderer.unmount()); }
   });
 
-  test("在对应模型按钮内展示配置错误并禁止选择和设为默认", () => {
-    const html = renderToStaticMarkup(
-      <ComposerModelControl
-        controlRef={React.createRef<HTMLDivElement>()}
-        providers={[
-          {
-            provider_id: "backup_4",
-            model: "gpt-5.6-luna",
-            custom_llm_provider: "chatgpt",
-            workspace_default: false,
-            available: false,
-            configuration_error: "Codex 认证缺少可用账号信息",
-          },
-        ]}
-        currentProviderId="backup_4"
-        open
-        disabled={false}
-        onToggle={() => undefined}
-        onClose={() => undefined}
-        onSelect={() => undefined}
-        onSetWorkspaceDefault={() => undefined}
-        onKeyDown={() => undefined}
-      />,
-    );
+  test("显示方案名称，选择交给宿主", async () => {
+    let opened = 0;
+    const renderer = create(<ComposerModelControl {...ready} name="备用方案" onOpen={() => { opened++; }} />);
+    try {
+      expect(renderer.root.findAllByType("span").at(1)?.children).toEqual(["备用方案"]);
+      await act(async () => { await renderer.root.findByType("button").props.onClick({ currentTarget: {}, shiftKey: false }); });
+      expect(opened).toBe(1);
+      expect(renderer.root.findAllByProps({ role: "menuitemradio" })).toHaveLength(0);
+    } finally { act(() => renderer.unmount()); }
+  });
+  test("普通点击传入原按钮，Shift 点击省略锚点进入快捷选择", async () => {
+    const anchors: unknown[] = [];
+    const anchor = {};
+    const renderer = create(<ComposerModelControl {...ready} name="主方案" onOpen={value => { anchors.push(value); }} />);
+    try {
+      for (const shiftKey of [false, true]) await act(async () => {
+        await renderer.root.findByType("button").props.onClick({ currentTarget: anchor, shiftKey });
+      });
+      expect(anchors).toEqual([anchor, undefined]);
+      expect(renderer.root.findByType("button").props["aria-expanded"]).toBe(false);
+    } finally { act(() => renderer.unmount()); }
+  });
+  test("失效绑定保留身份与错误，仍可打开宿主重新选择", () => {
+    const html = renderToStaticMarkup(<ComposerModelControl {...ready}
+      invalid isAgentDefault name="removed-plan" onOpen={() => {}} />);
+    expect(html).toContain("removed-plan");
+    expect(html).toContain("configuration-error");
+    expect(html).not.toContain('disabled=""');
+  });
 
-    expect(html).toContain("配置错误：Codex 认证缺少可用账号信息");
-    expect(html).toContain("composer-model-pill configuration-error");
-    expect(html.match(/disabled=""/g)?.length).toBe(2);
-    expect(html).toContain('role="alert"');
+  test("确认中的方案不能重复开启选择器", async () => {
+    let opened = 0;
+    const renderer = create(<ComposerModelControl {...ready} pending name="主方案" onOpen={() => { opened++; }} />);
+    try {
+      const button = renderer.root.findByType("button");
+      expect(button.props["aria-busy"]).toBe(true);
+      await act(async () => { await button.props.onClick({ currentTarget: {}, shiftKey: false }); });
+      expect(opened).toBe(0);
+    } finally { act(() => renderer.unmount()); }
   });
 });

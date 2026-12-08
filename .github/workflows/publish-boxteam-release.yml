@@ -4,141 +4,174 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的 Git tag，例如 v0.1.0"
-        required: true
+        description: "已验收的固定发布标签"
         type: string
+        required: true
+      online-source:
+        description: "允许在线升级的已验收 Windows 来源提交 SHA，可用空格分隔。首个离线版本留空。"
+        type: string
+        required: false
+      sequence:
+        description: "Windows 渠道发布序号"
+        type: string
+        required: false
+      expires-at:
+        description: "Windows 渠道有效期（UTC ISO 时间）"
+        type: string
+        required: false
 
 permissions:
   contents: write
 
 jobs:
   package-linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
-          submodules: true
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.11"
-
-      - uses: astral-sh/setup-uv@v6
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - run: bun install --frozen-lockfile
-      - run: bun run worktree create release HEAD
-      - run: bun run package:linux-x64
-        working-directory: out/worktrees/release
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: boxteam-linux-x64-release
-          path: |
-            out/worktrees/release/out/packaging/linux-x64/tarballs/*.tgz
-            out/worktrees/release/out/packaging/linux-x64/release-assets/*.tgz
-            out/worktrees/release/out/packaging/linux-x64/build-result.json
-            out/worktrees/release/out/packaging/linux-x64/size-report.json
-          if-no-files-found: error
-          compression-level: 0
+    uses: ./.github/workflows/package-linux-x64.yml
+    with:
+      ref: ${{ inputs.tag }}
 
   package-windows:
-    runs-on: windows-2022
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
-          submodules: true
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.11"
-
-      - uses: astral-sh/setup-uv@v6
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - run: bun install --frozen-lockfile
-      - run: bun run worktree create release HEAD
-      - run: bun run package:windows-x64
-        working-directory: out/worktrees/release
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: boxteam-windows-x64-release
-          path: |
-            out/worktrees/release/out/packaging/windows-x64/tarballs/*.tgz
-            out/worktrees/release/out/packaging/windows-x64/release-assets/*.tgz
-            out/worktrees/release/out/packaging/windows-x64/standalone/*.zip
-            out/worktrees/release/out/packaging/windows-x64/build-result.json
-            out/worktrees/release/out/packaging/windows-x64/size-report.json
-          if-no-files-found: error
-          compression-level: 0
+    uses: ./.github/workflows/package-windows-x64.yml
+    with:
+      ref: ${{ inputs.tag }}
+      channel-url: ${{ vars.BOXTEAM_COMPONENT_URL }}
+      channel-name: stable
+      channel-public-key: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
 
   publish:
     needs: [package-linux, package-windows]
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, boxteam-release]
+    environment: boxteam-release
+    concurrency:
+      group: boxteam-public-release
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag }}
+          fetch-depth: 0
+          submodules: true
 
-      - uses: actions/download-artifact@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          name: boxteam-linux-x64-release
-          path: artifacts/linux-x64
+          bun-version: "1.3.11"
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: boxteam-windows-x64-release
-          path: artifacts/windows-x64
+      - uses: astral-sh/setup-uv@v6
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
-      - name: 检查版本与 Release 资产
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          test "${RELEASE_TAG#v}" = "$(node --input-type=module -e "import('./packaging/runtime/versions.mjs').then(({BOXTEAM_VERSION}) => process.stdout.write(BOXTEAM_VERSION))")"
-          test "$(find artifacts/linux-x64/release-assets -maxdepth 1 -name '*.tgz' | wc -l)" = 1
-          test "$(find artifacts/windows-x64/release-assets -maxdepth 1 -name '*.tgz' | wc -l)" = 1
-          test "$(find artifacts/windows-x64/standalone -maxdepth 1 -name '*.zip' | wc -l)" = 1
-          test "$(find artifacts/linux-x64/tarballs -maxdepth 1 -name '*.tgz' | wc -l)" = 2
-          test "$(find artifacts/windows-x64/tarballs -maxdepth 1 -name '*.tgz' | wc -l)" = 2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: boxteam-*-unsigned
+          path: artifacts
 
-      - name: 创建或更新 GitHub Release
+      - run: bun install --frozen-lockfile
+      - run: bun run worktree create release HEAD --no-setup
+      - run: bun run worktree setup release --scopes=root
+      - run: git fetch origin 'refs/boxteam/releases/*:refs/boxteam/releases/*'
+
+      - name: 发布固定组件、Windows 渠道和 npm 入口
         env:
           GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SIGNING_KEY: ${{ secrets.BOXTEAM_COMPONENT_SIGNING_KEY }}
+          PUBLIC_KEY: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
+          COMPONENT_URL: ${{ vars.BOXTEAM_COMPONENT_URL }}
+          COMPONENT_STORAGE: ${{ vars.BOXTEAM_COMPONENT_STORAGE }}
           RELEASE_TAG: ${{ inputs.tag }}
+          ONLINE_SOURCES: ${{ inputs.online-source }}
+          CHANNEL_SEQUENCE: ${{ inputs.sequence }}
+          CHANNEL_EXPIRES_AT: ${{ inputs.expires-at }}
         run: |
           set -euo pipefail
+          : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}" "${COMPONENT_URL:?}" "${COMPONENT_STORAGE:?}"
+          [[ "$COMPONENT_URL" == https://*/ && "$COMPONENT_STORAGE" == /* && -d "$COMPONENT_STORAGE" ]]
+          [[ "$RELEASE_TAG" == "v$(jq -r .version package.json)" ]]
+          read -r -a commits <<< "$ONLINE_SOURCES"
+          arguments=()
+          if [[ "${#commits[@]}" -gt 0 ]]; then
+            [[ "$CHANNEL_SEQUENCE" =~ ^[1-9][0-9]*$ && -n "$CHANNEL_EXPIRES_AT" ]]
+            node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+            for commit in "${commits[@]}"; do
+              [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+              bun run --silent release:policy compare "$commit" "$RELEASE_TAG" |
+                jq -e '.source_in_release_window and all(.contracts[]; .status == "unchanged")' >/dev/null
+              arguments+=(--from "$commit")
+            done
+          else
+            [[ -z "$CHANNEL_SEQUENCE" && -z "$CHANNEL_EXPIRES_AT" ]]
+          fi
+          key="$(mktemp "${RUNNER_TEMP}/boxteam-component-key.XXXXXX")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          cmp <(openssl pkey -in "$key" -pubout -outform DER) <(printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -outform DER)
+          unset SIGNING_KEY
+
+          publish_component() {
+            bun run release:components --project-root "$PWD/out/worktrees/release" \
+              --component-output "$1" --destination "$COMPONENT_STORAGE" --signing-key "$key" "${@:2}"
+          }
+
+          windows=artifacts/boxteam-windows-x64-unsigned
+          linux=artifacts/boxteam-linux-x64-unsigned
+          publish_component "$linux/component-release" --npm-component-url "$COMPONENT_URL" > "$linux/component-release/publication.json"
+          publish_component "$windows/component-release" > "$windows/component-release/publication.json"
+          for publication in "$linux/component-release/publication.json" "$windows/component-release/publication.json"; do
+            object="$(jq -r .manifest "$publication")"
+            digest="$(jq -r .sha256 "$publication")"
+            actual="$(curl --fail --silent --show-error --max-time 60 "$COMPONENT_URL$object" | sha256sum | cut -d ' ' -f 1)"
+            [[ "$actual" == "$digest" ]]
+          done
+
+          mapfile -t assets < <(find "$windows" -type f \( -name '*.exe.sha256' -o -name '*-setup.exe' -o -path '*/release-assets/*.tgz' -o -path '*/standalone/*.zip' \) | sort)
+          [[ "${#assets[@]}" == 4 ]]
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --title "BoxTeam $RELEASE_TAG" --generate-notes
           fi
-          gh release upload "$RELEASE_TAG" \
-            artifacts/linux-x64/release-assets/*.tgz \
-            artifacts/windows-x64/release-assets/*.tgz \
-            artifacts/windows-x64/standalone/*.zip \
-            --clobber
+          for asset in "${assets[@]}"; do
+            name="${asset##*/}"
+            if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+              actual="$(gh release download "$RELEASE_TAG" --pattern "$name" --output - | sha256sum | cut -d ' ' -f 1)"
+              [[ "$actual" == "$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]
+            else
+              gh release upload "$RELEASE_TAG" "$asset"
+            fi
+          done
 
-      - name: 发布 npm 下载器包
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          test -n "${NODE_AUTH_TOKEN}"
-          npm publish artifacts/linux-x64/tarballs/boxteam-runtime-linux-x64-*.tgz --access public
-          npm publish artifacts/windows-x64/tarballs/boxteam-runtime-windows-x64-*.tgz --access public
-          npm publish artifacts/linux-x64/tarballs/boxteam-[0-9]*.tgz --access public
+          npm_pack() {
+            local archive="$1" spec expected current output
+            spec="$(tar -xOf "$archive" package/package.json | jq -r '.name + "@" + .version')"
+            expected="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+            output="$(mktemp "${RUNNER_TEMP}/boxteam-npm-view.XXXXXX")"
+            if current="$(npm view "$spec" dist.integrity 2>"$output")"; then
+              if [[ -z "$current" ]]; then
+                npm publish "$archive" --access public
+              else
+                [[ "$current" == "$expected" ]]
+              fi
+            elif grep -q 'E404' "$output"; then
+              npm publish "$archive" --access public
+            else
+              cat "$output" >&2
+              rm -f "$output"
+              return 1
+            fi
+            rm -f "$output"
+            for delay in 0 1 2 4 8; do
+              sleep "$delay"
+              current="$(npm view "$spec" dist.integrity)" && [[ "$current" == "$expected" ]] && return
+            done
+            return 1
+          }
+
+          version="${RELEASE_TAG#v}"
+          npm_pack "$windows/runtime/tarballs/boxteam-runtime-windows-x64-$version.tgz"
+          npm_pack "$linux/component-release/npm-tarballs/boxteam-runtime-linux-x64-$version.tgz"
+          npm_pack "$linux/tarballs/boxteam-$version.tgz"
+
+          if [[ "${#arguments[@]}" -gt 0 ]]; then
+            publish_component "$windows/component-release" --channel stable \
+              --sequence "$CHANNEL_SEQUENCE" --expires-at "$CHANNEL_EXPIRES_AT" "${arguments[@]}"
+          fi

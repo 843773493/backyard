@@ -1,18 +1,20 @@
-"""真实 admission→prepare→seal→冷恢复的 notice 消费闭包。"""
+"""真实 admission、seal 与冷恢复的上下文边界。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import sqlite3
+import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.core.execution_admission_context import execution_admission_scope
@@ -20,10 +22,9 @@ from app.core.identifier import create_uuid_hex
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.prefix_epoch import EpochReason
-from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import InternalExecutionIntent
-from app.domain.itemized.hashing import canonical_json_bytes, content_hash, sha256_jcs
+from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ItemProvenanceRelation,
@@ -32,9 +33,19 @@ from app.domain.itemized.identity.item_projection import (
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.prompting.factory import PromptSection, internal_message_factory
+from app.services.business.runtime_reminder import (
+    submit_execution_interruption_reminder,
+)
+from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
+    ToolProtocolBoundary,
+)
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    message_snapshot,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
@@ -42,14 +53,19 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceDescriptor,
     ContextSourceManager,
 )
+from app.services.infrastructure.rollout_context.storage.catalog import (
+    items as catalog_items,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
+    context_notice_metadata,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.itemized_projection_helpers import (
+from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
-from tests.support.rollout.view_mutations import mutate_view_members
 
 
 @dataclass
@@ -92,11 +108,12 @@ class NoticeCase:
         return accepted, self.saver.execution_admission(self.session, thread_id=self.thread,
                                                        execution_id=accepted["initial_execution_id"])
 
-    def prepare(self, admission, key, *, manager=None) -> ContextAssemblySnapshot:
+    def prepare(self, admission, key, *, manager=None, register_call=True, request_messages=()) -> ContextAssemblySnapshot:
         with self.scope(admission):
             prepared = self.saver.prepare_context_for_provider(
                 self.session, self.thread, turn_id=admission.turn_id, execution_id=admission.execution_id,
                 plan_creation_idempotency_key=key, seal_idempotency_key="seal:" + key,
+                request_messages=request_messages,
                 context_source_manager=manager if manager is not None else ContextSourceManager(
                     owner=ContextSourceOwnerKey(self.session, self.thread), control_state_port=self.saver),
                 tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
@@ -104,6 +121,8 @@ class NoticeCase:
                 **self.activation(self.saver, plan_creation_idempotency_key=key),
             )
             snapshot = prepared["snapshot"]
+            if not register_call:
+                return snapshot
             with self.saver._storage.storage.read_connection(self.session, self.thread, "") as connection:
                 attempt = connection.execute("SELECT COALESCE(MAX(attempt),0)+1 FROM model_calls WHERE execution_id=?",
                                              (admission.execution_id,)).fetchone()[0]
@@ -148,12 +167,36 @@ def notice_case(request, session_bundle_factory, frozen_provider_wire, frozen_pr
                       frozen_provider_wire, frozen_provider_activation)
 
 
-@pytest.fixture(params=["user_turn", "internal"])
+def test_internal_context_marker_has_execution_boundary_without_turn_root(notice_case):
+    case = notice_case
+    admission, _intent = case.internal("marker-boundary")
+    manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
+    manager.register(ContextSourceDescriptor(source_id="instruction:internal-marker", source_kind="agent_instructions",
+        name="内部执行指引", description="内部执行指引", internal_locator="instruction-producer://internal-marker",
+        root_placement="root_eligible"), tracking_status="tracked")
+    manager.observe("instruction:internal-marker", "内部执行当时的冻结规则", revision="internal:1")
+    snapshot = case.prepare(admission, "internal-marker-prepare", manager=manager)
+    case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+        model_call_id=snapshot.model_call_id, outcome="unknown", dispatch_state="dispatched")
+    with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
+        rows = context_notice_metadata(connection, snapshot.active_view_id, turn_ids=[],
+            execution_ids=[admission.execution_id])
+    assert len(rows) == 1
+    assert rows[0].turn_id is None
+    assert rows[0].anchor == "before_model_call"
+    assert rows[0].anchor_ordinal is not None
+    assert rows[0].item_id is None
+
+
+@pytest.fixture(params=["turn", "internal"])
 def fenced_checkpoint(notice_case, request):
     case = notice_case
-    if request.param == "user_turn":
+    if request.param == "turn":
         _accepted, admission = case.user("fence-reader")
-        root = case.saver._storage.executions.accepted_user_input(admission)
+        stored_admission, root = case.saver._storage.executions.accepted_user_input(
+            admission.session_id, thread_id=admission.thread_id, job_id=admission.job_id,
+        )
+        assert stored_admission == admission
     else:
         admission, intent = case.internal("fence-reader")
         root, = case.saver._storage.storage.read_items(case.session, case.thread, item_ids=(intent.notice_item_id,))
@@ -214,8 +257,8 @@ def test_latest_checkpoint_rechecks_current_and_future_admission_after_success(f
         original_database = tuple(connection.iterdump())
         canonical = case.saver._storage.storage.jsonl_path(case.session, thread_id=case.thread)
         original_bytes = canonical.read_bytes()
-        error = ("user_turn execution admission preimage 与 acceptance 不一致"
-                 if corrupt_current and admission.execution_origin == "user_turn"
+        error = ("任务执行 admission preimage 与 acceptance 不一致"
+                 if corrupt_current and admission.execution_origin == "turn"
                  else "internal admission hash 与冻结 request 不一致")
         with case.scope(admission), pytest.raises(RuntimeError, match=error):
             case.saver.get_tuple(config)
@@ -228,32 +271,50 @@ def _wire_ids(snapshot):
                  if frame.item_refs[0].ref_type == "canonical_item")
 
 
-def test_acceptance_freezes_ordered_notice_outputs_cut_and_replay(notice_case):
+def test_acceptance_replay_does_not_select_unsealed_private_output(notice_case, monkeypatch):
     case = notice_case
     internal, intent = case.internal("old")
     output_id = case.output(internal, "old")
     first, admission = case.user("first")
     frozen = case.metadata(first)
-    selected = frozen["runtime_notice_selection"]
-    assert [item["notice_item_id"] for item in selected["notices"]] == [intent.notice_item_id]
-    assert selected["notices"][0]["private_output_item_ids"] == [output_id]
-    assert selected["notices"][0]["execution_id"] == internal.execution_id
-    assert first["admission_payload_hash"] != selected["selection_hash"]
-    assert content_hash("text", "真正的用户输入") != selected["selection_hash"]
+    assert frozen == {"accepted_ingress_id": "ingress-first", "turn_id": admission.turn_id}
     late_output = case.output(internal, "late")
     _late_admission, late_intent = case.internal("late")
+    storage = case.saver._storage.storage
+    canonical = storage.jsonl_path(case.session, thread_id=case.thread)
+    with storage.read_connection(case.session, case.thread, "") as connection:
+        private_ranges = connection.execute(
+            "SELECT jsonl_offset, jsonl_offset+jsonl_length FROM item_catalog WHERE item_id IN (?,?)",
+            (output_id, late_output),
+        ).fetchall()
+    assert len(private_ranges) == 2
+    reads = []
+    open_path = Path.open
+
+    def observe_open(path, mode="r", *args, **kwargs):
+        stream = open_path(path, mode, *args, **kwargs)
+        if path == canonical and mode == "rb":
+            read = stream.read
+
+            def observe_read(size=-1):
+                start = stream.tell()
+                data = read(size)
+                reads.append((start, start + len(data)))
+                return data
+
+            stream.read = observe_read
+        return stream
+
+    monkeypatch.setattr(Path, "open", observe_open)
     replay, repeated_admission = case.user("first")
     assert replay["idempotent"] and repeated_admission == admission
     assert case.metadata(replay) == frozen
-    second, _ = case.user("second")
-    later = case.metadata(second)["runtime_notice_selection"]
-    assert [item["notice_item_id"] for item in later["notices"]] == [intent.notice_item_id, late_intent.notice_item_id]
-    assert later["notices"][0]["private_output_item_ids"] == [output_id, late_output]
-    assert case.rows() == []
     sealed = case.prepare(admission, "first-user-with-late-admission")
     assert {intent.notice_item_id, output_id, late_output, late_intent.notice_item_id}.isdisjoint(_wire_ids(sealed))
-    assert sealed.seal_binding.notice_acceptance.selection_hash == selected["selection_hash"]
+    assert first["root_input_item_id"] in _wire_ids(sealed)
+    assert sealed.seal_binding.notice_acceptance is None
     assert case.metadata(first) == frozen
+    assert case.rows() == []
     case.restart()
     with case.scope(admission), case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
         view_id = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchone()[0]
@@ -261,56 +322,339 @@ def test_acceptance_freezes_ordered_notice_outputs_cut_and_replay(notice_case):
             case.session, case.thread, "", view_id, connection=connection, execution_fenced=True,
         )
     assert all(message.id not in {intent.message_id, late_intent.message_id, "private-old", "private-late"} for message in restored)
+    assert reads
+    assert not [(start, end) for start, end in reads
+                if any(start < private_end and private_start < end for private_start, private_end in private_ranges)]
 
 
-def test_continuous_internal_prefix_then_first_user_removes_private_wire_once(notice_case):
+@pytest.mark.parametrize("additional_items", [0, 64])
+@pytest.mark.parametrize("scenario", ["next-turn", "tool-loop", "touched-old-pair", "removed-carrier"])
+def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
+    notice_case, monkeypatch, request, additional_items: int, scenario: str,
+):
     case = notice_case
-    internal_a, intent_a = case.internal("a")
-    first = case.prepare(internal_a, "internal-a-first")
-    output_a = case.output(internal_a, "a")
-    with_output = case.prepare(internal_a, "internal-a-output")
-    internal_b, intent_b = case.internal("b")
-    second = case.prepare(internal_b, "internal-b")
-    assert second.seal_binding.prefix.state.frames[:len(with_output.seal_binding.prefix.state.frames)] == with_output.seal_binding.prefix.state.frames
-    assert {intent_a.notice_item_id, output_a, intent_b.notice_item_id}.issubset(_wire_ids(second))
-    output_b = case.output(internal_b, "b")
-    last_internal = case.prepare(internal_b, "internal-b-output")
-    old_sealed_bytes = canonical_json_bytes(last_internal.to_dict())
+    internal, _intent = case.internal("prior")
+    before = case.prepare(internal, "prior-first")
+    case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+        model_call_id=before.model_call_id, outcome="completed", dispatch_state="completed")
+    output_id = case.output(internal, "prior")
+    for index in range(additional_items):
+        case.output(internal, f"prior-{index}")
+    prior_seal = case.prepare(internal, "prior-result")
+    case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+        model_call_id=prior_seal.model_call_id, outcome="completed", dispatch_state="completed")
+    assert output_id in _wire_ids(prior_seal)
+    old_sealed_bytes = canonical_json_bytes(prior_seal.to_dict())
+    abandoned, _ = case.internal("abandoned")
+    unsent = case.prepare(abandoned, "prior-unsent", register_call=False)
+    abandoned_item, = set(_wire_ids(unsent)) - set(_wire_ids(prior_seal))
+    case.saver._storage.assemblies.interrupt_unsent_context(unsent)
+    earlier, reminder_owner = case.user("interrupted")
+    submit_execution_interruption_reminder(
+        checkpointer=case.saver, session_id=case.session, thread_id=case.thread,
+        active_tool_name=None, event_identity="warm-prefix", execution_id=reminder_owner.execution_id,
+    )
+    reminder_id = "item-checkpoint:interrupt:warm-prefix"
     accepted, user = case.user("user")
-    frozen = case.metadata(accepted)
+    messages = ()
+    predecessor = prior_seal
+    tool_loop = scenario != "next-turn"
+    if tool_loop:
+        emitting = case.prepare(user, "user-before-tool")
+        case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+            model_call_id=emitting.model_call_id, outcome="completed", dispatch_state="completed")
+        earlier_pair = (
+            AIMessage(content="", id="earlier-assistant", response_metadata={"model_call_id": emitting.model_call_id},
+                      tool_calls=[{"name": "read_file", "args": {"path": "AGENTS.md"}, "id": "earlier-read"}]),
+            ToolMessage(content="首次工具结果", id="earlier-tool", tool_call_id="earlier-read", name="read_file"),
+        )
+        root_message = HumanMessage(
+            content="真正的用户输入", id=accepted["root_input_item_id"].removeprefix("item-"),
+        )
+
+        def put_messages(key, messages, config):
+            checkpoint = empty_checkpoint()
+            checkpoint["id"] = key
+            checkpoint["updated_channels"] = ["messages"]
+            checkpoint["channel_values"] = {"messages": message_snapshot(list(messages))}
+            checkpoint["channel_versions"] = {"messages": key}
+            with case.scope(user):
+                return case.saver.put(config, checkpoint, {"source": "loop"}, checkpoint["channel_versions"])
+
+        config = put_messages("tool-prefix", (root_message, *earlier_pair),
+                              {"configurable": {"thread_id": case.thread, "checkpoint_ns": ""}})
+        predecessor = case.prepare(user, "user-with-tool", request_messages=earlier_pair)
+        case.saver.update_model_call_outcome(case.session, thread_id=case.thread,
+            model_call_id=predecessor.model_call_id, outcome="completed", dispatch_state="completed")
+        emitting_id = emitting.model_call_id if scenario == "touched-old-pair" else predecessor.model_call_id
+        messages = (
+            AIMessage(content="", id="warm-assistant", response_metadata={"model_call_id": emitting_id}, tool_calls=[
+                {"name": "read_file", "args": {"path": "README.md"}, "id": "warm-read"},
+            ]),
+            ToolMessage(content="本次工具结果", id="warm-tool", tool_call_id="warm-read", name="read_file"),
+        )
+        with case.scope(user):
+            case.saver.ensure_request_items(case.session, case.thread, turn_id=user.turn_id,
+                                           execution_id=user.execution_id, messages=messages)
+        retained_pair = earlier_pair[:1] if scenario == "removed-carrier" else earlier_pair
+        put_messages("tool-successor", (root_message, *retained_pair, *messages), config)
+        with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
+            assert connection.execute(
+                "SELECT json_extract(payload_json,'$.context_append_only') FROM control_events "
+                "WHERE checkpoint_id='tool-successor' AND control_kind='checkpoint_created'",
+            ).fetchone() == (int(scenario != "removed-carrier"),)
     case.restart()
-    sealed = case.prepare(user, "user-first")
-    assert sealed.seal_binding.prefix.state.epoch.reason == EpochReason.RUNTIME_NOTICE_CONSUMED
-    assert sealed.seal_binding.prefix.state.epoch.ordinal == first.seal_binding.prefix.state.epoch.ordinal + 1
-    removed = {intent_a.notice_item_id, intent_b.notice_item_id, output_a, output_b}
-    assert removed.isdisjoint(_wire_ids(sealed))
-    assert removed.issubset(_wire_ids(last_internal))
-    assert case.rows() == [("runtime_notice_consumed", None, None, None, accepted["commit_id"],
-                           frozen["runtime_notice_selection"]["selection_hash"], "consumed", sealed.assembly_id)]
-    again = case.prepare(user, "user-second")
-    assert again.seal_binding.prefix.state.epoch == sealed.seal_binding.prefix.state.epoch
-    assert len(case.rows()) == 1
-    overlapping, next_user = case.user("queued")
-    assert case.metadata(overlapping)["runtime_notice_selection"]["notices"] == frozen["runtime_notice_selection"]["notices"]
-    next_seal = case.prepare(next_user, "queued-first")
-    assert next_seal.seal_binding.prefix.state.epoch == sealed.seal_binding.prefix.state.epoch
-    assert next_seal.seal_binding.notice_acceptance.acceptance_commit_id == overlapping["commit_id"]
-    assert next_seal.seal_binding.notice_acceptance.selection_hash == case.metadata(overlapping)["runtime_notice_selection"]["selection_hash"]
-    assert next_seal.seal_binding.prefix.consumed_transition is None
-    assert len(case.rows()) == 1
-    with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
-        assert {row[0] for row in connection.execute("SELECT item_id FROM item_catalog WHERE item_id IN (?,?,?,?)", tuple(removed))} == removed
-        assert all(row[0] == "display_only" for row in connection.execute(
-            "SELECT source_kind FROM context_view_items WHERE item_id IN (?,?,?,?)", tuple(removed)))
-    assert case.saver.load_context_source_rebuild_state(ContextSourceOwnerKey(case.session, case.thread)) is None
-    case.saver.converge_execution(case.session, thread_id=case.thread, turn_id=user.turn_id,
-        execution_id=user.execution_id, outcome="cancelled", turn_status="cancelled")
-    assert case.rows()[0][-1] == sealed.assembly_id
+    checkpoints = case.saver._storage.checkpoints
+    assemblies = case.saver._storage.assemblies
+    prefix_ids = frozenset(_wire_ids(predecessor))
+    body_reads = []
+    read_catalog_body = catalog_items.read_catalog_body
+
+    def observe_body(raw, **fields):
+        body_reads.append((fields["item_id"], len(raw)))
+        return read_catalog_body(raw, **fields)
+
+    samples = []
+    preflight_samples = []
+    preflight_query_plans = {}
+    bounded_selections = []
+    append_only = scenario in {"next-turn", "tool-loop"}
+    with case.scope(user), monkeypatch.context() as measure:
+        measure.setattr(catalog_items, "read_catalog_body", observe_body)
+        checkpoints.ensure_active_view_contains_turn_root(case.session, case.thread, turn_id=user.turn_id)
+        with case.saver._storage.storage.open_read_snapshot(case.session, case.thread, "") as read:
+            connection = read.connection
+            statement = None
+            instructions = 0
+            notice_instructions = 0
+            selection_instructions = 0
+            selection_start = 0
+            statements = {}
+            select_context = checkpoints.execution_context_selection
+
+            def observe_selection(*args, **kwargs):
+                nonlocal selection_instructions, selection_start
+                before = instructions
+                result = select_context(*args, **kwargs)
+                selection_instructions = instructions - before
+                if kwargs.get("sealed_prefix") is not None:
+                    selection_start = before
+                    bounded_selections.append(result[0])
+                return result
+
+            measure.setattr(checkpoints, "execution_context_selection", observe_selection)
+
+            def start_statement(sql):
+                nonlocal statement
+                statement = sql
+                if sql.startswith("WITH possible AS ("):
+                    statements["notice_candidates"] = sql
+                elif sql.startswith("SELECT assembly.assembly_id FROM context_assemblies assembly"):
+                    statements["predecessor_eligibility"] = sql
+                elif sql.startswith("SELECT item_id, context_ordinal FROM context_view_items"):
+                    statements["canonical_selection"] = sql
+                elif sql.startswith("WITH selected(sequence) AS (VALUES"):
+                    statements["tool_closure"] = sql
+
+            def count_instruction():
+                nonlocal instructions, notice_instructions
+                instructions += 1
+                if statement is statements.get("notice_candidates"):
+                    notice_instructions += 1
+                return 0
+
+            for _ in range(20):
+                body_reads.clear()
+                instructions = notice_instructions = 0
+                connection.set_trace_callback(start_statement)
+                connection.set_progress_handler(count_instruction, 1)
+                started = time.perf_counter_ns()
+                try:
+                    selected_predecessor = assemblies._latest_context_assembly_id_connection(
+                        connection, case.session, case.thread, checkpoint_ns="",
+                    )
+                    predecessor_instructions = instructions
+                    selected = checkpoints.committed_context_items(read, predecessor=predecessor)
+                    before_closure = instructions
+                    sequences = checkpoints.selected_context_message_sequences(read, items=selected)
+                    ToolProtocolBoundary(connection, sequences).validate(len(sequences))
+                finally:
+                    connection.set_trace_callback(None)
+                    connection.set_progress_handler(None, 0)
+                assert selected_predecessor == predecessor.assembly_id
+                if tool_loop:
+                    assert [item.semantic_kind for item in selected[-2:]] == ["tool_call", "tool_result"]
+                else:
+                    assert [item.item_id for item in selected[-2:]] == [reminder_id, accepted["root_input_item_id"]]
+                samples.append({
+                    "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                    "predecessor_vm_steps": predecessor_instructions,
+                    "selection_vm_steps": selection_instructions,
+                    "materialization_vm_steps": before_closure - predecessor_instructions - selection_instructions,
+                    "closure_vm_steps": instructions - before_closure,
+                    "notice_vm_steps": notice_instructions,
+                    "old_prefix_jsonl_bytes": sum(length for item_id, length in body_reads if item_id in prefix_ids),
+                })
+            plans = {name: connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                     for name, sql in statements.items()}
+            offsets = dict(connection.execute("SELECT item_id,jsonl_offset FROM item_catalog"))
+            ranges = [(item_id, offsets[item_id], offsets[item_id] + length) for item_id, length in body_reads]
+        check_preflight = case.saver._provider_preflight_closed
+
+        def observe_preflight(snapshot, admission, assembly_id):
+            nonlocal instructions, selection_instructions, selection_start
+            sql = []
+            instructions = selection_instructions = selection_start = 0
+            body_reads.clear()
+            connection = snapshot.connection
+            connection.set_trace_callback(sql.append)
+            connection.set_progress_handler(count_instruction, 1)
+            started = time.perf_counter_ns()
+            try:
+                closed = check_preflight(snapshot, admission, assembly_id)
+            finally:
+                connection.set_trace_callback(None)
+                connection.set_progress_handler(None, 0)
+            preflight_samples.append({
+                "closed": closed, "vm_steps": instructions,
+                "prefix_guard_vm_steps": selection_start or instructions,
+                "selection_vm_steps": selection_instructions,
+                "suffix_check_vm_steps": instructions - selection_start - selection_instructions if selection_start else 0,
+                "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                "jsonl_reads": tuple(body_reads),
+                "jsonl_ranges": [(item_id, offsets[item_id], offsets[item_id] + length) for item_id, length in body_reads],
+            })
+            for statement in sql:
+                if "refs.block_ordinal>=" in statement or "WITH changed(sequence)" in statement:
+                    preflight_query_plans[statement] = connection.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+            return closed
+
+        measure.setattr(case.saver, "_provider_preflight_closed", observe_preflight)
+        for _ in range(20):
+            assert case.saver.prepare_model_call_boundary(
+                case.session, case.thread, turn_id=user.turn_id, execution_id=user.execution_id,
+                messages=messages, validated_predecessors={}, load_predecessor=False,
+            ) == (None, None if append_only else predecessor)
+        assert {sample["closed"] for sample in preflight_samples} == {append_only}
+        if append_only:
+            new_items = ("item-warm-assistant", "item-warm-tool") if tool_loop else (
+                earlier["root_input_item_id"], reminder_id, accepted["root_input_item_id"],
+            )
+            assert bounded_selections == [new_items] * 20
+            assert all({item_id for item_id, _ in sample["jsonl_reads"]} <= set(new_items)
+                       for sample in preflight_samples), preflight_samples[-1]
+    elapsed = sorted(sample["milliseconds"] for sample in samples)
+    provider_closure_samples = []
+    provider_closure_plans = []
+    provider_projection_ms = []
+    probe_ns = 0
+    validate_boundary = preparation._validate_provider_tool_boundary
+    project_context = preparation._project_prepared_context
+
+    def observe_provider_closure(owner, snapshot, items, **binding):
+        nonlocal probe_ns
+        validate_boundary(owner, snapshot, items, **binding)
+        probe_started = time.perf_counter_ns()
+        connection = snapshot.connection
+        statements = []
+        instructions = 0
+
+        def count_instruction():
+            nonlocal instructions
+            instructions += 1
+            return 0
+
+        for _ in range(20):
+            statements.clear()
+            body_reads.clear()
+            instructions = 0
+            connection.set_trace_callback(statements.append)
+            connection.set_progress_handler(count_instruction, 1)
+            started = time.perf_counter_ns()
+            try:
+                validate_boundary(owner, snapshot, items, **binding)
+            finally:
+                connection.set_trace_callback(None)
+                connection.set_progress_handler(None, 0)
+            provider_closure_samples.append({
+                "milliseconds": (time.perf_counter_ns() - started) / 1_000_000,
+                "vm_steps": instructions,
+                "old_prefix_jsonl_bytes": sum(length for item_id, length in body_reads if item_id in prefix_ids),
+            })
+        provider_closure_plans.extend((sql, connection.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
+                                      for sql in statements)
+        probe_ns = time.perf_counter_ns() - probe_started
+
+    def observe_provider_projection(*args, **kwargs):
+        projection_started = time.perf_counter_ns()
+        result = project_context(*args, **kwargs)
+        provider_projection_ms.append((time.perf_counter_ns() - projection_started) / 1_000_000)
+        return result
+
+    appended_sequences = []
+    select_appended = case.saver._storage.storage.appended_tool_message_sequences
+
+    def observe_appended(connection, **selection):
+        sequences = select_appended(connection, **selection)
+        appended_sequences[:] = sequences if sequences is not None else []
+        return sequences
+
+    started = time.perf_counter_ns()
+    with monkeypatch.context() as observe:
+        observe.setattr(catalog_items, "read_catalog_body", observe_body)
+        observe.setattr(preparation, "_validate_provider_tool_boundary", observe_provider_closure)
+        observe.setattr(preparation, "_project_prepared_context", observe_provider_projection)
+        observe.setattr(case.saver._storage.storage, "appended_tool_message_sequences", observe_appended)
+        sealed = case.prepare(user, "user-first", request_messages=messages)
+    prepare_ms = (time.perf_counter_ns() - started - probe_ns) / 1_000_000
+    if tool_loop:
+        with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
+            message_ids = dict(connection.execute("SELECT message_sequence, message_id FROM messages"))
+        earlier_messages = ["earlier-assistant", "earlier-tool"] if scenario == "touched-old-pair" else []
+        assert [message_ids[sequence] for sequence in appended_sequences] == earlier_messages + ["warm-assistant", "warm-tool"]
+        assert any(sql.startswith("WITH selected(sequence) AS (VALUES") for sql, _ in provider_closure_plans)
+        assert all(0 < sample["vm_steps"] < 750 for sample in provider_closure_samples)
+        assert all(sample["old_prefix_jsonl_bytes"] == 0 for sample in provider_closure_samples)
+    assert len(provider_projection_ms) == 1
+    started = time.perf_counter_ns()
+    wire_bytes = canonical_json_bytes(sealed.request_hash_preimage)
+    encode_ms = (time.perf_counter_ns() - started) / 1_000_000
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    context.performance_dir.mkdir(parents=True, exist_ok=True)
+    (context.performance_dir / f"warm-prefix-{scenario}-{additional_items}.json").write_text(
+        json.dumps({
+            "additional_items": additional_items,
+            "prefix_items": len(prefix_ids),
+            "applied_predecessor_assembly_id": predecessor.assembly_id,
+            "unregistered_assembly_id": unsent.assembly_id,
+            "sealed_model_call_id": sealed.model_call_id,
+            "p50_ms": median(elapsed), "p95_ms": elapsed[18], "max_ms": elapsed[-1],
+            "query_plans": plans,
+            "last_sample_jsonl_ranges": ranges,
+            "early_provider_preflight_samples": preflight_samples,
+            "early_provider_preflight_query_plans": preflight_query_plans,
+            "prepare_and_seal_ms": prepare_ms,
+            "provider_closure_samples": provider_closure_samples,
+            "provider_closure_query_plans": provider_closure_plans,
+            "provider_request_materialization_ms": provider_projection_ms[0],
+            "full_request_encode_ms": encode_ms,
+            "encoded_request_bytes": len(wire_bytes),
+            "samples": samples,
+        }, indent=2), encoding="utf-8",
+    )
+    assert all(0 < sample["notice_vm_steps"] < 1000 for sample in samples)
+    assert max(sample["predecessor_vm_steps"] for sample in samples) < 400
+    prior = predecessor.seal_binding.prefix.state
+    current = sealed.seal_binding.prefix.state
+    assert current.epoch == prior.epoch
+    assert current.frames[:len(prior.frames)] == prior.frames
+    assert abandoned_item not in _wire_ids(sealed)
+    assert _wire_ids(sealed).count(reminder_id) == 1
+    assert _wire_ids(sealed).count(accepted["root_input_item_id"]) == 1
+    assert case.rows() == []
     assert canonical_json_bytes(case.saver.get_context_assembly(
-        case.session, case.thread, assembly_id=last_internal.assembly_id,
+        case.session, case.thread, assembly_id=prior_seal.assembly_id,
     ).to_dict()) == old_sealed_bytes
-    with pytest.raises(ValueError, match="turn_not_resumable"):
-        case.saver.resume_turn(case.session, thread_id=case.thread, job_id="resume-cancelled", turn_id=user.turn_id)
 
 
 def test_seal_failure_then_unknown_restart_retains_acceptance_owner(notice_case):
@@ -320,9 +664,8 @@ def test_seal_failure_then_unknown_restart_retains_acceptance_owner(notice_case)
     accepted, user = case.user("recover-user")
     frozen = case.metadata(accepted)
     with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        connection.execute("CREATE TRIGGER refuse_notice_consumption BEFORE INSERT ON context_epoch_transitions "
-            "WHEN NEW.reason='runtime_notice_consumed' BEGIN SELECT RAISE(ABORT,'notice-seal-rejected'); END")
-    with pytest.raises(sqlite3.IntegrityError, match="notice-seal-rejected"):
+        connection.execute("CREATE TRIGGER refuse_seal BEFORE INSERT ON context_assemblies BEGIN SELECT RAISE(ABORT,'seal-rejected'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="seal-rejected"):
         case.prepare(user, "recover-user-failed")
     assert case.rows() == []
     assert case.saver.runtime_execution_outcome(case.session, case.thread, user.execution_id) == "unknown"
@@ -330,16 +673,15 @@ def test_seal_failure_then_unknown_restart_retains_acceptance_owner(notice_case)
     assert case.user("recover-user")[0]["idempotent"]
     assert case.metadata(accepted) == frozen
     with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        connection.execute("DROP TRIGGER refuse_notice_consumption")
+        connection.execute("DROP TRIGGER refuse_seal")
     sealed = case.prepare(user, "recover-user-retry")
-    assert case.rows()[0][4] == accepted["commit_id"]
-    assert case.rows()[0][-1] == sealed.assembly_id
+    assert accepted["root_input_item_id"] in _wire_ids(sealed)
+    assert case.rows() == []
     with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
         assert connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (user.execution_id,)).fetchone() == (1,)
 
 
-@pytest.mark.parametrize("reason", ["rewind", "compaction"])
-def test_source_boundary_keeps_primary_reason_and_confirms_notice_in_same_seal(notice_case, reason):
+def test_real_rewind_consumes_only_its_source_transition(notice_case):
     case = notice_case
     internal, _intent = case.internal("source")
     case.prepare(internal, "source-internal")
@@ -347,23 +689,17 @@ def test_source_boundary_keeps_primary_reason_and_confirms_notice_in_same_seal(n
     checkpoint = empty_checkpoint()
     checkpoint["id"] = "checkpoint-source-boundary"
     checkpoint["channel_values"] = {"messages": [HumanMessage(content="真正的用户输入", id=accepted["root_input_item_id"].removeprefix("item-"))]}
-    if reason == "compaction":
-        checkpoint["channel_values"]["_summarization_event"] = {
-            "cutoff_index": 1, "cutoff_message_id": checkpoint["channel_values"]["messages"][-1].id,
-            "summary_message": HumanMessage(content="已完成的对话摘要", id="summary-notice-source"),
-        }
     checkpoint["channel_versions"] = {key: checkpoint["id"] for key in checkpoint["channel_values"]}
     with case.scope(user):
         config = case.saver.put({"configurable": {"thread_id": case.thread, "checkpoint_ns": ""}}, checkpoint,
-            {"source": "compaction" if reason == "compaction" else "loop", "step": 1}, checkpoint["channel_versions"])
-        if reason == "rewind":
-            case.saver.rewind(config, checkpoint_id=checkpoint["id"])
+            {"source": "loop", "step": 1}, checkpoint["channel_versions"])
+        case.saver.rewind(config, checkpoint_id=checkpoint["id"])
     sealed = case.prepare(user, "source-user-first")
-    assert sealed.seal_binding.prefix.state.epoch.reason.value == reason
+    assert sealed.seal_binding.prefix.state.epoch.reason == EpochReason.REWIND
     rows = case.rows()
     assert len(rows) == 1
-    assert rows[0][0] == reason and rows[0][1] == checkpoint["id"] and rows[0][2] > 0
-    assert rows[0][4] == accepted["commit_id"] and rows[0][-1] == sealed.assembly_id
+    assert rows[0][0] == "rewind" and rows[0][1] == checkpoint["id"] and rows[0][2] > 0
+    assert rows[0][4:6] == (None, None) and rows[0][-1] == sealed.assembly_id
     assert case.saver.load_context_source_rebuild_state(ContextSourceOwnerKey(case.session, case.thread)) is None
 
 
@@ -380,9 +716,9 @@ def test_v17_database_is_rejected_without_rewrite(notice_case):
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
 
 
-def test_three_typed_carriers_freeze_only_selected_private_output(notice_case):
+def test_three_typed_carriers_include_only_the_final_projection(notice_case):
     case = notice_case
-    internal, intent = case.internal("carriers")
+    internal, _intent = case.internal("carriers")
     initial = case.prepare(internal, "carriers-first")
     call_id = initial.model_call_id
     checkpoint_message_id = "checkpoint-shadow"
@@ -406,44 +742,10 @@ def test_three_typed_carriers_freeze_only_selected_private_output(notice_case):
     internal_seal = case.prepare(internal, "carriers-output")
     assert set(_wire_ids(internal_seal)) & {item.item_id for item in carriers} == {"item-carrier-final"}
     assert independent in _wire_ids(internal_seal)
-    accepted, user = case.user("carriers-user")
-    selection = case.metadata(accepted)["runtime_notice_selection"]
-    assert selection["notices"][0]["private_output_item_ids"] == ["item-carrier-final", independent]
-    sealed = case.prepare(user, "carriers-user-first")
-    assert {intent.notice_item_id, *(item.item_id for item in carriers)}.isdisjoint(_wire_ids(sealed))
-    assert independent not in _wire_ids(sealed)
     assert case.saver.execution_output(case.session, case.thread, internal.execution_id)[0] == "相同的私有正文\n私有输出 independent"
 
 
-@pytest.mark.parametrize("hidden_column", ["visible", "context_selected"])
-def test_acceptance_ignores_output_outside_frozen_head_selection(notice_case, hidden_column):
-    case = notice_case
-    internal, _intent = case.internal("membership")
-    selected_id = case.output(internal, "selected")
-    hidden_id = case.output(internal, "hidden")
-    with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        # 显式构造已提交 selection 的反例；仍经真实 acceptance 入口冻结。
-        mutate_view_members(connection, f"UPDATE context_view_items SET {hidden_column}=0 WHERE item_id=?", (hidden_id,))
-    accepted, _user = case.user("membership-user")
-    assert case.metadata(accepted)["runtime_notice_selection"]["notices"][0]["private_output_item_ids"] == [selected_id]
-
-
-def test_empty_notice_readback_rejects_detached_source_branch_after_restart(notice_case):
-    case = notice_case
-    accepted, _admission = case.user("empty")
-    metadata = case.metadata(accepted)
-    selection = metadata["runtime_notice_selection"]
-    assert selection["notices"] == []
-    selection["source_branch_id"] = "branch-detached"
-    selection["selection_hash"] = sha256_jcs({key: value for key, value in selection.items() if key != "selection_hash"})
-    with sqlite3.connect(case.saver._storage.storage.index_path(case.session, thread_id=case.thread)) as connection:
-        connection.execute("UPDATE storage_commits SET metadata_json=? WHERE commit_id=?", (canonical_json_bytes(metadata).decode(), accepted["commit_id"]))
-    case.restart()
-    with pytest.raises(RuntimeError, match="冻结 source view/branch 不一致"):
-        case.user("empty")
-
-
-def test_interrupted_resume_seals_original_acceptance_without_reselection(notice_case):
+def test_interrupted_resume_keeps_original_task_root(notice_case):
     case = notice_case
     internal, _intent = case.internal("resume")
     case.prepare(internal, "resume-internal")
@@ -457,17 +759,17 @@ def test_interrupted_resume_seals_original_acceptance_without_reselection(notice
     resumed = case.saver.resume_turn(case.session, thread_id=case.thread, job_id="job-resumed", turn_id=user.turn_id)
     resumed_admission = case.saver.execution_admission(case.session, thread_id=case.thread, execution_id=resumed["execution_id"])
     sealed = case.prepare(resumed_admission, "resume-user-seal")
-    assert sealed.seal_binding.notice_acceptance.acceptance_commit_id == accepted["commit_id"]
+    assert _wire_ids(sealed).count(accepted["root_input_item_id"]) == 1
     assert case.metadata(accepted) == frozen
-    assert case.rows()[0][4] == accepted["commit_id"]
+    assert case.rows() == []
 
 
 @pytest.mark.parametrize("outcome", ["cancelled", "failed"])
-def test_terminal_owner_before_seal_cannot_consume_next_acceptance(notice_case, outcome):
+def test_terminal_owner_before_seal_cannot_seal_next_task(notice_case, outcome):
     case = notice_case
     internal, _intent = case.internal("terminal")
     case.prepare(internal, "terminal-internal")
-    abandoned, user = case.user("abandoned")
+    _abandoned, user = case.user("abandoned")
     case.saver.converge_execution(case.session, thread_id=case.thread, turn_id=user.turn_id,
         execution_id=user.execution_id, outcome=outcome, turn_status=outcome)
     case.restart()
@@ -476,48 +778,12 @@ def test_terminal_owner_before_seal_cannot_consume_next_acceptance(notice_case, 
     assert case.rows() == []
     next_acceptance, next_admission = case.user("new-owner")
     sealed = case.prepare(next_admission, "new-owner-seal")
-    assert case.rows()[0][4] == next_acceptance["commit_id"] != abandoned["commit_id"]
-    assert sealed.seal_binding.notice_acceptance.acceptance_commit_id == next_acceptance["commit_id"]
-
-
-def test_notice_rebase_preserves_applied_untracked_root_and_tail_after_restart(notice_case):
-    case = notice_case
-    internal, _intent = case.internal("sources")
-    manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
-    for identity, placement, content in (("snapshot-root", "root_eligible", "已封存根来源"),
-                                         ("snapshot-tail", "tail_only", "已封存尾部来源")):
-        manager.register(ContextSourceDescriptor(source_id=identity, source_kind="skill", name=identity,
-            description=identity, internal_locator=f"runtime:{identity}", root_placement=placement), tracking_status="tracked")
-        manager.observe(identity, content, revision="snapshot:1")
-    previous = case.prepare(internal, "sources-internal", manager=manager)
-    previous_bytes = canonical_json_bytes(previous.to_dict())
-    for name in ("snapshot-root", "snapshot-tail"):
-        manager.load_skill(name, mode="untrack")
-    _accepted, user = case.user("sources-user")
-    case.restart()
-    sealed = case.prepare(user, "sources-user-first")
-    assert sealed.seal_binding.prefix.state.epoch.reason == EpochReason.RUNTIME_NOTICE_CONSUMED
-    assert {source.source_identity for source in sealed.seal_binding.root.sources} == {"snapshot-root"}
-    assert [(ref.source_identity, block.body) for frame in sealed.seal_binding.prefix.state.frames
-            if frame.role == "user" and frame.source_protocol is not None
-            for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)] == [
-        ("snapshot-tail", "已封存尾部来源"),
-    ]
-    assert sealed.seal_binding.source_revisions == ()
-    before, = parse_source_blocks(previous.seal_binding.root.content)
-    restored, = parse_source_blocks(sealed.seal_binding.root.content)
-    assert (before.source_identity, before.revision, before.body) == (
-        restored.source_identity, restored.revision, restored.body,
-    ) == ("snapshot-root", "snapshot:1", "已封存根来源")
-    assert (before.operation, before.source_tracking_at_seal) == ("activate", "tracked")
-    assert (restored.operation, restored.source_tracking_at_seal) == ("restore", "untracked")
-    assert canonical_json_bytes(case.saver.get_context_assembly(
-        case.session, case.thread, assembly_id=previous.assembly_id,
-    ).to_dict()) == previous_bytes
+    assert next_acceptance["root_input_item_id"] in _wire_ids(sealed)
+    assert case.rows() == []
 
 
 @pytest.mark.asyncio
-async def test_fork_copies_notice_epoch_without_source_boundary_and_new_user_binds_target_acceptance(
+async def test_fork_keeps_frozen_assembly_and_targets_its_own_next_task(
     notice_case, session_bundle_factory, fork_deadlines,
 ):
     case = notice_case
@@ -526,7 +792,7 @@ async def test_fork_copies_notice_epoch_without_source_boundary_and_new_user_bin
     accepted, user = case.user("fork-user")
     sealed = case.prepare(user, "fork-user-first")
     checkpoint = empty_checkpoint()
-    checkpoint["id"] = "checkpoint-after-notice-consumption"
+    checkpoint["id"] = "checkpoint-after-first-request"
     checkpoint["channel_values"] = {"messages": [
         HumanMessage(content="真正的用户输入", id=accepted["root_input_item_id"].removeprefix("item-")),
         AIMessage(content="公开回答", id="fork-public-answer", response_metadata={"model_call_id": sealed.model_call_id}),
@@ -547,5 +813,5 @@ async def test_fork_copies_notice_epoch_without_source_boundary_and_new_user_bin
     target = NoticeCase(target_saver, target_session, target_thread, case.sessions, case.wire, case.activation)
     target_accepted, target_user = target.user("fork-target")
     target_sealed = target.prepare(target_user, "fork-target-first")
-    assert target_sealed.seal_binding.notice_acceptance.acceptance_commit_id == target_accepted["commit_id"]
-    assert target_sealed.seal_binding.notice_acceptance != sealed.seal_binding.notice_acceptance
+    assert target_accepted["root_input_item_id"] in _wire_ids(target_sealed)
+    assert target_sealed.seal_binding.notice_acceptance is None

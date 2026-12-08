@@ -266,6 +266,7 @@ class WorkspaceStateStoreSnapshotMixin:
                 current_rows = connection.execute(
                     _SOURCE_LAYER_BASELINE_SELECT
                 ).fetchall()
+                current_rows = [row for row in current_rows if str(row[0]) in expected_sources]
                 current_keys = {str(row[0]) for row in current_rows}
                 if current_keys != set(expected_sources):
                     raise ConfigConflictError(
@@ -464,6 +465,7 @@ class WorkspaceStateStoreSnapshotMixin:
                         "Workspace active promotion 的 apply journal CAS 失败"
                     )
             connection.execute("COMMIT")
+            self.config_event_notifications.notify()
         result = self.get_active_config_snapshot(config_domain)
         if result is None:
             raise RuntimeError(f"active snapshot promotion 后无法读取: {config_domain}")

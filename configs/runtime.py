@@ -1,18 +1,26 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import cast
 
 import jsonschema
 from referencing.exceptions import Unresolvable
 
 from app.core.config_migration_guard import require_settled_config_migration
 from app.core.config_sources import parse_stable_config_file, read_stable_config_file
+from app.domain.context_compaction import CompactionPolicy
+from app.services.infrastructure.compaction_policy.models import (
+    parse_trusted_catalog_sources,
+)
 from app.services.infrastructure.config.policy import (
     gateway_config_policy,
     validate_policy_manifest,
     workspace_config_policy,
 )
+from configs import WORKSPACE_CONFIG_VERSION
+from configs.inheritance.merge import SettingsMerger
+from configs.inheritance.values import FieldOrigin, freeze, thaw
 
 
 def read_jsonc_object(path: Path) -> dict[str, object]:
@@ -26,17 +34,15 @@ def read_jsonc_object(path: Path) -> dict[str, object]:
 def merge_json_objects(
     base: dict[str, object],
     override: dict[str, object],
+    *,
+    schema: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """递归合并对象；标量和数组由高优先级配置整体覆盖。"""
-
-    result = dict(base)
-    for key, value in override.items():
-        base_value = result.get(key)
-        if isinstance(base_value, dict) and isinstance(value, dict):
-            result[key] = merge_json_objects(base_value, value)
-        else:
-            result[key] = value
-    return result
+    """配置 owner 提供 schema；值与来源共用节点合并，不按业务路径特判。"""
+    merger = SettingsMerger(schema if schema is not None else {})
+    value, origins = merger.merge(None, freeze(base), origin=FieldOrigin("base", "", ()))
+    value, origins = merger.merge(value, freeze(override), origin=FieldOrigin("override", "", ()),
+                                  inherited_origins=origins)
+    return cast(dict[str, object], thaw(value, origins=origins))
 
 
 def validate_config(
@@ -60,14 +66,23 @@ def _structural_location(document: object, path: Iterable[str | int]) -> str:
     return location
 
 
+def validate_config_document_payload(
+    config: dict[str, object], *, schema: dict[str, object],
+) -> dict[str, object]:
+    """只校验本地节点文档；可达父链与完整有效值由所属 Graph owner 校验。"""
+    if schema.get("x-boxteam-config-domain") == "workspace":
+        require_current_workspace_config(config)
+    return _validate_config_schema(config, schema=schema)
+
+
 def validate_config_payload(
     config: dict[str, object], *, schema: dict[str, object],
 ) -> dict[str, object]:
-    """运行时唯一校验入口；公开诊断不复制源文，完整细节留在原始异常链。"""
-    schema_domain = schema.get("x-boxteam-config-domain")
-    if schema_domain == "workspace":
+    """只校验业务 API 的 flat 投影，不从投影重建配置图或模型解析器。"""
+    domain = schema.get("x-boxteam-config-domain")
+    if domain == "workspace":
         require_current_workspace_config(config)
-    if schema_domain == "gateway":
+    if domain == "gateway":
         features = config.get("features")
         if isinstance(features, dict) and "session_generators" in features:
             raise ValueError("Gateway 生成器轮询配置已迁入工作区；停止服务后执行 uv run python -m configs.boxteam migrate-runtime-config，再通过 /api/gateway/migrations/session-generators 显式导入旧任务")
@@ -75,6 +90,25 @@ def validate_config_payload(
         runtime = logging.get("runtime") if isinstance(logging, dict) else None
         if isinstance(runtime, dict) and isinstance(runtime.get("level"), str):
             runtime["level"] = runtime["level"].strip().lower()
+    definition = f"{domain}Payload" if domain in {"gateway", "workspace"} else None
+    _validate_config_schema(config, schema=schema, definition=definition)
+    if domain == "workspace":
+        CompactionPolicy.from_override(config.get("context", {}).get("compaction", {}).get("apply_fraction"))
+        sources = (
+            config.get("runtime", {})
+            .get("compaction", {})
+            .get("catalog", {})
+            .get("trusted_sources", [])
+        )
+        parse_trusted_catalog_sources(sources)
+    return config
+
+
+def _validate_config_schema(
+    config: dict[str, object], *, schema: dict[str, object], definition: str | None = None,
+) -> dict[str, object]:
+    """公开诊断不复制源文，完整细节留在原始异常链。"""
+    schema_domain = schema.get("x-boxteam-config-domain")
     try:
         if schema_domain == "workspace":
             validate_policy_manifest(schema, workspace_config_policy())
@@ -83,7 +117,9 @@ def validate_config_payload(
     except (TypeError, ValueError) as error:
         raise ValueError(f"配置策略验证失败: domain={schema_domain}") from error
     try:
-        jsonschema.validate(config, schema)
+        value_schema = ({"$ref": f"#/$defs/{definition}", "$defs": schema["$defs"]}
+                        if definition is not None else schema)
+        jsonschema.validate(config, value_schema)
     except Unresolvable as error:
         # 引用可能是含原生路径或凭据的 URI，不复制到普通配置状态。
         raise ValueError("配置验证失败: stage=schema_reference") from error
@@ -99,20 +135,7 @@ def validate_config_payload(
 
 
 def require_current_workspace_config(config: dict[str, object], *, partial: bool = False) -> None:
-    if "logger" in config or "logging" in config or config.get("config_version", 2 if partial else None) != 2:
-        raise ValueError(
-            "Workspace 日志配置须显式迁移到 Gateway logging.runtime；停止相关服务后执行 "
-            "uv run python -m configs.boxteam migrate-runtime-config --migration-workspace <工作区>"
-        )
-
-
-def load_validated_config(
-    *,
-    config_path: Path,
-    schema_path: Path,
-) -> dict[str, object]:
-    config = read_jsonc_object(config_path)
-    return validate_config(
-        config,
-        schema_path=schema_path,
-    )
+    if "logger" in config or "logging" in config:
+        raise ValueError("Workspace 不允许日志配置；旧来源缺少已验收升级基线，原件保持不变")
+    if config.get("config_version", WORKSPACE_CONFIG_VERSION if partial else None) != WORKSPACE_CONFIG_VERSION:
+        raise ValueError(f"Workspace 配置版本不受支持；当前版本为 {WORKSPACE_CONFIG_VERSION}，旧来源缺少已验收升级基线，原件保持不变")

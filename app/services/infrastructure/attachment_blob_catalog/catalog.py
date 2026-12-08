@@ -20,7 +20,6 @@ from app.services.infrastructure.attachment_blob_catalog.directory_schema import
     DIRECTORY_SCHEMA_VERSION,
     initialize_directory_schema,
     require_directory_schema,
-    upgrade_directory_schema_4,
 )
 from app.services.infrastructure.attachment_blob_catalog.fork_claims import (
     ForkAttachmentClaimsMixin,
@@ -121,13 +120,12 @@ class AttachmentBlobCatalog(IngestMixin, ForkAttachmentClaimsMixin):
             if version == 0:
                 initialize_directory_schema(connection, workspace_id=self.workspace_id)
             else:
-                if version == 4:
-                    upgrade_directory_schema_4(connection, workspace_id=self.workspace_id)
-                    version = self.SCHEMA_VERSION
                 if version != self.SCHEMA_VERSION:
                     raise RuntimeError(
                         f"附件目录只支持 schema {self.SCHEMA_VERSION}，当前 version={version}；"
-                        "旧 schema 3 须停止工作区后经显式离线迁移，原数据不变"
+                        "旧 schema 3/4 原件保留。停写后运行 "
+                        "uv run python -m app.services.infrastructure.attachment_blob_catalog.migration --help "
+                        "查看对应的离线维护命令"
                     )
                 require_directory_schema(connection)
             metadata = connection.execute("SELECT workspace_id FROM attachment_directory_metadata WHERE singleton_id=1").fetchone()
@@ -189,6 +187,9 @@ class AttachmentBlobCatalog(IngestMixin, ForkAttachmentClaimsMixin):
             "JOIN attachment_directories d ON d.attachment_id=a.attachment_id "
             "JOIN attachment_directory_files f ON f.attachment_id=a.attachment_id AND f.role='original' "
             "WHERE a.session_id=? AND a.thread_id=? AND a.attachment_id>? "
+            "AND NOT EXISTS (SELECT 1 FROM attachment_directory_ingests i WHERE i.attachment_id=a.attachment_id "
+            "AND substr(i.message_id,1,6)='draft_' "
+            "AND (a.binding_token='upload:'||i.ingest_idempotency_key OR d.availability='tombstoned')) "
             "ORDER BY a.attachment_id LIMIT ?", (session_id, thread_id, after, limit),
         )
         originals = []
@@ -197,6 +198,13 @@ class AttachmentBlobCatalog(IngestMixin, ForkAttachmentClaimsMixin):
             availability = values.pop("availability")
             originals.append((AttachmentFileVersion(**values), availability))
         return tuple(originals)
+
+    def belongs_to_session(self, attachment_id: str, session_id: str, thread_id: str | None) -> bool:
+        # 工作副本释放后，原关联仍证明历史附件的归属。
+        return self._connected().execute(
+            "SELECT 1 FROM attachment_directory_associations WHERE attachment_id=? AND session_id=? "
+            "AND (? IS NULL OR thread_id=?) LIMIT 1", (attachment_id, session_id, thread_id, thread_id),
+        ).fetchone() is not None
 
     def publish_file_version(self, version: AttachmentFileVersion) -> None:
         """原件与预览都是不可变版本；同一登记位置出现不同内容必须报错。"""
@@ -262,7 +270,11 @@ class AttachmentBlobCatalog(IngestMixin, ForkAttachmentClaimsMixin):
         with self.write_transaction() as connection:
             connection.execute(
                 "UPDATE attachment_directory_associations SET binding_token=?,updated_at=? "
-                "WHERE session_id=? AND thread_id=? AND state='active'",
+                "WHERE session_id=? AND thread_id=? AND state='active' "
+                "AND NOT EXISTS (SELECT 1 FROM attachment_directory_ingests i "
+                "WHERE i.attachment_id=attachment_directory_associations.attachment_id "
+                "AND substr(i.message_id,1,6)='draft_' "
+                "AND attachment_directory_associations.binding_token='upload:'||i.ingest_idempotency_key)",
                 (binding_token, now.astimezone(UTC).isoformat(), session_id, thread_id),
             )
 

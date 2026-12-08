@@ -20,10 +20,14 @@ from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from tests.harness.python.developer_tools_gateway import (
+    developer_tools_gateway_for_workspace,
+)
 from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import terminal_plugin_gateway_for_workspace
-from tests.integration.backend.sessions.test_attachment_directory_entry import upload
-from tests.integration.workspace_services.terminal.test_terminal_startup_cleanup import (
+from tests.harness.python.terminal_state import read_terminal_state
+from tests.support.attachment_uploads import upload
+from tests.support.ports import TestFilePorts
+from tests.support.terminal_runtime.startup_failure import (
     is_executing,
     process_identity,
     wait_observed,
@@ -48,15 +52,14 @@ def startup_shell(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: p
     ]) + "\n")
     shell.chmod(0o700)
     monkeypatch.setenv("SHELL", str(shell))
-    preload = Path.cwd() / "tests/integration/workspace_services/terminal/terminal_startup_failure.mjs"
+    preload = Path.cwd() / "tests/support/terminal_runtime/terminal_startup_failure.mjs"
     monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-    monkeypatch.setenv("BOXTEAM_TEST_PROJECT_ROOT", str(Path.cwd()))
     monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
 
 
 @pytest.mark.parametrize("cold", [False, True], ids=["same-node", "restarted-node"])
 async def test_unverified_startup_keeps_directory_until_original_management_stop(
-    request: pytest.FixtureRequest, integration_backend_port: int, integration_config_path: str,
+    request: pytest.FixtureRequest, integration_backend_port: int, integration_service_ports: TestFilePorts, integration_config_path: str,
     monkeypatch: pytest.MonkeyPatch, cold: bool,
     prepared_developer_tools_package: Path,
 ) -> None:
@@ -77,15 +80,16 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
     home = run.boxteam_home_for_node(request.node.nodeid)
     monkeypatch.setenv("BOXTEAM_HOME", str(home))
     async with (
-        terminal_plugin_gateway_for_workspace(
+        developer_tools_gateway_for_workspace(
             workspace_root=root, artifacts_dir=run.artifacts_dir,
-            gateway_port=integration_backend_port + 68, boxteam_home=home,
+            gateway_port=integration_service_ports.port(48), boxteam_home=home,
+            plugin_id="terminal",
             prepared_package_root=prepared_developer_tools_package,
         ) as plugin,
         workspace_tool_runtime(root) as (container, session_id, context),
     ):
         # 由本例管理请求独占核实，不让周期 steering 提前消费原生终态。
-        await container.terminal_steering_service.shutdown()
+        await container.terminal_completion_notification_service.shutdown()
         owner, store, leases = container.terminal_resource_owner, container.attachment_blob_store, container.external_resource_leases
         message = await container.message_service.create(session_id, MessageCreateRequest(
             content="启动待核实目录", attachments=[upload(b"original-before-unverified-startup")],
@@ -113,8 +117,8 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
         observed = await wait_observed(control)
         assert all(not is_executing(identity) for identity in observed.values())
         original_workload = (control / "workload.json").read_bytes()
-        state_file = root / ".boxteam/terminal-manager/terminals.json"
-        native, = json.loads(state_file.read_text())["terminals"]
+        state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
+        native, = read_terminal_state(state_file)["terminals"]
         assert native["status"] == "created" and native["reconciliation_status"] == "unknown"
         assert native["os_pid"] == observed["root"]["pid"]
         store.release_thread_references(session_id, message.thread_id)
@@ -149,13 +153,13 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
             holder_id="request:directory-proof", operation_id="directory-proof",
         )
         assert stopped["status"] == "terminated" and stopped["reconciliation_status"] == "verified"
-        final_native, = json.loads(state_file.read_text())["terminals"]
+        final_native, = read_terminal_state(state_file)["terminals"]
         assert final_native["terminal_id"] == rid
         assert final_native["status"] == "terminated" and final_native["reconciliation_status"] == "verified"
         for field in ("os_pid", "process_group_id", "process_session_id", "process_start_time", "created_at"):
             assert final_native[field] == native[field]
         assert not leases.leases_for_resource(rid) and not leases.leases_for_resource(attachment_id)
-        cold_ledger = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.json")
+        cold_ledger = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite")
         for lease in (operation_lease, directory_lease):
             settled = cold_ledger.get_lease(lease.lease_id)
             assert settled is not None and settled.status == "settled"

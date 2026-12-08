@@ -1,4 +1,5 @@
-import { normalizeDisplayText } from "../../utils/displayText";
+import { t } from "../../../../shared/core/i18n/index.js";
+import { normalizeDisplayText, truncateDisplayText } from "../../utils/displayText";
 import { isRecord, redactLargeData } from "../../utils/jsonDisplay";
 import {
   compactKeyFlowText,
@@ -70,7 +71,7 @@ function* iterateAgentStateJsonlLines(
           ok: false,
           lineNumber,
           raw: raw.length > AGENT_STATE_INVALID_LINE_SNIPPET_LIMIT
-            ? `${raw.slice(0, AGENT_STATE_INVALID_LINE_SNIPPET_LIMIT)}...`
+            ? `${truncateDisplayText(raw, AGENT_STATE_INVALID_LINE_SNIPPET_LIMIT)}...`
             : raw,
           message: errorMessage(error),
         };
@@ -91,7 +92,7 @@ export function parseAgentStateJsonlLines(jsonl: string): AgentStateJsonlLine[] 
 export function agentStateInvalidLineNote(
   line: Extract<AgentStateJsonlLine, { ok: false }>,
 ): string {
-  return `[[第 ${line.lineNumber} 行解析失败：${line.message}；原文片段：${line.raw}]]`;
+  return t("inspection.state.invalidLine", line.lineNumber, line.message, line.raw);
 }
 
 function formatAgentStateLineForDisplay(line: AgentStateJsonlLine): string {

@@ -1,16 +1,26 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import asyncio
+from contextlib import aclosing
+
+from boxteam_plugin_sdk.http import get_request_id
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import (
-    get_request_id,
-    get_tool_service,
+    get_agent_tool_settings_service,
     get_tool_test_service,
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
+from app.protocol.sse_heartbeat import (
+    SSE_HEARTBEAT_INTERVAL_SECONDS,
+    SSE_NO_CACHE_HEADERS,
+    stream_sse_with_heartbeat,
+)
 from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.sse import sse_responses
 from app.schemas.internal_v2.tool import (
     ToolDTO,
     ToolSelectionPatchRequest,
@@ -19,11 +29,12 @@ from app.schemas.internal_v2.tool_test import (
     ToolTestRunDTO,
     ToolTestRunListDTO,
     ToolTestStartRequest,
+    ToolTestUnconfirmedDTO,
 )
-from app.services.infrastructure.tool_service import (
+from app.services.business.agent_tool_settings.service import (
+    AgentToolSettingsService,
     ToolNotFoundError,
     ToolSelectionError,
-    ToolService,
 )
 from app.tool_testing.service import ToolTestService
 
@@ -32,13 +43,13 @@ router = APIRouter(prefix="/tools", tags=["tools"])
 
 @router.get("", response_model=APIResponse[list[ToolDTO]], summary="获取 Tool 列表")
 async def list_tools(
-    agent_id: str = "default",
+    agent_id: str | None = None,
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
-    tool_service: ToolService = Depends(get_tool_service),
+    agent_tool_settings_service: AgentToolSettingsService = Depends(get_agent_tool_settings_service),
 ):
     try:
-        result = await tool_service.list(agent_id)
+        result = await agent_tool_settings_service.list(agent_id)
     except ValidationError:
         raise
     except ValueError as error:
@@ -56,10 +67,10 @@ async def update_tool_selection(
     payload: ToolSelectionPatchRequest,
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
-    tool_service: ToolService = Depends(get_tool_service),
+    agent_tool_settings_service: AgentToolSettingsService = Depends(get_agent_tool_settings_service),
 ):
     try:
-        result = await tool_service.update_selection(payload)
+        result = await agent_tool_settings_service.update_selection(payload)
     except ToolSelectionError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
@@ -99,6 +110,48 @@ async def get_tool_test(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get(
+    "/tests/{run_id}/events",
+    summary="观察模型工具测试直至结算",
+    response_class=StreamingResponse,
+    responses=sse_responses("按原运行身份交付有限进度", {
+        "ready": ToolTestRunDTO, "progress": ToolTestRunDTO, "unconfirmed": ToolTestUnconfirmedDTO,
+    }),
+)
+async def observe_tool_test(
+    run_id: str = Path(pattern=r"^tooltest_[a-f0-9]{32}$"),
+    _: str = Depends(verify_local_token),
+    test_service: ToolTestService = Depends(get_tool_test_service),
+):
+    async def events():
+        first = True
+        source = stream_sse_with_heartbeat(
+            test_service.observe(run_id), heartbeat_interval_seconds=SSE_HEARTBEAT_INTERVAL_SECONDS,
+            close_source_on_exit=True,
+        )
+        deadline = asyncio.get_running_loop().time() + 600
+        async with aclosing(source):
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        run = await anext(source)
+                except StopAsyncIteration:
+                    return
+                except (TimeoutError, FileNotFoundError):
+                    run = None
+                if isinstance(run, str):
+                    yield run
+                elif run is None:
+                    yield 'event: unconfirmed\ndata: null\n\n'
+                    return
+                else:
+                    event = "ready" if first else "progress"
+                    first = False
+                    yield f"event: {event}\ndata: {run.model_dump_json()}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_NO_CACHE_HEADERS)
+
+
 @router.post(
     "/{tool_id}/tests",
     response_model=APIResponse[ToolTestRunDTO],
@@ -127,13 +180,13 @@ async def start_tool_test(
 @router.get("/{tool_id}", response_model=APIResponse[ToolDTO], summary="获取 Tool 详情")
 async def get_tool(
     tool_id: str,
-    agent_id: str = "default",
+    agent_id: str | None = None,
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
-    tool_service: ToolService = Depends(get_tool_service),
+    agent_tool_settings_service: AgentToolSettingsService = Depends(get_agent_tool_settings_service),
 ):
     try:
-        result = await tool_service.get(tool_id, agent_id)
+        result = await agent_tool_settings_service.get(tool_id, agent_id)
     except ValidationError:
         raise
     except ValueError as error:

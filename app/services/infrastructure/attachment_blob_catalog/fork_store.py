@@ -18,7 +18,6 @@ from app.core.resource_uri import (
     resource_display_uri,
 )
 from app.core.session_catalog_store import SessionCreationRecord
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
 from app.core.session_control_store.copy_attachment_settlement import (
     prepare_copy_attachment_settlement,
@@ -26,6 +25,7 @@ from app.core.session_control_store.copy_attachment_settlement import (
     transition_copy_attachment_settlement,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.internal_v2.session import SessionForkResourceSourceDTO
 from app.services.infrastructure.attachment_blob_catalog.directories import (
     copy_directory_files,
@@ -237,9 +237,11 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
                     if current != creation or current.child_thread_id != capture.target_thread_id or current.state != "preparing":
                         raise RuntimeError("fork attachment reservation 与精确 preparing child intent 不一致")
                 elif creation is not None:
-                    control.verify_matches_catalog_main_thread(capture.target_thread_id)
-                else:
-                    control.get_thread_graph_binding(capture.target_thread_id)
+                    control.verify_matches_catalog_main_thread(creation.main_thread_id)
+                    if creation.purpose == "workspace_copy":
+                        self._path_resolver.resolve_prepared_thread_node(creation, capture.target_thread_id)
+                    elif capture.target_thread_id != creation.main_thread_id:
+                        raise RuntimeError("fork attachment reservation 与 main creation 不一致")
                 if control.get_fence()[0] != "active":
                     raise SessionDeletionPendingError("copy target fence 已关闭，拒绝 reservation")
                 self._catalog.reserve_fork_attachment_owners(copy_operation_id=capture.copy_operation_id, claim_ids=claim_ids)

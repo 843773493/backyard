@@ -5,36 +5,31 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import Context
 from pathlib import Path
-from typing import Any, Final
+from typing import cast
 
+from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 from langchain_core.tools import BaseTool
 
-from app.abstractions.background_message_bus import BackgroundMessageBusProtocol
+from app.abstractions.background_mailbox import BackgroundMailboxProtocol
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_step_executor import JobStepExecutor
 from app.abstractions.session_changes import SessionChangesRecorderProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
-from app.agents.agent_factory import resolve_agent_id
 from app.agents.checkpoint_recovery import (
     CheckpointRecoveryRejectedError,
     persisted_pending_tool_candidate,
 )
 from app.agents.graph_binding import (
-    GraphBindingOwnerKey,
-    GraphBindingStorePort,
-    resolve_graph_binding,
+    DEEP_AGENT_GRAPH_BINDING,
+    GraphBinding,
 )
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
     build_workspace_skill_catalog,
     start_workspace_skill_catalog_publication,
 )
-from app.agents.tools.custom_invocation import (
-    seal_extension_catalog_binding_from_tools,
-)
-from app.core.background_task_registry import BackgroundTaskRegistry
-from app.core.identifier import create_prefixed_id
-from app.core.lifecycle import LifetimeScope
+from app.core.failures import report_failure
 from app.core.path_utils import (
     SessionCatalogComponents,
     get_session_path_resolver,
@@ -42,7 +37,6 @@ from app.core.path_utils import (
 )
 from app.core.phase_observer import observe_phase
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.shielded_cleanup import run_cleanup_shielded
 from app.core.trace_middleware import get_current_gateway_id
 from app.core.turn_execution_scope import (
     TurnExecutionScopeRegistry,
@@ -52,14 +46,13 @@ from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionBinding,
     InternalExecutionIntent,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.runtime.agent_runtime import (
     AgentRuntimeDependencyProvider,
-    build_agent_tool_definitions,
-    build_session_agent_runtime,
+    assemble_agent,
 )
 from app.schemas.internal_v2.message import AttachmentRef
 from app.services.business.job.service import JobState
@@ -67,6 +60,7 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogOwner
 from app.services.infrastructure.message_stream_store import (
     MessageStreamStore,
@@ -83,6 +77,7 @@ from app.services.infrastructure.resource_platform.sources.gateway_skill_sources
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
+from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
 from app.services.orchestration.event_stream.contracts import AgentEventSource
 from app.services.orchestration.execution_step.approval import ToolApprovalService
 from app.services.orchestration.execution_step.ports import (
@@ -96,9 +91,6 @@ from app.services.orchestration.thread_residency import (
     ThreadRuntimeLease,
 )
 
-# 工具面 blueprint 检查用的合成会话：只用于装配一次完整工具面并抽取定义，
-# 不进入任何业务会话账目。抽出的定义不捕获该会话，仅用于 Provider 工具目录。
-_TOOL_INSPECTION_SESSION_ID: Final[str] = "tools_inspection_session"
 RUNTIME_SHUTDOWN_WAIT_SECONDS = 30.0
 logger = logging.getLogger(__name__)
 
@@ -109,7 +101,7 @@ class AgentExecutionService(JobStepExecutor):
         *,
         config_service: ConfigService,
         background_task_registry: BackgroundTaskRegistry,
-        background_message_bus: BackgroundMessageBusProtocol,
+        background_mailbox: BackgroundMailboxProtocol,
         job_event_bus: JobEventBusProtocol,
         dependency_provider: AgentRuntimeDependencyProvider,
         session_changes_service: SessionChangesRecorderProtocol,
@@ -120,7 +112,6 @@ class AgentExecutionService(JobStepExecutor):
         session_catalog: SessionCatalogComponents,
         external_resource_leases: ExternalResourceLeaseLedger | None = None,
         workspace_file_resource_registry: WorkspaceFileResourceRegistry | None = None,
-        graph_binding_store: GraphBindingStorePort,
         model_timeout_seconds: float | None = None,
         tool_timeout_seconds: float | None = None,
         residency_tracker: ThreadResidencyTracker,
@@ -130,16 +121,13 @@ class AgentExecutionService(JobStepExecutor):
         control_inbox_state_path: Callable[[str, str], Path] | None = None,
         gateway_skill_sources: GatewaySkillSources | None = None,
         configured_skill_sources: ConfiguredSkillSources | None = None,
+        gateway_channel_client: GatewayChannelClient | None = None,
     ):
-        # OpenSpec 8.4：进程内复用的只有不含 Session/Thread 的 graph
-        # blueprint/topology 投影——这里缓存的是 Provider 工具面定义（纯 DTO）
-        # 与它的 MCP 工具面指纹；键不含 session/thread，值不捕获会话闭包，也
-        # 不携带任何执行状态。真实 thread 图由 tracker 的 generation scope 持有，
-        # invocation 的 admission 与工具调用 ContextVar 由 Runner 每轮绑定。
-        self._tool_face_cache: dict[tuple[object, ...], list[dict[str, Any]]] = {}
+        # 真实 Thread 图由 tracker 的 generation scope 持有；invocation 的
+        # admission 与工具调用 ContextVar 由 Runner 每轮绑定。
         self._config_service = config_service
         self._background_task_registry = background_task_registry
-        self._background_message_bus = background_message_bus
+        self._background_mailbox = background_mailbox
         self._bus = job_event_bus
         self._dependency_provider = dependency_provider
         self._session_changes_service = session_changes_service
@@ -157,13 +145,13 @@ class AgentExecutionService(JobStepExecutor):
         self._workspace_file_resource_registry = workspace_file_resource_registry
         self._gateway_skill_sources = gateway_skill_sources
         self._configured_skill_sources = configured_skill_sources
-        self._graph_binding_store = graph_binding_store
         self._residency_tracker = residency_tracker
         self._resource_activation_factory = resource_activation_factory
         self._team_resource_subscriber = team_resource_subscriber
         self._model_timeout_seconds = model_timeout_seconds
         self._tool_timeout_seconds = tool_timeout_seconds
-        self._sweep_task: asyncio.Task[None] | None = None
+        self._maintenance_scope = LifetimeScope(f"thread-runtime-residency:{self._workspace_id}")
+        self._sweep_task: asyncio.Future[object] | None = None
         self._shutdown_requested = False
         self._shutdown_task: asyncio.Task[None] | None = None
         self.execution_scope_registry = TurnExecutionScopeRegistry()
@@ -171,17 +159,17 @@ class AgentExecutionService(JobStepExecutor):
         self._step_runner = StepRunner(
             StepExecutionPorts(
                 config_service=config_service,
+                gateway_channel_client=gateway_channel_client,
                 job_event_bus=job_event_bus,
                 tool_selection_store=tool_selection_store,
                 session_changes_service=session_changes_service,
                 message_stream_store=message_stream_store,
-                background_message_bus=background_message_bus,
+                background_mailbox=background_mailbox,
                 committed_item_observer=self._acknowledge_tool_results,
                 workspace_root=workspace_root,
                 control_inbox_state_path=self._control_inbox_state_path,
                 agent_factory=self._acquire_step_agent,
                 checkpointer_provider=dependency_provider.get_checkpointer,
-                session_service_provider=dependency_provider.get_session_service,
                 tool_approvals=self.tool_approvals,
                 external_resource_leases=external_resource_leases,
                 model_timeout_seconds=model_timeout_seconds,
@@ -195,7 +183,9 @@ class AgentExecutionService(JobStepExecutor):
         self._dependency_provider.get_mcp_catalog_owner().execution_handles.acknowledge_tool_results(
             session_id, thread_id, items,
         )
-        self._background_message_bus.acknowledge_tool_results(session_id, thread_id, items)
+        self._background_mailbox.acknowledge_tool_results(session_id, thread_id, items)
+        if any(item.status == "completed" for item in items):
+            self._dependency_provider.get_summarization_compactor().observe_committed(MutationIntentOwner(session_id, thread_id))
 
     def _resolve_control_inbox_state_path(
         self, session_id: str, turn_stream_id: str
@@ -212,42 +202,33 @@ class AgentExecutionService(JobStepExecutor):
             / f"{turn_stream_id}.json"
         )
 
-    def _build_agent(
+    def _assemble_agent(
         self,
         *,
         session_id: str,
         thread_id: str,
+        graph_binding: GraphBinding,
         agent_id: str,
         execution_overrides: Mapping[str, bool],
         model_visibility_overrides: Mapping[str, bool],
-        preferred_provider_id: str | None,
+        model_plan: Mapping[str, object],
         include_team_tools: bool,
         mcp_tools: Sequence[BaseTool],
         mcp_catalog_owner: McpCatalogOwner | None = None,
         resource_registry: ResourceRegistry,
         resource_activation: ResourceActivationCoordinator | None,
-        owns_thread: bool = True,
         lifetime_scope: LifetimeScope | None = None,
         skill_catalog: PublishedSkillCatalog | None = None,
     ) -> AgentEventSource:
-        """一个 thread generation 的编译边界。
-
-        session/thread 由 ``ThreadRuntimeBinding`` 显式注入，编译时不携带 invocation。
-
-        ``owns_thread=False`` 只用于抽取工具面 blueprint 的合成构建：该构建不
-        代表任何 durable thread，因此既不建立捕获会话身份的 workspace source
-        reactor/CSM 订阅，也不为合成会话持久化 GraphBinding。Provider 可见工具面
-        （信封 + ``skill_load`` + 内置/自定义工具）由同一工厂规则产出，与是否
-        拥有 thread 无关。
-        """
-        return build_session_agent_runtime(
+        """装配精确 Thread 的执行事件源；管理目录由原 catalog 独立读取。"""
+        return assemble_agent(
             session_id=session_id,
             thread_id=thread_id,
             agent_id=agent_id,
             tool_selection_reader=self._tool_selection_store,
             config_service=self._config_service,
             background_task_registry=self._background_task_registry,
-            background_message_bus=self._background_message_bus,
+            background_mailbox=self._background_mailbox,
             job_event_bus=self._bus,
             dependency_provider=self._dependency_provider,
             mcp_tools=mcp_tools,
@@ -256,15 +237,14 @@ class AgentExecutionService(JobStepExecutor):
             resource_activation=resource_activation,
             execution_overrides=execution_overrides,
             model_visibility_overrides=model_visibility_overrides,
-            preferred_provider_id=preferred_provider_id,
+            model_plan=model_plan,
             tool_timeout_seconds=self._tool_timeout_seconds,
             workspace_file_resource_registry=self._workspace_file_resource_registry,
-            reactor_lifetime_scope=lifetime_scope if owns_thread else None,
+            reactor_lifetime_scope=lifetime_scope,
             skill_catalog=skill_catalog,
-            graph_binding_store=self._graph_binding_store,
+            graph_binding=graph_binding,
             workspace_root=self._workspace_root,
             include_team_tools=include_team_tools,
-            owns_thread=owns_thread,
         )
 
     async def _acquire_step_agent(
@@ -274,22 +254,16 @@ class AgentExecutionService(JobStepExecutor):
         agent_id: str,
         execution_overrides: Mapping[str, bool],
         model_visibility_overrides: Mapping[str, bool],
-        preferred_provider_id: str | None,
+        model_plan: Mapping[str, object],
         include_team_tools: bool,
+        graph_binding: GraphBinding = DEEP_AGENT_GRAPH_BINDING,
     ) -> ThreadRuntimeLease[StepAgentRuntime]:
         """只有真实准入可物化 runtime；代 key 与 builder 均不保留该 admission。"""
-        self._check_sweeper()
+        self._check_owner_open()
         pair = MutationIntentOwner(admission.session_id, admission.thread_id)
-        binding = resolve_graph_binding(
-            store=self._graph_binding_store,
-            owner=GraphBindingOwnerKey(pair.session_id, pair.thread_id),
-        )
         snapshot = self._config_service.get_snapshot()
-        # 默认选择与同一显式选择属于同一个已冻结 Provider，不应更换 thread generation。
         with self._config_service.use_snapshot(snapshot):
-            provider_id = self._config_service.resolve_agent_provider_id(
-                agent_id, preferred_provider_id
-            )
+            credentials = await self._config_service.prepare_llm_credentials(model_plan["models"])
         mcp_owner = self._dependency_provider.get_mcp_catalog_owner()
         publication = mcp_owner.publication_snapshot()
         mcp_tools = tuple(publication.tools.values())
@@ -300,13 +274,16 @@ class AgentExecutionService(JobStepExecutor):
                 raise RuntimeError("正式 Gateway runtime 需要认证 Gateway Skill source owner")
             await self._gateway_skill_sources.ensure_bound(gateway_id)
         generation_key = (
-            binding.selector_fields(),
+            graph_binding.selector_fields(),
             snapshot.revision,
+            snapshot.network_revision,
+            tuple(sorted((key, value.revision) for key, value in credentials.items())),
             agent_id,
             # MCP target 的开关由 dispatch 读取，固定信封不因此重新编译。
             tuple(sorted((name, enabled) for name, enabled in execution_overrides.items() if not name.startswith("mcp__"))),
             tuple(sorted((name, visible) for name, visible in model_visibility_overrides.items() if not name.startswith("mcp__"))),
-            provider_id,
+            model_plan["model_plan_id"],
+            model_plan["config_revision"],
             include_team_tools,
             gateway_id,
         )
@@ -327,6 +304,7 @@ class AgentExecutionService(JobStepExecutor):
                         session_catalog=self._session_catalog,
                     ),
                     self._config_service.use_snapshot(snapshot),
+                    self._config_service.use_llm_credentials(credentials),
                     session_thread_owner_scope(
                         MutationIntentOwner(session_id, thread_id),
                         langgraph_thread_id=thread_id,
@@ -345,13 +323,14 @@ class AgentExecutionService(JobStepExecutor):
                         gateway_sources=self._gateway_skill_sources if gateway_id is not None else None,
                         configured_sources=self._configured_skill_sources,
                     )
-                    agent = self._build_agent(
+                    agent = self._assemble_agent(
                         session_id=session_id,
                         thread_id=thread_id,
+                        graph_binding=graph_binding,
                         agent_id=agent_id,
                         execution_overrides=execution_overrides,
                         model_visibility_overrides=model_visibility_overrides,
-                        preferred_provider_id=provider_id,
+                        model_plan=model_plan,
                         include_team_tools=include_team_tools,
                         mcp_tools=mcp_tools,
                         mcp_catalog_owner=mcp_owner,
@@ -360,9 +339,12 @@ class AgentExecutionService(JobStepExecutor):
                         lifetime_scope=scope,
                         skill_catalog=skill_catalog,
                     )
-                    return StepAgentRuntime(agent, resource_activation), skill_catalog, resource_registry
+                    return StepAgentRuntime(cast(AgentEventSource, agent), resource_activation), skill_catalog, resource_registry
 
             runtime, skill_catalog, resource_registry = await asyncio.to_thread(compile_agent)
+            self._dependency_provider.get_summarization_compactor().bind_observation(
+                MutationIntentOwner(session_id, thread_id), scope,
+            )
             start_workspace_skill_catalog_publication(
                 skill_catalog, registry=resource_registry,
                 file_registry=file_registry,
@@ -375,9 +357,9 @@ class AgentExecutionService(JobStepExecutor):
                 "runtime_object_id": id(runtime), "agent_object_id": id(runtime.agent),
                 "scope_object_id": id(scope),
                 "graph_binding": {
-                    "graph_id": binding.graph_id, "graph_revision": binding.graph_revision,
-                    "graph_schema_hash": binding.graph_schema_hash,
-                    "capability_profile_hash": binding.capability_profile_hash,
+                    "graph_id": graph_binding.graph_id, "graph_revision": graph_binding.graph_revision,
+                    "graph_schema_hash": graph_binding.graph_schema_hash,
+                    "capability_profile_hash": graph_binding.capability_profile_hash,
                 },
             })
             return runtime
@@ -386,15 +368,23 @@ class AgentExecutionService(JobStepExecutor):
             pair, admission, generation_key, build
         )
 
-    def _check_sweeper(self) -> None:
+    def _check_owner_open(self) -> None:
         if self._shutdown_requested:
             raise RuntimeError("ThreadRuntime owner 正在关闭，拒绝启动或新 admission")
-        task = self._sweep_task
-        if task is not None and task.done():
-            task.result()
-            raise RuntimeError("ThreadRuntime residency worker 意外停止")
 
-    async def _sweep_idle_runtimes(self) -> None:
+    def _report_sweep_stopped(self, task: asyncio.Future[object]) -> None:
+        if self._shutdown_requested:
+            return
+        if not task.cancelled() and task.exception() is not None:
+            # 原 scope 已报告该异常堆栈；这里补齐没有异常的意外停止。
+            return
+        logger.error(
+            "ThreadRuntime 闲置维护任务意外停止: workspace_id=%s "
+            "task_id=thread-runtime-residency cancelled=%s",
+            self._workspace_id, task.cancelled(),
+        )
+
+    async def _sweep_idle_runtimes_on_start(self) -> None:
         try:
             await self._residency_tracker.sweep()
         except Exception:  # tracker 保留失败 owner；显式报告后按原周期重试。
@@ -402,28 +392,36 @@ class AgentExecutionService(JobStepExecutor):
                 raise
             logger.exception("ThreadRuntime 闲置清理未收敛；保留失败 owner，下一周期重试")
 
+    async def _sweep_idle_runtimes(self) -> None:
+        # owner 的关闭准入早于异步 scope.close；同轮唤醒不能开启新扫描。
+        if not self._shutdown_requested:
+            await self._residency_tracker.sweep()
+
+    def _report_maintenance_error(
+        self, task_id: str, identity: object, elapsed_ms: float, error: Exception,
+    ) -> None:
+        if self._shutdown_requested:
+            raise error
+        report_failure(error, detail=(
+            "ThreadRuntime 闲置清理未收敛；保留失败 owner，下一周期重试: "
+            f"workspace_id={identity} task_id={task_id} elapsed_ms={elapsed_ms:.3f}"
+        ), diagnostic_logger=logger)
+
     async def start(self) -> None:
         """lifespan 启动 idle worker，不读取或编译 cold thread。"""
-        self._check_sweeper()
+        self._check_owner_open()
         if self._sweep_task is not None:
             return
-        await self._sweep_idle_runtimes()
-
-        async def sweep_periodically() -> None:
-            while not self._shutdown_requested:
-                await asyncio.sleep(60)
-                if self._shutdown_requested:
-                    return
-                await self._sweep_idle_runtimes()
-
-        self._sweep_task = asyncio.create_task(
-            sweep_periodically(),
-            name="thread-runtime-residency",
-            context=Context(),
+        await self._sweep_idle_runtimes_on_start()
+        # 周期任务不继承触发启动的请求或执行上下文；关闭仍归原 Agent owner。
+        self._sweep_task, = Context().run(
+            start_maintenance,
+            (MaintenanceTask("thread-runtime-residency", 60_000, False, self._sweep_idle_runtimes),),
+            scope=self._maintenance_scope,
+            identity=self._workspace_id,
+            report_error=self._report_maintenance_error,
         )
-        self._sweep_task.add_done_callback(
-            self._residency_tracker._consume_task_exception
-        )
+        self._sweep_task.add_done_callback(self._report_sweep_stopped)
 
     async def shutdown(self) -> None:
         """有界观察唯一关闭任务；取消和到期不遗弃原扫描或 generation scope。"""
@@ -451,19 +449,12 @@ class AgentExecutionService(JobStepExecutor):
 
     async def _shutdown_owned(self) -> None:
         """等待真实 lease 排空后关闭 generation scope；外部资源仍由原 owner 管理。"""
-        task = self._sweep_task
         errors: list[Exception] = []
-        if task is not None:
-            if not task.done():
-                task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception as error:  # noqa: BLE001 - worker 失败后仍排空其它真实 scope。
-                errors.append(error)
-            self._sweep_task = None
-        self._tool_face_cache.clear()
+        try:
+            await self._maintenance_scope.close()
+        except Exception as error:  # noqa: BLE001 - 扫描结算失败后仍排空 generation scope。
+            errors.append(error)
+        self._sweep_task = None
         try:
             await run_cleanup_shielded(self._residency_tracker.close)
         except Exception as error:  # noqa: BLE001
@@ -493,8 +484,8 @@ class AgentExecutionService(JobStepExecutor):
             raise RuntimeError("AgentExecutionService 未绑定 ConfigService")
         if self._background_task_registry is None:
             raise RuntimeError("AgentExecutionService 未绑定 BackgroundTaskRegistry")
-        if self._background_message_bus is None:
-            raise RuntimeError("AgentExecutionService 未绑定 BackgroundMessageBus")
+        if self._background_mailbox is None:
+            raise RuntimeError("AgentExecutionService 未绑定 BackgroundMailbox")
         try:
             with workspace_context(
                 self._workspace_id,
@@ -532,10 +523,10 @@ class AgentExecutionService(JobStepExecutor):
         except KeyError:
             return None
         binding = job.execution_binding
-        if isinstance(binding, UserExecutionIdentity):
+        if isinstance(binding, TurnExecutionIdentity):
             consistent = (binding.job_id, binding.turn_id, binding.admission_idempotency_key) == (
                 admission.job_id, admission.turn_id, admission.admission_idempotency_key,
-            ) and admission.execution_origin == "user_turn"
+            ) and admission.execution_origin == "turn"
         elif isinstance(binding, InternalExecutionIntent):
             consistent = (binding.execution_id, binding.admission_idempotency_key, binding.message_id) == (
                 admission.execution_id, admission.admission_idempotency_key, job.message_id,
@@ -549,77 +540,3 @@ class AgentExecutionService(JobStepExecutor):
         ):
             candidate = await persisted_pending_tool_candidate(checkpointer, admission)
         return candidate.checkpoint_id if candidate is not None else None
-
-    def _tool_face_definitions(self, agent_id: str) -> list[dict[str, Any]]:
-        """管理目录的工具面定义（不含 Session/Thread 的 blueprint 投影）。
-
-        缓存有正当的非会话价值：装配一个完整 deep agent 并按图抽取工具定义
-        是昂贵构建产物，工具目录/选择查询会反复命中原样结果。缓存键不含
-        session/thread，缓存值只是导出的纯 DTO；建立它时用的合成会话仅用于
-        装配一次工具面，抽取出的定义不捕获该会话，也不携带执行状态。真实
-        精确 thread generation 的 session/thread 依赖由 ThreadRuntimeBinding
-        注入；每轮 admission 由 Runner 绑定。运行选择只由 ToolService 投影为
-        开关状态，不能用于裁剪管理目录，否则禁用后将无法查询和重新启用。
-        """
-        if self._config_service is None:
-            raise RuntimeError("AgentExecutionService 未绑定 ConfigService")
-
-        mcp_tools = list(self._dependency_provider.get_mcp_tools())
-        # MCP 工具集是运行时可变的：用它的内容指纹参与缓存键，避免复用过期
-        # 工具面。指纹复用 extension catalog 的唯一 payload 摘要实现。
-        mcp_binding = seal_extension_catalog_binding_from_tools(mcp_tools)()
-
-        config_snapshot = self._config_service.get_snapshot()
-        with self._config_service.use_snapshot(config_snapshot):
-            resolved_agent_id = resolve_agent_id(agent_id, self._config_service)
-            config_revision = self._config_service.get_revision()
-            mode_getter = getattr(self._config_service, "get_agent_run_mode", None)
-            run_mode = mode_getter() if callable(mode_getter) else None
-            include_team_tools = (
-                run_mode == "team" if isinstance(run_mode, str) else False
-            )
-            cache_key = (
-                resolved_agent_id,
-                config_revision,
-                include_team_tools,
-                mcp_binding.catalog_revision,
-                mcp_binding.generation,
-            )
-            cached = self._tool_face_cache.get(cache_key)
-            if cached is not None:
-                return cached
-
-            agent = self._build_agent(
-                session_id=_TOOL_INSPECTION_SESSION_ID,
-                thread_id=create_prefixed_id("thr"),
-                agent_id=resolved_agent_id,
-                execution_overrides={},
-                model_visibility_overrides={},
-                preferred_provider_id=None,
-                include_team_tools=include_team_tools,
-                mcp_tools=mcp_tools,
-                resource_registry=ResourceRegistry(),
-                resource_activation=None,
-                owns_thread=False,
-            )
-            definitions = build_agent_tool_definitions(
-                agent,
-                extension_tools=mcp_tools,
-            )
-
-        # 只保留该 agent 的当前工具面：旧配置 revision 的子项
-        # 不再被查询命中，留在表里只会无界增长。正在读取的调用方已持有返回值，
-        # 移除旧项不影响它在途使用。
-        stale_keys = [
-            key
-            for key in self._tool_face_cache
-            if key[0] == cache_key[0] and key != cache_key
-        ]
-        for stale_key in stale_keys:
-            del self._tool_face_cache[stale_key]
-        self._tool_face_cache[cache_key] = definitions
-        return definitions
-
-    def get_available_tools(self, agent_id: str = "default") -> list[dict[str, Any]]:
-        """工具管理目录：按配置导出完整定义，运行选择由 ToolService 投影。"""
-        return self._tool_face_definitions(agent_id)

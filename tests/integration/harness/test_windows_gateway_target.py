@@ -9,15 +9,16 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.system.gateway import gateway_target
-from tests.e2e.system.gateway.gateway_target import (
+from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import integration_ports_for_file
+from tests.support.processes import gateway_ssh
+from tests.support.processes.gateway_ssh import (
     GatewaySshTarget,
     _windows_gateway_start_command,
     stop_remote_gateway,
     wait_for_remote_gateway_ready,
 )
-from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import integration_port_block_for_file
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32",
@@ -36,12 +37,16 @@ class WindowsGatewayCase:
 
 
 @pytest.fixture
-def windows_gateway_case(monkeypatch: pytest.MonkeyPatch) -> WindowsGatewayCase:
+def windows_gateway_case(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> WindowsGatewayCase:
     context = TestRunContext.from_test_file(Path(__file__).resolve()).prepare()
     project_root = Path.cwd().resolve()
-    repository_root = context.workspace_root / "O'Neil repository"
-    remote_workspace = context.workspace_root / "O'Neil workspace"
-    boxteam_home = context.output_root / "O'Neil boxteam home"
+    runtime = context.runtime_root_for_node(request.node.nodeid)
+    workspace = context.workspace_root / context.run_root.name
+    repository_root = workspace / "O'Neil repository"
+    remote_workspace = workspace / "O'Neil workspace"
+    boxteam_home = runtime / "O'Neil boxteam home"
     artifacts = context.artifacts_dir
     repository_root.mkdir(parents=True, exist_ok=True)
 
@@ -58,11 +63,14 @@ def windows_gateway_case(monkeypatch: pytest.MonkeyPatch) -> WindowsGatewayCase:
 
     package = json.loads((repository_root / "package.json").read_text(encoding="utf-8"))
     capture_path = artifacts / "gateway-process-environment.json"
-    runner_package = repository_root / "app" / "gateway" / "server"
+    runner_package = repository_root / "app" / "runtime"
     runner_package.mkdir(parents=True)
-    for package_path in (repository_root / "app", repository_root / "app" / "gateway", runner_package):
-        (package_path / "__init__.py").write_text("", encoding="utf-8")
-    (runner_package / "runner.py").write_text(
+    for package_path in (repository_root / "app", runner_package):
+        (package_path / "__init__.py").write_text(
+            "from pkgutil import extend_path\n__path__ = extend_path(__path__, __name__)\n",
+            encoding="utf-8",
+        )
+    (runner_package / "http_server.py").write_text(
         """\
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -102,15 +110,16 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
         private_key=artifacts / "unused-key",
         known_hosts_path=artifacts / "unused-known-hosts",
         repository_path=str(repository_root),
-        python_environment=str(Path(sys.executable).resolve().parent.parent),
+        python_environment=str(Path(sys.executable).parent.parent),
     )
     monkeypatch.setenv("BOXTEAM_TEST_GATEWAY_CAPTURE", str(capture_path))
+    monkeypatch.setenv("PYTHONPATH", str(project_root))
     monkeypatch.setattr(
-        gateway_target,
+        gateway_ssh,
         "ssh_command",
         lambda _target, remote_command: remote_command.split(),
     )
-    port_block = integration_port_block_for_file(Path(__file__).resolve())
+    port_block = integration_ports_for_file(Path(__file__).resolve())
     return WindowsGatewayCase(
         target=target,
         workspace_root=remote_workspace,
@@ -143,7 +152,7 @@ def test_windows_gateway_bootstrap_health_and_process_cleanup(
     assert process_id.isdecimal(), f"stdout={result.stdout!r}, stderr={result.stderr!r}"
     try:
         assert result.returncode == 0, result.stderr
-        monkeypatch.setattr(gateway_target, "TARGET_READY_TIMEOUT_SECONDS", 20)
+        monkeypatch.setattr(gateway_ssh, "TARGET_READY_TIMEOUT_SECONDS", 20)
         wait_for_remote_gateway_ready(
             target=case.target,
             remote_gateway_port=case.gateway_port,
@@ -163,15 +172,20 @@ def test_windows_gateway_bootstrap_health_and_process_cleanup(
         ).as_posix().replace("/", "\\")
 
         config_root = case.boxteam_home / "config"
-        for source_name, installed_name in (
-            ("gateway_inline.jsonc", "gateway.jsonc"),
-            ("gateway_schema.jsonc", "gateway_schema.jsonc"),
-            ("workspace_inline.jsonc", "workspace.jsonc"),
-            ("workspace_schema.jsonc", "workspace_schema.jsonc"),
+        for domain, version in (
+            ("gateway", GATEWAY_CONFIG_VERSION), ("workspace", WORKSPACE_CONFIG_VERSION),
         ):
-            assert (config_root / installed_name).read_bytes() == (
-                Path(case.target.repository_path) / "configs" / source_name
+            schema = f"{domain}_schema.jsonc"
+            user = json.loads((config_root / f"{domain}.jsonc").read_text(encoding="utf-8"))
+            assert user["config_version"] == version and user["extends"] == f"builtin:{domain}"
+            assert json.loads((config_root / f"{domain}_local.jsonc").read_text(encoding="utf-8")) == {
+                "$schema": f"./{schema}", "config_version": version, "extends": f"user:{domain}", "settings": {},
+            }
+            assert (config_root / schema).read_bytes() == (
+                Path(case.target.repository_path) / "configs" / schema
             ).read_bytes()
+        gateway = json.loads((config_root / "gateway.jsonc").read_text(encoding="utf-8"))
+        assert gateway["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"] == []
 
         runtime_environment = json.loads(case.capture_path.read_text(encoding="utf-8"))[
             "environment"

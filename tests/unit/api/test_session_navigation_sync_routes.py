@@ -6,7 +6,8 @@ import pytest
 from pydantic import ValidationError
 
 from app.api.session_navigation import router as navigation_router
-from app.schemas.internal_v2.session import SessionCreateRequest, SessionUpdateRequest
+from app.api.sessions import router as sessions_router
+from app.schemas.internal_v2.session import SessionCreateRequest
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationEnqueueRequest,
     NavigationMutationIntentDTO,
@@ -22,10 +23,11 @@ def test_legacy_synchronous_navigation_writers_are_not_registered() -> None:
     assert "/session-catalog/sessions/{session_id}" not in navigation_paths
 
 
-def test_session_update_is_limited_to_agent_and_provider() -> None:
-    with pytest.raises(ValidationError):
-        SessionUpdateRequest.model_validate({"title": "同步改名不得接受"})
-
+def test_session_navigation_writes_have_no_generic_session_patch() -> None:
+    assert not any(
+        route.path.endswith("/sessions/{session_id}") and "PATCH" in route.methods
+        for route in sessions_router.routes
+    )
     with pytest.raises(ValidationError):
         SessionCreateRequest.model_validate(
             {"title": "公开创建", "title_source": "auto"}

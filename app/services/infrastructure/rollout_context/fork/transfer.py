@@ -5,22 +5,27 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import os
+import sqlite3
+import stat
 import sys
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
-from itertools import islice
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from app.abstractions.session_context import SessionForkTransportProtocol
 from app.core.atomic_fs import fsync_directory, native_io_path
+from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.sqlite_state import sqlite_file_uri
 from app.core.trace_middleware import require_current_gateway_id
-from app.gateway.federation.grants import ForkGrantTarget
+from app.domain.session_catalog import ForkSourceCaptureRecord
+from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_fork_transfer import (
     FORK_TRANSFER_CHUNK_BYTES,
@@ -39,11 +44,12 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 )
 
 from .source_capture import (
+    TRANSFER_INDEX_NAME,
     capture_directory,
     read_captured_snapshot,
     remove_captured_snapshot,
 )
-from .source_snapshot import ForkSourceSnapshot
+from .source_snapshot import ForkSourceSnapshot, _file_sha256
 
 _TRANSFER_FILE_CONCURRENCY = 4
 
@@ -63,65 +69,89 @@ def source_transfer_request(
     )
 
 
-def _artifact_file(root: Path, record: ForkSourceCaptureRecord, name: str) -> Path:
+def _artifact_file(root: Path, record: ForkSourceCaptureRecord, name: str, *, stage: str) -> Path:
     relative = PurePosixPath(name)
     if relative.is_absolute() or relative.as_posix() != name or any(part in {".", ".."} for part in relative.parts):
         raise ValueError("fork artifact 文件名必须是固定快照内的规范相对路径")
-    if name != "captured.json" and (not relative.parts or relative.parts[0] != record.source_session_id):
+    if name not in {"captured.json", TRANSFER_INDEX_NAME} and (
+        not relative.parts or relative.parts[0] != record.source_session_id
+    ):
         raise ValueError("fork artifact 文件不属于精确 source snapshot")
     current = native_io_path(root)
-    if current.is_symlink():
-        raise RuntimeError("fork artifact 根目录不能是符号链接")
-    for part in relative.parts:
+    for part in ("", *relative.parts):
         current = current / part
         if current.is_symlink():
-            raise RuntimeError("fork artifact 不能经过符号链接")
+            raise _storage_failure(current, RuntimeError("fork artifact 不能经过符号链接"), stage,
+                                   artifact="fork_transfer")
     return current
 
 
-def _artifact_files(root: Path, record: ForkSourceCaptureRecord) -> Iterator[ForkTransferFileDTO]:
-    root = native_io_path(root)
+@contextmanager
+def _transfer_index(root: Path, record: ForkSourceCaptureRecord, *, stage: str) -> Iterator[sqlite3.Connection]:
+    path = _artifact_file(root, record, TRANSFER_INDEX_NAME, stage=stage)
+    marker = _artifact_file(root, record, "captured.json", stage=stage)
+    _verify_transfer_index(path, marker, record.marker_sha256, (_file_revision(path), _file_revision(marker)))
+    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro&immutable=1", uri=True)) as connection:
+        yield connection
 
-    def fail_walk(error: OSError) -> None:
-        raise error
 
-    with _storage_io(root, "fork artifact 导出清单读取失败", "export_manifest", artifact="fork_transfer"):
-        if root.is_symlink() or not root.is_dir():
-            raise RuntimeError("fork source captured artifact 不存在或不是目录")
-        for directory, names, files in os.walk(root, followlinks=False, onerror=fail_walk):
-            names.sort()
-            for name in names:
-                path = Path(directory) / name
-                if path.is_symlink():
-                    raise _storage_failure(
-                        path, RuntimeError("fork captured artifact 包含符号链接目录"), "export_manifest", artifact="fork_transfer",
-                    )
-            for name in sorted(files):
-                path = Path(directory) / name
-                relative = path.relative_to(root).as_posix()
-                path = _artifact_file(root, record, relative)
-                if not path.is_file():
-                    raise RuntimeError("fork captured artifact 包含非普通文件")
-                yield ForkTransferFileDTO(name=relative, size_bytes=path.stat().st_size)
+def _file_revision(path: Path) -> tuple[int, int, int, int, int]:
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError("fork artifact 的冻结证明不是普通文件")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=32)
+def _verify_transfer_index(
+    path: Path, marker: Path, marker_sha256: str | None,
+    revisions: tuple[tuple[int, int, int, int, int], tuple[int, int, int, int, int]],
+) -> None:
+    # 冻结索引按操作和文件版本复用验证，后续页及分块只定点查当前成员。
+    encoded = marker.read_bytes()
+    if hashlib.sha256(encoded).hexdigest() != marker_sha256:
+        raise RuntimeError("fork artifact marker hash 与冻结回执不一致")
+    index_sha256 = json.loads(encoded).get("transfer_index_sha256")
+    if index_sha256 is None or _file_sha256(path) != index_sha256:
+        raise RuntimeError("fork artifact 文件索引 hash 与冻结回执不一致")
+    if revisions != (_file_revision(path), _file_revision(marker)):
+        raise RuntimeError("fork artifact 文件索引验证期间发生变化")
+
+
+def _artifact_size(path: Path, size: int | None) -> int:
+    metadata = path.stat()
+    if not stat.S_ISREG(metadata.st_mode):
+        raise RuntimeError("fork artifact 包含非普通文件")
+    actual_size = metadata.st_size
+    if size is not None and size != actual_size:
+        raise RuntimeError("fork artifact 文件长度与冻结清单不一致")
+    return actual_size
 
 
 def export_file_batch(sessions_root: Path, record: ForkSourceCaptureRecord, cursor: int) -> SessionForkTransferResultDTO:
     root = capture_directory(sessions_root, record)
-    batch = list(islice(_artifact_files(root, record), cursor, cursor + FORK_TRANSFER_FILE_BATCH + 1))
     files = []
     inline_bytes = 0
     with _storage_io(root, "fork artifact 批内正文读取失败", "export_manifest", artifact="fork_transfer"):
-        for file in batch[:FORK_TRANSFER_FILE_BATCH]:
-            if file.size_bytes <= FORK_TRANSFER_CHUNK_BYTES:
-                if inline_bytes + file.size_bytes > FORK_TRANSFER_INLINE_BYTES:
+        with _transfer_index(root, record, stage="export_manifest") as connection:
+            batch = connection.execute(
+                "SELECT name,size_bytes FROM transfer_files WHERE ordinal>=? ORDER BY ordinal LIMIT ?",
+                (cursor, FORK_TRANSFER_FILE_BATCH + 1),
+            ).fetchall()
+        for name, frozen_size in batch[:FORK_TRANSFER_FILE_BATCH]:
+            path = _artifact_file(root, record, name, stage="export_manifest")
+            size = _artifact_size(path, frozen_size)
+            content_base64 = None
+            if size <= FORK_TRANSFER_CHUNK_BYTES:
+                if inline_bytes + size > FORK_TRANSFER_INLINE_BYTES:
                     break
-                # 清单已核固定快照内的普通文件；不再逐层重复解析同一相对位置。
-                content = native_io_path(root / file.name).read_bytes()
-                if len(content) != file.size_bytes:
+                with path.open("rb") as stream:
+                    content = stream.read(size + 1)
+                if len(content) != size:
                     raise RuntimeError("fork artifact 批内正文长度与冻结清单不一致")
-                file = file.model_copy(update={"content_base64": base64.b64encode(content).decode("ascii")})
+                content_base64 = base64.b64encode(content).decode("ascii")
                 inline_bytes += len(content)
-            files.append(file)
+            files.append(ForkTransferFileDTO(name=name, size_bytes=size, content_base64=content_base64))
     return SessionForkTransferResultDTO(
         capture=ForkSourceCaptureDTO.from_record(record), files=files,
         next_cursor=cursor + len(files) if len(batch) > len(files) else None,
@@ -131,12 +161,20 @@ def export_file_batch(sessions_root: Path, record: ForkSourceCaptureRecord, curs
 def export_file_chunk(sessions_root: Path, record: ForkSourceCaptureRecord, name: str, offset: int) -> SessionForkTransferResultDTO:
     root = capture_directory(sessions_root, record)
     with _storage_io(root, "fork artifact 导出分块读取失败", "export_chunk", artifact="fork_transfer"):
-        path = _artifact_file(root, record, name)
-        if not path.is_file() or offset > path.stat().st_size:
+        path = _artifact_file(root, record, name, stage="export_chunk")
+        with _transfer_index(root, record, stage="export_chunk") as connection:
+            row = connection.execute("SELECT size_bytes FROM transfer_files WHERE name=?", (name,)).fetchone()
+        if row is None:
+            raise ValueError("fork chunk 文件未登记在冻结清单")
+        size = _artifact_size(path, row[0])
+        if not 0 <= offset <= size:
             raise ValueError("fork chunk 文件缺失或 bytes offset 超出冻结文件")
+        length = min(size - offset, FORK_TRANSFER_CHUNK_BYTES)
         with path.open("rb") as stream:
             stream.seek(offset)
-            chunk = stream.read(FORK_TRANSFER_CHUNK_BYTES)
+            chunk = stream.read(length)
+        if len(chunk) != length:
+            raise RuntimeError("fork artifact 分块正文长度与冻结清单不一致")
     return SessionForkTransferResultDTO(
         capture=ForkSourceCaptureDTO.from_record(record), offset=offset,
         chunk_base64=base64.b64encode(chunk).decode("ascii"), chunk_sha256=hashlib.sha256(chunk).hexdigest(),
@@ -170,14 +208,17 @@ async def import_captured_artifact(
     transport: SessionForkTransportProtocol, request: SessionForkRequest,
     sessions_root: Path, record: ForkSourceCaptureRecord,
 ) -> tuple[ForkSourceSnapshot, str]:
-    # TODO(fork-transfer-budget): 大附件/Goal 仍须按原 8 秒中继期限复验；
-    # fork-capture-point 的 012/016 历史测量不由本批小文件密集场景代替。
     root = capture_directory(sessions_root, record)
+    pages = files_received = chunks = content_bytes = 0
 
     async def receive_file(file: ForkTransferFileDTO) -> None:
+        nonlocal files_received, chunks, content_bytes
         path = await run_sync_shielded(_received_file_path, root, record, file.name)
-        await receive_transfer_file(transport, request, frozen, path=path, size_bytes=file.size_bytes,
-                                    file_name=file.name, content_base64=file.content_base64)
+        count = await receive_transfer_file(transport, request, frozen, path=path, size_bytes=file.size_bytes,
+                                            file_name=file.name, content_base64=file.content_base64)
+        files_received += 1
+        chunks += count
+        content_bytes += file.size_bytes
 
     async def receive_files(files: Iterator[ForkTransferFileDTO]) -> None:
         # 同页共用迭代器；空闲 worker 立即取下一文件，不等待最慢文件结束。
@@ -192,6 +233,7 @@ async def import_captured_artifact(
         while True:
             page = await transport.fork_transfer(source_transfer_request(request, frozen, action="files", cursor=cursor))
             verify_capture_receipt(frozen, page.capture)
+            pages += 1
             for file in page.files:
                 if file.name == "captured.json":
                     if marker is not None:
@@ -215,7 +257,11 @@ async def import_captured_artifact(
         if marker is None:
             raise RuntimeError("fork artifact 缺少 captured marker")
         await receive_file(marker)
-        return await run_sync_shielded(_publish_received_snapshot, sessions_root, frozen)
+        result = await run_sync_shielded(_publish_received_snapshot, sessions_root, frozen)
+        await observe_phase(record.copy_operation_id, "copy.target.transfer_verified", details={
+            "pages": pages, "files": files_received, "chunk_requests": chunks, "content_bytes": content_bytes,
+        })
+        return result
     except BaseException as error:
         try:
             await run_sync_shielded(_discard_failed_snapshot, sessions_root, record, error)
@@ -235,7 +281,7 @@ def _discard_failed_snapshot(sessions_root: Path, record: ForkSourceCaptureRecor
 
 def _received_file_path(root: Path, record: ForkSourceCaptureRecord, name: str) -> Path:
     with _storage_io(root, "fork artifact 接收位置检查失败", "receive_path", artifact="fork_transfer"):
-        return _artifact_file(root, record, name)
+        return _artifact_file(root, record, name, stage="receive_path")
 
 
 @contextmanager
@@ -275,10 +321,11 @@ async def receive_transfer_file(
     transport: SessionForkTransportProtocol, request: SessionForkRequest, capture: ForkSourceCaptureRecord,
     *, path: Path, size_bytes: int, file_name: str,
     content_base64: str | None = None,
-) -> None:
+) -> int:
     """全部冻结文件共用固定块 reader；正文总长度不影响单次内存。"""
     path = native_io_path(path)
     lifetime = ExitStack()
+    chunks = 0
     try:
         # worker 先将句柄登记到原调用；打开后取消但尚未交付返回值也不能泄漏句柄。
         stream = await run_sync_shielded(lifetime.enter_context, _received_stream(path))
@@ -293,6 +340,7 @@ async def receive_transfer_file(
                 chunk = await transport.fork_transfer(source_transfer_request(
                     request, capture, action="chunk", file_name=file_name, offset=offset,
                 ))
+                chunks += 1
                 verify_capture_receipt(capture, chunk.capture)
                 if chunk.offset != offset or chunk.chunk_base64 is None or chunk.chunk_sha256 is None:
                     raise RuntimeError("fork transport 分块 bytes offset 或正文回执缺失")
@@ -308,3 +356,4 @@ async def receive_transfer_file(
         # 将原异常交给同一 contextmanager，保持正文失败与关闭次错的原 cause/context。
         await run_sync_shielded(lifetime.__exit__, *sys.exc_info())
     await run_sync_shielded(_sync_received_directory, path.parent)
+    return chunks

@@ -8,9 +8,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from tests.e2e.system.workspace_services.terminal import (
-    test_terminal_workspace_addressing as addressing_case,
-)
+from tests.support.terminal_runtime import workspace_mounts
 
 
 @dataclass
@@ -30,18 +28,21 @@ def dual_terminal_startup(
     context.workspace_root = tmp_path / "workspace"
     context.artifacts_dir = tmp_path / "artifacts"
     context.prepare.return_value = context
-    monkeypatch.setattr(addressing_case, "TestRunContext", SimpleNamespace(
+    monkeypatch.setattr(workspace_mounts, "TestRunContext", SimpleNamespace(
         from_test_file=Mock(return_value=context),
     ))
-    monkeypatch.setattr(addressing_case, "prepare_test_workspace", Mock())
-    monkeypatch.setattr(addressing_case, "load_or_create_workspace_id", lambda root: f"workspace-{root.name}")
+    monkeypatch.setattr(workspace_mounts, "prepare_test_workspace", Mock())
+    monkeypatch.setattr(workspace_mounts, "load_or_create_workspace_id", lambda root: f"workspace-{root.name}")
     start = Mock(side_effect=services)
     stop = Mock()
-    monkeypatch.setattr(addressing_case, "start_terminal_plugin_service", start)
-    monkeypatch.setattr(addressing_case, "stop_terminal_plugin_service", stop)
+    monkeypatch.setattr(workspace_mounts, "start_developer_tools_plugin", start)
+    monkeypatch.setattr(workspace_mounts, "stop_developer_tools_plugin", stop)
     request = Mock()
     request.node.path = Path(__file__)
-    fixture = addressing_case.terminal_mounts._get_wrapped_function()(request=request, e2e_backend_port=18000)
+    ports = SimpleNamespace(port=lambda key: {40: 18040, 42: 18042}[key])
+    fixture = workspace_mounts.terminal_mounts.__wrapped__(
+        request=request, e2e_service_ports=ports, prepared_developer_tools_package=tmp_path / "package",
+    )
     return DualTerminalStartup(
         fixture, services, start, stop,
     )

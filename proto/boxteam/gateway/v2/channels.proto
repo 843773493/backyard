@@ -1,0 +1,390 @@
+syntax = "proto3";
+
+package boxteam.gateway.v2;
+
+import "google/protobuf/struct.proto";
+
+// Gateway 通道管理和插件 listener 共用的唯一公开结构源。
+// 状态字段使用稳定的小写字面量；具体闭合集由 Gateway schema 校验。
+
+message ChannelGatewayTarget {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+}
+
+message ChannelFailureDTO {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+}
+
+message ChannelProviderIdentity {
+  string package_id = 1;
+  string package_version = 2;
+  string plugin_id = 3;
+  string provider_id = 4;
+}
+
+message ChannelProviderDTO {
+  ChannelProviderIdentity identity = 1;
+  string name = 2;
+  string service_id = 3;
+  int32 contract_version = 4;
+  repeated string registration_methods = 5;
+  repeated string capabilities = 6;
+  // installed | starting | ready | stopping | stopped | failed | unavailable
+  string runtime_state = 7;
+  optional string instance_id = 8;
+  optional string registration_id = 9;
+  optional ChannelFailureDTO failure = 10;
+}
+
+message ChannelAccountDTO {
+  string account_id = 1;
+  ChannelProviderIdentity provider = 2;
+  string platform_identity = 3;
+  optional string tenant_id = 4;
+  string display_name = 5;
+  string registration_method = 6;
+  bool connect_enabled = 7;
+  // saved | connecting | connected | stopping | stopped | failed | unavailable
+  string connection_state = 8;
+  string revision = 9;
+  bool credentials_configured = 10;
+  optional ChannelFailureDTO failure = 11;
+}
+
+message ChannelChatIdentity {
+  ChannelProviderIdentity provider = 1;
+  string account_id = 2;
+  optional string tenant_id = 3;
+  // direct | group
+  string conversation_kind = 4;
+  string conversation_id = 5;
+  optional string topic_id = 6;
+}
+
+message ChannelChatDTO {
+  ChannelChatIdentity identity = 1;
+  string display_name = 2;
+  optional string last_sender_name = 3;
+  string preview = 4;
+  string observed_at = 5;
+  // direct_text | group_mention_text
+  string trigger_kind = 6;
+}
+
+message ChannelBindingTarget {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  string thread_id = 4;
+}
+
+message ChannelBindingDTO {
+  ChannelChatIdentity chat = 1;
+  ChannelBindingTarget target = 2;
+  uint64 revision = 3;
+  string created_at = 4;
+  string updated_at = 5;
+}
+
+message ChannelRegistrationCandidateDTO {
+  string platform_identity = 1;
+  optional string tenant_id = 2;
+  string display_name = 3;
+}
+
+message ChannelRegistrationFlowDTO {
+  string flow_id = 1;
+  ChannelProviderIdentity provider = 2;
+  string registration_method = 3;
+  // waiting | save_ready | saved | expired | rejected | cancelled | failed
+  string status = 4;
+  // poll | confirm | done
+  string next_action = 5;
+  optional string authorization_uri = 6;
+  optional string qr_code_data = 7;
+  optional string next_poll_at = 8;
+  optional string expires_at = 9;
+  optional ChannelRegistrationCandidateDTO candidate = 10;
+  optional ChannelFailureDTO failure = 11;
+}
+
+message ChannelDeliveryDTO {
+  optional string source_message_id = 1;
+  ChannelChatIdentity chat = 2;
+  string operation_id = 3;
+  optional string turn_id = 4;
+  // preparing | forwarding | accepted | not_received | sending |
+  // sent | partial | failed | cancelled | unknown
+  string status = 5;
+  uint32 sent_segments = 6;
+  uint32 total_segments = 7;
+  string updated_at = 8;
+  optional ChannelFailureDTO failure = 9;
+  repeated string platform_message_ids = 10;
+}
+
+message ChannelSnapshotDTO {
+  string gateway_id = 1;
+  string revision = 2;
+  string configuration_revision = 3;
+  repeated string writable_source_keys = 4;
+  repeated ChannelProviderDTO providers = 5;
+  repeated ChannelAccountDTO accounts = 6;
+  repeated ChannelChatDTO chats = 7;
+  repeated ChannelBindingDTO bindings = 8;
+  repeated ChannelDeliveryDTO deliveries = 9;
+  repeated ChannelRegistrationFlowDTO flows = 10;
+}
+
+message ChannelSnapshotRequest {
+  ChannelGatewayTarget target = 1;
+}
+
+message ChannelConfigMutation {
+  string source_key = 1;
+  string expected_configuration_revision = 2;
+  string operation_id = 3;
+}
+
+// 只有 begin + credentials 使用真实值；请求和错误不得回显 app_secret。
+message ChannelCredentials {
+  string app_id = 1;
+  optional string app_secret = 2;
+}
+
+message ChannelNetworkProxy {
+  optional string proxy_url = 1;
+}
+
+// 公共 Gateway API 的有限注册操作：begin | poll | cancel | save。
+message ChannelRegistrationFlowRequest {
+  ChannelGatewayTarget target = 1;
+  string action = 2;
+  optional ChannelProviderIdentity provider = 3;
+  optional string flow_id = 4;
+  optional string registration_method = 5;
+  optional ChannelCredentials credentials = 6;
+  optional ChannelNetworkProxy network_proxy = 7;
+  optional ChannelConfigMutation config = 8;
+  optional string account_id = 9;
+}
+
+// 公共 Gateway API 的账号操作：start | stop | delete。
+message ChannelAccountMutationRequest {
+  ChannelGatewayTarget target = 1;
+  string action = 2;
+  string account_id = 3;
+  string expected_account_revision = 4;
+  ChannelConfigMutation config = 5;
+}
+
+// 公共 Gateway API 的绑定操作：bind | unbind。新绑定 expected_revision=0。
+message ChannelBindingMutationRequest {
+  ChannelGatewayTarget target = 1;
+  string action = 2;
+  ChannelChatIdentity chat = 3;
+  optional ChannelBindingTarget binding_target = 4;
+  uint64 expected_revision = 5;
+}
+
+// 以下消息只走同一插件 listener 的受认证 internal 路径，不进入普通页面响应。
+
+message ChannelTextLimits {
+  uint32 max_segment_characters = 1;
+  reserved 2, 3;
+}
+
+message ChannelProviderRegistration {
+  string provider_id = 1;
+  string service_id = 2;
+  string registration_id = 3;
+  repeated string registration_methods = 4;
+  repeated string capabilities = 5;
+  ChannelTextLimits text_limits = 6;
+}
+
+message ChannelProviderRegistrationsDTO {
+  string instance_id = 1;
+  repeated ChannelProviderRegistration providers = 2;
+}
+
+message ChannelRuntimeTarget {
+  string gateway_id = 1;
+  string package_id = 2;
+  string package_version = 3;
+  string plugin_id = 4;
+  string instance_id = 5;
+  string provider_id = 6;
+  string service_id = 7;
+  string registration_id = 8;
+}
+
+// listener 的有限 flow 调用：begin | poll | cancel | confirm。
+message ChannelRegistrationFlowCallRequest {
+  ChannelRuntimeTarget target = 1;
+  string action = 2;
+  string flow_id = 3;
+  optional string registration_method = 4;
+  optional ChannelCredentials credentials = 5;
+  optional ChannelNetworkProxy network_proxy = 6;
+}
+
+// confirm 只向本机 Gateway owner 返回；普通快照和事件永不包含 credentials。
+message ChannelRegistrationMaterial {
+  ChannelRegistrationCandidateDTO account = 1;
+  google.protobuf.Struct parameters = 2;
+  ChannelCredentials credentials = 3;
+}
+
+message ChannelRegistrationFlowCallResult {
+  ChannelRegistrationFlowDTO flow = 1;
+  optional ChannelRegistrationMaterial material = 2;
+}
+
+// 账号唯一事实仍在原插件参数 `channels.accounts.entries`；此结构只交付解析后的
+// 当前期望，不形成第二份配置。
+message ChannelRuntimeAccountConfiguration {
+  string account_id = 1;
+  string provider_id = 2;
+  string platform_identity = 3;
+  optional string tenant_id = 4;
+  string display_name = 5;
+  string registration_method = 6;
+  bool connect_enabled = 7;
+  google.protobuf.Struct parameters = 8;
+  ChannelCredentials credentials = 9;
+}
+
+message ChannelAccountRuntimeStatus {
+  string account_id = 1;
+  // connecting | connected | stopping | stopped | failed
+  string connection_state = 2;
+  optional ChannelFailureDTO failure = 3;
+}
+
+message ChannelAccountReconcileRequest {
+  ChannelRuntimeTarget target = 1;
+  string configuration_revision = 2;
+  repeated ChannelRuntimeAccountConfiguration accounts = 3;
+  optional ChannelNetworkProxy network_proxy = 4;
+}
+
+message ChannelAccountReconcileResult {
+  string instance_id = 1;
+  string registration_id = 2;
+  string provider_id = 3;
+  string configuration_revision = 4;
+  repeated ChannelAccountRuntimeStatus accounts = 5;
+}
+
+message ChannelRuntimeConversation {
+  optional string tenant_id = 1;
+  // direct | group
+  string conversation_kind = 2;
+  string conversation_id = 3;
+  optional string topic_id = 4;
+  string display_name = 5;
+}
+
+message ChannelRuntimeSender {
+  string sender_id = 1;
+  string display_name = 2;
+  bool is_self = 3;
+  bool is_bot = 4;
+}
+
+message ChannelInboundMessage {
+  string source_message_id = 1;
+  string platform_event_type = 2;
+  string occurred_at = 3;
+  ChannelRuntimeConversation conversation = 4;
+  ChannelRuntimeSender sender = 5;
+  string text = 6;
+  // direct_text | group_mention_text
+  string trigger_kind = 7;
+  bool mention_verified = 8;
+  bool historical = 9;
+  reserved 10, 11;
+}
+
+// GET /internal/plugin/channels/events 的每行 JSON；同一 stream_id 的 sequence 从 1 连续递增。
+message ChannelRuntimeEventDTO {
+  string instance_id = 1;
+  string registration_id = 2;
+  string provider_id = 3;
+  string stream_id = 4;
+  uint64 sequence = 5;
+  string event_id = 6;
+  string occurred_at = 7;
+  // message | account_status
+  string kind = 8;
+  string account_id = 9;
+  optional ChannelInboundMessage message = 10;
+  optional ChannelAccountRuntimeStatus account_status = 11;
+}
+
+message ChannelOutboundSegment {
+  string delivery_id = 1;
+  uint32 segment_index = 2;
+  string text = 3;
+  // 同一真实来源的发送序号；供 QQ 等接口关联 msg_id/msg_seq，不表示回复额度。
+  optional uint32 source_sequence = 4;
+}
+
+// 每次调用只发送一个已经在 Gateway 近期记录中取得资格的 segment。
+message ChannelSendRequest {
+  ChannelRuntimeTarget target = 1;
+  string account_id = 2;
+  ChannelRuntimeConversation conversation = 3;
+  optional string source_message_id = 4;
+  ChannelOutboundSegment segment = 5;
+  reserved 6;
+}
+
+// POST /internal/plugin/channels/send 的每行 JSON：唯一 started 后恰有一个
+// sent | failed 终态；连接在终态前中断由 Gateway 记为 unknown，绝不重放。
+message ChannelSendEventDTO {
+  string instance_id = 1;
+  string registration_id = 2;
+  string provider_id = 3;
+  string delivery_id = 4;
+  string request_id = 5;
+  uint32 sequence = 6;
+  // started | sent | failed
+  string kind = 7;
+  optional string platform_message_id = 8;
+  optional ChannelFailureDTO failure = 9;
+}
+
+// 模型只选择本 Thread 的完整聊天身份与当前绑定 revision，不接受平台裸地址。
+message ChannelReplyTarget {
+  ChannelChatIdentity chat = 1;
+  uint64 binding_revision = 2;
+}
+message ChannelThreadContextRequest {
+  ChannelBindingTarget owner = 1;
+  string source_operation_id = 2;
+}
+message ChannelThreadContextDTO {
+  ChannelBindingTarget owner = 1;
+  repeated ChannelBindingDTO bindings = 2;
+  optional ChannelReplyTarget source = 3;
+  optional string source_message_id = 4;
+  optional ChannelRuntimeSender source_sender = 5;
+}
+message ChannelMessageSendRequest {
+  ChannelBindingTarget owner = 1;
+  string source_operation_id = 2;
+  string operation_id = 3;
+  string text = 4;
+  optional ChannelReplyTarget target = 5;
+  optional uint32 timeout_ms = 6;
+  bool recovery = 7;
+}
+message ChannelMessageSendResult {
+  ChannelBindingDTO binding = 1;
+  ChannelDeliveryDTO delivery = 2;
+}

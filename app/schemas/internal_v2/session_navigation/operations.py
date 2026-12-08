@@ -76,6 +76,8 @@ NavigationMutationKind = Literal[
     "move_node",
     "delete_folder",
     "delete_session",
+    "archive_session",
+    "restore_session",
     "auto_title_session",
 ]
 NavigationPublicMutationKind = Literal[
@@ -84,6 +86,8 @@ NavigationPublicMutationKind = Literal[
     "move_node",
     "delete_folder",
     "delete_session",
+    "archive_session",
+    "restore_session",
 ]
 
 
@@ -136,6 +140,10 @@ class NavigationMutationIntentDTO(BaseModel):
             self._require_expected_revision()
             if "parent_node_id" not in self.model_fields_set:
                 raise ValueError("move_node 必须显式给出 parent_node_id（可为 null）")
+        elif self.kind in ("archive_session", "restore_session"):
+            self._require_expected_revision()
+            if self.name is not None or self.parent_node_id is not None or self.recursive or self.created_by_operation_id is not None:
+                raise ValueError(f"{self.kind} 仅接受已发布的会话和版本")
         elif self.kind in ("delete_folder", "delete_session"):
             if self.kind == "delete_session" and self.recursive:
                 raise ValueError("delete_session 不接受 recursive")
@@ -297,3 +305,4 @@ class NavigationSnapshotDTO(BaseModel):
     catalog_revision: int = Field(ge=0)
     event_seq_watermark: int = Field(ge=0)
     generation: int = Field(ge=0)
+    projection_revision: str | None = None

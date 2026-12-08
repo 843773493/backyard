@@ -50,7 +50,7 @@ def internal_input() -> tuple[InternalExecutionIntent, HumanMessage, ExecutionQu
     )
     queue_input = ExecutionQueueInput(
         execution_binding=intent, message_id=intent.message_id,
-        agent_id="default", provider_id=None, delivery_policy="after_turn",
+        agent_id="default", model_plan_id="default", queue_dispatch_policy="after_execution",
         gateway_id=None, request_id=None, created_at="2026-10-29T00:00:00+00:00",
     )
     return intent, message, queue_input
@@ -123,7 +123,7 @@ def test_interrupted_internal_input_preserves_commit_boundary_and_retries_once(
         assert cold.accepted_internal_message(
             case.session, thread_id=case.thread, job_id=admitted.job_id,
             message_id=intent.message_id, intent=intent,
-        ).content == message.content
+        )[1].content == message.content
         record, = cold.execution_queue_snapshot(case.session, case.thread).records
         assert record.input == queue_input
         assert record.cursor.admission == admitted

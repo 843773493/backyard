@@ -1,14 +1,19 @@
+import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import { nodeAttributes } from "../../../state/timeline/transcriptNodes";
+import { turnUserNode } from "../transcriptItems";
+import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import type { AttachmentRef, DeliveryPolicy } from "../../../types/backend";
+import type { AttachmentRef } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
-import { fileToSelectedAttachment } from "../../../utils/media/mediaAttachments";
-import AnchoredOverlay from "../../overlays/AnchoredOverlay";
+import { copyItemAction, forkItemActions, useChatHover, useChatItemMenu, type ChatHoverRow } from "../itemContextMenu";
+import ChatTurnEditForm from "./ChatTurnEditForm";
 import MessageAttachments from "./MessageAttachments";
-import PendingRequestActions from "../pending/PendingRequestActions";
 import ProgressiveUserMessage from "./ProgressiveUserMessage";
+import MessageSkillSnapshots from "./MessageSkillSnapshots";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { ChatTurnHandlers } from "./types";
 import { errorMessage } from "../../../utils/errorMessage";
+import { formatDateTime } from "../../../utils/format";
 
 export function ChatTurnUserSection({
   apiPort,
@@ -17,14 +22,9 @@ export function ChatTurnUserSection({
   sessionBusy,
   actions,
   onLoadAgentStateMessageRawContent,
-  onRemovePending,
-  onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
-}: Pick<
-  ChatTurnHandlers,
-  "onRemovePending" | "onChangePendingPolicy" | "onForkConversation"
-> & {
+}: Pick<ChatTurnHandlers, "onForkConversation"> & {
   apiPort: number;
   workspaceId?: string | null;
   conversation: ConversationView;
@@ -36,17 +36,18 @@ export function ChatTurnUserSection({
   ) => Promise<string>;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
 }): React.ReactNode {
-  const editAttachmentInputRef = React.useRef<HTMLInputElement | null>(null);
-  const actionMenuAnchorRef = React.useRef<HTMLDivElement | null>(null);
   const userMessage = conversation.userMessage;
+  const userAttachments = userMessage?.attachments ?? [];
   const userMessageId = userMessage?.message_id ?? null;
-  const [actionMenuOpen, setActionMenuOpen] = React.useState(false);
+  const messageItemId = typeof userMessage?.metadata?.last_item_message_id === "string"
+    ? userMessage.metadata.last_item_message_id : userMessageId;
+  const itemTarget = conversation.displayMode === "history" && !conversation.pending && messageItemId
+    ? { messageId: messageItemId } : undefined;
   const [rawMessageContent, setRawMessageContent] = React.useState<string | null>(null);
   const [rawMessageLoading, setRawMessageLoading] = React.useState(false);
   const [rawMessageError, setRawMessageError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setActionMenuOpen(false);
     setRawMessageContent(null);
     setRawMessageLoading(false);
     setRawMessageError(null);
@@ -55,22 +56,18 @@ export function ChatTurnUserSection({
   const summaryOnly = conversation.turnItemsView === "summary";
   const canInspectRawMessage = Boolean(
     userMessage
-    && (!userMessage.content.trim() || userMessage.metadata?.internal === true),
+    && (userMessage.metadata?.internal === true || (!userMessage.content.trim() && userAttachments.length === 0)),
   );
   const canEditUserMessage = Boolean(
-    userMessage
+    actions.canReplay
+    && userMessage
     && !summaryOnly
     && !conversation.pending
     && !actions.isInternalDisplayMessage,
   );
-  const canShowActionMenu = Boolean(
-    userMessage
-    && !actions.editing
-    && (canEditUserMessage || canInspectRawMessage || (conversation.displayMode === "history" && conversation.turnId && onForkConversation)),
-  );
   const rawMessageAriaLabel = userMessage?.content.trim()
-    ? "内部用户消息，右键展开原始消息"
-    : "空用户消息，右键展开原始消息";
+    ? t("chat.turn.internalHint")
+    : t("chat.turn.emptyHint");
   const toggleRawMessageDetails = React.useCallback(async () => {
     if (!userMessage || !canInspectRawMessage || rawMessageLoading) return;
     if (rawMessageContent !== null) {
@@ -99,199 +96,66 @@ export function ChatTurnUserSection({
     rawMessageLoading,
     userMessage,
   ]);
-  const handleRawMessageContextMenu = React.useCallback((
-    event: React.MouseEvent<HTMLDivElement>,
-  ) => {
-    if (!canInspectRawMessage) return;
-    event.preventDefault();
-    void toggleRawMessageDetails();
-  }, [canInspectRawMessage, toggleRawMessageDetails]);
-  const handleEditAction = React.useCallback(() => {
-    setActionMenuOpen(false);
-    actions.startEditing();
-  }, [actions.startEditing]);
-  const handleRawDetailsAction = React.useCallback(() => {
-    setActionMenuOpen(false);
-    void toggleRawMessageDetails();
-  }, [toggleRawMessageDetails]);
+  const itemMenu = useChatItemMenu(() => {
+    if (!userMessage) return [];
+    const canFork = conversation.displayMode === "history" && Boolean(conversation.turnId && onForkConversation);
+    const menu = [copyItemAction(rawMessageContent ?? userMessage.content), ...forkItemActions(canFork
+      ? quickDestination => {
+        if (!workspaceId || !conversation.threadId || !conversation.sourceViewId || conversation.sourceViewRevision === undefined) {
+          throw new Error("历史消息缺少实际读取的来源快照");
+        }
+        onForkConversation?.({
+          workspaceId, sessionId: conversation.sessionId, threadId: conversation.threadId,
+          sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision,
+          turnId: conversation.turnId,
+          ...(quickDestination ? { quickDestination } : {}),
+        });
+      } : undefined)];
+    if (canEditUserMessage) menu.push({
+      id: "editAndContinue", label: t("chat.turn.continue"),
+      tooltip: t(sessionBusy ? "chat.itemMenu.editBusyHint" : "chat.itemMenu.editHint"),
+      enabled: !sessionBusy, run: actions.startEditing,
+    });
+    if (canInspectRawMessage) menu.push({
+      id: "rawContent", label: t(rawMessageContent !== null ? "chat.turn.hideRaw" : "chat.turn.showRaw"),
+      tooltip: t("chat.itemMenu.rawHint"), enabled: !rawMessageLoading, run: toggleRawMessageDetails,
+    });
+    return menu;
+  }, !actions.editing, () => itemTarget);
+
+  const timing: ChatHoverRow[] = [];
+  if (userMessage && !actions.editing && !actions.isInternalDisplayMessage) {
+    const sent = userMessage.created_at;
+    const started = conversation.turnStartedAt;
+    if (sent) timing.push({ label: t("chat.turn.messageSentAt"), value: formatDateTime(sent) });
+    if (started) timing.push({ label: t("chat.turn.executionStartedAt"), value: formatDateTime(started) });
+    const waitMs = sent && started ? Date.parse(started) - Date.parse(sent) : 0;
+    if (waitMs >= 1000) timing.push({
+      label: t("chat.turn.waitBeforeExecution"),
+      value: formatNumber(Math.round(waitMs / 1000), { style: "unit", unit: "second", unitDisplay: "short" }),
+    });
+  }
+  const timingHover = useChatHover(timing);
 
   if (!userMessage) return null;
-  const userAttachments = userMessage.attachments ?? [];
+  const userNode = turnUserNode(conversation);
 
   return (
     <div className={`chat-user-row${actions.isInternalDisplayMessage ? " is-internal" : ""}`}>
       <div
-        className={`chat-user-bubble${actions.editing ? " is-editing" : ""}${actions.isInternalDisplayMessage ? " is-internal" : ""}${canInspectRawMessage ? " is-inspectable" : ""}`}
-        role={canInspectRawMessage ? "group" : undefined}
-        aria-label={canInspectRawMessage ? rawMessageAriaLabel : undefined}
-        title={canInspectRawMessage ? "右键展开或收起原始消息详情" : undefined}
-        onContextMenu={handleRawMessageContextMenu}
+        ref={timing.length ? timingHover : undefined}
+        className={actions.editing ? "chat-user-editor"
+          : `chat-user-bubble${actions.isInternalDisplayMessage ? " is-internal" : ""}${canInspectRawMessage ? " is-inspectable" : ""}`}
+        {...nodeAttributes(userNode)}
+        role="group"
+        aria-label={canInspectRawMessage ? rawMessageAriaLabel : t("chat.itemMenu.user")}
+        aria-description={timing.length ? timing.map(({ label, value }) => `${label}: ${value}`).join("\n") : undefined}
+        data-chat-item-id={messageItemId}
+        {...itemMenu}
       >
-        {canShowActionMenu ? (
-          <div ref={actionMenuAnchorRef} className="chat-user-action-menu-anchor">
-            <button
-              type="button"
-              className="chat-user-action-menu-trigger"
-              title="消息操作"
-              aria-label="消息操作"
-              aria-haspopup="menu"
-              aria-expanded={actionMenuOpen}
-              onClick={() => setActionMenuOpen((open) => !open)}
-            >
-              <span className="codicon codicon-add" aria-hidden="true" />
-            </button>
-            <AnchoredOverlay
-              open={actionMenuOpen}
-              anchorRef={actionMenuAnchorRef}
-              placement="bottom-end"
-              offset={4}
-              onClose={() => setActionMenuOpen(false)}
-            >
-              <div className="chat-user-action-menu" role="menu" aria-label="用户消息操作">
-                {conversation.displayMode === "history" && conversation.turnId && onForkConversation ? (
-                  <button type="button" role="menuitem" className="chat-user-action-menu-item"
-                    title="从此消息创建分支" aria-label="从此消息创建分支"
-                    onClick={() => {
-                      if (!workspaceId || !conversation.threadId || !conversation.sourceViewId || conversation.sourceViewRevision === undefined) {
-                        throw new Error("历史消息缺少实际读取的来源快照");
-                      }
-                      setActionMenuOpen(false);
-                      onForkConversation({
-                        workspaceId, sessionId: conversation.sessionId, threadId: conversation.threadId,
-                        sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision,
-                        turnId: conversation.turnId,
-                      });
-                    }}>
-                    <span className="codicon codicon-git-pull-request" aria-hidden="true" />
-                  </button>
-                ) : null}
-                {canEditUserMessage ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="chat-user-action-menu-item"
-                    title="编辑并从此处继续"
-                    aria-label="编辑并从此处继续"
-                    disabled={sessionBusy}
-                    onClick={handleEditAction}
-                  >
-                    <span className="codicon codicon-edit" aria-hidden="true" />
-                  </button>
-                ) : null}
-                {canInspectRawMessage ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="chat-user-action-menu-item"
-                    title={rawMessageContent !== null ? "收起隐藏内容" : "展示隐藏内容"}
-                    aria-label={rawMessageContent !== null ? "收起隐藏内容" : "展示隐藏内容"}
-                    onClick={handleRawDetailsAction}
-                  >
-                    <span className="codicon codicon-eye" aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
-            </AnchoredOverlay>
-          </div>
-        ) : null}
         {actions.editing ? (
-          <form
-            className="chat-request-edit-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void actions.executeReplay("edit_and_continue", actions.editContent.trim());
-            }}
-          >
-            <textarea
-              className="chat-request-edit-input"
-              value={actions.editContent}
-              aria-label="编辑用户消息"
-              autoFocus
-              disabled={actions.actionRunning}
-              onChange={(event) => actions.setEditContent(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") actions.cancelEditing();
-              }}
-            />
-            {actions.editAttachments.length > 0 ? (
-              <div className="chat-request-edit-attachments">
-                {actions.editAttachments.map((attachment) => (
-                  <span key={attachment.file_id} className="chat-request-edit-attachment">
-                    {attachment.name ?? attachment.file_id}
-                    <button
-                      type="button"
-                      disabled={actions.actionRunning}
-                      aria-label={`移除附件 ${attachment.name ?? attachment.file_id}`}
-                      onClick={() => actions.setEditAttachments((current) =>
-                        current.filter((item) => item.file_id !== attachment.file_id)
-                      )}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-            {conversation.pending ? (
-              <>
-                <input
-                  ref={editAttachmentInputRef}
-                  type="file"
-                  multiple
-                  className="visually-hidden"
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    event.target.value = "";
-                    void Promise.all(
-                      files.map((file, index) =>
-                        fileToSelectedAttachment(
-                          file,
-                          actions.editAttachments.length + index,
-                        ),
-                      ),
-                    ).then((added) => {
-                      actions.setEditAttachments((current) => [...current, ...added]);
-                    }).catch(actions.reportActionError);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="chat-request-edit-add-attachment"
-                  disabled={actions.actionRunning}
-                  onClick={() => editAttachmentInputRef.current?.click()}
-                >
-                  <span className="codicon codicon-attach" aria-hidden="true" />
-                  添加附件
-                </button>
-              </>
-            ) : null}
-            {!summaryOnly && !conversation.pending && !actions.isInternalDisplayMessage ? (
-              <div className="chat-turn-action-warning">
-                将移除此消息之后的会话上下文，但不会撤销已产生的文件修改。
-              </div>
-            ) : null}
-            <div className="chat-request-edit-actions">
-              <button
-                type="button"
-                disabled={actions.actionRunning}
-                onClick={actions.cancelEditing}
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="primary"
-                disabled={
-                  actions.actionRunning
-                  || (!actions.editContent.trim() && actions.editAttachments.length === 0)
-                }
-              >
-                {actions.actionRunning
-                  ? "正在保存..."
-                  : "编辑并从此处继续"}
-              </button>
-            </div>
-          </form>
+          <ChatTurnEditForm key={userMessage.message_id} apiPort={apiPort}
+            workspaceId={workspaceId} message={userMessage} actions={actions} />
         ) : (
           <>
             {userMessage.content ? (
@@ -311,40 +175,22 @@ export function ChatTurnUserSection({
                   : undefined}
               />
             ) : null}
+            <MessageSkillSnapshots metadata={userMessage.metadata} target={itemTarget} userNode={userNode} />
           </>
         )}
         {canInspectRawMessage && rawMessageLoading ? (
-          <div className="chat-user-raw-status" role="status">正在读取原始消息…</div>
+          <div className="chat-user-raw-status" role="status">{t("chat.turn.loadingRaw")}</div>
         ) : null}
         {canInspectRawMessage && rawMessageError ? (
-          <div className="chat-user-raw-error" role="alert">{rawMessageError}</div>
+          <div className="chat-user-raw-error failure-summary bt-error-notice" role="alert">{failureSummary(rawMessageError)}</div>
         ) : null}
         {canInspectRawMessage && rawMessageContent !== null ? (
           <div className="chat-user-raw-details">
-            <div className="chat-user-raw-details-title">原始消息详情（标记文本）</div>
+            <div className="chat-user-raw-details-title">{t("chat.turn.rawDetails")}</div>
             <pre className="chat-user-raw-content">
-              {rawMessageContent || "（原始消息为空）"}
+              {rawMessageContent || t("chat.turn.rawEmpty")}
             </pre>
           </div>
-        ) : null}
-        {conversation.pending
-          && !conversation.activeJobOverlay
-          && !actions.isInternalDisplayMessage
-          && conversation.deliveryPolicy ? (
-          <PendingRequestActions
-            deliveryPolicy={conversation.deliveryPolicy}
-            disabled={actions.actionRunning}
-            onRemove={() => {
-              void actions.executePendingAction(
-                () => onRemovePending(userMessage.message_id),
-              );
-            }}
-            onChangePolicy={(policy: DeliveryPolicy) => {
-              void actions.executePendingAction(
-                () => onChangePendingPolicy(userMessage.message_id, policy),
-              );
-            }}
-          />
         ) : null}
       </div>
     </div>

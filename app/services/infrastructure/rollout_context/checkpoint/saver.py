@@ -14,6 +14,7 @@ from langgraph.checkpoint.base import (
 )
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from app.abstractions.session_context import SessionContextAssemblySummary
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.history_loading import HistoryLoadingConfig
 from app.core.path_utils import get_session_path_resolver
@@ -21,15 +22,17 @@ from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
 )
-from app.domain.itemized.parts import ContentPart, ContentPartAnchor
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ProvenanceEdge
+from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
     TurnSummaryDTO,
 )
 from app.schemas.internal_v2.turn_search import (
+    ThreadItemInspectionDTO,
+    ThreadItemInspectionRequest,
     ThreadToolResultListDTO,
     TurnMessageSearchRequest,
     TurnMessageSearchResultsDTO,
@@ -111,6 +114,9 @@ from app.services.infrastructure.rollout_context.checkpoint.runtime.langgraph_ap
 from app.services.infrastructure.rollout_context.checkpoint.writer import (
     RolloutAppendWriter,
 )
+from app.services.infrastructure.rollout_context.execution.user_questions import (
+    UserQuestionStore,
+)
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
 )
@@ -128,10 +134,16 @@ from app.services.infrastructure.rollout_history.message_search import (
 )
 
 if TYPE_CHECKING:
-    from app.services.infrastructure.rollout_history_reader import RolloutHistoryReader
+    from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
+
+
+from app.services.infrastructure.rollout_context.checkpoint.owner.derived_execution import (
+    DerivedExecutionOwnerMixin,
+)
 
 
 class RolloutCheckpointSaver(
+    DerivedExecutionOwnerMixin,
     InternalExecutionControlOwnerMixin,
     RuntimeExecutionOwnerMixin,
     RolloutMutationIntentPortMixin,
@@ -178,10 +190,11 @@ class RolloutCheckpointSaver(
             sessions_dir,
             storage=self._storage,
         )
+        self.user_questions = UserQuestionStore(self._storage.storage)
         self._context_reader = context_reader or RolloutContextReader(self._storage)
         # 历史 DTO 读取器属于 Saver 内部实现，业务层只依赖本类。
         if history_reader is None:
-            from app.services.infrastructure.rollout_history_reader import (
+            from app.services.infrastructure.rollout_history.reader import (
                 RolloutHistoryReader,
             )
 
@@ -308,29 +321,6 @@ class RolloutCheckpointSaver(
         return batch.commit_ids
 
 
-    def safe_compaction_prefix_cutoffs(
-        self,
-        session_id: str,
-        thread_id: str,
-        *,
-        checkpoint_ns: str,
-        state_messages: Sequence[object],
-        cutoff_indexes: Sequence[int],
-    ) -> frozenset[int]:
-        """把 model 任务命名空间交给同一持久 context owner 做只读 preflight。"""
-        return self._storage.checkpoints.safe_compaction_prefix_cutoffs(
-            session_id,
-            thread_id,
-            checkpoint_ns=(
-                self.context_owner_namespace(checkpoint_ns)
-                if isinstance(checkpoint_ns, str)
-                else checkpoint_ns
-            ),
-            state_messages=state_messages,
-            cutoff_indexes=cutoff_indexes,
-        )
-
-
     def get_context_assembly(
         self,
         session_id: str,
@@ -374,58 +364,13 @@ class RolloutCheckpointSaver(
             turn_id=turn_id,
         )
 
+    def list_context_assembly_summaries(
+        self, session_id: str, thread_id: str,
+    ) -> tuple[SessionContextAssemblySummary, ...]:
+        """由同一封存清单提供摘要，不恢复列表未消费的历史正文。"""
+        return self._storage.assemblies.list_context_assembly_summaries(session_id, thread_id)
 
-    def register_content_part(
-        self,
-        session_id: str,
-        *,
-        thread_id: str,
-        item_id: str,
-        part: ContentPart,
-        locator: Mapping[str, object],
-        checkpoint_ns: str = "",
-    ) -> None:
-        """通过 Saver 持久化 canonical item 的 content-part locator。"""
-        self._storage.storage.register_content_part(
-            session_id,
-            thread_id=thread_id,
-            item_id=item_id,
-            part=part,
-            locator=locator,
-            checkpoint_ns=checkpoint_ns,
-        )
 
-    def register_content_part_anchor(
-        self,
-        session_id: str,
-        anchor: ContentPartAnchor,
-        *,
-        thread_id: str,
-        checkpoint_ns: str = "",
-    ) -> None:
-        """通过 Saver 持久化可恢复的 content-part 操作锚点。"""
-        self._storage.storage.register_content_part_anchor(
-            session_id,
-            anchor,
-            thread_id=thread_id,
-            checkpoint_ns=checkpoint_ns,
-        )
-
-    def resolve_content_part_anchor(
-        self,
-        session_id: str,
-        *,
-        thread_id: str,
-        anchor_id: str,
-        checkpoint_ns: str = "",
-    ) -> ContentPartAnchor:
-        """通过 Saver 恢复并校验 durable content-part anchor。"""
-        return self._storage.storage.resolve_content_part_anchor(
-            session_id,
-            thread_id=thread_id,
-            anchor_id=anchor_id,
-            checkpoint_ns=checkpoint_ns,
-        )
 
     def register_provenance_edge(
         self,
@@ -443,16 +388,6 @@ class RolloutCheckpointSaver(
             checkpoint_ns=checkpoint_ns,
         )
 
-    def history_read_lease(
-        self,
-        session_id: str,
-        thread_id: str,
-    ) -> AbstractAsyncContextManager[None]:
-        """历史异步入口借用同一 reader 准入，未物化状态仍交给原历史规则。"""
-        return self._context_reader.read_lease(
-            session_id, thread_id, allow_unmaterialized=True,
-        )
-
     def bootstrap_history(
         self,
         session_id: str,
@@ -467,6 +402,9 @@ class RolloutCheckpointSaver(
             policy=policy,
         )
         return latest, older_cursor, projection_epoch
+
+    def transcript_history_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
+        return self._history_reader.transcript_version(session_id, thread_id)
 
     def mark_turn_terminal_status(
         self,
@@ -491,12 +429,16 @@ class RolloutCheckpointSaver(
         thread_id: str,
         job_id: str,
         status: str,
+        interrupt_request_id: str | None = None,
+        failure: Mapping[str, object] | None = None,
     ) -> bool:
         return self._writer.mark_job_terminal_status(
             session_id=session_id,
             thread_id=thread_id,
             job_id=job_id,
             status=status,
+            interrupt_request_id=interrupt_request_id,
+            failure=failure,
         )
 
     def load_history(
@@ -519,6 +461,9 @@ class RolloutCheckpointSaver(
         self, session_id: str, thread_id: str, model_call_id: str, tool_call_id: str,
     ) -> str | None:
         return self._storage.storage.committed_tool_result_id(session_id, thread_id, model_call_id, tool_call_id)
+
+    def inspect_history_item(self, session_id: str, thread_id: str, request: ThreadItemInspectionRequest) -> ThreadItemInspectionDTO:
+        return self._history_reader.inspect_item(session_id, thread_id, request)
 
     def list_history_tool_results(self, session_id: str, thread_id: str, *, after: int = 0,
                                   limit: int = 100, view_id: str | None = None,

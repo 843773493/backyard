@@ -71,6 +71,7 @@ export async function requestLauncherStop({ boxteamHome, targetLock }) {
 
 export async function stopLauncher({
   boxteamHome,
+  expectedToken,
   readLockImpl = readLauncherLock,
   removeLockImpl = removeLauncherLock,
   isAliveImpl = processIsAlive,
@@ -81,9 +82,13 @@ export async function stopLauncher({
   nowImpl = performance.now.bind(performance),
   timeoutMs = DEFAULT_STOP_TIMEOUT_MS,
   forceTimeoutMs = DEFAULT_FORCE_STOP_TIMEOUT_MS,
+  allowForce = true,
 } = {}) {
   const targetLock = readLockImpl(boxteamHome);
   if (targetLock === null) return Object.freeze({ status: "not-running" });
+  if (expectedToken !== undefined && targetLock.value.token !== expectedToken) {
+    throw new Error("升级预检后 Launcher 已被其它实例替换，保留当前实例");
+  }
 
   const pid = validateLauncherPid(targetLock);
   if (!isAliveImpl(pid)) {
@@ -114,6 +119,7 @@ export async function stopLauncher({
   if (stoppedGracefully) {
     return Object.freeze({ status: "stopped", pid });
   }
+  if (!allowForce) throw new Error(`Launcher 在 ${timeoutMs}ms 内未正常退出: pid=${String(pid)}`);
 
   try {
     killImpl(pid, "SIGKILL");

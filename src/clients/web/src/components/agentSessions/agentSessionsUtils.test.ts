@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { GatewayWorkspace } from "../../types/backend";
 import {
-  sessionCatalogTimePresentation,
+  sessionCatalogHoverTitle,
   workspaceFailurePresentation,
   workspaceStatusPresentation,
 } from "./agentSessionsUtils";
@@ -31,18 +31,18 @@ function workspace(overrides: Partial<GatewayWorkspace>): GatewayWorkspace {
 }
 
 describe("工作区故障展示", () => {
-  test("远程异常转换为用户摘要，同时保留折叠技术详情", () => {
+  test("远程连接异常显示对应的工作区摘要", () => {
     const remote = workspace({
       connection_kind: "remote_gateway",
       status: "offline",
+      runtime_action: "reconnect_remote_gateway",
       connection_error: "LookupError: 远程 Gateway 隧道尚未连接: rgw_secret",
       remote_gateways: [{ gateway_connection_id: "rgw_secret", gateway_id: "gateway_remote", name: "GPU Gateway", host: "10.0.0.8", port: 22, username: "user", ssh_config_host: "gpu-dev", remote_gateway_port: 8014, restart_required: false }],
     });
 
-    expect(workspaceFailurePresentation(remote, remote.connection_error!)).toEqual({
+    expect(workspaceFailurePresentation(remote)).toEqual({
       title: "无法读取远程工作区",
       message: "远程 Gateway“gpu-dev”当前未连接或暂时不可用。",
-      technicalDetail: remote.connection_error!,
     });
     expect(workspaceStatusPresentation(remote)).toEqual({
       label: "连接失败",
@@ -54,8 +54,8 @@ describe("工作区故障展示", () => {
     const local = workspace({ status: "offline" });
 
     expect(workspaceStatusPresentation(local)).toEqual({
-      label: "已停止",
-      title: "工作区后端未运行，可通过右键菜单重新启动。",
+      label: "后端离线",
+      title: "后端当前离线。打开「管理后端」查看运行状态。",
     });
   });
 
@@ -72,12 +72,15 @@ describe("工作区故障展示", () => {
 });
 
 describe("会话目录时间展示", () => {
-  test("同名会话显示更新时间供用户区分", () => {
-    const presentation = sessionCatalogTimePresentation({
+  test("会话悬停说明包含名称与完整更新日期时间", () => {
+    const title = sessionCatalogHoverTitle({
+      name: "这是重启后的前端",
       updated_at: "2026-08-12T10:23:44Z",
     });
 
-    expect(presentation?.label).toMatch(/10:23:44/u);
-    expect(presentation?.title).toContain("2026");
+    expect(title).toStartWith("这是重启后的前端\n更新时间：");
+    expect(title).toContain("2026/08/12");
+    expect(title).toMatch(/\d{2}:23:44/u);
+    expect(sessionCatalogHoverTitle({ name: "尚无时间" })).toBe("尚无时间");
   });
 });

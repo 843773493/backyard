@@ -133,6 +133,16 @@ class ThreadCreationPublishMixin:
             raise KeyError(f"thread creation record 不存在: key={idempotency_key!r}")
         return self._thread_creation_record_from_row(row)
 
+    def get_published_child_fork_intent(self, thread_id: str) -> str | None:
+        """按唯一 child ID 读取已发布的普通分支创建意图。"""
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT request_intent_json FROM thread_creation_records "
+            "WHERE child_thread_id=? AND state='published' AND purpose='fork'",
+            (thread_id,),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
     def publish_thread_creation_record(
         self,
         idempotency_key: str,
@@ -153,7 +163,7 @@ class ThreadCreationPublishMixin:
         发布、record 保持 preparing（调用方定点清理后 abort）。
         """
         validate_thread_creation_key(idempotency_key)
-        with self._write_transaction() as connection:
+        with self._write_transaction(notify=False) as connection:
             row = self._fetch_thread_creation_record(connection, idempotency_key)
             if row is None:
                 raise KeyError(
@@ -305,7 +315,7 @@ class ThreadCreationPublishMixin:
             graph_binding = ThreadGraphBindingRecord.from_creation_json(
                 str(row["graph_binding"])
             )
-            if row["request_intent_json"] is not None:
+            if row["request_intent_json"] is not None and row["purpose"] != "workspace_copy":
                 if row["fork_completion_json"] is None:
                     raise RuntimeError("继承上下文的 child 发布必须有完成证明")
                 proof = json.loads(row["fork_completion_json"])
@@ -313,14 +323,19 @@ class ThreadCreationPublishMixin:
                     raise RuntimeError("fork child 完成证明与精确发布 owner 不一致")
             if row["purpose"] == "fork" and row["admission_intent"] is not None:
                 raise RuntimeError("idle fork child 不得有初始 execution intent")
+            import_details = json.loads(row["request_intent_json"]) if row["purpose"] == "workspace_copy" else {}
             connection.execute(
                 "INSERT INTO thread_catalog (thread_id, kind, created_at, "
                 "graph_id, graph_revision, graph_schema_hash, "
-                "capability_profile_hash) VALUES (?, 'child', ?, ?, ?, ?, ?)",
+                "capability_profile_hash, agent_id, model_plan_id, archived_at) "
+                "VALUES (?, 'child', ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     child_thread_id,
                     child_created_at_text,
                     *graph_binding.as_tuple(),
+                    row["initial_agent_id"],
+                    row["initial_model_plan_id"],
+                    import_details.get("archived_at"),
                 ),
             )
             connection.execute(
@@ -369,7 +384,9 @@ class ThreadCreationPublishMixin:
                     "thread creation record 发布后不可见（事务异常）: "
                     f"key={idempotency_key!r}"
                 )
-            return self._thread_creation_record_from_row(updated)
+            published = self._thread_creation_record_from_row(updated)
+        self.notify_thread_directory_change(self.database_path)
+        return published
 
     def abort_thread_creation_record(
         self,

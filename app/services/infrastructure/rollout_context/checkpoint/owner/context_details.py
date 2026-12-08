@@ -7,7 +7,13 @@ from datetime import datetime
 
 from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.compaction import CanonicalTextRange
+from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
+from app.domain.itemized.hashing import (
+    canonical_json_bytes,
+    contribution_content_hash_and_length,
+)
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.resource_activation import (
@@ -26,6 +32,60 @@ from app.services.infrastructure.rollout_context.runtime.detail_store import (
 
 class ContextDetailOwnerMixin:
     """只负责 detail 文件的 seal、读取、权限和 retention GC。"""
+
+    def read_context_contribution(
+        self, session_id: str, thread_id: str, *, historical_owner: tuple[str, str],
+        assembly_id: str, contribution_id: str, checkpoint_ns: str = "",
+    ) -> object:
+        """读取一份冻结来源；沿原 detail owner 校验、保护及目标本地 fork 解析。"""
+        with self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
+            record, kind, content_hash = self._storage.assemblies.get_context_contribution_detail(
+                snapshot, historical_owner=historical_owner,
+                assembly_id=assembly_id, contribution_id=contribution_id,
+            )
+            if record.protection != "public":
+                raise ValueError("此上下文来源的受保护正文不可打开")
+            if record.length > 8 * 1024 * 1024:
+                raise ValueError("单个上下文来源超过 8 MiB 内容读取上限，请打开其原始资源")
+            body = self._detail_store.read(
+                session_id=session_id, thread_id=thread_id, record=record, snapshot=snapshot,
+            )["detail"]
+            if contribution_content_hash_and_length(kind, body) != (content_hash, record.length):
+                raise ValueError("source-mismatch: contribution 正文与封存版本不一致")
+            return body
+
+    def validate_summary_result_source(
+        self, session_id: str, thread_id: str, body: object, *, checkpoint_ns: str,
+    ) -> None:
+        """合并只复用实际发布的结果 manifest；正文随后与 canonical output 联校。"""
+        if not isinstance(body, Mapping) or set(body) != {"message", "result_ref", "output_refs", "dispatch_ref", "coverage"}:
+            raise ValueError("summary-source-mismatch: 合并结果 manifest 非法")
+        reference = DetailRef.from_dict(body["result_ref"])
+        reference.require_owner(session_id, thread_id)
+        record = self._storage.assemblies.get_context_plan_detail(
+            session_id, thread_id, detail_ref=reference, checkpoint_ns=checkpoint_ns,
+        )
+        if (record.detail_kind, record.retention_class) != ("compaction_result", "compaction_candidate"):
+            raise ValueError("summary-source-mismatch: 合并来源不是已发布摘要结果")
+        manifest = self._detail_store.read(
+            session_id=session_id, thread_id=thread_id, record=record, include_sensitive=True,
+        )["detail"]
+        expected = {key: body[key] for key in ("output_refs", "dispatch_ref", "coverage")}
+        if (not isinstance(manifest, Mapping) or set(manifest) != {*expected, "source_versions", "text_ranges"}
+                or canonical_json_bytes({key: manifest[key] for key in expected}) != canonical_json_bytes(expected)):
+            raise ValueError("summary-source-mismatch: 合并结果与原发布 manifest 不一致")
+        parts = tuple(CanonicalTextRange.from_dict(value) for value in manifest["text_ranges"])
+        coverage = tuple(manifest["coverage"])
+        if (len({part.ref for part in parts}) != len(parts)
+                or any(part.ref.to_dict() not in coverage for part in parts)):
+            raise ValueError("summary-source-mismatch: 合并结果文本范围不属于原发布覆盖")
+        dispatch = SealedContextDispatchRef.from_dict(body["dispatch_ref"])
+        original = self._storage.assemblies.get_context_assembly(
+            session_id, thread_id, assembly_id=dispatch.assembly_id, checkpoint_ns=checkpoint_ns,
+        )
+        dispatch.validate_snapshot(original)
+        if original.selection_policy != "derived_request" or original.turn_id is not None:
+            raise ValueError("summary-source-mismatch: 合并来源不是独立摘要请求")
 
     def seal_context_plan(
         self,
@@ -155,34 +215,38 @@ class ContextDetailOwnerMixin:
         thread_id: str,
         *,
         expired_before: datetime,
-        checkpoint_ns: str = "",
+        checkpoint_ns: str | None = "",
     ) -> tuple[DetailRef, ...]:
-        """只清理未被 sealed assembly 引用的过期 detail。"""
+        """只清理无 sealed assembly/activation 引用的过期详情；None 覆盖线程全部 namespace。"""
+        if checkpoint_ns is None:
+            return tuple(
+                ref
+                for namespace in self._storage.assemblies.expired_context_detail_namespaces(
+                    session_id, thread_id, expired_before=expired_before,
+                )
+                for ref in self.gc_context_plan_details(
+                    session_id, thread_id, expired_before=expired_before, checkpoint_ns=namespace,
+                )
+            )
         candidates = self._storage.assemblies.list_expired_context_plan_details(
             session_id,
             thread_id,
             expired_before=expired_before,
             checkpoint_ns=checkpoint_ns,
         )
-        referenced = self._storage.assemblies.find_referenced_context_details(
-            session_id,
-            thread_id,
-            detail_refs=candidates,
-            checkpoint_ns=checkpoint_ns,
-        )
-        removable = tuple(
-            detail_ref
-            for detail_ref in candidates
-            if detail_ref not in referenced
-        )
-        # 先提交可恢复 tombstone；标记失败时绝不能先删除正文。若进程在
-        # 标记后崩溃，registry 的 GC candidates 必须允许重试物理清理。
-        self._storage.assemblies.mark_context_plan_details_unavailable(
-            session_id,
-            thread_id,
-            detail_refs=removable,
-            checkpoint_ns=checkpoint_ns,
-        )
+        if not candidates:
+            return ()
+        # 引用检查与tombstone共用原线程写锁，避免正常并发seal使周期任务失败。
+        # 文件回收放在锁外；新seal已经不能再引用unavailable详情。
+        with self._storage.storage._lock(thread_id, checkpoint_ns, session_id=session_id):
+            referenced = self._storage.assemblies.find_referenced_context_details(
+                session_id, thread_id, detail_refs=candidates, checkpoint_ns=checkpoint_ns,
+            )
+            removable = tuple(ref for ref in candidates if ref not in referenced)
+            # 先提交可恢复tombstone，物理删除失败或崩溃后仍由同一候选入口重试。
+            self._storage.assemblies.mark_context_plan_details_unavailable(
+                session_id, thread_id, detail_refs=removable, checkpoint_ns=checkpoint_ns,
+            )
         return self._detail_store.gc(
             session_id=session_id,
             thread_id=thread_id,

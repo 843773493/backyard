@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
-from app.core.lifecycle import LifetimeScope
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.orchestration.thread_residency import (
@@ -30,7 +30,7 @@ async def _acquire(
         ExecutionAdmission(
             session_id=session, thread_id=thread, execution_id=f"execution-{thread}",
             job_id=f"job-{thread}", admission_idempotency_key=f"admission-{thread}",
-            execution_origin="user_turn", turn_id=f"turn-{thread}",
+            execution_origin="turn", turn_id=f"turn-{thread}",
         ), "v1", builder,
     )
 

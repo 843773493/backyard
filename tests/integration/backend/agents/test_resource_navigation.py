@@ -14,13 +14,15 @@ import httpx
 import pytest
 from langchain_core.messages import ToolMessage
 
+from app.core.distribution_identity import load_distribution_id
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.services.infrastructure.tool_output_store import (
     ToolOutputStore,
     extract_tool_output_reference,
 )
-from tests.support.ports import integration_port_block_for_file
+from tests.harness.python.run_context import TestRunContext
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -50,7 +52,11 @@ def _tracking_counts(root: Path) -> dict[str, int]:
 
 
 @pytest.fixture
-def navigation_files(integration_workspace_root_path: str, integration_config_path: str):
+def navigation_files(
+    request: pytest.FixtureRequest,
+    integration_workspace_root_path: str,
+    integration_config_path: str,
+):
     workspace = Path(integration_workspace_root_path)
     # 每个场景都从模板重建，避免上一个场景的文件编辑及Gateway注册污染后续断言。
     reset_gateway_persistent_state(workspace_root=workspace)
@@ -63,8 +69,8 @@ def navigation_files(integration_workspace_root_path: str, integration_config_pa
         workspace_root=workspace, config_path=Path(integration_config_path),
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
     )
-    artifacts = workspace.parent / "artifacts"
-    artifacts.mkdir(exist_ok=True)
+    artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
+    artifacts.mkdir(parents=True, exist_ok=True)
     home = workspace.parent / "boxteam-home"
     for root in (workspace / ".boxteam/skills/demo", home / "skills/demo"):
         (root / "references/deep").mkdir(parents=True, exist_ok=True)
@@ -96,7 +102,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
 ) -> None:
     assert Path(integration_workspace_config_path).is_file()
     workspace, home, artifacts, outside = navigation_files
-    port = integration_port_block_for_file(Path(request.node.path)).port(11)
+    port = integration_ports_for_file(Path(request.node.path)).port(11)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=port,
         boxteam_home=home, artifacts_dir=artifacts / "gateway",
@@ -138,24 +144,26 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 for forbidden in (str(workspace), str(home), "local-dev-token"):
                     assert forbidden not in response.text
                 assert set(response.json()["data"]) == {"node", "entries", "content", "truncated", "next_cursor", "truncation_reason", "view",
-                                                        "content_encoding", "media_type", "mime_type", "line_offset", "matches", "content_hash", "contexts"}
+                "coverage", "counts", "skip_counts", "skip_examples", "effective_depth",
+                                                        "content_encoding", "media_type", "mime_type", "line_offset", "matches", "contexts"}
                 assert response.json()["data"]["view"] == "live"
                 assert response.json()["data"]["node"]["uri"] == parse_resource_uri(uri, local_gateway_id=gateway_id).display_uri
                 for node in (response.json()["data"]["node"], *response.json()["data"]["entries"]):
-                    assert set(node) == {"uri", "resource_shape", "operations", "child_path", "stat"}
+                    assert set(node) == {"uri", "canonical_uri", "resource_shape", "operations", "child_path", "stat"}
+                    if node["canonical_uri"] is not None:
+                        assert parse_resource_uri(node["canonical_uri"], local_gateway_id=gateway_id).scope_id == workspace_id
                 return response.json()["data"]
 
             files_root = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root",))
             root = await navigate(files_root, "describe")
             assert root["node"]["stat"]["size"] == workspace.stat().st_size
-            assert root["content_hash"] is None
-            assert root["node"] == {"uri": files_root, "resource_shape": "directory", "operations": ["describe", "list", "search"],
+            assert root["node"] == {"uri": files_root, "canonical_uri": files_root, "resource_shape": "directory", "operations": ["describe", "list", "search"],
                                     "child_path": "file_segments", "stat": root["node"]["stat"]}
             binary_uri = files_root + "/src/nontext.bin"
             binary_stat = await navigate(binary_uri, "describe")
             assert binary_stat["node"]["resource_shape"] == "file"
             assert binary_stat["node"]["stat"]["size"] == 3
-            assert binary_stat["content"] is None and binary_stat["content_hash"] is None
+            assert binary_stat["content"] is None
             # 未知二进制类型不能伪装文本；auto 只分派原 owner 已支持的媒体。
             for read_format in ("text", "auto"):
                 nontext = await client.post(path, json={"uri": binary_uri, "operation": "read", "read_format": read_format})
@@ -181,14 +189,11 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert (await navigate(found["entries"][0]["uri"], "read"))["content"] == "工作区源码 Ω\n"
             bounded = await navigate(found["entries"][0]["uri"], "read", max_bytes=4)
             assert bounded["content"] == "工" and bounded["truncated"]
-            assert bounded["content_hash"] is None
-            full = await navigate(found["entries"][0]["uri"], "read")
-            assert full["content_hash"] == "sha256:" + hashlib.sha256((workspace / "src/中文 文件.v2.md").read_bytes()).hexdigest()
+            await navigate(found["entries"][0]["uri"], "read")
             file_uri = found["entries"][0]["uri"]
             preview = await client.get("/api/v1/workspace/files/content", params={"path": file_uri})
             assert preview.status_code == 200, preview.text
             original_revision = preview.json()["data"]["revision"]
-            assert "sha256:" + original_revision == full["content_hash"]
             saved = await client.put("/api/v1/workspace/files/content", params={"path": file_uri}, json={
                 "content": "HTTP保存的正文 Ω\r\n", "expected_revision": original_revision,
             })
@@ -200,7 +205,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             # 后续 stat 可观察新正文，不能替用户旧草稿推进 CAS 基线。
             changed_stat = await navigate(file_uri, "describe")
             assert changed_stat["node"]["stat"]["size"] == len(saved_raw)
-            assert changed_stat["content"] is None and changed_stat["content_hash"] is None
+            assert changed_stat["content"] is None
             stale = await client.put("/api/v1/workspace/files/content", params={"path": file_uri}, json={
                 "content": "过时草稿不得覆盖", "expected_revision": original_revision,
             })
@@ -208,16 +213,15 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             for response in (preview, saved, stale):
                 assert response.headers["X-Request-ID"] == response.json()["request_id"]
                 assert str(workspace) not in response.text
-            assert (await navigate(file_uri, "read"))["content_hash"] == "sha256:" + hashlib.sha256(saved_raw).hexdigest()
             assert (await navigate(files_root, "list", limit=1))["truncated"]
             bulk = await navigate(files_root, "search", query="bulk-needle", limit=7)
             assert len(bulk["entries"]) == 7 and bulk["truncated"]
             assert all(node["resource_shape"] == "file" for node in bulk["entries"])
             assert (await navigate(bulk["entries"][0]["uri"], "read"))["content"] == "未追踪源码\n"
             budget_root = files_root + "/src/navigation-untracked"
-            budget_page = await navigate(budget_root, "list", max_response_bytes=1400)
+            budget_page = await navigate(budget_root, "list", max_response_bytes=2400)
             assert budget_page["truncated"] and budget_page["truncation_reason"] == "response_byte_limit"
-            budget_next = await navigate(budget_root, "list", max_response_bytes=1400, cursor=budget_page["next_cursor"])
+            budget_next = await navigate(budget_root, "list", max_response_bytes=2400, cursor=budget_page["next_cursor"])
             assert {entry["uri"] for entry in budget_page["entries"]}.isdisjoint(entry["uri"] for entry in budget_next["entries"])
             cursor, seen = None, []
             while True:
@@ -234,22 +238,22 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert rejected.status_code == 400
             assert rejected.json()["detail"]["owner"] == "resource_file_operations"
             limited = await client.post(path, json={"uri": files_root, "operation": "list", "scan_limit": 1})
-            assert limited.status_code == 400
-            assert limited.json()["detail"]["code"] == "output_limit_exceeded"
-            assert limited.json()["detail"]["reason"] == "scan_limit"
+            assert limited.status_code == 200, limited.text
+            assert limited.json()["data"]["coverage"] == "partial"
+            assert limited.json()["data"]["truncation_reason"] == "scan_limit"
             agents_uri = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="agent-spec", tail_segments=("root", "AGENTS.md"))
             agents = await navigate(agents_uri, "read")
             assert agents["content"] == "工作区规范\n"
             assert agents["node"]["operations"] == ["describe", "read"] and agents["node"]["child_path"] is None
             readonly = await client.put("/api/v1/workspace/files/content", params={"path": agents_uri}, json={
-                "content": "不得通过普通文件入口改写只读来源", "expected_revision": agents["content_hash"].removeprefix("sha256:"),
+                "content": "不得通过普通文件入口改写只读来源", "expected_revision": hashlib.sha256("工作区规范\n".encode()).hexdigest(),
             })
             assert readonly.status_code == 400, readonly.text
             assert "文件入口必须指向" in readonly.text
             assert readonly.headers["X-Request-ID"] == readonly.json()["request_id"]
             assert (workspace / "AGENTS.md").read_text() == "工作区规范\n"
 
-            for scope, scope_id in (("workspace", workspace_id), ("gateway", gateway_id), ("inline", "source-development-0_0_2")):
+            for scope, scope_id in (("workspace", workspace_id), ("gateway", gateway_id), ("inline", load_distribution_id())):
                 name = "demo" if scope != "inline" else "coding"
                 if scope == "inline":
                     name = next(item.name for item in (Path.cwd() / "resources/skills").iterdir() if (item / "SKILL.md").is_file())
@@ -264,9 +268,9 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                     following = await navigate(uri, "list", limit=1, cursor=paged["next_cursor"])
                     assert following["entries"][0]["uri"] != paged["entries"][0]["uri"]
                     limited = await client.post(path, json={"uri": uri, "operation": "list", "scan_limit": 1})
-                    assert limited.status_code == 400, limited.text
-                    assert limited.json()["detail"]["owner"] == "resource_file_operations"
-                    assert limited.json()["detail"]["reason"] == "scan_limit"
+                    assert limited.status_code == 200, limited.text
+                    assert limited.json()["data"]["coverage"] == "partial"
+                    assert limited.json()["data"]["truncation_reason"] == "scan_limit"
                 if scope == "inline":
                     continue
                 found = await navigate(uri, "search", query="中文 文档")
@@ -389,7 +393,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             session_id = created.json()["data"]["session_id"]
             store = ToolOutputStore(workspace_root=workspace, max_lines=8, max_bytes=1024)
             output = "精确工具正文 Ω\r\n" * 1000
-            bounded = store.bound(
+            bounded = store.limit_message(
                 session_id=session_id, tool_name="large", tool_call_id="navigation-large-output",
                 message=ToolMessage(content=output, tool_call_id="navigation-large-output"),
             )
@@ -467,6 +471,11 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS,
                 timeout=60, trust_env=False,
             ) as recovered_client:
+                # Gateway 就绪早于托管后端；先走真实工作区初始化，再计删除收尾期限。
+                recovered_workspace = await recovered_client.get("/api/v1/workspace")
+                assert recovered_workspace.status_code == 200, recovered_workspace.text
+                assert recovered_workspace.json()["data"]["workspace_id"] == workspace_id
+                assert recovered_workspace.headers["X-Request-ID"] == recovered_workspace.json()["request_id"]
                 settled = await wait_for_navigation_operation(recovered_client, operation_id, wait_for_settlement=True)
                 assert settled["state"] == "committed" and settled["settlement"] == "settled"
                 assert settled["receipt_revision"] > receipt["receipt_revision"]
@@ -486,7 +495,7 @@ async def test_real_gateway_navigation_grammar_errors_do_not_echo_native_input(
     assert Path(integration_workspace_config_path).is_file()
     workspace, home, artifacts, outside = navigation_files
     original = outside.read_bytes()
-    port = integration_port_block_for_file(Path(request.node.path)).port(12)
+    port = integration_ports_for_file(Path(request.node.path)).port(12)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
         boxteam_home=home, artifacts_dir=artifacts / "grammar-errors-gateway")
     try:
@@ -530,3 +539,102 @@ async def test_real_gateway_navigation_grammar_errors_do_not_echo_native_input(
             (artifacts / "grammar-error-receipts.json").write_text(json.dumps(receipts, ensure_ascii=False, indent=2) + "\n")
     finally:
         close_gateway_process(gateway)
+
+
+async def test_native_search_budgeted_pages_and_latency(
+    request: pytest.FixtureRequest, integration_workspace_config_path: str, navigation_files,
+) -> None:
+    """经过真实 Gateway 测量20个暖样本；预算先耗尽不算完整无匹配。"""
+    import math
+    import os
+    import platform
+    import time
+
+    assert Path(integration_workspace_config_path).is_file()
+    workspace, home, artifacts, _outside = navigation_files
+    small, large = workspace / "search-small", workspace / "search-large"
+    small.mkdir()
+    large.mkdir()
+    sample = small / "sample.txt"
+    sample.write_text("needle" + "x" * (400 * 1024))
+    payload = b"needle\n" + b"x" * (21 * 1024 - 7)
+    corpus = [large / f"{index:05}.txt" for index in range(5000)]
+    for file in corpus:
+        file.write_bytes(payload)
+    if hasattr(os, "posix_fadvise"):
+        for file in [sample, *corpus]:
+            with file.open("rb") as stream:
+                os.fsync(stream.fileno())
+    port = integration_ports_for_file(Path(request.node.path)).port(12)
+    gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
+        boxteam_home=home, artifacts_dir=artifacts / "performance-gateway")
+    measurements = {}
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}",
+            headers=LOCAL_TOKEN_HEADERS, trust_env=False, timeout=20) as client:
+            info = await client.get("/api/v1/workspace")
+            assert info.status_code == 200, info.text
+            workspace_id = json.loads((workspace / ".boxteam/workspace-identity.json").read_text())["workspace_id"]
+            base = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root",))
+            path = f"/api/v1/workspaces/{workspace_id}/resources/navigation"
+            cases = {
+                "overview": ({"uri": base + "/search-small", "operation": "list"}, 1, 500, 1500),
+                "small": ({"uri": base + "/search-small/sample.txt", "operation": "search", "search_mode": "content",
+                    "query": "needle", "search_options": {"content_output": "files_with_matches"}}, 1, 500, 1500),
+                "glob": ({"uri": base + "/search-large", "operation": "search", "search_mode": "glob", "query": "**/*.txt"}, 100, 2000, 3000),
+                "grep": ({"uri": base + "/search-large", "operation": "search", "search_mode": "content", "query": "needle",
+                    "search_options": {"content_output": "files_with_matches"}}, 100, 2000, 3000),
+                "no_match": ({"uri": base + "/search-large", "operation": "search", "search_mode": "content", "query": "absent-query",
+                    "search_options": {"content_output": "files_with_matches"}}, 0, 2000, 3000),
+                "limited_grep": ({"uri": base + "/search-large", "operation": "search", "search_mode": "content", "query": "needle",
+                    "search_options": {"content_output": "files_with_matches"}, "scan_limit": 7}, 7, 2000, 3000),
+                "limited_no_match": ({"uri": base + "/search-large", "operation": "search", "search_mode": "content", "query": "absent-query",
+                    "search_options": {"content_output": "files_with_matches"}, "scan_limit": 7}, 0, 2000, 3000),
+            }
+            for name, (query, expected, p95_limit, maximum) in cases.items():
+                files = corpus[:query.get("scan_limit", len(corpus))] if query["uri"].endswith("/search-large") else [sample]
+                rows = []
+                for index in range(21):
+                    if index == 0 and hasattr(os, "posix_fadvise"):
+                        for file in files:
+                            with file.open("rb") as stream:
+                                os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                    elif index == 1 and query.get("search_mode") == "content":
+                        # 冷查失败也须继续测量同一份完整语料的暖请求。
+                        for file in files:
+                            file.read_bytes()
+                    started = time.perf_counter()
+                    response = await client.post(path, json={"limit": 100, "scan_limit": 50000, "timeout_ms": 10000,
+                                                           "max_bytes": 10 * 1024 * 1024, **query})
+                    elapsed = (time.perf_counter() - started) * 1000
+                    body = response.json()
+                    row = {"elapsed_ms": elapsed, "status": response.status_code,
+                           "request_id": body.get("request_id"), "response_request_id": response.headers.get("X-Request-ID")}
+                    if response.status_code == 200:
+                        page = body["data"]
+                        row.update(entries=len(page["entries"]), coverage=page["coverage"], reason=page["truncation_reason"],
+                                   next_cursor=page["next_cursor"])
+                    else:
+                        row["error"] = body.get("detail")
+                    rows.append(row)
+                warm = [row["elapsed_ms"] for row in rows[1:]]
+                measurements[name] = {"first": rows[0], "warm": rows[1:], "p95_ms": sorted(warm)[math.ceil(.95 * len(warm)) - 1],
+                    "max_ms": max(warm), "p95_limit_ms": p95_limit, "max_limit_ms": maximum, "expected_entries": expected}
+    finally:
+        (artifacts / "native-search-performance.json").write_text(json.dumps({
+            "platform": platform.platform(), "files": 5000, "bytes": len(payload) * 5000,
+            "cold_method": "fsync + posix_fadvise DONTNEED" if hasattr(os, "posix_fadvise") else "first query; OS cache uncontrolled",
+            "warm_method": "full corpus pre-read before content samples; repeated identical product queries",
+            "measurements": measurements}, ensure_ascii=False, indent=2))
+        close_gateway_process(gateway)
+    for name, measurement in measurements.items():
+        reason = "scan_limit" if name.startswith("limited_") else "entry_limit" if name in {"glob", "grep"} else None
+        for row in [measurement["first"], *measurement["warm"]]:
+            assert row["request_id"] and row["request_id"] == row["response_request_id"], (name, row)
+            assert row["status"] == 200, (name, row)
+            assert row["entries"] == measurement["expected_entries"], (name, row)
+            assert row["reason"] == reason, (name, row)
+            assert row["coverage"] == ("partial" if reason else "complete"), (name, row)
+            assert bool(row["next_cursor"]) is bool(reason), (name, row)
+        assert measurement["p95_ms"] <= measurement["p95_limit_ms"], (name, measurement["p95_ms"])
+        assert measurement["max_ms"] <= measurement["max_limit_ms"], (name, measurement["max_ms"])

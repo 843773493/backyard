@@ -1,7 +1,8 @@
-import type { TurnResponsePart } from "../../types/backend";
-import type { AppState, ConversationView } from "../../types/frontend";
+import type { TurnResponseItem } from "../../types/backend";
+import type { ConversationView } from "../../types/frontend";
 import {
-  messageStreamToResponseParts,
+  messageStreamToResponseItems,
+  messageStreamActivityItems,
   type MessageStreamState,
 } from "../messageStream/index";
 import { isTerminalStatus } from "../messageStream/state";
@@ -15,60 +16,32 @@ const ACTIVITY_PART_KINDS = new Set([
   "tool_result",
 ]);
 
+// 消息流版本不可变；弱引用只复用展示派生值，不延长历史流的缓存生命周期。
+const streamProjections = new WeakMap<MessageStreamState, TurnResponseItem[]>();
+
 function messageStreamActivityStats(
-  stream: MessageStreamState,
-  parts: TurnResponsePart[],
-  turnStartedAt?: string,
+  parts: TurnResponseItem[],
 ): NonNullable<ConversationView["activityStats"]> {
-  // live 展示计时从 turnStartedAt 到已收到 block/tool execution 的最晚时间，
-  // 单位为毫秒，负差为 0、任一端缺失/非法为 null；历史 DTO 使用后端投影的起止时间。
-  let latestAt = Number.NEGATIVE_INFINITY;
-  const includeTimestamp = (value: string | undefined) => {
-    if (value === undefined) return;
-    const timestamp = Date.parse(value);
-    if (Number.isFinite(timestamp) && timestamp > latestAt) latestAt = timestamp;
-  };
-  for (const block of stream.blocks) {
-    includeTimestamp(block.started_at);
-    includeTimestamp(block.updated_at);
-    includeTimestamp(block.completed_at);
-  }
-  for (const execution of stream.toolExecutions) {
-    includeTimestamp(execution.started_at);
-    includeTimestamp(execution.updated_at);
-    includeTimestamp(execution.completed_at);
-  }
-  const startedAt = turnStartedAt ? Date.parse(turnStartedAt) : Number.NaN;
   let itemCount = 0;
   for (const part of parts) {
     if (ACTIVITY_PART_KINDS.has(part.kind)) itemCount += 1;
   }
   return {
-    duration_ms: Number.isFinite(startedAt) && Number.isFinite(latestAt)
-      ? Math.max(0, latestAt - startedAt)
-      : null,
+    duration_ms: null,
     item_count: itemCount,
   };
 }
 
-function compareMessageStreamCandidates(
-  left: MessageStreamState,
-  right: MessageStreamState,
-): number {
-  return Number(isTerminalStatus(right.streamStatus))
-    - Number(isTerminalStatus(left.streamStatus))
-    || right.lastEventSeq - left.lastEventSeq
-    || Number(right.connectionStatus === "terminal")
-      - Number(left.connectionStatus === "terminal");
-}
-
-function preferredStreamsBySession(
+function streamsForSession(
   streams: Map<string, MessageStreamState>,
   sessionCacheKey: string,
+  executionIds?: ReadonlyMap<string, string>,
 ): Map<string, Map<string, Map<string, MessageStreamState>>> {
   const bySession = new Map<string, Map<string, Map<string, MessageStreamState>>>();
   for (const candidate of streams.values()) {
     if (candidate.sessionCacheKey !== sessionCacheKey) continue;
+    const executionId = executionIds?.get(candidate.turnId);
+    if (executionId && candidate.executionId !== executionId) continue;
     let byThread = bySession.get(candidate.sessionId);
     if (!byThread) {
       byThread = new Map();
@@ -79,29 +52,10 @@ function preferredStreamsBySession(
       byTurn = new Map();
       byThread.set(candidate.threadId, byTurn);
     }
-    const current = byTurn.get(candidate.turnId);
-    if (!current || compareMessageStreamCandidates(candidate, current) < 0) {
-      byTurn.set(candidate.turnId, candidate);
-    }
+    // 消息流缓存已按 Thread／Turn 保留最新一条流，序号只用于该流内部。
+    byTurn.set(candidate.turnId, candidate);
   }
   return bySession;
-}
-
-function terminalActivityStatsError(
-  stream: MessageStreamState,
-  conversation: ConversationView,
-  liveItemCount: number,
-): string | null {
-  if (
-    conversation.displayMode !== "history"
-    || !isTerminalStatus(stream.streamStatus)
-    || conversation.activityStats === undefined
-    || conversation.activityStats.item_count === liveItemCount
-  ) {
-    return stream.protocolError;
-  }
-  const mismatch = `Turn Item 统计不一致: live=${liveItemCount} history=${conversation.activityStats.item_count}`;
-  return stream.protocolError ? `${stream.protocolError}; ${mismatch}` : mismatch;
 }
 
 export function applyMessageStreamProjection(
@@ -109,7 +63,11 @@ export function applyMessageStreamProjection(
   streams: Map<string, MessageStreamState>,
   sessionCacheKey: string,
 ): ConversationView[] {
-  const streamsBySession = preferredStreamsBySession(streams, sessionCacheKey);
+  const executionIds = new Map<string, string>();
+  for (const conversation of conversations) {
+    if (conversation.turnId && conversation.executionId) executionIds.set(conversation.turnId, conversation.executionId);
+  }
+  const streamsBySession = streamsForSession(streams, sessionCacheKey, executionIds);
   return conversations.map((conversation) => {
     if (conversation.threadId === undefined || conversation.turnId === undefined) {
       return conversation;
@@ -120,12 +78,19 @@ export function applyMessageStreamProjection(
     if (!stream) return conversation;
     const terminalTurn = conversation.turnStatus
       && TERMINAL_TURN_STATUSES.has(conversation.turnStatus);
-    const liveResponseParts = messageStreamToResponseParts(stream);
-    const liveActivityStats = messageStreamActivityStats(
-      stream,
-      liveResponseParts,
-      conversation.userMessage?.created_at,
-    );
+    const startedAt = stream.startedAt ?? conversation.turnStartedAt;
+    let liveResponseItems = streamProjections.get(stream);
+    if (!liveResponseItems) {
+      liveResponseItems = messageStreamToResponseItems(stream);
+      streamProjections.set(stream, liveResponseItems);
+    }
+    // 一次消息流只包含当前 attempt。此前已提交的过程继续使用原 canonical Item。
+    const historicalProcess = (conversation.responseItems ?? []).filter(part =>
+      part.kind !== "context_notice" && !part.final && part.source?.execution_id
+      && stream.executionId && part.source.execution_id !== stream.executionId);
+    const notices = (conversation.responseItems ?? []).filter(part => part.kind === "context_notice");
+    const responseItems = [...historicalProcess, ...liveResponseItems, ...notices];
+    const activityStats = messageStreamActivityStats(responseItems);
     if (terminalTurn) {
       // Job API/Turn projection 已经确认终态时，任何旧 stream（包括错误的
       // completed）只能作为诊断镜像保留，不能重新驱动聊天状态或活动遮罩。
@@ -139,30 +104,28 @@ export function applyMessageStreamProjection(
         ...(conversation.displayMode === "live"
           && isTerminalStatus(stream.streamStatus)
           ? {
-              responseParts: liveResponseParts,
-              activityStats: liveActivityStats,
+              responseItems,
+              activityStats,
             }
           : {}),
         status: terminalConversationStatus,
         activeJobOverlay: false,
         pending: false,
+        activityItems: messageStreamActivityItems(stream),
         messageStream: {
           connectionStatus: stream.connectionStatus,
           streamStatus: stream.streamStatus,
           lastEventSeq: stream.lastEventSeq,
           failure: stream.failure,
-          protocolError: terminalActivityStatsError(
-            stream,
-            conversation,
-            liveActivityStats.item_count,
-          ),
+          protocolError: stream.protocolError,
+          recovery: stream.recovery,
           activeState: stream.activeState,
+          modelCalls: stream.modelCalls,
           activities: stream.activities,
           resumable: stream.resumable,
         },
       };
     }
-    const responseParts = liveResponseParts;
     const terminalStatus = stream.streamStatus === "completed"
       ? "done"
       : stream.streamStatus === "interrupted" || stream.streamStatus === "failed"
@@ -170,75 +133,25 @@ export function applyMessageStreamProjection(
         : "running";
     return {
       ...conversation,
-      responseParts,
-      activityStats: liveActivityStats,
+      turnStartedAt: startedAt,
+      executionId: stream.executionId ?? conversation.executionId,
+      responseItems,
+      activityStats,
       status: terminalStatus,
       activeJobOverlay: !isTerminalStatus(stream.streamStatus),
+      activityItems: messageStreamActivityItems(stream),
       messageStream: {
         connectionStatus: stream.connectionStatus,
         streamStatus: stream.streamStatus,
         lastEventSeq: stream.lastEventSeq,
         failure: stream.failure,
         protocolError: stream.protocolError,
+        recovery: stream.recovery,
         activeState: stream.activeState,
+        modelCalls: stream.modelCalls,
         activities: stream.activities,
         resumable: stream.resumable,
       },
     };
   });
-}
-
-/**
- * 返回当前会话仍需消费的消息流 Turn。
- *
- * Job/Trace 终态可能先于 message.v1 的最后几帧到达。此时业务层会清除
- * activeJobIdsBySession，但消息流仍是当前 live 会话的展示来源，不能因为
- * Job 已结束就立刻卸载 SSE。
- */
-export function messageStreamTurnIdForSession(
-  sessionId: string,
-  state: AppState,
-  sessionCacheKey: string = sessionId,
-): string | null {
-  const activeJobId = state.activeJobIdsBySession.get(sessionCacheKey);
-  const pending = state.pendingConversations.get(sessionCacheKey) ?? [];
-  const timeline = state.turnTimelinesBySession?.get(sessionCacheKey);
-  if (activeJobId) {
-    const activePending = pending.find((conversation) => conversation.jobId === activeJobId
-      && conversation.threadId === (timeline?.threadId ?? state.currentSession?.thread_id));
-    if (activePending?.turnId) return activePending.turnId;
-    if (timeline) {
-      for (const turnKey in timeline.turnsById) {
-        if (!Object.prototype.hasOwnProperty.call(timeline.turnsById, turnKey)) continue;
-        const turn = timeline.turnsById[turnKey];
-        if (turn.job_id === activeJobId) return turn.turn_id;
-      }
-    }
-    return null;
-  }
-
-  const pendingTurnsByThread = new Map<string, Set<string>>();
-  for (const conversation of pending) {
-    if (conversation.threadId === undefined || conversation.turnId === undefined) continue;
-    let turnIds = pendingTurnsByThread.get(conversation.threadId);
-    if (!turnIds) {
-      turnIds = new Set();
-      pendingTurnsByThread.set(conversation.threadId, turnIds);
-    }
-    turnIds.add(conversation.turnId);
-  }
-
-  let candidate: MessageStreamState | undefined;
-  for (const stream of state.messageStreamsByTurnStream?.values() ?? []) {
-    if (
-      stream.sessionCacheKey !== sessionCacheKey
-      || stream.sessionId !== sessionId
-      || !pendingTurnsByThread.get(stream.threadId)?.has(stream.turnId)
-      || isTerminalStatus(stream.streamStatus)
-    ) {
-      continue;
-    }
-    if (!candidate || stream.lastEventSeq > candidate.lastEventSeq) candidate = stream;
-  }
-  return candidate?.turnId ?? null;
 }

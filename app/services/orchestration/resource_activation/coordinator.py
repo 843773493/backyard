@@ -141,7 +141,7 @@ class ResourceActivationCoordinator:
                 )
             if frozen.execution_id == admission.execution_id:
                 return frozen
-            if admission.execution_origin != "user_turn":
+            if admission.execution_origin != "turn":
                 raise ResourceActivationError(
                     _CODE_PARENT_INVALID, "internal execution 不得借用其它 execution 冻结事实"
                 )

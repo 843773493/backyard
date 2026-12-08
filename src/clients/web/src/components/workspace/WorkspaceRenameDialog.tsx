@@ -1,9 +1,9 @@
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import { useContext, useEffect, useState } from "react";
-import { createPortal } from "react-dom";
-import { OverlayRootContext } from "../overlays/OverlayRootContext";
+import { useEffect, useRef, useState } from "react";
+import { t } from "../../../../shared/core/i18n/index.js";
+import ModalDialog from "../overlays/ModalDialog";
 import type { GatewayWorkspace } from "../../types/backend";
-import { errorMessage } from "../../utils/errorMessage";
+import { errorSummary } from "../../utils/errorMessage";
 
 interface WorkspaceRenameDialogProps {
   workspace: GatewayWorkspace | null;
@@ -16,11 +16,12 @@ export default function WorkspaceRenameDialog({
   onClose,
   onSubmit,
 }: WorkspaceRenameDialogProps) {
-  const overlayRoot = useContext(OverlayRootContext);
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const workspaceId = nullableGatewayWorkspaceKey(workspace);
+  const currentTarget = useRef({ key: workspaceId });
+  if (currentTarget.current.key !== workspaceId) currentTarget.current = { key: workspaceId };
   const workspaceName = workspace?.name ?? null;
 
   useEffect(() => {
@@ -37,32 +38,27 @@ export default function WorkspaceRenameDialog({
   }
 
   const handleSubmit = async () => {
+    const snapshot = currentTarget.current;
     const normalizedName = name.trim();
     if (!normalizedName) {
-      setError("工作区名称不能为空");
+      setError(t("gateway.workspaceRename.nameRequired"));
       return;
     }
     setSubmitting(true);
     setError(null);
     try {
       await onSubmit(gatewayWorkspaceKey(workspace), normalizedName);
-      onClose();
+      if (currentTarget.current === snapshot) onClose();
     } catch (submitError) {
-      setError(
-        errorMessage(submitError),
-      );
+      if (currentTarget.current === snapshot) setError(submitError);
     } finally {
-      setSubmitting(false);
+      if (currentTarget.current === snapshot) setSubmitting(false);
     }
   };
 
-  return createPortal(
-    <div className="workspace-dialog-backdrop" role="presentation">
+  return (
+    <ModalDialog className="workspace-dialog" labelledBy="workspace-rename-dialog-title" initialFocus="input" busy={submitting} onClose={onClose}>
       <form
-        className="workspace-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="workspace-rename-dialog-title"
         onSubmit={(event) => {
           event.preventDefault();
           void handleSubmit();
@@ -70,13 +66,13 @@ export default function WorkspaceRenameDialog({
       >
         <header className="workspace-dialog-header workspace-dialog-heading">
           <div>
-            <h2 id="workspace-rename-dialog-title">重命名工作区</h2>
+            <h2 id="workspace-rename-dialog-title">{t("gateway.workspaceRename.title")}</h2>
             <p title={workspace.workspace_id}>{workspace.workspace_id}</p>
           </div>
           <button
             type="button"
             className="workspace-dialog-icon-button"
-            aria-label="关闭"
+            aria-label={t("gateway.workspaceRename.close")}
             onClick={onClose}
             disabled={submitting}
           >
@@ -85,9 +81,8 @@ export default function WorkspaceRenameDialog({
         </header>
         <div className="workspace-dialog-grid">
           <label className="workspace-dialog-wide">
-            <span>工作区名称</span>
+            <span>{t("gateway.workspaceRename.workspaceName")}</span>
             <input
-              autoFocus
               value={name}
               onChange={(event) => setName(event.target.value)}
               disabled={submitting}
@@ -95,24 +90,23 @@ export default function WorkspaceRenameDialog({
           </label>
         </div>
         {error ? (
-          <div className="workspace-dialog-error" role="alert">
-            {error}
+          <div className="workspace-dialog-error failure-summary bt-error-notice" role="alert">
+            {errorSummary(error)}
           </div>
         ) : null}
         <footer className="workspace-dialog-actions">
           <button type="button" onClick={onClose} disabled={submitting}>
-            取消
+            {t("gateway.workspaceRename.cancel")}
           </button>
           <button
             type="submit"
             className="workspace-dialog-primary"
             disabled={submitting || !name.trim()}
           >
-            {submitting ? "保存中" : "保存"}
+            {submitting ? t("gateway.workspaceRename.saving") : t("gateway.workspaceRename.save")}
           </button>
         </footer>
       </form>
-    </div>,
-    overlayRoot ?? document.body,
+    </ModalDialog>
   );
 }

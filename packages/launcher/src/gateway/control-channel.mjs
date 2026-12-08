@@ -29,7 +29,7 @@ export function gatewaySupervisorControlAddress(
   return temporarySocketPath;
 }
 
-export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLogging, onStop }) {
+export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLogging, onStop, onConnect }) {
   if (typeof address !== "string" || address.length === 0) {
     throw new TypeError("Gateway supervisor control socket 路径无效");
   }
@@ -77,6 +77,10 @@ export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLo
             if (typeof onStop !== "function") throw new Error("Launcher 未提供停止入口");
             return onStop(payload);
           }
+          if (payload?.operation === "connect") {
+            if (typeof onConnect !== "function") throw new Error("Launcher 未提供实例连接入口");
+            return onConnect(payload);
+          }
           if (payload?.operation !== undefined) throw new Error("未知 Launcher 控制操作");
           return onHandoff(payload);
         })
@@ -118,7 +122,7 @@ export function requestGatewaySupervisorControl({ address, payload, timeoutMs })
     let settled = false;
     const timer = setTimeout(() => {
       finish(() => reject(
-        new Error(`Gateway supervisor handoff 在 ${timeoutMs}ms 内未响应`),
+        new Error(`Launcher 控制请求在 ${timeoutMs}ms 内未响应`),
       ));
     }, timeoutMs);
     timer.unref?.();
@@ -130,7 +134,7 @@ export function requestGatewaySupervisorControl({ address, payload, timeoutMs })
       callback();
     };
     const incompleteResponse = () => finish(() => reject(
-      new Error("Gateway supervisor handoff 连接在完整响应前结束"),
+      new Error("Launcher 控制连接在完整响应前结束"),
     ));
     socket.once("end", incompleteResponse);
     socket.once("close", incompleteResponse);
@@ -156,7 +160,7 @@ export function requestGatewaySupervisorControl({ address, payload, timeoutMs })
       }
       finish(() => {
         if (!response.ok) {
-          reject(new Error(String(response.error ?? "Gateway handoff 失败")));
+          reject(new Error(String(response.error ?? "Launcher 控制请求失败")));
           return;
         }
         resolve({ handled: true, data: response.data ?? null });

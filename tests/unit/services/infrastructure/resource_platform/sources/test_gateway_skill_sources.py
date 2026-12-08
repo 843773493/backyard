@@ -14,17 +14,19 @@ from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    get_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 
 from app.core.trace_middleware import (
     get_current_gateway_id,
     get_current_navigation_actor,
-    get_current_request_id,
     reset_current_gateway_id,
     reset_current_navigation_actor,
-    reset_current_request_id,
     set_current_gateway_id,
     set_current_navigation_actor,
-    set_current_request_id,
 )
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
@@ -35,6 +37,9 @@ from app.schemas.gateway.skill_sources import (
 )
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    ResourceFileOperationError,
+)
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservationChannel,
 )
@@ -43,9 +48,6 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 )
 from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
     GatewaySkillSources,
-)
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    ResourceFileOperationError,
 )
 from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
     gateway_skill_revision,
@@ -601,7 +603,7 @@ async def test_observer_uses_empty_context_and_gateway_generated_request_ids(
     assert accepted.available
 
 
-@pytest.mark.parametrize("failure", ["cause", "context", "connect-timeout"])
+@pytest.mark.parametrize("failure", ["cause", "context", "windows-proactor", "connect-timeout"])
 async def test_initial_binding_waits_only_for_gateway_connection(
     source_case, request_identity: str, failure: str,
 ):
@@ -614,6 +616,10 @@ async def test_initial_binding_waits_only_for_gateway_connection(
         if len(attempts) == 1:
             if failure == "connect-timeout":
                 raise httpx.ConnectTimeout("Gateway 连接建立超时", request=request)
+            if failure == "windows-proactor":
+                raise httpx.ConnectError("Gateway 尚未监听", request=request) from ConnectionRefusedError(
+                    errno.EINVAL, "远程计算机拒绝网络连接", None, 1225,
+                )
             try:
                 raise ConnectionRefusedError(errno.ECONNREFUSED, "Gateway 尚未监听")
             except ConnectionRefusedError as refused:

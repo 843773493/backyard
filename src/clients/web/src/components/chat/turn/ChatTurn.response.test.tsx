@@ -1,14 +1,112 @@
+import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
 import { describe, expect, test } from "bun:test";
+import type { ContextType } from "react";
+import { act, create } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
-import ChatTurn from "./ChatTurn";
+import { ChatHoverContext } from "../itemContextMenu";
+import { formatDateTime } from "../../../utils/format";
+import OriginalChatTurn from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 
 describe("ChatTurn response 展示", () => {
-  test("消息流终态只有完整正文时直接展示正文", () => {
+  test("气泡悬停使用发送、执行开始和最终输出的独立时间", async () => {
+    const value = conversation("queued");
+    const sent = value.userMessage!.created_at;
+    const started = "2026-07-16T00:00:04Z";
+    const replied = "2026-07-16T00:00:13Z";
+    const final = value.responseItems![0]!;
+    const hovers = new Map<string, () => readonly { label: string; value: string }[]>();
+    const show = (current: typeof value) => <ChatHoverContext.Provider value={bind}>
+      <ChatTurn {...chatTurnProps(current)} />
+    </ChatHoverContext.Provider>;
+    const bind: NonNullable<ContextType<typeof ChatHoverContext>> = (node, rows) => {
+      hovers.set(node.className, rows);
+      return () => { hovers.delete(node.className); };
+    };
+    let renderer!: ReturnType<typeof create>;
+    await act(async () => { renderer = create(show({ ...value, responseItems: [] }), {
+      createNodeMock: ({ props }) => props.className === "chat-user-bubble" || props.className === "chat-markdown chat-response-bubble"
+        ? { className: props.className } : null,
+    }); });
+    try {
+      expect(hovers.get("chat-user-bubble")?.()).toEqual([{ label: "发送时间", value: formatDateTime(sent) }]);
+      expect(hovers.has("chat-markdown chat-response-bubble")).toBe(false);
+      await act(async () => renderer.update(show({
+        ...value, status: "done", turnStatus: "completed", turnStartedAt: started,
+        responseItems: [{ ...final, source: { ...final.source, created_at: replied } }],
+      })));
+      const rows = hovers.get("chat-user-bubble")?.();
+      expect(rows?.slice(0, 2)).toEqual([
+        { label: "发送时间", value: formatDateTime(sent) },
+        { label: "本轮开始执行", value: formatDateTime(started) },
+      ]);
+      expect(rows?.[2]).toMatchObject({ label: "开始前等待", value: expect.stringContaining("4") });
+      expect(hovers.get("chat-markdown chat-response-bubble")?.()).toEqual([{ label: "回复时间", value: formatDateTime(replied) }]);
+    } finally { act(() => renderer.unmount()); }
+  });
+
+  test("回退来源元数据不会在回读历史时重播操作回执", () => {
+    const value = conversation("done");
+    value.userMessage = { ...value.userMessage!, metadata: { replay_action: "edit_and_continue", replaced_message_id: "old" } };
+    const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
+    expect(html).not.toContain("已回退上下文，从编辑后的消息继续");
+  });
+
+  test("最终媒体按单Item补读并在原定位节点展示，不藏入过程或降为Markdown", async () => {
+    const value = conversation("done");
+    value.responseItems = [{id: "image", kind: "content", projection: "summary", status: "completed",
+      final: true, carrier_type: "image_url", content: null,
+      source: {item_id: "image", message_sequence: 2, item_sequence: 2}}];
+    const calls: Parameters<NonNullable<ReturnType<typeof chatTurnProps>["onLoadTurnDetails"]>>[] = [];
+    const props = () => ({...chatTurnProps(value), onLoadTurnDetails: async (...args: typeof calls[number]) => {calls.push(args);}});
+    const renderer = create(<ChatTurn {...props()} />);
+    const section = renderer.root.findByProps({className: "chat-response-bubble chat-output-content"});
+    const node = section.props["data-transcript-node"];
+    expect(JSON.parse(node)).toEqual({source_ref: {kind: "item", id: "image"}, slot: "body"});
+    await act(async () => section.findByType("button").props.onClick());
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![3]).toContain("final_response");
+    expect(calls[0]![5]).toMatchObject({sourceViewId: "view_fixture", sourceViewRevision: 1, itemIds: ["image"]});
+    value.responseItems = [{...value.responseItems[0]!, projection: "detail",
+      content: {type: "image_url", image_url: {url: "https://example.test/image.png"}}}];
+    await act(async () => renderer.update(<ChatTurn {...props()} />));
+    expect(renderer.root.findByType("img").props.src).toBe("https://example.test/image.png");
+    expect(renderer.root.findByProps({className: "chat-response-bubble chat-output-content"}).props["data-transcript-node"]).toBe(node);
+    expect(renderer.root.findAllByProps({className: "chat-thinking-body"})).toHaveLength(0);
+    renderer.unmount();
+  });
+
+  test("只有权威 final 独立展示，长中间消息不会被猜作最终回答", () => {
+    const value = conversation("done");
+    value.responseItems = [
+      {id:"middle", kind:"text", projection:"detail", status:"completed",
+        source:{item_id:"item_middle", item_sequence:2, message_sequence:2, }, text:"长中间消息".repeat(5000)},
+      {...value.responseItems![0], text:"权威最终回答"},
+    ];
+    const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
+    expect(html).toContain("权威最终回答");
+    expect(html).not.toContain("长中间消息");
+  });
+
+  test("回复正文使用圆角气泡，摘要独立展示且没有头像占位", () => {
+    const value = conversation("done");
+    value.turnId = "turn-compact";
+    value.activityStats = { duration_ms: 27000, item_count: 1 };
+    const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
+
+    expect(html).toContain('class="chat-assistant-row chat-assistant-content"');
+    expect(html).toContain('class="chat-markdown chat-response-bubble"');
+    expect(html).toContain("原始回答");
+    expect(html).toContain('class="chat-thinking chat-turn-activity');
+    expect(html).not.toContain("chat-assistant-avatar");
+    expect(html).not.toContain("codicon-copilot");
+  });
+
+  test("消息流关闭后未经 final 确认的正文仍留在过程内", () => {
     const value = conversation("done");
   value.displayMode = "live";
   value.source = "pending";
-  value.responseParts = [];
+  value.responseItems = [];
   value.messageStream = {
     connectionStatus: "terminal",
     streamStatus: "completed",
@@ -17,8 +115,8 @@ describe("ChatTurn response 展示", () => {
     resumable: false,
   };
   value.assistantMessages = [];
-  value.responseParts = [{
-    part_id: "part_bounded_end",
+  value.responseItems = [{
+    id: "part_bounded_end",
     kind: "text",
     projection: "streaming",
     status: "completed",
@@ -29,7 +127,8 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("Turn detail 最终正文");
+    expect(html).not.toContain("Turn detail 最终正文");
+    expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("尚未开始");
   });
 
@@ -50,12 +149,12 @@ describe("ChatTurn response 展示", () => {
     expect(html).not.toContain("实时消息流出现缺口");
   });
 
-  test("消息流正文优先于同一视图残留的历史 response parts", () => {
+  test("流式正文使用实时内容，摘要从首段回复到完成始终位于正文前", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
-  value.responseParts = [{
-    ...value.responseParts![0],
+  value.responseItems = [{
+    ...value.responseItems![0],
     text: "旧历史正文",
   }];
   value.messageStream = {
@@ -65,8 +164,8 @@ describe("ChatTurn response 展示", () => {
     failure: null,
     resumable: true,
   };
-  value.responseParts = [{
-    part_id: "live_text",
+  value.responseItems = [{
+    id: "live_text",
     kind: "text",
     projection: "streaming",
     status: "running",
@@ -76,13 +175,22 @@ describe("ChatTurn response 展示", () => {
   }];
   value.assistantMessages = [];
 
-    const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
-
-    expect(html).toContain("实时正文");
-    expect(html).not.toContain("旧历史正文");
+    for (const status of ["running", "done"] as const) {
+      value.status = status;
+      const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
+      expect(html).toContain("实时正文");
+      expect(html).not.toContain("旧历史正文");
+      const summaryPosition = html.indexOf('class="chat-thinking chat-turn-activity');
+      expect(summaryPosition).toBeGreaterThanOrEqual(0);
+      expect(summaryPosition).toBeLessThan(html.indexOf("实时正文"));
+      if (status === "running") {
+        expect(html).toContain('aria-expanded="true"');
+        expect(html).not.toContain("耗时 —");
+      }
+    }
   });
 
-  test("默认主线流式 reasoning 只显示可信状态，不挂载原始正文", () => {
+  test("过程默认展开时活动仅在二层展示，不挂载第三层 reasoning 正文", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
@@ -103,11 +211,12 @@ describe("ChatTurn response 展示", () => {
       resumable: true,
     };
     const rawReasoning = "I am checking the repository before answering.";
-    value.responseParts = [{
-      part_id: "reasoning-live",
+    value.responseItems = [{
+      id: "reasoning-live",
       kind: "reasoning",
       projection: "streaming",
       status: "running",
+      started_at: "2026-11-26T00:00:00Z",
       source: { message_sequence: 1, content_block_index: 0 },
       text: rawReasoning,
       carrier_type: "reasoning_items",
@@ -116,17 +225,18 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain('data-status-kind="work-summary"');
+    expect(html).not.toContain('data-status-kind="work-summary"');
     expect(html).toContain("正在思考");
+    expect(html.indexOf("chat-live-activity-description")).toBeGreaterThan(html.indexOf("chat-activity-group"));
     expect(html).not.toContain(rawReasoning);
-    expect(html).not.toContain("chat-thinking-body");
+    expect(html).toContain("chat-activity-group");
   });
 
   test("用户中断显示为中性状态且不重复渲染取消事件", () => {
     const value = conversation("error", "session_interrupted");
   value.displayMode = "live";
   value.source = "pending";
-  value.responseParts = [];
+  value.responseItems = [];
   value.messageStream = {
     connectionStatus: "terminal",
     streamStatus: "interrupted",
@@ -145,14 +255,14 @@ describe("ChatTurn response 展示", () => {
 
     expect(html).toContain("已由用户中断");
     expect(html).not.toContain("运行失败");
-    expect(html.match(/已由用户中断/g)?.length).toBe(1);
+    expect(html.match(/>已由用户中断</g)?.length).toBe(1);
   });
 
-  test("压缩 Activity 的运行中和终态都显示在消息正文下方", () => {
+  test("压缩 Activity 的终态保留在消息正文下方", () => {
     const value = conversation("done");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "terminal",
@@ -207,11 +317,11 @@ describe("ChatTurn response 展示", () => {
     expect(value.messageStream.activeState?.kind).toBe("terminal");
   });
 
-  test("进行中的压缩 Activity 显示实时状态", () => {
+  test("进行中的 Activity 不再占用消息正文", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "connected",
@@ -244,16 +354,16 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("正在压缩上下文");
-    expect(html).toContain('class="chat-inline-activity is-running"');
-    expect(html).toContain('data-activity-id="compaction_running"');
+    expect(html).not.toContain("正在压缩上下文");
+    expect(html).not.toContain('class="chat-inline-activity is-running"');
+    expect(html).not.toContain('data-activity-id="compaction_running"');
   });
 
   test("终态消息流展示所有通用 Activity 的结果", () => {
     const value = conversation("done");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "terminal",
@@ -295,11 +405,11 @@ describe("ChatTurn response 展示", () => {
     expect(html).toContain('data-activity-id="unknown_provider"');
   });
 
-  test("消息流进入 interrupting 时显示正在中断而不是已中断", () => {
+  test("正在中断提示移入状态栏，正文不提前显示已中断", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "connected",
@@ -311,9 +421,9 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain('data-status-kind="interrupting"');
-    expect(html).toContain("正在中断本轮任务");
-    expect(html).toContain("正在等待模型、工具和 Activity 完成停止确认");
+    expect(html).not.toContain('data-status-kind="interrupting"');
+    expect(html).not.toContain("正在中断本轮任务");
+    expect(html).not.toContain("正在等待模型、工具和 Activity 完成停止确认");
     expect(html).not.toContain("已由用户中断");
   });
 
@@ -321,7 +431,7 @@ describe("ChatTurn response 展示", () => {
     const lost = conversation("error");
     lost.displayMode = "live";
     lost.source = "pending";
-    lost.responseParts = [];
+    lost.responseItems = [];
     lost.assistantMessages = [];
     lost.messageStream = {
       connectionStatus: "terminal",
@@ -344,7 +454,7 @@ describe("ChatTurn response 展示", () => {
     const missing = conversation("error");
     missing.displayMode = "live";
     missing.source = "pending";
-    missing.responseParts = [];
+    missing.responseItems = [];
     missing.assistantMessages = [];
     missing.messageStream = {
       connectionStatus: "terminal",
@@ -362,21 +472,21 @@ describe("ChatTurn response 展示", () => {
     value.turnId = "job_failed_history";
     value.turnStatus = "failed";
     value.assistantMessages = [];
-    value.responseParts = [];
+    value.responseItems = [];
     value.activityStats = { duration_ms: 30, item_count: 2 };
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
     expect(html).toContain("本轮执行失败");
-    expect(html).toContain("后端没有提供可用的失败详情");
+    expect(html).toContain("该记录未保存失败详情");
     expect(html).toContain('data-status-kind="turn-failed"');
   });
 
-  test("消息流连接缺口和协议诊断会对用户可见", () => {
+  test("连接缺口和协议诊断不重复到正文", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "gap",
@@ -389,15 +499,15 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("实时消息流出现缺口，正在读取权威快照补齐");
-    expect(html).toContain("诊断：消息流 event_seq 不连续: expected=8 actual=10");
+    expect(html).not.toContain("实时消息流出现缺口，正在读取权威快照补齐");
+    expect(html).not.toContain("诊断：消息流 event_seq 不连续: expected=8 actual=10");
   });
 
-  test("消息流断开时保留重连提示和协议诊断", () => {
+  test("消息流断开提示移入状态栏", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "disconnected",
@@ -410,15 +520,15 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("实时消息流已断开，正在重连");
-    expect(html).toContain("诊断：SSE 心跳超时");
+    expect(html).not.toContain("实时消息流已断开，正在重连");
+    expect(html).not.toContain("诊断：SSE 心跳超时");
   });
 
-  test("消息流耗尽重连上限时给出可见终态而不是继续显示重连", () => {
+  test("消息流耗尽重连上限不作为正文的执行终态", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "retry_exhausted",
@@ -431,16 +541,16 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("已停止自动重连");
+    expect(html).not.toContain("已停止自动重连");
     expect(html).not.toContain("实时消息流已断开，正在重连");
-    expect(html).toContain("诊断：无法连接 Turn 消息流: 404 Not Found");
+    expect(html).not.toContain("诊断：无法连接 Turn 消息流: 404 Not Found");
   });
 
-  test("active_state 缺少 Activity 实体时显示通用回退", () => {
+  test("缺少 Activity 实体的实时状态不占用正文", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
-    value.responseParts = [];
+    value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "connected",
@@ -461,9 +571,9 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain('data-status-kind="activity"');
-    expect(html).toContain("正在处理 Activity");
-    expect(html).toContain("provider.private 的详细状态暂不可用");
+    expect(html).not.toContain('data-status-kind="activity"');
+    expect(html).not.toContain("正在处理 Activity");
+    expect(html).not.toContain("provider.private 的详细状态暂不可用");
   });
 
   test("历史 snapshot 已提供中断事实时不重复显示历史取消行", () => {
@@ -476,8 +586,8 @@ describe("ChatTurn response 展示", () => {
       resumable: false,
     };
     value.turnStatus = "cancelled";
-    value.responseParts![0] = {
-      ...value.responseParts![0],
+    value.responseItems![0] = {
+      ...value.responseItems![0],
       kind: "text",
       text: "已提交的半截回答",
       partial: true,
@@ -487,7 +597,7 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html.match(/已由用户中断/g)?.length).toBe(1);
+    expect(html.match(/>已由用户中断</g)?.length).toBe(1);
     expect(html).not.toContain("生成已中断");
   });
 
@@ -496,6 +606,7 @@ describe("ChatTurn response 展示", () => {
     value.displayMode = "live";
     value.source = "pending";
     value.status = "done";
+    value.turnStatus = "completed";
     value.assistantMessages = [];
     value.messageStream = {
       connectionStatus: "connected",
@@ -504,8 +615,8 @@ describe("ChatTurn response 展示", () => {
       failure: null,
       resumable: true,
     };
-    value.responseParts = [{
-      part_id: "unknown-tool-execution",
+    value.responseItems = [{
+      id: "unknown-tool-execution",
       kind: "tool_call",
       projection: "streaming",
       status: "completed",
@@ -518,7 +629,7 @@ describe("ChatTurn response 展示", () => {
     }];
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
-    expect(html).toContain("耗时 — · Item 计数同步中");
+    expect(html).not.toContain("耗时 —");
     expect(html).not.toContain("shell 结果未知");
     expect(html).not.toContain("chat-thinking-body");
   });
@@ -532,9 +643,9 @@ describe("ChatTurn response 展示", () => {
       ...value.assistantMessages![0],
       content: "OK",
     }];
-    value.responseParts = [
+    value.responseItems = [
       {
-        part_id: "reasoning-complete",
+        id: "reasoning-complete",
         kind: "reasoning",
         projection: "streaming",
         status: "completed",
@@ -543,7 +654,7 @@ describe("ChatTurn response 展示", () => {
         final: false,
       },
       {
-        part_id: "final-complete",
+        id: "final-complete",
         kind: "final_text",
         projection: "streaming",
         status: "completed",
@@ -555,10 +666,12 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("耗时 7.1s · Item 4 项");
-    expect(html).toContain('aria-label="Turn 中间消息：耗时 7.1s · Item 4 项"');
+    expect(html).toContain("耗时 7.1s");
+    expect(html).toContain("Item 4 项");
     expect(html).not.toContain("Confirming test tool success with results");
     expect(html).not.toContain("chat-thinking-body");
     expect(html).toContain("OK");
   });
 });
+
+function ChatTurn(props: React.ComponentProps<typeof OriginalChatTurn>) { return <TranscriptTestView><OriginalChatTurn {...props} /></TranscriptTestView>; }

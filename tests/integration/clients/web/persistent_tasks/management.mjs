@@ -17,7 +17,7 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   await openWorkbench(page, fixture.baseUrl);
-  await selectThread(page, fixture.owner, 0);
+  const thread = await selectThread(page, fixture.owner, 0);
   const initialization = await page.evaluate(async (expectedOwner) => {
     const credential = await fetch("/api/gateway/auth/local-credential");
     assertResponse(credential);
@@ -45,8 +45,8 @@ try {
   let panel = await automation(page);
   await panel.getByRole("button", { name: /同一owner的暂停目标/ }).waitFor();
   // 五类入口使用现有Goal视图或同一组件表单；切换模板不创建后台任务。
-  await panel.getByRole("button", { name: "新建持久任务", exact: true }).click();
-  const templates = panel.getByRole("region", { name: "选择持久任务模板", exact: true });
+  await panel.getByRole("button", { name: "新建任务", exact: true }).click();
+  const templates = panel.getByRole("region", { name: "选择任务类型", exact: true });
   for (const title of ["Goal", "定时执行", "脚本条件", "模型判断", "自定义"]) assert.equal(await templates.getByRole("button", { name: title, exact: true }).count(), 1);
   await templates.getByRole("button", { name: "Goal", exact: true }).click();
   await page.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的暂停目标", { exact: true }).waitFor();
@@ -58,12 +58,31 @@ try {
   await objective.fill("同一owner的编辑目标");
   await goalEditor.getByRole("button", { name: "保存 Goal", exact: true }).click();
   await panel.getByRole("button", { name: /同一owner的编辑目标/ }).waitFor();
-  let linked = await sessionTasks(page, fixture.owner, 0);
-  await linked.getByRole("button", { name: "同一owner的编辑目标", exact: true }).waitFor();
+  const editorTabs = page.locator(".editor-group-container .tab[role=tab]");
+  const initialTabCount = await editorTabs.count();
+  const status = thread.getByTestId("thread-status");
+  const tasksTrigger = status.locator("button[data-status-section=tasks]");
+  await expect(tasksTrigger).toHaveAttribute("aria-expanded", "false");
+  await tasksTrigger.hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "打开会话任务" })).toBeVisible();
+  await tasksTrigger.click();
+  await status.locator(".composer-task-row").filter({ hasText: "同一owner的编辑目标" })
+    .getByRole("button", { name: "同一owner的编辑目标", exact: true }).click();
+  let linked = thread.getByRole("region", { name: "当前会话关联任务", exact: true });
+  await expect(thread.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
+  const goalHistory = linked.locator(".persistent-task-detail").getByRole("heading", { name: "运行记录", exact: true });
+  await expect(goalHistory).toBeVisible();
+  await expect(editorTabs).toHaveCount(initialTabCount);
+  await page.screenshot({ path: path.join(artifacts, "composer-task-details.png") });
+  await tasksTrigger.click({ button: "right" });
+  await expect(tasksTrigger).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("menuitem", { name: "打开会话任务", exact: true }).click({ delay: 120 });
+  await expect(goalHistory).toHaveCount(0);
+  await linked.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   for (const [title, field] of [["脚本条件", "程序"], ["模型判断", "判断说明"], ["自定义", "触发方式"]]) {
-    await panel.getByRole("button", { name: "新建持久任务", exact: true }).click();
-    await panel.getByRole("region", { name: "选择持久任务模板", exact: true }).getByRole("button", { name: title, exact: true }).click();
-    const form = panel.getByRole("form", { name: "创建持久任务" });
+    await panel.getByRole("button", { name: "新建任务", exact: true }).click();
+    await panel.getByRole("region", { name: "选择任务类型", exact: true }).getByRole("button", { name: title, exact: true }).click();
+    const form = panel.getByRole("form", { name: "创建任务" });
     await form.getByLabel(field, { exact: true }).waitFor();
     if (title === "自定义") {
       assert.equal(await form.getByLabel("触发方式", { exact: true }).inputValue(), "builtin.manual");
@@ -72,9 +91,9 @@ try {
     await form.getByRole("button", { name: "取消编辑", exact: true }).click();
   }
   // 从实际底部面板入口预览生成导航；不点击创建，不替产品预写 catalog。
-  await panel.getByRole("button", { name: "新建持久任务", exact: true }).click();
-  await panel.getByRole("region", { name: "选择持久任务模板", exact: true }).getByRole("button", { name: "定时执行", exact: true }).click();
-  const generator = panel.getByRole("form", { name: "创建持久任务" });
+  await panel.getByRole("button", { name: "新建任务", exact: true }).click();
+  await panel.getByRole("region", { name: "选择任务类型", exact: true }).getByRole("button", { name: "定时执行", exact: true }).click();
+  const generator = panel.getByRole("form", { name: "创建任务" });
   await generator.getByLabel("任务名称", { exact: true }).fill("导航预览任务");
   await generator.getByLabel("工作动作", { exact: true }).selectOption("builtin.session_generation");
   await generator.getByLabel("标题模板", { exact: true }).fill("{generator.name}-输出");
@@ -90,9 +109,9 @@ try {
   await generator.getByText("导航预览任务-输出 · 自动化/预览/导航预览任务-输出", { exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "generation-navigation-preview.png"), fullPage: true });
   await generator.getByRole("button", { name: "取消编辑", exact: true }).click();
-  await panel.getByRole("button", { name: "新建持久任务", exact: true }).click();
-  await panel.getByRole("region", { name: "选择持久任务模板", exact: true }).getByRole("button", { name: "定时执行", exact: true }).click();
-  let form = panel.getByRole("form", { name: "创建持久任务" });
+  await panel.getByRole("button", { name: "新建任务", exact: true }).click();
+  await panel.getByRole("region", { name: "选择任务类型", exact: true }).getByRole("button", { name: "定时执行", exact: true }).click();
+  let form = panel.getByRole("form", { name: "创建任务" });
   assert.equal(await form.getByLabel("启用附加条件", { exact: true }).isChecked(), false);
   assert.equal(await form.getByLabel("判断方式", { exact: true }).count(), 0);
   await form.getByLabel("任务名称", { exact: true }).fill("浏览器创建的任务");
@@ -113,7 +132,7 @@ try {
   await panel.getByText("检查试运行 · 检查已结束", { exact: true }).waitFor();
   assert.equal(await panel.getByText("内容已保存，尚不代表模型已消费", { exact: true }).count(), 0);
   await panel.getByRole("button", { name: "编辑任务", exact: true }).click();
-  form = panel.getByRole("form", { name: "编辑持久任务" });
+  form = panel.getByRole("form", { name: "编辑任务" });
   await form.getByLabel("启用附加条件", { exact: true }).check();
   await form.getByLabel("判断方式", { exact: true }).selectOption("builtin.rule");
   await form.getByLabel("输入 JSON Pointer", { exact: true }).fill("/trigger/type");
@@ -174,7 +193,7 @@ try {
   await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
   // 不重新执行打开面板命令，验证原版存储恢复当前工作区的自动化入口。
-  panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区持久任务", exact: true });
+  panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区任务", exact: true });
   await expect(panel).toBeVisible();
   await panel.getByRole("button", { name: /另一客户端修改的任务/ }).click();
   assert.match(await panel.innerText(), /已终止/);
@@ -185,12 +204,15 @@ try {
   await linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true }).waitFor();
   // 切换会话重建原owner镜像；读取失败不能显示成“没有任务”。
   linked = await sessionTasks(page, fixture.otherOwner, 0);
-  await linked.getByText("当前会话没有关联任务。", { exact: true }).waitFor();
+  await linked.getByText("当前会话暂无其他任务", { exact: true }).waitFor();
   assert.equal(await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).count(), 0);
-  await page.route("**/persistent-tasks/events?session_id=*", (route) => route.abort("failed"), { times: 1 });
   linked = await sessionTasks(page, fixture.owner, 0);
+  await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).waitFor();
+  await page.route(url => url.pathname === "/api/v1/persistent-tasks" && url.searchParams.get("session_id") === fixture.owner.sessionId,
+    route => route.abort("failed"), { times: 1 });
+  await linked.getByRole("button", { name: "刷新任务", exact: true }).click();
   await linked.getByRole("alert").waitFor();
-  assert.equal(await linked.getByText("当前会话没有关联任务。", { exact: true }).count(), 0);
+  assert.equal(await linked.getByText("当前会话暂无其他任务", { exact: true }).count(), 0);
   await linked.getByRole("button", { name: "刷新任务", exact: true }).click();
   await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).waitFor();
   await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).click();
@@ -199,11 +221,11 @@ try {
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
   await expect(page.locator(".editor-group-container")).toHaveCount(2);
   let right = await sessionTasks(page, fixture.owner, 1);
-  await right.getByRole("button", { name: "同一owner的编辑目标", exact: true }).click();
+  await right.getByRole("button", { name: "运行记录", exact: true }).click();
   await right.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   await expect(linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true })).toBeVisible();
   right = await sessionTasks(page, fixture.otherOwner, 1);
-  await right.getByText("当前会话没有关联任务。", { exact: true }).waitFor();
+  await right.getByText("当前会话暂无其他任务", { exact: true }).waitFor();
   await expect(right.getByRole("button", { name: "另一客户端修改的任务", exact: true })).toHaveCount(0);
   await expect(linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true })).toBeVisible();
   const splitOwners = { primary: fixture.owner, other: fixture.otherOwner };

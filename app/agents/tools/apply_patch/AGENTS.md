@@ -1,6 +1,6 @@
 # 目录用途
 
-实现 Agent 的 VS Code 风格 `apply_patch` 工具，声明工具协议、装配权限并接入目标文件 owner。
+实现 Agent 的 Codex 风格 `apply_patch` 工具，声明工具协议、装配权限并接入目标文件 owner。
 
 # 可修改内容
 
@@ -15,8 +15,8 @@
 
 # 规范
 
-- 工具参数和 V4A 行为以 `reference_repo/vscode/extensions/copilot` 的 `copilot_applyPatch` 为基准。
-- 所有文件操作必须先完成整批解析、路径能力和调用者预期原字节版本校验；preflight 失败零写入。
+- 工具参数和 V4A 行为以 `reference_repo/codex/codex-rs/apply-patch` 为参考。
+- 所有文件操作必须先完成整批解析、路径能力和当前文件的补丁上下文匹配；preflight 失败零写入；不要求模型提供文件 hash 或预期版本。
 - 单文件原子发布，多文件失败停止后续操作，逐路径如实公布部分或未知结果，禁止自动恢复旧内容。
 - 异步工具必须保留所属事件循环上的生命周期回调，只把阻塞文件执行交给工作线程。
 - 工具失败时抛出具体错误，不返回伪成功结果。

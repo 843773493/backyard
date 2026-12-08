@@ -8,6 +8,9 @@ import AgentStatePanel from "../panels/inspectionPanels/AgentStatePanel";
 import EventQueuePanel from "../panels/inspectionPanels/EventQueuePanel";
 import RequestLogPanel from "../panels/inspectionPanels/RequestLogPanel";
 import ContentViewSlots from "./ContentViewSlots";
+import { TranscriptVisibilityContext } from "../chat/TranscriptViewContext";
+import type { TranscriptViewportController } from "../chat/useTranscriptVirtualScroller";
+import { createSessionTurnTimeline } from "../../state/session/turnTimeline";
 
 /** 主窗口会话区四个内容视图槽的编排契约：错误/骨架分支、槽位显隐与变更摘要优先级。 */
 
@@ -52,13 +55,11 @@ function slotProps(overrides: SlotOverrides = {}): Parameters<typeof ContentView
     sessionViewStates: new Map(),
     onLoadOlderMessages: async () => {},
     onLoadNewerMessages: async () => {},
+    onLoadLatestMessages: async () => {},
     onLoadAroundTurn: async () => {},
     onLoadTurnDetails: async () => {},
     onLoadAgentStateMessageRawContent: async () => "",
-    onRetryHistory: () => {},
     onReplayTurn: async () => {},
-    onRemovePending: async () => {},
-    onChangePendingPolicy: async () => {},
     onViewStateChange: () => {},
     onViewStateRestoreStatus: () => {},
   };
@@ -76,6 +77,25 @@ function slotMarkup(html: string, index: number): string {
 }
 
 describe("ContentViewSlots 内容视图编排契约", () => {
+  test.each([["requests", true], ["default", false]] as const)("内容槽 %s、编辑器可见=%s 时隐藏聊天不产生定位超时", async (contentView, visible) => {
+    let controller: TranscriptViewportController | undefined;
+    const props = slotProps({contentView,
+      activeTurnTimeline: {...createSessionTurnTimeline("gw_demo:session-1", 1), phase: "ready"},
+      onViewportReady: value => { controller = value; }});
+    let renderer!: ReactTestRenderer;
+    try {
+      await act(async () => { renderer = create(<TranscriptVisibilityContext.Provider value={visible}>
+        <ContentViewSlots {...props} />
+      </TranscriptVisibilityContext.Provider>); });
+      expect(controller).toBeDefined();
+      await act(async () => controller!.navigate({reading_anchor: {
+        node_key: {source_ref: {kind: "turn", id: "pending-turn"}, slot: "header"},
+        content_position: {block: 0, offset_px: 0}, viewport_offset_px: 0,
+      }, follow_latest: false}, false));
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5100)); });
+      expect(JSON.stringify(renderer.toJSON())).not.toContain("无法在聊天视口中完成定位");
+    } finally { if (renderer) act(() => renderer.unmount()); }
+  }, 10000);
   test("初始化失败时优先展示错误出口，不渲染任何内容槽", () => {
     const html = slot({ error: "gateway 连接失败" });
 

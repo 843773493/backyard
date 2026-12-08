@@ -2,12 +2,12 @@
 
 `app/core/session_control_communication_ledger/` 承载 per-session `session-control.sqlite` 中跨 Session 通信 ledger 一条垂直链路的唯一实现：`communication_outbox` / `communication_inbox` 两张表的 DDL 与 target_accepted 覆盖索引、行投影、source 侧 create-or-get outbox（operation 层 PK 幂等 + communication 层 UNIQUE dedupe）与前向状态 CAS 迁移、target 侧 create-or-get inbox（main binding fresh 校验、admission identity 确定性派生）、admission 领取、execution bound、失败记录、状态索引列举与单条读取，以及 kind=reply 的双端因果证明。
 
-`observations.py` 同时承载 source/target 冷观察的独立有界 operation 记录、冻结 snapshot/page、cursor 认证材料及期限清理；这些不是 canonical history，也不承担 team/Goal 状态。
+`observations.py` 同时承载 source/target 冷观察的独立有界 operation 记录、冻结 snapshot/page、cursor 认证材料及期限清理；这些不是 canonical history，也不承担 team/Goal 状态。`withdrawals.py` 为同一接收账本保存撤回范围和结果，队列领取与 Steer 封存仍由原执行库裁决。同 Session 团队消息使用现有 inbox，首次接受复核现有团队成员和任务 owner，不创建第二个通信账本。
 
 # 可修改内容
 
 - 可以维护 `CommunicationLedgerMixin` 的方法族：`outbox_writes.py` 的 `OutboxWritesMixin`（`create_or_get_communication_outbox`、`advance_communication_outbox_state`）、`inbox_writes.py` 的 `InboxWritesMixin`（`create_or_get_communication_inbox`、`claim_communication_inbox_admission`、`mark_communication_inbox_execution_bound`、`record_communication_inbox_admission_failure`）、`reads.py` 的 `ReadsMixin`（`list_target_accepted_communication_inboxes`、`get_communication_inbox`）。
-- 可以维护 `communication_ledger.py` 这一 facade：它只保留模块 docstring、`__all__`、`CommunicationLedgerMixin` 的聚合类声明（多继承三个 mixin）与对子模块符号的再导出，不得承载实现逻辑。
+- 可以维护 `communication_ledger.py` 这一 facade：它只保留模块 docstring、`__all__`、`CommunicationLedgerMixin` 的聚合类声明与对子模块符号的再导出，不得承载实现逻辑。
 - 可以维护本模块自有的两张表 DDL、索引常量、列清单、`CommunicationOutboxRecord` / `CommunicationInboxRecord` 投影、`derive_communication_admission_identity` 派生器与取行 helper。
 - 可以维护对应的单元测试；测试仍放在 `tests/unit/core/test_session_control_store.py` 的 D5 节。
 - 可以维护 `CommunicationObservationMixin` 的 observation/page 唯一约束、冻结请求与结果、期限索引及清理方法。准入、删除终结和隔离重试由原生命周期与通信编排 owner 调用；通用 lease 的实现仍归原 operation lease 包。

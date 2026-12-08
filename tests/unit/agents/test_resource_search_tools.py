@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -88,7 +87,7 @@ async def test_grep_pages_inside_one_file_bind_query_and_detect_changed_prefix(s
     for _ in range(4):
         result = await _search(tools, "grep", path, "needle", synchronous, limit=2, cursor=cursor, output_mode="content")
         assert result.status == "success", result.content
-        metadata = result.additional_kwargs["resource_navigation"]
+        metadata = json.loads(result.content)
         pages.append(result.content)
         if not metadata["truncated"]:
             break
@@ -100,10 +99,10 @@ async def test_grep_pages_inside_one_file_bind_query_and_detect_changed_prefix(s
     assert len(pages) == 3
     for index in range(5):
         assert sum(f"needle-{index}" in page for page in pages) == 1
-    wrong = await _search(tools, "grep", path, "changed query", synchronous, limit=2, cursor=first_cursor)
+    wrong = await _search(tools, "grep", path, "changed query", synchronous, limit=2, cursor=first_cursor, output_mode="content")
     assert wrong.status == "error" and json.loads(wrong.content)["reason"] == "invalid_cursor"
     file.write_text("changed\nneedle-1\nneedle-2\n")
-    stale = await _search(tools, "grep", path, "needle", synchronous, limit=2, cursor=first_cursor)
+    stale = await _search(tools, "grep", path, "needle", synchronous, limit=2, cursor=first_cursor, output_mode="content")
     assert stale.status == "error" and json.loads(stale.content)["reason"] == "stale_cursor"
 
 
@@ -123,8 +122,8 @@ async def test_skill_search_is_encoded_bounded_and_does_not_write_sources(search
     assert glob.status == "success"
     found = json.loads(glob.content)["entries"]
     assert len(found) == 3 and any(node["uri"].endswith("/%252e%252e.txt") for node in found)
-    grep = await _search(tools, "grep", uri, "needle", synchronous, glob="*.txt", output_mode="content", max_snippet_bytes=32)
-    assert grep.status == "success" and "片段已截断" in grep.content
+    grep = await _search(tools, "grep", uri, "needle", synchronous, glob="*.txt", output_mode="content")
+    assert grep.status == "success" and all(hit["truncated"] for hit in json.loads(grep.content)["matches"])
     assert "长正文" * 100 not in grep.content
     assert all(node["uri"] in grep.content for node in found)
     assert {str(path.relative_to(workspace)): path.read_bytes() for path in workspace.rglob("*") if path.is_file()} == before
@@ -137,34 +136,40 @@ async def test_search_limits_and_runtime_media_exclusions_are_explicit(search_ca
     for directory in (".git", "node_modules", ".boxteam"):
         (workspace / "src" / directory).mkdir()
         (workspace / "src" / directory / "hidden.txt").write_text("needle HIDDEN")
+    (workspace / "src/.ignore").write_text(".git/\nnode_modules/\n")
     (workspace / "src/media.png").write_bytes(b"\xffneedle")
     (workspace / "src/binary.bin").write_bytes(b"\0needle")
     (workspace / "src/file.txt").write_text("needle\n")
     result = await _search(tools, "grep", "src", "needle", synchronous, output_mode="content")
     assert result.status == "success" and "file.txt" in result.content and "HIDDEN" not in result.content
-    assert "media.png" not in result.content and "binary.bin" not in result.content
-    limited = await _search(tools, "grep", "src", "needle", synchronous, max_bytes=2)
-    assert limited.status == "error" and json.loads(limited.content)["reason"] == "file_byte_limit"
-    scanned = await _search(tools, "glob", "src", "*.txt", synchronous, scan_limit=1)
-    assert scanned.status == "error" and json.loads(scanned.content)["reason"] == "scan_limit"
-    (workspace / "src/file.txt").write_bytes(b"\xff")
-    invalid = await _search(tools, "grep", "src", "needle", synchronous, glob="*.txt")
-    assert invalid.status == "error" and json.loads(invalid.content)["code"] == "invalid_encoding"
+    assert all(not entry["uri"].endswith(("/media.png", "/binary.bin")) for entry in json.loads(result.content)["entries"])
+    assert json.loads(result.content)["coverage"] == "partial"
+    # 模型不再暴露内部预算；有界原导航的预算行为由owner测试覆盖。
+    schema = tools["grep"].tool_call_schema.model_json_schema()["properties"]
+    assert not {"timeout_ms", "scan_limit", "max_bytes", "max_snippet_bytes", "max_response_bytes"} & schema.keys()
+    (workspace / "src/file.txt").write_bytes(b"\xffneedle")
+    invalid = await _search(tools, "grep", "src", "needle", synchronous, glob="*.txt", output_mode="content")
+    assert invalid.status == "success" and json.loads(invalid.content)["skip_counts"]["invalid_encoding"] == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_search_deadline_includes_input_resolution(search_case, monkeypatch, synchronous):
     _, owner, tools = search_case
+    from app.agents import workspace_filesystem_tools
+    clock = [100.0]
     original = owner.input_uri
-
+    monkeypatch.setattr(workspace_filesystem_tools, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     def slow(value):
-        time.sleep(0.02)
+        clock[0] += 11
         return original(value)
-
     monkeypatch.setattr(owner, "input_uri", slow)
+    from app.services.infrastructure.resource_platform.sources import (
+        resource_navigation,
+    )
+    monkeypatch.setattr(resource_navigation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     for name, pattern in (("glob", "*.txt"), ("grep", "needle")):
-        result = await _search(tools, name, "src", pattern, synchronous, timeout_ms=1)
+        result = await _search(tools, name, "src", pattern, synchronous)
         assert result.status == "error" and json.loads(result.content)["reason"] == "deadline"
 
 

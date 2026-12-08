@@ -7,6 +7,7 @@ import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 
 _PRIVATE_SIDS = ("S-1-3-4", "S-1-5-18", "S-1-5-32-544")
@@ -17,9 +18,10 @@ def process_working_directory(directory: str | Path | None) -> str | None:
     if directory is None:
         return None
     value = os.path.abspath(directory)
-    if len(value.encode("utf-16-le")) < 520:
+    # cwd 的末尾分隔符和 NUL 各占一个 UTF-16 单元，原目录最多为 258 单元。
+    if len(value.encode("utf-16-le")) < 518:
         return value
-    return _native_short_path(value, "Windows 进程工作目录超出 MAX_PATH，且没有可用的短路径")
+    return _native_short_path(value, "Windows 进程工作目录超出 MAX_PATH，且没有可用的短路径", max_path_units=259)
 
 
 def native_process_path(path: str | Path) -> str:
@@ -27,13 +29,13 @@ def native_process_path(path: str | Path) -> str:
     return _native_short_path(path, "Windows 进程路径超出 MAX_PATH，且没有可用的短路径")
 
 
-def _native_short_path(path: str | Path, error_message: str) -> str:
+def _native_short_path(path: str | Path, error_message: str, *, max_path_units: int = 260) -> str:
     value = os.path.abspath(path)
     import win32api
 
     with _native_errors(Path(value)):
         shortened = win32api.GetShortPathName(value)
-    if len(shortened.encode("utf-16-le")) >= 520:
+    if len(shortened.encode("utf-16-le")) >= max_path_units * 2:
         raise OSError(errno.ENAMETOOLONG, error_message, value)
     return shortened
 
@@ -47,6 +49,13 @@ def _native_errors(path: Path | None = None) -> Iterator[None]:
         yield
     except pywintypes.error as error:
         raise OSError(error.winerror, error.strerror, str(path) if path is not None else None, error.winerror) from error
+
+
+def logical_drive_roots() -> list[Path]:
+    import win32api
+
+    with _native_errors():
+        return [Path(root) for root in win32api.GetLogicalDriveStrings().split("\x00") if root]
 
 
 def file_identity(descriptor: int) -> tuple[str, str]:
@@ -88,6 +97,47 @@ def rename_entry_exclusive(source: Path, target: Path) -> None:
     with _native_errors(target):
         # 仅同步发布，不允许覆盖或跨卷 copy/delete。
         win32file.MoveFileEx(str(source), str(target), win32file.MOVEFILE_WRITE_THROUGH)
+
+
+@cache
+def _stream_reader():
+    import ctypes
+    from ctypes import wintypes
+
+    class StreamData(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_int64), ("name", wintypes.WCHAR * (260 + 36))]
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.FindFirstStreamW.argtypes = (wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(StreamData), wintypes.DWORD)
+    api.FindFirstStreamW.restype = wintypes.HANDLE
+    api.FindNextStreamW.argtypes = (wintypes.HANDLE, ctypes.POINTER(StreamData))
+    api.FindNextStreamW.restype = wintypes.BOOL
+    api.FindClose.argtypes = (wintypes.HANDLE,)
+    api.FindClose.restype = wintypes.BOOL
+    return ctypes, api, StreamData
+
+
+def require_no_named_streams(path: Path) -> None:
+    """标准文件复制不会保留 NTFS 命名数据流；不能在无法保真时继续搬迁。"""
+    ctypes, api, stream_data = _stream_reader()
+    data = stream_data()
+    handle = api.FindFirstStreamW(str(path), 0, ctypes.byref(data), 0)
+    if handle == ctypes.c_void_p(-1).value:
+        error = ctypes.get_last_error()
+        if error in (1, 38, 50):  # 文件系统无此操作／没有数据流。
+            return
+        raise OSError(error, ctypes.FormatError(error), str(path), error)
+    try:
+        while True:
+            if data.name != "::$DATA":
+                raise ValueError(f"工作区条目包含无法保真的命名数据流: {path}: {data.name}")
+            if not api.FindNextStreamW(handle, ctypes.byref(data)):
+                error = ctypes.get_last_error()
+                if error != 38:
+                    raise OSError(error, ctypes.FormatError(error), str(path), error)
+                return
+    finally:
+        api.FindClose(handle)
 
 
 def entry_name(path: Path) -> str:

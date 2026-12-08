@@ -11,6 +11,10 @@ from types import SimpleNamespace
 import commentjson
 import httpx
 import pytest
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
@@ -18,9 +22,9 @@ from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
     ToolInvocationContext,
 )
-from app.agents.tools.custom_invocation import (
+from app.agents.tools.extension_invocation import (
+    create_extension_catalog_resolver_from_tools,
     create_extension_tool_invoker_tool,
-    seal_extension_catalog_binding_from_tools,
 )
 from app.agents.tools.session_history import (
     create_read_context_tool,
@@ -30,12 +34,7 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_uuid_hex
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
-    reset_current_request_id,
-    set_current_gateway_id,
-    set_current_request_id,
-)
+from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id, read_workspace_id
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
@@ -50,10 +49,10 @@ from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.remote_gateway import refresh_remote_gateway_projections
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.schemas.internal_v2.session import SessionCreateRequest
-from app.services.business.gateway_context_query_service import (
+from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
 )
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -70,10 +69,10 @@ from app.services.infrastructure.gateway_session_context_client import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.trace_event_store import TraceEventStore
+from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.communication.service import SessionCommunicationService
 from tests.support.api_helpers import checkpoint_fixture
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -281,6 +280,12 @@ async def _wait_for_gateway_pending_restart(
     )
 
 
+def _set_gateway_poll_interval(document: dict[str, object], seconds: float) -> None:
+    document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("runtime", {}).setdefault(
+        "gateway", {},
+    ).setdefault("process", {}).setdefault("health", {})["poll_interval_seconds"] = seconds
+
+
 class _UnexpectedLocalQueryService:
     def __init__(self, workspace_id: str) -> None:
         self.workspace_id = workspace_id
@@ -295,7 +300,7 @@ async def test_gateway_routes_sessions_between_local_workspaces(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     primary_workspace = Path(integration_workspace_root_path).resolve()
     secondary_workspace = _prepare_workspace(
         primary_workspace.parent / "secondary-workspace",
@@ -522,7 +527,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     primary_workspace = Path(integration_workspace_root_path).resolve()
     secondary_workspace = _prepare_workspace(
         primary_workspace.parent / "context-tool-secondary-workspace",
@@ -624,6 +629,10 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
                 dispatcher=local_query,
                 transport=GatewayCommunicationClient(gateway_url=gateway_url),
                 query_service=local_query,
+                persistent_tasks=local_query,
+                messages=local_query,
+                jobs=local_query,
+                interrupt=local_query,
             ),
             session_context_query_service=local_query,
             workspace_session_context_client=context_client,
@@ -742,7 +751,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
 
         invoker = create_extension_tool_invoker_tool(
             [read_tool, search_tool],
-            catalog_binding_resolver=seal_extension_catalog_binding_from_tools(
+            catalog_binding_resolver=create_extension_catalog_resolver_from_tools(
                 [read_tool, search_tool]
             ),
         )
@@ -829,7 +838,7 @@ async def test_gateway_restores_frontend_added_managed_local_workspace(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     primary_workspace = Path(integration_workspace_root_path).resolve()
     managed_workspace = _prepare_workspace(
         primary_workspace.parent / "managed-local-workspace",
@@ -910,7 +919,7 @@ async def test_gateway_pending_restart_is_loaded_by_new_gateway_process(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     primary_workspace = Path(integration_workspace_root_path).resolve()
     primary_backend = start_backend_process(
         workspace_root=str(primary_workspace),
@@ -940,11 +949,9 @@ async def test_gateway_pending_restart_is_loaded_by_new_gateway_process(
             timeout=60,
         ) as client:
             document = gateway_config_path.read_text(encoding="utf-8")
-            changed_document = document.replace(
-                '"poll_interval_seconds": 0.5',
-                '"poll_interval_seconds": 0.75',
-                1,
-            )
+            config = commentjson.loads(document)
+            _set_gateway_poll_interval(config, 0.75)
+            changed_document = json.dumps(config, ensure_ascii=False, indent=2)
             assert changed_document != document
             gateway_config_path.write_text(changed_document, encoding="utf-8")
             pending_status = await _wait_for_gateway_pending_restart(client)
@@ -1030,7 +1037,7 @@ async def test_gateway_expired_pending_requires_explicit_retry_before_startup(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     primary_workspace = Path(integration_workspace_root_path).resolve()
     primary_backend = start_backend_process(
         workspace_root=str(primary_workspace),
@@ -1060,15 +1067,9 @@ async def test_gateway_expired_pending_requires_explicit_retry_before_startup(
             timeout=60,
         ) as client:
             document = gateway_config_path.read_text(encoding="utf-8")
-            changed_document = document
-            for old_value in (0.5, 0.75, 0.8):
-                changed_document = document.replace(
-                    f'"poll_interval_seconds": {old_value}',
-                    '"poll_interval_seconds": 0.85',
-                    1,
-                )
-                if changed_document != document:
-                    break
+            config = commentjson.loads(document)
+            _set_gateway_poll_interval(config, 0.85)
+            changed_document = json.dumps(config, ensure_ascii=False, indent=2)
             assert changed_document != document
             gateway_config_path.write_text(changed_document, encoding="utf-8")
             pending_status = await _wait_for_gateway_pending_restart(client)
@@ -1148,7 +1149,7 @@ async def test_gateway_pending_startup_failure_keeps_active_snapshot_recoverable
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     primary_workspace = Path(integration_workspace_root_path).resolve()
     primary_backend = start_backend_process(
         workspace_root=str(primary_workspace),
@@ -1178,11 +1179,9 @@ async def test_gateway_pending_startup_failure_keeps_active_snapshot_recoverable
             timeout=60,
         ) as client:
             document = gateway_config_path.read_text(encoding="utf-8")
-            changed_document = document.replace(
-                '"poll_interval_seconds": 0.5',
-                '"poll_interval_seconds": 0.9',
-                1,
-            )
+            config = commentjson.loads(document)
+            _set_gateway_poll_interval(config, 0.9)
+            changed_document = json.dumps(config, ensure_ascii=False, indent=2)
             assert changed_document != document
             gateway_config_path.write_text(changed_document, encoding="utf-8")
             pending_status = await _wait_for_gateway_pending_restart(client)
@@ -1324,7 +1323,7 @@ async def test_gateway_stale_pending_startup_cannot_mutate_restart_state(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     primary_workspace = Path(integration_workspace_root_path).resolve()
     primary_backend = start_backend_process(
         workspace_root=str(primary_workspace),
@@ -1354,11 +1353,9 @@ async def test_gateway_stale_pending_startup_cannot_mutate_restart_state(
             timeout=60,
         ) as client:
             document = gateway_config_path.read_text(encoding="utf-8")
-            changed_document = document.replace(
-                '"poll_interval_seconds": 0.5',
-                '"poll_interval_seconds": 0.95',
-                1,
-            )
+            config = commentjson.loads(document)
+            _set_gateway_poll_interval(config, 0.95)
+            changed_document = json.dumps(config, ensure_ascii=False, indent=2)
             assert changed_document != document
             gateway_config_path.write_text(changed_document, encoding="utf-8")
             pending_status = await _wait_for_gateway_pending_restart(client)
@@ -1442,7 +1439,7 @@ async def test_gateway_federation_reconciles_pending_restart_offline_and_cursor_
     integration_workspace_root_path: str,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    port_block = integration_port_block_for_file(Path(request.node.fspath))
+    port_block = integration_ports_for_file(Path(request.node.fspath))
     local_workspace = Path(integration_workspace_root_path).resolve()
     remote_workspace = _prepare_workspace(
         local_workspace.parent / "remote-gateway-host" / "workspace",
@@ -1522,16 +1519,13 @@ async def test_gateway_federation_reconciles_pending_restart_offline_and_cursor_
         )
         document = remote_config_path.read_text(encoding="utf-8")
         remote_config = commentjson.loads(document)
-        remote_config.setdefault("permissions", {}).setdefault("federation", {}).setdefault("rules", []).append({
+        remote_config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {}).setdefault("rules", []).append({
             "capability": "managed_workspace_admin",
             "effect": "allow",
             "principal_ref": principal_ref_for_gateway(credential.peer_gateway_id),
         })
-        changed_document = json.dumps(remote_config, ensure_ascii=False, indent=2).replace(
-            '"poll_interval_seconds": 0.5',
-            '"poll_interval_seconds": 0.75',
-            1,
-        )
+        _set_gateway_poll_interval(remote_config, 0.75)
+        changed_document = json.dumps(remote_config, ensure_ascii=False, indent=2)
         assert changed_document != document
         remote_config_path.write_text(changed_document, encoding="utf-8")
         async with httpx.AsyncClient(

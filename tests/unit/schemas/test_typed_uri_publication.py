@@ -72,7 +72,7 @@ def references() -> dict[str, tuple[BaseModel, str, str]]:
         "artifact": (artifact, "path", FILE),
         "change": (change, "file_path", FILE),
         "review": (SessionFileReviewResultDTO(session_id=SESSION, file_path=FILE, reviewed=True), "file_path", FILE),
-        "text-file": (TextMutationFileDTO(path=FILE, state="published", expected_version="absent"), "path", FILE),
+        "text-file": (TextMutationFileDTO(path=FILE, state="published"), "path", FILE),
         "text-receipt": (TextMutationReceiptDTO(status="success", effect="completed", target=FILE), "target", FILE),
         "text-snapshot": (TextMutationSnapshotDTO(uri=FILE, before_exists=False, before_content=NATIVE[0], after_exists=True, after_content=NATIVE[1]), "uri", FILE),
         "task-trigger": (TaskTriggerDTO(version="1", type_id="builtin.execution_end", source_uri=TARGET), "source_uri", TARGET),

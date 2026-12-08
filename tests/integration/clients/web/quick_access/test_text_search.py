@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -10,6 +11,9 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -27,12 +31,18 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     search_gateway_port: int,
-    web_workbench_assets: Path,
 ) -> None:
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if not chromium:
         pytest.fail("快速文本搜索验收需要 Chromium")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    prepared = os.getenv("BOXTEAM_TEXT_SEARCH_WEB_ASSETS")
+    assets = source_workbench_assets(request, prepared)
+    with (assets / "out/main.js").open("rb") as main:
+        fingerprint = hashlib.file_digest(main, "sha256").hexdigest()
+    (context.artifacts_dir / "assets.json").write_text(json.dumps({
+        "assets": str(assets), "main_sha256": fingerprint, "prepared": bool(prepared),
+    }) + "\n", encoding="utf-8")
     workspaces = Path(integration_workspace_root_path)
     template = context.project_root / "tests/fixtures/workspaces/default_test_workspace"
     workspace, other, replacement = [
@@ -67,13 +77,16 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
     (workspace / ".gitignore").write_text("ignored-search.txt\n", encoding="utf-8")
     (workspace / "ignored-search.txt").write_text("hidden ignorescopeonly\n", encoding="utf-8")
     (workspace / "allowed-search.txt").write_text("visible ignorescopeonly\n", encoding="utf-8")
+    partial = workspace / "partial-coverage"
+    partial.mkdir()
+    (partial / "readable.txt").write_text("coverage needle from a readable file\n", encoding="utf-8")
     result_path = context.artifacts_dir / "search-result.json"
     screenshot_path = context.artifacts_dir / "search-failure.png"
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=search_gateway_port,
         asgi_app="tests.integration.clients.web.quick_access.query_gateway_fixture:app",
         boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        extra_env={"BOXTEAM_WEB_ASSETS": str(assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         command = ["node", "tests/integration/clients/web/quick_access/text_search.mjs"]
@@ -95,6 +108,7 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
         receipt = json.loads(result_path.read_text())
         assert receipt["dirtyModelSearch"] is True
         assert receipt["viewTransferAndRerun"] is True
+        assert receipt["partialCoverage"]["requestId"]
         assert receipt["movedViewRerun"] is True
         assert receipt["crossWorkspaceIsolation"] is True
         assert receipt["reverseOwnerIsolation"] is True

@@ -1,4 +1,4 @@
-"""与 workspace/v2/public.proto 一致的条件文本修改边界。"""
+"""与 workspace/v2/public.proto 一致的文本修改边界。"""
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -35,21 +35,18 @@ class _Model(BaseModel):
 class CreateText(_Model):
     target: str = Field(min_length=1)
     content: str
-    expected_version: Version
 
 
 class EditText(_Model):
     target: str = Field(min_length=1)
     old_string: str
     new_string: str
-    expected_version: Version
     replace_all: bool = False
 
 
 class PatchText(_Model):
     target: str = Field(min_length=1)
     input: str
-    expected_versions: dict[str, Version]
     explanation: str
 
 
@@ -92,7 +89,6 @@ class TextMutationFileDTO(_Model):
     path: TextMutationOutputURI
     operation: Literal["add", "update", "delete", "move"] | None = None
     state: Literal["published", "not_published", "not_attempted", "unknown"]
-    expected_version: Version
     intended_version: Version | None = None
     exists: bool | None = None
     content_hash: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")

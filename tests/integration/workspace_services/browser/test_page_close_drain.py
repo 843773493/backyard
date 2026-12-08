@@ -9,7 +9,7 @@ import pytest
 from app.abstractions.browser_resources import BrowserRequestError
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
+from tests.support.browser_plugin_runtime import (
     browser_client as browser_client,  # noqa: PLC0414 — 原装具按当前文件隔离。
 )
 
@@ -33,7 +33,7 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
             "const { pathToFileURL } = await import('node:url');"
             "const { join } = await import('node:path');"
             "const { BrowserPointerController } = await import(pathToFileURL(join(process.env.BOXTEAM_PROJECT_ROOT,"
-            " 'src/workspace-services/browser/server/operations/browserInput.js')));"
+            " 'plugins/developer-tools/src/browser/server/operations/browserInput.js')));"
             "const entered = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ page, entered, resume, settled: false }};"
             "const original = BrowserPointerController.prototype.reset;"

@@ -1,0 +1,48 @@
+/* 行、图标、页头、操作与导航直接使用 upstream 的扩展样式；这里只补项目的分组与范围布局。 */
+.service-plugin-packages-view { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.service-plugin-search { margin: 5px 12px 6px; }
+.service-plugin-search .monaco-inputbox { width: 100%; }
+.service-plugin-controls { margin: 0 12px 8px; }
+.service-plugin-target { margin-bottom: 4px; }
+.service-plugin-controls .actions-container { gap: 4px; }
+.service-plugin-controls .action-item.select-container { min-width: 0; max-width: none; margin: 0; }
+.service-plugin-controls .monaco-select-box { box-sizing: border-box; width: 100%; min-width: 0; padding: 2px 23px 2px 8px; text-overflow: ellipsis; }
+.service-plugin-controls .action-label:hover { background-color: var(--vscode-toolbar-hoverBackground); }
+.service-plugin-packages-content { overflow: auto; min-height: 0; flex: 1; }
+.service-plugin-packages-content > p { margin: 6px 12px 6px 20px; color: var(--vscode-descriptionForeground); }
+.service-plugin-package > h3 { display: flex; align-items: center; padding: 0 12px 0 20px; margin: 0; height: 26px; font-size: 11px; font-weight: 600; background: var(--vscode-sideBarSectionHeader-background); }
+.service-plugin-package > h3 > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.service-plugin-package > h3 > div { flex: none; }
+.service-plugin-package > p { margin: 6px 12px 6px 20px; color: var(--vscode-descriptionForeground); }
+.service-plugin-package-list .extension-list-item { cursor: pointer; }
+.service-plugin-package-list .extension-list-item > .details { min-width: 0; gap: 2px; }
+.service-plugin-package-list .extension-list-item > .details > .header-container { flex: 0 0 20px; }
+.service-plugin-package-list .extension-list-item > .details > .description { flex: 0 0 18px; line-height: 18px; }
+.service-plugin-package-list .extension-list-item > .details > .footer { flex: 0 0 24px; padding-top: 0; }
+.service-plugin-package-list [data-plugin-runtime-error]:not([hidden]) { display: block; flex: 0 0 18px; line-height: 18px; padding-inline: 6px 8px; background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.service-plugin-package-list .publisher-name { font-size: 12px; color: var(--vscode-descriptionForeground); }
+.service-plugin-editor {
+  container-type: inline-size;
+  font-family: var(--bt-font-family);
+}
+.service-plugin-editor > .body > .navbar .action-label:not(.checked, :hover) { color: var(--bt-reading-muted); }
+.service-plugin-editor > .header > .details { min-width: 0; }
+.service-plugin-editor > .header > .details > .title > .version { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.service-plugin-editor .service-plugin-detail-actions .actions-container { flex-wrap: wrap; }
+.service-plugin-diagnostics > summary { cursor: pointer; }
+@container (max-width: 500px) {
+  .service-plugin-editor > .header > .icon-container { display: none; }
+  .service-plugin-editor > .header > .details { padding-left: 0; }
+  .service-plugin-editor > .header > .details > .title { flex-wrap: wrap; gap: 4px 10px; }
+  .service-plugin-editor > .header > .details > .title > .version { margin-left: 0; }
+}
+.service-plugin-document { box-sizing: border-box; height: 100%; overflow: auto; padding: 10px 20px 20px; line-height: 1.5; }
+.service-plugin-document h2 { font-weight: 600; font-size: 20px; }
+.service-plugin-document pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bt-code-background); padding: 12px; }
+.service-plugin-owner { color: var(--bt-reading-muted); overflow-wrap: anywhere; }
+.service-plugin-document .monaco-button { width: fit-content; }
+.service-plugin-document [role=alert] { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding-inline-start: 8px; }
+
+.service-plugin-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 40%; overflow: auto; padding: 6px 8px; background: var(--bt-error-background); border: 1px solid currentColor; border-inline-start: 2px solid currentColor; color: var(--bt-error-foreground); font-size: 12px; overflow-wrap: anywhere; }
+.service-plugin-feedback > span { display: block; }
+.service-plugin-feedback > button { margin: 4px 6px 0 0; padding: 3px 6px; border: 1px solid currentColor; font: inherit; cursor: pointer; }

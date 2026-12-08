@@ -6,18 +6,18 @@ import json
 
 import httpx
 
-from tests.integration.backend.sessions.test_mcp_config_recovery import (
+from tests.support.mcp.config_recovery import (
     RecoveryCase,
     ready,
 )
-from tests.integration.backend.sessions.test_mcp_config_recovery import (
+from tests.support.mcp.config_recovery import (
     recovery_case as recovery_case,  # noqa: PLC0414 - 使用当前文件隔离工作区与真实 Backend
-)
-from tests.integration.workspace_services.mcp.oauth_server import (
-    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 复用唯一 HTTP OAuth 资产
 )
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 复用原 MCP handler
+)
+from tests.support.mcp.oauth_server import (
+    oauth_endpoint_factory as oauth_endpoint_factory,  # noqa: PLC0414 - 复用唯一 HTTP OAuth 资产
 )
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
@@ -28,10 +28,10 @@ async def test_first_oauth_startup_keeps_sibling_and_status_api_available(
     case = recovery_case
     async with oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling:
         path = case.mount.workspace_root / ".boxteam/workspace.jsonc"
-        path.write_text(json.dumps({"mcp": {"servers": {
+        path.write_text(json.dumps({"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {"mcp": {"servers": {
             "schema": {"enabled": True, "transport": "streamable_http", "url": sibling.url},
             "secure": secure.configuration(),
-        }}}), encoding="utf-8")
+        }}}}}), encoding="utf-8")
         async with case.process("recover") as (process, reports, base_url):
             startup = await ready(process, reports)
             assert startup["catalog_status"] == "available"

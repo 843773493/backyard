@@ -1,29 +1,31 @@
-import { useCallback, useRef } from "react";
-import { HttpRequestError } from "../../api/http";
+import { mergeThreadSelection } from "../../state/session/sessions";
+import { getThreadSelection } from "../../api/session/sessions";
+import { useCallback, useEffect, useRef } from "react";
+import { MessageSubmissionUnknownError, ThreadSelectionChangedError, reconcileMessageSubmissions } from "../../api/session/sessionMessages";
+import { loadMessageSubmissions, messageSubmissionKey } from "../../state/messageSubmissions/storage";
+import { mergeSubmissionConversation, submissionConversation } from "../../state/messageSubmissions/projection";
+import { subscribeBrowserViews } from "../../state/browserViewStore";
+import { UnconfirmedPlanSelectionError, withPlanSelection } from "../../state/modelPicker";
+import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import {
   compactSessionContext as apiCompactSessionContext,
   DEFAULT_SESSION_TITLE,
-  interruptSession as apiInterruptSession,
   replayMessageTurn as apiReplayMessageTurn,
   sendUserMessage as apiSendMessage,
 } from "../../api";
 import type {
   AttachmentRef,
   MessageReplayRequest,
-  MessageRunAccepted,
-  DeliveryPolicy,
-  PendingRequestList,
+  ComposerInputAccepted,
+  ComposerDelivery,
   Session,
   SessionCompactResult,
+  ThreadSelectionDTO,
 } from "../../types/backend";
 import type { AppState, ConversationContentView, ConversationView } from "../../types/frontend";
-import { listThreadPendingRequests as apiListThreadPendingRequests } from "../../pendingRequestsApi";
 import { updateSessionAttachmentSummary } from "../../state/attachments";
 import {
-  dispatchToConversationProjection,
   writeDispatchActiveJob,
-  writePendingList,
-  writePendingSnapshot,
 } from "../../state/conversations";
 import { appendFrontendEvent } from "../../state/traceEvents";
 import { errorMessage } from "../../utils/errorMessage";
@@ -51,10 +53,12 @@ export function useSessionRunActions({
   apiPort,
   currentSession,
   currentThreadId,
+  threadSelection,
   activeGatewayWorkspaceId,
   currentSessionGatewayWorkspaceId,
   currentSessionCacheKey,
   defaultGatewayWorkspaceId,
+  active = true,
   contentView,
   setState,
   refreshAgentStateSnapshot,
@@ -63,18 +67,17 @@ export function useSessionRunActions({
   apiPort: number;
   currentSession: Session | null;
   currentThreadId?: string;
+  threadSelection?: ThreadSelectionDTO | null;
   activeGatewayWorkspaceId: string | null;
   currentSessionGatewayWorkspaceId: string | null;
   currentSessionCacheKey: string | null;
   defaultGatewayWorkspaceId: string | null;
+  active?: boolean;
   contentView: ConversationContentView;
   setState: SetAppState;
   refreshAgentStateSnapshot: (sessionId: string) => Promise<void>;
   createSession: ReturnType<typeof useSessionLifecycleActions>["createSession"];
 }) {
-  // 乐观提交标识必须单调递增：用时间戳时同一毫秒的两次发送会拿到同一个 id，
-  // 第一条失败回滚（或成功替换）会把仍在途的第二条乐观回合一起顶掉。
-  const pendingSubmissionSeqRef = useRef(0);
   const pendingRequestActions = usePendingRequestActions({
     apiPort,
     currentSession,
@@ -83,32 +86,121 @@ export function useSessionRunActions({
     currentSessionCacheKey,
     setState,
   });
+  const submissionThread = currentThreadId ?? currentSession?.thread_id;
+  const submissionSession = currentSession?.session_id;
+  useEffect(() => {
+    if (!active || !submissionSession || !submissionThread || !currentSessionGatewayWorkspaceId || !currentSessionCacheKey) return;
+    const owner = { workspaceKey: currentSessionGatewayWorkspaceId, sessionId: submissionSession, threadId: submissionThread };
+    const storageKey = messageSubmissionKey(owner);
+    let observing = true;
+    const reads = createSnapshotReadCoordinator();
+    const tracked = new Set<string>();
+    const canPublish = () => observing && document.visibilityState !== "hidden";
+    const apply = (results: Awaited<ReturnType<typeof reconcileMessageSubmissions>>) => {
+      if (!canPublish()) return;
+      setState(previous => {
+        if (!canPublish()) return previous;
+        const next = { ...previous, pendingConversations: new Map(previous.pendingConversations) };
+        let pending = next.pendingConversations.get(currentSessionCacheKey) ?? [];
+        for (const { record, accepted } of results) {
+          pending = accepted
+            ? pending.filter(item => item.pendingSubmissionId !== accepted.operation_id)
+            : mergeSubmissionConversation(pending, submissionConversation(record));
+        }
+        next.pendingConversations.set(currentSessionCacheKey, pending);
+        return next;
+      });
+    };
+    const refreshStoredSubmissions = async (signal?: AbortSignal) => {
+      const records = await loadMessageSubmissions(owner);
+      signal?.throwIfAborted();
+      if (!canPublish()) return;
+      setState(previous => {
+        if (!canPublish() || signal?.aborted) return previous;
+        const pending = previous.pendingConversations.get(currentSessionCacheKey) ?? [];
+        const ids = new Set(records.map(record => record.request.operation_id));
+        const retained = pending.filter(item => !item.pendingSubmissionId || item.jobId
+          || !tracked.has(item.pendingSubmissionId) || ids.has(item.pendingSubmissionId));
+        for (const id of ids) tracked.add(id);
+        return { ...previous, pendingConversations: new Map(previous.pendingConversations).set(currentSessionCacheKey, retained) };
+      });
+      apply(records.map(record => ({ record, accepted: null })));
+    };
+    const confirm = async (reconcile: boolean) => {
+      if (!canPublish()) return;
+      try {
+        if (!reconcile) await refreshStoredSubmissions();
+        else apply(await reads.read(storageKey, async signal => {
+          await refreshStoredSubmissions(signal);
+          return reconcileMessageSubmissions(apiPort, owner, signal);
+        }));
+      } catch (error) {
+        if (error instanceof SnapshotReadSupersededError) return;
+        if (canPublish()) setState(previous => canPublish() && isCurrentSessionOwner(previous, submissionSession, owner.workspaceKey)
+          ? { ...previous, status: `消息接收状态未确认: ${errorMessage(error)}` } : previous);
+      }
+    };
+    const refresh = () => { void confirm(true); };
+    const visibilityChanged = () => {
+      if (document.visibilityState === "hidden") {
+        reads.invalidate(storageKey);
+      } else {
+        refresh();
+      }
+    };
+    visibilityChanged();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    const unsubscribe = subscribeBrowserViews(key => { if (key === storageKey) void confirm(false); });
+    return () => {
+      observing = false; reads.dispose(); unsubscribe();
+      window.removeEventListener("focus", refresh); window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+  }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState]);
+  const pendingCreation = useRef<{ workspace: string; key: string }>();
   const sendMessage = useCallback(
     async (
       content: string,
       attachments: AttachmentRef[] = [],
-      deliveryPolicy: DeliveryPolicy = "after_turn",
+      queueDispatchPolicy: ComposerDelivery = "after_execution",
+      skillRefs: string[] = [],
     ) => {
-      const activeSession = currentSession ?? await createSession(
-        DEFAULT_SESSION_TITLE, activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId,
-      );
-      const targetThreadId = currentThreadId ?? activeSession.thread_id;
-      if (!targetThreadId) throw new Error(`发送消息缺少 catalog 主线程身份: ${activeSession.session_id}`);
-      const activeSessionGatewayWorkspaceId =
-        currentSessionGatewayWorkspaceId ??
-        activeGatewayWorkspaceId ??
-        defaultGatewayWorkspaceId;
+      const activeSessionGatewayWorkspaceId = currentSessionGatewayWorkspaceId ??
+        activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId;
+      if (!activeSessionGatewayWorkspaceId) throw new Error("发送消息缺少工作区");
+      let activeSession: Session;
+      let selection: ThreadSelectionDTO | null | undefined;
+      if (currentSession) {
+        activeSession = currentSession;
+        selection = threadSelection;
+      } else {
+        if (pendingCreation.current?.workspace !== activeSessionGatewayWorkspaceId) {
+          pendingCreation.current = { workspace: activeSessionGatewayWorkspaceId, key: crypto.randomUUID() };
+        }
+        const created = await createSession(DEFAULT_SESSION_TITLE, activeSessionGatewayWorkspaceId, undefined,
+          { operation_id: pendingCreation.current.key });
+        activeSession = created;
+        selection = created.initial_thread_selection;
+        pendingCreation.current = undefined;
+      }
+      const targetThreadId = currentSession ? currentThreadId ?? activeSession.thread_id : activeSession.thread_id;
+      if (!targetThreadId) throw new Error("发送消息缺少 catalog 主线程身份");
+      if (selection?.session_id !== activeSession.session_id || selection.thread_id !== targetThreadId) {
+        throw new Error("发送前需确认当前 Thread 的 Agent 和模型方案");
+      }
       const activeSessionCacheKey =
         currentSession && currentSessionCacheKey
           ? currentSessionCacheKey
           : sessionScopeKey(activeSessionGatewayWorkspaceId, activeSession.session_id);
-      pendingSubmissionSeqRef.current += 1;
-      const pendingSubmissionId = `pending_submission_${pendingSubmissionSeqRef.current}`;
+      const pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
       const submittedAt = new Date().toISOString();
       setState((prev) => {
         const next = {
           ...prev,
           pendingConversations: new Map(prev.pendingConversations),
+          pendingQueueVersions: new Map(prev.pendingQueueVersions),
           sessionAttachmentSummaries: attachments.length > 0
             ? new Map(prev.sessionAttachmentSummaries)
             : prev.sessionAttachmentSummaries,
@@ -134,13 +226,13 @@ export function useSessionRunActions({
           },
           assistantMessages: [],
           events: [],
-          status: "running",
+          status: "queued",
           jobId: null,
           pending: true,
-          activeJobOverlay: true,
+          activeJobOverlay: false,
           pendingSubmissionId,
           source: "pending",
-          deliveryPolicy,
+          queueDispatchPolicy,
         };
         updateSessionAttachmentSummary(
           next.sessionAttachmentSummaries,
@@ -161,65 +253,40 @@ export function useSessionRunActions({
         return next;
       });
 
-      let accepted: MessageRunAccepted;
+      let accepted: ComposerInputAccepted;
       try {
         accepted = await apiSendMessage(
           apiPort,
           activeSession.session_id,
           content,
-          activeSession.current_agent_id,
+          undefined,
           attachments,
           activeSessionGatewayWorkspaceId,
-          deliveryPolicy,
-          currentThreadId,
+          queueDispatchPolicy,
+          targetThreadId,
+          pendingSubmissionId,
+          selection.revision,
+          skillRefs,
         );
         if (currentThreadId !== undefined && accepted.thread_id !== targetThreadId) throw new Error("消息接受结果的 Thread 归属不一致");
       } catch (error) {
-        let message = errorMessage(error);
-        // 发送失败不等于后端没收到：网关超时或响应丢失时，消息可能已经落库
-        // 排进队列。先按权威快照校准本地队列，只有重取也失败时才退回本地
-        // 回滚，避免把后端已经接受的回合从界面上抹掉。
-        let snapshot: PendingRequestList | null = null;
-        let reconciliationFailure: string | null = null;
-        try {
-          snapshot = await apiListThreadPendingRequests(
-            apiPort,
-            activeSession.session_id,
-            activeSessionGatewayWorkspaceId,
-            undefined,
-            currentThreadId,
-          );
-        } catch (reconciliationError) {
-          reconciliationFailure = errorMessage(reconciliationError);
-        }
-        if (!snapshot && reconciliationFailure) {
-          message = `${message}；重新读取待处理队列也失败: ${reconciliationFailure}`;
-        }
+        const message = errorMessage(error);
         setState((prev) => {
           const next = {
             ...prev,
             pendingConversations: new Map(prev.pendingConversations),
+            pendingQueueVersions: new Map(prev.pendingQueueVersions),
             activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
           };
-          if (snapshot) {
-            writePendingSnapshot(
-              next.pendingConversations,
-              next.activeJobIdsBySession,
-              snapshot,
-              activeSessionCacheKey,
-            );
-          } else {
-            const pendingList =
-              next.pendingConversations.get(activeSessionCacheKey) ?? [];
-            writePendingList(
-              next.pendingConversations,
-              activeSessionCacheKey,
-              pendingList.filter(
-                (conversation) =>
-                  conversation.pendingSubmissionId !== pendingSubmissionId,
-              ),
-            );
-          }
+          const pendingList = next.pendingConversations.get(activeSessionCacheKey) ?? [];
+          next.pendingConversations.set(activeSessionCacheKey, error instanceof ThreadSelectionChangedError
+            ? pendingList.filter(conversation => conversation.pendingSubmissionId !== pendingSubmissionId) : pendingList.map(conversation =>
+            conversation.pendingSubmissionId === pendingSubmissionId
+              ? { ...conversation, status: "error", pending: error instanceof MessageSubmissionUnknownError,
+                  userMessage: conversation.userMessage ? { ...conversation.userMessage,
+                    metadata: { ...conversation.userMessage.metadata, submission_error: message } } : null }
+              : conversation,
+          ));
           // 待处理队列按会话作用域写回，切走后仍须校准发起会话自己的队列；
           // 但失败文案是全局状态栏字段，当前 Gateway workspace + Session owner
           // 已切走时不得覆盖。
@@ -234,78 +301,31 @@ export function useSessionRunActions({
           }
           return next;
         });
+        if (error instanceof ThreadSelectionChangedError) {
+          await withPlanSelection(activeSessionCacheKey, async () => {
+            const refreshed = await getThreadSelection(apiPort, activeSessionGatewayWorkspaceId, activeSession.session_id, targetThreadId)
+              .catch((cause: unknown) => {
+                throw new UnconfirmedPlanSelectionError(`${message}；选择状态未确认：${errorMessage(cause)}`, { cause });
+              });
+            setState(prev => isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId)
+              && prev.threadSelection?.thread_id === targetThreadId
+              ? { ...prev, threadSelection: mergeThreadSelection(prev.threadSelection, refreshed) } : prev);
+          });
+        }
         throw error;
       }
-      const messageId = accepted.message_id;
-      const jobId = accepted.job_id;
-
-      setState((prev) => {
-        const next = {
+      setState(prev => {
+        const pending = prev.pendingConversations.get(activeSessionCacheKey) ?? [];
+        const current = isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId);
+        return {
           ...prev,
-          pendingConversations: new Map(prev.pendingConversations),
-          activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
+          pendingConversations: new Map(prev.pendingConversations).set(activeSessionCacheKey,
+            pending.filter(item => item.pendingSubmissionId !== pendingSubmissionId)),
+          ...(current ? {
+            contentView: prev.contentView === "agent" ? "default" : prev.contentView,
+            status: accepted.disposition === "queued" ? "已加入待发队列" : "消息已接收",
+          } : {}),
         };
-        const conversation: ConversationView = {
-          conversationId: messageId,
-          displayMode: "live",
-          sessionId: activeSession.session_id,
-          threadId: accepted.thread_id,
-          userMessage: {
-            message_id: messageId,
-            session_id: activeSession.session_id,
-            thread_id: accepted.thread_id,
-            role: "user",
-            content,
-            metadata: {
-              source: "optimistic",
-              job_id: jobId,
-              pending_submission_id: pendingSubmissionId,
-            },
-            attachments,
-            created_at: submittedAt,
-            updated_at: submittedAt,
-          },
-          assistantMessages: [],
-          events: [],
-          status: accepted.status === "queued" ? "queued" : "running",
-          jobId,
-          turnId: accepted.turn_id ?? undefined,
-          pending: true,
-          activeJobOverlay: accepted.status !== "queued",
-          pendingSubmissionId,
-          source: "pending",
-          ...dispatchToConversationProjection(accepted.dispatch),
-        };
-        const pendingList = next.pendingConversations.get(activeSessionCacheKey) ?? [];
-        next.pendingConversations.set(activeSessionCacheKey, [
-          ...pendingList.filter(
-            (item) => item.pendingSubmissionId !== pendingSubmissionId,
-          ),
-          conversation,
-        ]);
-        writeDispatchActiveJob(
-          next.activeJobIdsBySession,
-          accepted.dispatch,
-          activeSessionCacheKey,
-        );
-        // 当前 Gateway workspace + Session owner 已切走时，旧会话的接受结果不得改写新状态栏；
-        // 乐观回合本身仍按 activeSessionCacheKey 落在发起会话自己的队列里。
-        if (
-          isCurrentSessionOwner(
-            prev,
-            activeSession.session_id,
-            activeSessionGatewayWorkspaceId,
-          )
-        ) {
-          next.status =
-            accepted.status === "queued" ? "已排队，等待当前任务结束" : "已发送，等待生成";
-        }
-        // 普通发送只是向当前历史追加一个回合，不改变 context view。
-        // 保留已有时间线，由 pending 镜像、SSE 和目标 Turn 详情增量补齐。
-        if (isCurrentSessionOwner(prev, activeSession.session_id, activeSessionGatewayWorkspaceId)) {
-          next.contentView = prev.contentView === "agent" ? "default" : prev.contentView;
-        }
-        return next;
       });
     },
     [
@@ -313,6 +333,7 @@ export function useSessionRunActions({
       apiPort,
       currentSession,
       currentThreadId,
+      threadSelection,
       currentSessionCacheKey,
       currentSessionGatewayWorkspaceId,
       createSession,
@@ -326,20 +347,19 @@ export function useSessionRunActions({
     if (!session) {
       throw new Error("当前没有可压缩上下文的会话");
     }
+    const threadId = currentThreadId ?? session.thread_id;
 
     setState((prev) => ({
       ...prev,
       compactLoading: true,
-      status: "正在压缩上下文",
     }));
 
     try {
-      // TODO: 压缩 API 当前只支持主线程，接通精确 Thread 合同后移除此限制。
-      if (currentThreadId && currentThreadId !== session.thread_id) throw new Error("子线程上下文压缩尚未接入");
       const result = await apiCompactSessionContext(
         apiPort,
         session.session_id,
         currentSessionGatewayWorkspaceId,
+        threadId,
       );
       setState((prev) => {
         const next = {
@@ -350,12 +370,10 @@ export function useSessionRunActions({
         next.lastCompactResult = result;
         // compactLoading/lastCompactResult 是全局单值，无论会话是否切走都要复位；
         // 但状态栏文案属于当前会话事实，会话已切走时不得写进新会话。
-        if (isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-          next.status = result.status === "scheduled"
-            ? "已安排上下文压缩，将在下一条消息发送前执行"
-            : result.status === "compacted"
-              ? `已压缩上下文: ${result.summarized_message_count} 条`
-              : `上下文未压缩: ${result.message}`;
+        if (result.status !== "scheduled" && isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
+          next.status = result.status === "compacted"
+            ? `已压缩上下文: ${result.summarized_message_count} 条`
+            : `上下文未压缩: ${result.message}`;
         }
         appendFrontendEvent(
           next.eventQueuesBySession,
@@ -368,6 +386,8 @@ export function useSessionRunActions({
               : "上下文未压缩",
           {
             session_id: result.session_id,
+            thread_id: result.thread_id,
+            task_id: result.task_id,
             status: result.status,
             before_message_count: result.before_message_count,
             effective_message_count_before: result.effective_message_count_before,
@@ -386,18 +406,7 @@ export function useSessionRunActions({
       }
       return result;
     } catch (error) {
-      const message = errorMessage(error);
-      setState((prev) => {
-        // compactLoading 必须复位；失败文案同样只在仍停留在发起会话时才写。
-        if (!isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-          return { ...prev, compactLoading: false };
-        }
-        return {
-          ...prev,
-          compactLoading: false,
-          status: `上下文压缩失败: ${message}`,
-        };
-      });
+      setState(prev => ({ ...prev, compactLoading: false }));
       throw error;
     }
   }, [
@@ -405,117 +414,20 @@ export function useSessionRunActions({
     contentView,
     currentSession,
     currentThreadId,
+    threadSelection,
+    currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
     refreshAgentStateSnapshot,
     setState,
   ]);
-
-  const interruptSession = useCallback(async () => {
-    const session = currentSession;
-    if (!session) {
-      throw new Error("当前没有可中断的会话");
-    }
-    const targetThreadId = currentThreadId ?? session.thread_id;
-    if (!targetThreadId) {
-      throw new Error("当前会话缺少权威 main Thread 身份，无法中断");
-    }
-
-    setState((prev) => ({ ...prev, status: "正在中断生成..." }));
-    try {
-      const result = await apiInterruptSession(
-        apiPort,
-        session.session_id,
-        targetThreadId,
-        currentSessionGatewayWorkspaceId,
-      );
-      setState((prev) => {
-        // 会话已切走时，旧会话的中断结果不得改写新会话状态栏。
-        if (!isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-          return prev;
-        }
-        const terminalStatuses = [
-          "completed",
-          "failed",
-          "interrupted",
-        ];
-        const status = result.status === "cancelling"
-          ? "已请求中断，正在收尾"
-          : terminalStatuses.includes(result.status)
-            ? `已停止: ${result.status}`
-            : `中断状态未确认: ${result.status}`;
-        return { ...prev, status };
-      });
-    } catch (error) {
-      const sessionCacheKey = currentSessionCacheKey ?? sessionScopeKey(currentSessionGatewayWorkspaceId, session.session_id);
-      if (!(error instanceof HttpRequestError) || error.status !== 404) {
-        // 中断失败说明后端任务很可能仍在运行，不能在这里乐观清掉前端运行态；
-        // 但要重新拉取待处理队列快照，让 activeJobIds 与后端真值保持一致。
-        const message = errorMessage(error);
-        let notice = `中断生成失败: ${message}`;
-        try {
-          const snapshot = await apiListThreadPendingRequests(
-            apiPort,
-            session.session_id,
-            currentSessionGatewayWorkspaceId,
-            undefined,
-            currentThreadId,
-          );
-          setState((prev) => {
-            const next = {
-              ...prev,
-              pendingConversations: new Map(prev.pendingConversations),
-              activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
-            };
-            writePendingSnapshot(
-              next.pendingConversations,
-              next.activeJobIdsBySession,
-              snapshot,
-              sessionCacheKey,
-            );
-            // 队列快照按会话作用域写回；失败文案只在仍停留在发起会话时才写。
-            if (isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-              next.status = notice;
-            }
-            return next;
-          });
-        } catch (recoveryError) {
-          const recoveryMessage = errorMessage(recoveryError);
-          notice = `${notice}；重新读取运行状态也失败: ${recoveryMessage}`;
-          setState((prev) => {
-            if (!isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-              return prev;
-            }
-            return { ...prev, status: notice };
-          });
-          throw new Error(`${message}；重新读取运行状态也失败: ${recoveryMessage}`, { cause: error });
-        }
-        throw error;
-      }
-      // 后端已确认没有运行中的任务，清掉因重连/丢 SSE 残留的前端运行态，
-      // 并触发一次历史 bootstrap 读取已提交的终态。
-      setState((prev) => {
-        const next = {
-          ...prev,
-          pendingConversations: new Map(prev.pendingConversations),
-          activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
-        };
-        next.activeJobIdsBySession.delete(sessionCacheKey);
-        next.pendingConversations.delete(sessionCacheKey);
-        next.sessionHistoryReloadNonce = prev.sessionHistoryReloadNonce + 1;
-        if (isCurrentSessionOwner(prev, session.session_id, currentSessionGatewayWorkspaceId)) {
-          next.status = "运行任务已结束，正在同步会话历史";
-        }
-        return next;
-      });
-    }
-  }, [apiPort, currentSession, currentThreadId, currentSessionCacheKey, currentSessionGatewayWorkspaceId, setState]);
 
   const replayTurn = useCallback(async (
     targetMessageId: string,
     action: MessageReplayRequest["action"],
     displayContent: string,
     content?: string,
-    attachments: AttachmentRef[] = [],
+    attachments?: AttachmentRef[],
+    skillRefs?: string[],
   ) => {
     const session = currentSession;
     if (!session) {
@@ -535,6 +447,7 @@ export function useSessionRunActions({
     try {
       // TODO: 回放 API 当前只支持主线程，接通精确 Thread 合同后移除此限制。
       if (currentThreadId && currentThreadId !== session.thread_id) throw new Error("子线程轮次回放尚未接入");
+      if (!threadSelection || threadSelection.thread_id !== session.thread_id) throw new Error("回放前需确认主 Thread 的选择");
       const accepted = await apiReplayMessageTurn(
         apiPort,
         session.session_id,
@@ -542,7 +455,12 @@ export function useSessionRunActions({
         {
           action,
           content: action === "edit_and_continue" ? content : undefined,
+          attachment_selection: action === "edit_and_continue" && attachments !== undefined
+            ? { attachments }
+            : undefined,
+          skill_selection: action === "edit_and_continue" && skillRefs !== undefined ? { skill_refs: skillRefs } : undefined,
           acknowledge_context_only: true,
+          selection_revision: threadSelection.revision,
         },
         workspaceId,
       );
@@ -554,6 +472,7 @@ export function useSessionRunActions({
         const next = {
           ...prev,
           pendingConversations: new Map(prev.pendingConversations),
+          pendingQueueVersions: new Map(prev.pendingQueueVersions),
           activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
         };
         const conversation: ConversationView = {
@@ -567,7 +486,7 @@ export function useSessionRunActions({
             thread_id: accepted.thread_id,
             role: "user",
             content: replacementContent,
-            attachments,
+            attachments: attachments ?? [],
             metadata: {
               source: "optimistic_replay",
               job_id: accepted.job_id,
@@ -596,6 +515,7 @@ export function useSessionRunActions({
           next.activeJobIdsBySession,
           accepted.dispatch,
           sessionCacheKey,
+          next.pendingQueueVersions,
         );
         next.sessionHistoryReloadNonce = prev.sessionHistoryReloadNonce + 1;
         // 会话已切走时，旧会话的回放结果不得改写新会话状态栏；历史重载与乐观
@@ -609,7 +529,7 @@ export function useSessionRunActions({
       const message = errorMessage(error);
       // 轮次回放失败只是当前会话的一次动作失败，不属于「工作区初始化失败」；
       // 只写 status，绝不能写 error —— 那是初始化失败出口的专属状态。
-      // 这里也不做待处理队列重取：与 sendMessage/interruptSession 不同，replay
+      // 这里也不做待处理队列重取：与 sendMessage 不同，replay
       // 没有任何乐观的本地 pending/运行态可失配——乐观回放态只在 apiReplayMessageTurn
       // 成功后才写入，失败发生在请求阶段时前端从未改动队列或 activeJob。后端 replay
       // 是「移除目标消息之后上下文 + 新建替换消息 + 创建新 Job」的多步非原子流程，
@@ -634,6 +554,7 @@ export function useSessionRunActions({
     apiPort,
     currentSession,
     currentThreadId,
+    threadSelection,
     currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
     setState,
@@ -641,7 +562,6 @@ export function useSessionRunActions({
 
   return {
     compactSession,
-    interruptSession,
     ...pendingRequestActions,
     replayTurn,
     sendMessage,

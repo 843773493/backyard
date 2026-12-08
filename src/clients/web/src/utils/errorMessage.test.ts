@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 import { HttpRequestError } from "../api/http";
-import { errorDisplayMessage, errorMessage, isErrorReported, ReportedError } from "./errorMessage";
+import { IncompleteSearchStreamError, SearchStreamReadError } from "../api/stream/federatedSearch";
+import { errorDiagnostic, errorMessage, errorSummary, isErrorReported, ReportedError } from "./errorMessage";
+import { RealtimeTransportError } from "../../../../shared/realtime.js";
 
 test("错误报告归属只认显式回执，混合复合错误仍须报告", () => {
   const cause = new Error("原错误");
@@ -19,54 +21,59 @@ function httpError(status: number, statusText: string, detail: unknown): HttpReq
   return new HttpRequestError(status, statusText, detail, "/api/v1/workspace/files", null);
 }
 
-describe("errorDisplayMessage 按状态码补可执行提示", () => {
-  test("403 前置权限提示并保留原始异常文本", () => {
-    const text = errorDisplayMessage(
-      httpError(403, "Forbidden", "文件树路径无访问权限: /root/secret"),
-    );
-    expect(text).toContain("没有访问权限");
-    expect(text).toContain("请求失败 403 Forbidden");
-    expect(text).toContain("文件树路径无访问权限: /root/secret");
-  });
-
-  test("404 前置不存在提示并保留原始异常文本", () => {
-    const text = errorDisplayMessage(
-      httpError(404, "Not Found", "文件树路径不存在: src/gone"),
-    );
-    expect(text).toContain("目标不存在");
-    expect(text).toContain("请求失败 404 Not Found");
-    expect(text).toContain("文件树路径不存在: src/gone");
-  });
-
-  test("未覆盖的状态码不臆造提示，退化为原始异常文本", () => {
-    const error = httpError(507, "Insufficient Storage", "磁盘已满");
-    expect(errorDisplayMessage(error)).toBe(errorMessage(error));
-    expect(errorDisplayMessage(error)).not.toContain("没有访问权限");
-  });
-
-  test("401 提示刷新或核对凭据并保留原始异常文本", () => {
-    const text = errorDisplayMessage(
-      httpError(401, "Unauthorized", "invalid local token"),
-    );
-    expect(text).toContain("刷新页面");
-    expect(text).toContain("请求失败 401 Unauthorized");
-    expect(text).toContain("invalid local token");
-  });
-
-  test("非 HttpRequestError 不带状态码，退化为原始异常文本", () => {
-    expect(errorDisplayMessage(new Error("剪贴板不可用"))).toBe("剪贴板不可用");
-    expect(errorDisplayMessage("裸字符串错误")).toBe("裸字符串错误");
-  });
+test.each([401, 403, 404, 409, 507])("状态码 %s 不替后端猜测业务原因", (status) => {
+  const failure = httpError(status, "Rejected", "上游模型策略拒绝请求");
+  expect(errorMessage(failure)).toContain("上游模型策略拒绝请求");
+  expect(errorDiagnostic(failure)).toContain(String(status));
+  expect(errorSummary(failure)).toBe("上游模型策略拒绝请求");
+  expect(errorMessage(failure)).not.toMatch(/文件系统权限|刷新页面|目标不存在/);
 });
 
-test("错误归一表达式只由共享工具实现，不在组件或 hook 内复制", async () => {
-  const sourceRoot = Bun.fileURLToPath(new URL("../", import.meta.url));
-  const normalizedExpression = "error instanceof Error ? error.message : String(error)";
-  const hits: string[] = [];
-  for await (const relativePath of new Bun.Glob("**/*.{ts,tsx}").scan({ cwd: sourceRoot })) {
-    if (/\.test\.tsx?$/.test(relativePath)) continue;
-    const text = await Bun.file(`${sourceRoot}/${relativePath}`).text();
-    if (text.includes(normalizedExpression)) hits.push(relativePath);
+test("未知异常保留原因、清除凭据且摘要有界", () => {
+  expect(errorMessage(new Error("连接失败 api_key=private-key"))).toBe("连接失败 api_key=[redacted]");
+  expect(new TextEncoder().encode(errorMessage(new Error("汉".repeat(20000)))).length).toBeLessThanOrEqual(8192);
+});
+
+test("安全诊断只读取HTTP已知字段，不遍历或序列化原协议data", () => {
+  const detail = { code: "owner_denied", owner: "original-owner", reason: "policy_rejected", data: { toJSON() { throw new Error("不能序列化data"); } },
+    details: { source_uri: "boxteam://original/resources/config/workspace", issues: [
+      { path: ["field.with.dot", 1], path_exact: true, message: "必须是字符串 api_key=private-key" },
+    ], privateData: { toJSON() { throw new Error("不能序列化任意details"); } } } };
+  const failure = httpError(409, "Conflict", detail);
+  expect(failure.detail).toBe(detail);
+  expect(errorSummary(failure)).toBe("未提供错误原因");
+  const diagnostic = errorDiagnostic(failure);
+  expect(diagnostic).toContain("code: owner_denied");
+  expect(diagnostic).toContain("owner: original-owner");
+  expect(diagnostic).toContain("source_uri: boxteam://original/resources/config/workspace");
+  expect(diagnostic).toContain('issue ["field.with.dot",1] (exact): 必须是字符串 api_key=[redacted]');
+  expect(diagnostic).not.toContain("不能序列化data");
+  expect(diagnostic).not.toContain("不能序列化任意details");
+  expect(diagnostic).not.toContain("private-key");
+});
+
+test("常驻订阅只把原订阅关联投影到安全诊断，默认摘要不拼路径或请求身份", () => {
+  const transport = new RealtimeTransportError(503, '订阅来源不可读', 'request-realtime', {
+    subscriptionId: 7, path: '/api/v1/events?token=private-token',
+  });
+  const failure = new HttpRequestError(503, 'Realtime failed', transport.message, '/api/v1/events', transport.requestId, null, { cause: transport });
+  expect(errorSummary(failure)).toBe('订阅来源不可读');
+  expect(errorDiagnostic(failure)).toContain('subscription_id: 7');
+  expect(errorDiagnostic(failure)).toContain('request-realtime');
+  expect(errorDiagnostic(failure)).toContain('/api/v1/events?token=[redacted]');
+  expect(errorDiagnostic(failure)).not.toContain('private-token');
+  expect(failure.cause).toBe(transport);
+});
+
+test("有限搜索未完成和正文失败沿原异常保留机器代码、请求身份及cause", () => {
+  const cause = new Error("正文中断 token=private-token");
+  const failures = [new IncompleteSearchStreamError("original-request"), new SearchStreamReadError("original-request", cause)];
+  for (const failure of failures) {
+    const diagnostic = errorDiagnostic(new ReportedError(failure.message, failure));
+    expect(diagnostic).toContain(`code: ${failure.code}`);
+    expect(diagnostic).toContain("request_id: original-request");
+    expect(errorSummary(failure)).not.toContain("original-request");
+    expect(diagnostic).not.toContain("private-token");
   }
-  expect(hits).toEqual(["utils/errorMessage.ts"]);
+  expect(failures[1]!.cause).toBe(cause);
 });

@@ -1,76 +1,110 @@
-"""按 Provider 配置构造不读取环境代理的 HTTP client。
-
-LiteLLM 默认通过 httpx 的 ``trust_env=True`` 读取 ``HTTP_PROXY`` /
-``HTTPS_PROXY`` / ``ALL_PROXY``。当工作区为了访问外网设置了全局代理时，
-指向本地或内网 Sub2API 网关的 Provider 会被强制经过该代理并失败（502）。
-这里提供显式的 Provider 级开关，让单个 Provider 绕过环境代理，而不是修改
-全局 ``NO_PROXY``。
-"""
+"""构造由模型实例持有的协议 HTTP client；只消费 owner 已准备的代理路由。"""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
 
 from app.runtime.litellm_runtime import AsyncHTTPHandler, HTTPHandler
+from app.runtime.model_stream import (
+    model_stream_async_transport,
+    model_stream_sync_transport,
+)
+from app.runtime.network_proxy import ProxyRoutes
 
 
-def _no_proxy_httpx_sync() -> httpx.Client:
-    """构造不读取 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 的同步 httpx client。"""
-    return httpx.Client(trust_env=False)
+class _NoAuthentication(httpx.Auth):
+    """显式无认证在发送边界移除 LiteLLM 从环境补入的认证头。"""
+
+    def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+        request.headers.pop("Authorization", None)
+        request.headers.pop("X-Api-Key", None)
+        yield request
 
 
-def _no_proxy_httpx_async() -> httpx.AsyncClient:
-    """构造不读取 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 的异步 httpx client。"""
-    return httpx.AsyncClient(trust_env=False)
+class _OmitEmptyAuthorization(httpx.Auth):
+    """SDK 用空认证头声明匿名请求；实际发送时移除，保留显式配置的认证头。"""
+
+    def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+        if request.headers.get("Authorization") == "":
+            del request.headers["Authorization"]
+        yield request
 
 
-def build_no_proxy_handler(*, is_async: bool) -> AsyncHTTPHandler | HTTPHandler:
-    """构造直连（不读取环境代理）的 LiteLLM HTTP handler。
+class _ProviderAsyncHTTPHandler(AsyncHTTPHandler):
+    """沿 SDK 创建钩子固定策略；短连接重试也不改读隐式环境。"""
 
-    Anthropic Messages 适配族直接使用 ``AsyncHTTPHandler``/``HTTPHandler``
-    发起请求；把 ``trust_env=False`` 的 httpx client 注入后，该 Provider 的
-    请求不会再经过环境代理。
-    """
+    def __init__(self, factory: Callable[[], httpx.AsyncClient]) -> None:
+        self._provider_client_factory = factory
+        super().__init__()
+        # 与 SDK 的外部 client setter 保持同一所有权；驻留池只由模型 owner 关闭。
+        self._owns_client = False
+
+    def create_client(self, timeout: float | httpx.Timeout | None = None, **_kwargs: object) -> httpx.AsyncClient:
+        client = self._provider_client_factory()
+        if timeout is not None:
+            client.timeout = httpx.Timeout(timeout)
+        return client
+
+
+def _async_client_factory(*, routes: ProxyRoutes, auth: httpx.Auth | None) -> Callable[[], httpx.AsyncClient]:
+    verify = httpx.create_ssl_context(trust_env=True)
+
+    def create_client() -> httpx.AsyncClient:
+        # 默认出口及各代理出口都经过同一录放 owner；重试各自持有新池。
+        transport = model_stream_async_transport(lambda: httpx.AsyncHTTPTransport(verify=verify, trust_env=False))
+        mounts = {
+            pattern: None if proxy is None else model_stream_async_transport(
+                lambda proxy=proxy: httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, trust_env=False),
+            ) for pattern, proxy in routes.routes
+        }
+        return httpx.AsyncClient(transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
+
+    return create_client
+
+
+def _sync_client(*, routes: ProxyRoutes, auth: httpx.Auth | None) -> httpx.Client:
+    verify = httpx.create_ssl_context(trust_env=True)
+    transport = model_stream_sync_transport(lambda: httpx.HTTPTransport(verify=verify, trust_env=False))
+    mounts = {
+        pattern: None if proxy is None else model_stream_sync_transport(
+            lambda proxy=proxy: httpx.HTTPTransport(proxy=proxy, verify=verify, trust_env=False),
+        ) for pattern, proxy in routes.routes
+    }
+    return httpx.Client(transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
+
+
+def build_provider_http_handler(*, is_async: bool, routes: ProxyRoutes, no_auth: bool) -> AsyncHTTPHandler | HTTPHandler:
+    """Anthropic 和 Responses 使用 LiteLLM handler，外部注入的 httpx client 由调用方关闭。"""
     if is_async:
-        handler = AsyncHTTPHandler()
-        handler.client = _no_proxy_httpx_async()
-        return handler
-    handler = HTTPHandler()
-    handler.client = _no_proxy_httpx_sync()
-    return handler
+        return _ProviderAsyncHTTPHandler(_async_client_factory(routes=routes, auth=_NoAuthentication() if no_auth else None))
+    return HTTPHandler(client=_sync_client(routes=routes, auth=_NoAuthentication() if no_auth else None))
 
 
-def build_no_proxy_openai_client(
+def build_provider_openai_client(
     *,
     is_async: bool,
     base_url: str | None,
     api_key: str | None,
+    routes: ProxyRoutes,
 ) -> Any:
-    """构造直连（不读取环境代理）的 OpenAI SDK client。
+    """Chat Completions 使用 OpenAI SDK client，并沿其 close 关闭连接池。"""
+    from openai import AsyncOpenAI, OpenAI
 
-    Chat Completions 与 Responses 适配族使用 OpenAI SDK client；注入带
-    ``trust_env=False`` 的 http client 后即可绕过环境代理。
-    """
-    if is_async:
-        from openai import AsyncOpenAI
-
-        return AsyncOpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            http_client=_no_proxy_httpx_async(),
-        )
-    from openai import OpenAI
-
-    return OpenAI(
+    auth = _OmitEmptyAuthorization() if api_key == "" else None
+    client_type = AsyncOpenAI if is_async else OpenAI
+    return client_type(
         api_key=api_key,
+        _enforce_credentials=api_key != "",
+        default_headers={"Authorization": ""} if api_key == "" else None,
         base_url=base_url,
-        http_client=_no_proxy_httpx_sync(),
+        http_client=_async_client_factory(routes=routes, auth=auth)() if is_async else _sync_client(routes=routes, auth=auth),
     )
 
 
 __all__ = [
-    "build_no_proxy_handler",
-    "build_no_proxy_openai_client",
+    "build_provider_http_handler",
+    "build_provider_openai_client",
 ]

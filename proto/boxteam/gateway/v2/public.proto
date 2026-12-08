@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package boxteam.gateway.v2;
 
+import "boxteam/common/v1/config.proto";
 import "boxteam/gateway/v2/service_plugin.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
@@ -17,6 +18,26 @@ message GatewayResourceAddressRequest {
   optional string resource_gateway_id = 3;
 }
 
+// 从精确 Thread 编辑器身份生成规范引用；不查询历史或提供访问资格。
+message GatewayThreadAddressRequest {
+  string local_gateway_id = 1;
+  string resource_gateway_id = 2;
+  string workspace_id = 3;
+  string session_id = 4;
+  string thread_id = 5;
+  optional string item_id = 6;
+}
+
+// 会话变更文件的当前逻辑引用；不读取正文，也不新增快照或版本字段。
+message GatewayChangeAddressRequest {
+  string local_gateway_id = 1;
+  string resource_gateway_id = 2;
+  string workspace_id = 3;
+  string session_id = 4;
+  string changeset_id = 5;
+  string file_uri = 6;
+}
+
 message GatewayResourceAddressDTO {
   string uri = 1;
   string gateway_id = 2;
@@ -28,6 +49,9 @@ message GatewayResourceAddressDTO {
   optional string thread_id = 8;
   // 用于复制与跨 Gateway 引用，始终包含所属 Gateway；不表示资源存在或访问授权。
   string reference_uri = 9;
+  optional string changeset_id = 10;
+  optional string change_file_uri = 11;
+  optional string item_id = 12;
 }
 // WorkspaceResource 等业务对象通过 Struct 作为 Gateway 快照边界传递。
 
@@ -68,14 +92,6 @@ message AddRemoteGatewayRequest {
   optional string connection_id = 9;
 }
 
-message ChangePortForwardLabelRequest {
-  optional string label = 1;
-}
-
-message ChangePortForwardLocalPortRequest {
-  int64 local_port = 1;
-}
-
 message CreateFederationManagedWorkspaceRequest {
   string root_path = 1;
   optional string name = 2;
@@ -89,11 +105,20 @@ message CreateGatewayManagedWorkspaceRequest {
   optional string gateway_connection_id = 4;
 }
 
+message PortForwardEndpoint {
+  string host_id = 1;
+  optional string address = 2;
+  int64 port = 3;
+}
+
 message CreatePortForwardRequest {
-  int64 remote_port = 1;
-  optional int64 local_port = 2;
+  reserved 1, 2;
+  reserved "remote_port", "local_port";
   optional string protocol = 3;
   optional string label = 4;
+  PortForwardEndpoint listener = 5;
+  PortForwardEndpoint destination = 6;
+  optional bool enabled = 7;
 }
 
 message DevelopmentRuntimeRestartDTO {
@@ -235,6 +260,8 @@ message GatewayConfigSourceDocumentDTO {
   repeated GatewayConfigSourceOriginDTO origins = 17;
   GatewayConfigReloadStatusDTO status = 18;
   optional GatewayConfigSourceEditDTO edit = 19;
+  google.protobuf.Struct source_inherited = 20;
+  repeated boxteam.common.v1.ConfigNodeInspectionDTO nodes = 21;
 }
 
 message GatewayConfigSourcePreflightDTO {
@@ -314,6 +341,44 @@ message GatewayDiagnosticLogDTO {
   optional int64 size_bytes = 11;
   optional string updated_at = 12;
   optional string error = 13;
+  GatewayDiagnosticLogPositionDTO position = 14;
+}
+
+message GatewayDiagnosticLogRangeDTO {
+  string file_id = 1;
+  int64 start_offset = 2;
+  int64 end_offset = 3;
+  string start_cursor = 4;
+  string end_cursor = 5;
+}
+
+message GatewayDiagnosticLogCutDTO {
+  int64 offset = 1;
+  int64 codepoint = 2;
+  string cursor = 3;
+}
+
+message GatewayDiagnosticLogPositionDTO {
+  GatewayDiagnosticLogRangeDTO range = 1;
+  string observation_id = 2;
+  repeated GatewayDiagnosticLogCutDTO cuts = 3;
+}
+
+message GatewayDiagnosticLogHistoryRequest {
+  string log_id = 1;
+  optional string workspace_id = 2;
+  string cursor = 3;
+  string direction = 4;
+  optional int64 floor_offset = 5;
+}
+
+message GatewayDiagnosticLogWindowDTO {
+  string gateway_id = 1;
+  string log_id = 2;
+  optional string workspace_id = 3;
+  string text = 4;
+  GatewayDiagnosticLogRangeDTO range = 5;
+  bool has_newer = 6;
 }
 
 message GatewayDiagnosticWorkspaceDTO {
@@ -431,6 +496,9 @@ message GatewayDiagnosticsDTO {
   repeated GatewayDiagnosticProcessDTO processes = 11;
   optional RuntimeObservationStatus observation = 12;
   repeated PluginRuntimeObservationDTO plugin_observations = 13;
+  // 目标机器上的原生展示位置；不能作为资源 URI 或当前机器上的操作目标。
+  optional string control_directory = 14;
+  optional string log_directory = 15;
 }
 
 message GatewayDiagnosticLogQueryScopeDTO {
@@ -461,9 +529,11 @@ message GatewayDiagnosticLogReferenceDTO {
   string log_id = 2;
   string device = 3;
   string inode = 4;
+  // 原物理行 UTF-8 字节半开区间，不能作为编辑器行号。
   int64 line_start = 5;
   int64 line_end = 6;
   string content_version = 7;
+  // 去行尾 UTF-8 替换解码原文的 Unicode 码点半开区间。
   int64 start_codepoint = 8;
   int64 end_codepoint = 9;
 }
@@ -492,17 +562,30 @@ message GatewayDiagnosticLogQueryResultDTO {
 message GatewayDiagnosticLogLocateRequest {
   GatewayDiagnosticLogQueryScopeDTO scope = 1;
   GatewayDiagnosticLogReferenceDTO reference = 2;
+  optional bool include_context = 3;
 }
 
 message GatewayDiagnosticLogLocationDTO {
   GatewayDiagnosticLogQuerySourceDTO source = 1;
   GatewayDiagnosticLogReferenceDTO reference = 2;
-  string text = 3;
+  optional string text = 3;
+  GatewayDiagnosticLogWindowDTO window = 4;
+  GatewayDiagnosticLogSelectionDTO selection = 5;
+}
+
+message GatewayDiagnosticLogSelectionDTO {
+  int64 start_codepoint = 1;
+  int64 end_codepoint = 2;
 }
 
 message GatewayDirectoryEntryDTO {
   string name = 1;
   string path = 2;
+}
+
+message GatewayMissingDirectoryDTO {
+  string path = 1;
+  string display_path = 2;
 }
 
 message GatewayDirectoryListDTO {
@@ -513,6 +596,27 @@ message GatewayDirectoryListDTO {
   optional bool truncated = 5;
   int64 limit = 6;
   string name = 7;
+  repeated GatewayDirectoryEntryDTO volumes = 8;
+  optional string display_path = 9;
+  optional GatewayMissingDirectoryDTO missing = 10;
+}
+
+message WorkspaceIdentityMappingDTO {
+  string legacy_workspace_id = 1;
+  string gateway_id = 2;
+  string workspace_id = 3;
+}
+
+message WorkspaceIdentityRecoveryDTO {
+  int32 format_version = 1;
+  string migration_id = 2;
+  string registry_gateway_id = 3;
+  repeated WorkspaceIdentityMappingDTO mappings = 4;
+}
+
+message GatewayClientRecoveryDTO {
+  string gateway_id = 1;
+  WorkspaceIdentityRecoveryDTO workspace_identity = 2;
 }
 
 message GatewayHealthDTO {
@@ -724,9 +828,6 @@ message GatewaySearchScopeResolutionDTO {
   repeated GatewaySearchScopeBranchDTO branches = 2;
 }
 
-
-
-
 message GatewayUIAssetDTO {
   string asset_id = 1;
   string original_filename = 2;
@@ -752,11 +853,22 @@ message GatewayManagementTargetDTO {
   string connection_kind = 3;
   optional string gateway_connection_id = 4;
   optional string connection_error = 5;
+  optional string source_owner = 6;
+  optional int64 remote_gateway_port = 7;
+  optional string host = 8;
+  optional int64 port = 9;
+  optional string username = 10;
+  optional string ssh_config_host = 11;
+  optional string private_key_path = 12;
+  optional string configuration_revision = 13;
+  optional string status = 14;
+  optional bool enabled = 15;
 }
 
 message GatewayManagementDirectoryDTO {
   string local_gateway_id = 1;
   repeated GatewayManagementTargetDTO items = 2;
+  int64 revision = 3;
 }
 
 message GatewayWorkspaceDTO {
@@ -791,24 +903,44 @@ message GatewayWorkspaceListDTO {
   GatewaySearchWorkspaceOwnerDTO active_workspace = 3;
 }
 
+message PortForwardProcessDTO {
+  string name = 1;
+  uint32 pid = 2;
+}
+
 message PortForwardDTO {
-  string gateway_id = 14;
+  reserved 2, 3, 4, 5, 6, 7, 12;
+  reserved "workspace_id", "connection_id", "remote_host", "remote_port", "local_host", "local_port", "local_url";
   string forward_id = 1;
-  string workspace_id = 2;
-  string connection_id = 3;
-  string remote_host = 4;
-  int64 remote_port = 5;
-  string local_host = 6;
-  int64 local_port = 7;
   string protocol = 8;
   string label = 9;
   string status = 10;
   string error = 11;
-  string local_url = 12;
+  string gateway_id = 14;
+  PortForwardEndpoint listener = 15;
+  PortForwardEndpoint destination = 16;
+  bool enabled = 17;
+  bool retrying = 18;
+  PortForwardProcessDTO service_process = 19;
+  string service_error = 20;
 }
 
 message PortForwardListDTO {
   repeated PortForwardDTO items = 1;
+  string gateway_id = 2;
+  uint32 revision = 3;
+}
+
+message PortForwardHostDTO {
+  string host_id = 1;
+  string label = 2;
+  string description = 3;
+  string kind = 4;
+}
+
+message PortForwardHostsDTO {
+  string gateway_id = 1;
+  repeated PortForwardHostDTO items = 2;
 }
 
 message ReorderGatewayWorkspacesRequest {
@@ -817,22 +949,46 @@ message ReorderGatewayWorkspacesRequest {
   repeated GatewaySearchWorkspaceOwnerDTO workspaces = 2;
 }
 
-
 message SshConnectionOptionDTO {
   reserved 7;
   reserved "workspace_id";
   string connection_id = 1;
   string source = 2;
   string label = 3;
-  string host = 4;
-  int64 port = 5;
-  string username = 6;
+  optional string host = 4;
+  optional int64 port = 5;
+  optional string username = 6;
   optional string ssh_config_host = 8;
   optional string initial_path = 9;
 }
 
 message SshConnectionOptionListDTO {
   repeated SshConnectionOptionDTO items = 1;
+  string config_path = 2;
+}
+
+message UpdateRemoteGatewayRequest {
+  string expected_revision = 1;
+  string name = 2;
+  AddRemoteGatewayRequest connection = 3;
+  optional bool enabled = 4;
+}
+
+message RemoteGatewayTestRequest {
+  AddRemoteGatewayRequest connection = 1;
+  optional string gateway_connection_id = 2;
+}
+
+message RemoteGatewayTestStageDTO {
+  string stage = 1;
+  string status = 2;
+  int64 elapsed_ms = 3;
+  string detail = 4;
+}
+
+message RemoteGatewayTestResultDTO {
+  repeated RemoteGatewayTestStageDTO stages = 1;
+  int64 elapsed_ms = 2;
 }
 
 message UpdateGatewayWorkspaceRequest {
@@ -864,7 +1020,7 @@ message WebUILayoutSettingsDTO {
   optional int64 customizations_height = 15;
   optional int64 panel_height = 16;
   optional string content_view = 17;
-  optional string delivery_policy_default = 18;
+  optional string queue_dispatch_policy_default = 18;
 }
 
 message WebUIMainAreaRatiosDTO {
@@ -906,8 +1062,6 @@ message WebUISettingsUpdateDTO {
   reserved 5;
   reserved "theme";
 }
-
-
 
 message WebUIWorkspaceBottomPanelSettingsDTO {
   optional bool visible = 1;

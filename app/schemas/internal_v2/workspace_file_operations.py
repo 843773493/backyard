@@ -139,7 +139,7 @@ class WorkspaceFileOperationReceiptDTO(BaseModel):
     client_sequence: int
     queue_seq: int
     kind: Literal["create", "paste", "copy", "upload"]
-    state: NavigationMutationState
+    state: NavigationMutationState | Literal["receiving", "paused"]
     receipt_revision: int
     effect: Literal["none", "complete", "partial", "unverified"]
     items: list[WorkspaceFileOperationItemDTO] = Field(default_factory=list)

@@ -13,6 +13,7 @@ from dataclasses import asdict
 import pytest
 from pydantic import ValidationError
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.session_control_store import SessionControlStore
 from app.services.business.communication.errors import CommunicationContractError
 from app.services.orchestration.communication.inbox_admission_worker import (
@@ -128,6 +129,75 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
         binding.job_id, binding.execution_id, binding.turn_id,
     )
     assert len(calls) == 1
+
+
+async def test_archive_settles_delayed_outbox_recovery_and_keeps_original_receipts(
+    admission_case: tuple[_Case, _AdmissionProbe], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case, _ = admission_case
+    receipt = await case.send("cop_completed_before_archive")
+    send_id = "cop_waiting_before_archive"
+    original_operation = case.transport.operation
+    calls = []
+    waiting, return_ready = asyncio.Event(), asyncio.Event()
+
+    async def disconnected(**_kwargs):
+        raise ConnectionError("source 到 target 的路由中断")
+
+    async def wait_ready(**_kwargs):
+        waiting.set()
+        await return_ready.wait()
+
+    async def operation(**kwargs):
+        calls.append(kwargs["body"]["communication_id"])
+        return await original_operation(**kwargs)
+
+    monkeypatch.setattr(case.transport, "operation", disconnected)
+    with pytest.raises(ConnectionError, match="路由中断"):
+        await case.send(send_id)
+    with closing(case.service._store(case.source)) as store:
+        outbox, = store.list_pending_communication_outboxes()
+        assert outbox.send_operation_id == send_id and outbox.state == "routing"
+    monkeypatch.setattr(case.transport, "operation", operation)
+    monkeypatch.setattr(case.transport, "wait_ready", wait_ready, raising=False)
+    await case.service.stop()
+    await case.service.start()
+    await asyncio.wait_for(waiting.wait(), 5)
+    recovery, = (task for task in case.service._tasks if task.get_name() == "communication-outbox-recovery")
+    async with case.service.deletion_holder.lock_for(case.source):
+        await case.service.drain_for_archive(case.source, None)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(recovery, 5)
+    assert case.service._failure is None
+    with pytest.raises(SessionArchiveConflictError) as stopped:
+        await case.send(send_id)
+    assert stopped.value.code == "communication_cancelled_by_archive"
+    assert await case.send("cop_completed_before_archive") == receipt
+    assert outbox.communication_id not in calls
+    with closing(case.service._store(case.source)) as store:
+        assert store.get_communication_outbox(send_id).state == "cancelled"
+        assert store.find_lease_by_operation("communication-source|" + send_id).state == "cancelled"
+
+    async def set_target_archived(archived: bool) -> None:
+        catalog = case.workspace.resolver.catalog_store
+        async with case.sessions.archive_admission(case.target):
+            revision = catalog.get_node(case.target).revision
+            with catalog.write_transaction() as connection:
+                catalog.set_session_archived(connection, case.target, expected_revision=revision, archived=archived)
+
+    await set_target_archived(True)
+    assert await case.send("cop_completed_before_archive") == receipt
+    with pytest.raises(SessionArchiveConflictError) as denied:
+        await case.send("cop_rejected_by_target_archive")
+    assert denied.value.code == "session_archived"
+    await set_target_archived(False)
+    calls_before_retry = calls[:]
+    with pytest.raises(SessionArchiveConflictError) as retry:
+        await case.send("cop_rejected_by_target_archive")
+    assert retry.value.code == "communication_cancelled_by_archive" and calls == calls_before_retry
+    with closing(case.service._store(case.source)) as store:
+        assert store.get_communication_outbox("cop_rejected_by_target_archive").abort_reason == "target-archived"
+        assert store.list_pending_communication_outboxes() == ()
 
 
 @pytest.mark.parametrize("damage", ["extra_field", "state", "payload_hash", "target_thread"])

@@ -14,8 +14,8 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 from app import main
-from app.api import session_navigation
-from app.api.deps import get_session_catalog_service
+from app.api import session_navigation, sessions
+from app.api.deps import get_session_catalog_service, get_session_service
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_store import CatalogMaintenanceRequiredError
@@ -50,7 +50,9 @@ async def navigation_api(
     app.add_middleware(TraceMiddleware)
     app.add_exception_handler(HTTPException, main.workspace_http_exception_handler)
     app.include_router(session_navigation.router, prefix="/api/v1")
+    app.include_router(sessions.router, prefix="/api/v1")
     app.dependency_overrides[get_session_catalog_service] = lambda: catalog
+    app.dependency_overrides[get_session_service] = lambda: container.session_service
     await catalog.operations.start()
     try:
         async with httpx.AsyncClient(

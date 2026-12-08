@@ -9,7 +9,7 @@ interface ObservationState { paused: boolean; revision: number }
 const defaultObservationState: ObservationState = { paused: false, revision: 0 };
 const observationStateByWorkspaceId = new Map<string, ObservationState>();
 
-function subscribeWorkspaceObservation(
+export function subscribeWorkspaceObservation(
   workspaceId: string | null,
   listener: () => void,
 ): () => void {
@@ -27,7 +27,7 @@ function subscribeWorkspaceObservation(
   };
 }
 
-function readWorkspaceObservationState(workspaceId: string | null): ObservationState {
+export function readWorkspaceObservationState(workspaceId: string | null): ObservationState {
   return workspaceId === null
     ? defaultObservationState
     : observationStateByWorkspaceId.get(workspaceId) ?? defaultObservationState;

@@ -1,19 +1,24 @@
-"""真实 Thread graph 卸载后的非空 HTTP 历史冷读与精确绑定再准入。"""
+"""真实 Thread graph 卸载后的非空 HTTP 历史冷读与新执行再准入。"""
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 
 import httpx
 import pytest
 
-from app.agents.graph_binding import GraphBindingOwnerKey
+from app.agents.checkpoint_recovery import checkpoint_graph_recovery
+from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+from app.core.checkpoint_config import build_checkpoint_config
 from app.core.path_utils import workspace_context
+from app.core.session_control_store import SessionControlStore
+from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
-from tests.integration.backend.sessions.test_runner_cancellation import _session
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _child,
@@ -31,6 +36,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     thread_message_history_client as thread_message_history_client,  # noqa: PLC0414 - 复用真实 HTTP 入口
 )
+from tests.support.rollout.execution import _session
 
 
 def _durable_snapshot(
@@ -62,15 +68,14 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     case = runtime_case
     container = case.runner.container
     session_id, main = await _session(case.runner)
-    child = await _child(case, session_id, creation_key="cold-history-child")
+    earlier = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision - 1)
+    child = await _child(case, session_id, creation_key="cold-history-child", graph_binding=earlier)
     sibling = await _child(case, session_id, creation_key="cold-history-sibling")
     threads = (main, child, sibling)
-    store = container.agent_execution_service._graph_binding_store
-    bindings = {
-        thread: store.load_graph_binding(GraphBindingOwnerKey(session_id, thread))
-        for thread in threads
-    }
-    assert all(binding is not None for binding in bindings.values())
+    control_path = container.session_service.path_resolver.resolve_session_node(session_id) / "session-control.sqlite"
+    with closing(SessionControlStore(control_path, read_only=True)) as control:
+        bindings = {thread: control.get_thread_graph_binding(thread) for thread in threads}
+    assert bindings[child].as_tuple() == earlier.selector_fields()
     assert case.compiled == []
 
     admissions = [
@@ -81,8 +86,14 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
         (session_id, thread) for thread in threads
     ]
     assert len({id(graph) for _pair, graph, _scope in case.compiled}) == 3
-    assert case.bindings == [bindings[thread] for thread in threads]
+    assert case.bindings == [DEEP_AGENT_GRAPH_BINDING] * 3
     saver = case.runner.saver
+    child_admission = admissions[1]
+    with session_thread_owner_scope(MutationIntentOwner(session_id, child), langgraph_thread_id=child):
+        latest = await saver.aget_tuple(build_checkpoint_config(child))
+    graph_binding, shape = checkpoint_graph_recovery(latest, child_admission)
+    assert graph_binding == DEEP_AGENT_GRAPH_BINDING
+    assert shape.startswith("sha256:")
     control_states = {
         thread: saver.load_context_source_control_states(ContextSourceOwnerKey(session_id, thread))
         for thread in threads
@@ -173,7 +184,6 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     assert all(scope.state == "closed" for _pair, _graph, scope in first_compiled)
     for thread in threads:
         assert case.tracker.snapshot(session_id, thread) == cold_snapshots[thread]
-        assert store.load_graph_binding(GraphBindingOwnerKey(session_id, thread)) == bindings[thread]
     assert _durable_snapshot(case, session_id, threads) == durable_before
     for thread in threads:
         assert saver.load_context_source_control_states(ContextSourceOwnerKey(session_id, thread)) == control_states[thread]
@@ -191,7 +201,7 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     assert case.compiled[-1][0] == (session_id, child)
     assert case.compiled[-1][1] is not first_compiled[1][1]
     assert case.compiled[-1][2].state == "open"
-    assert case.bindings[-1] == bindings[child]
+    assert case.bindings[-1] == DEEP_AGENT_GRAPH_BINDING
     assert case.tracker.snapshot(session_id, child).generation > generations[child]
     assert all(case.tracker.snapshot(session_id, thread).residency == "cold" for thread in (main, sibling))
     for thread in threads:
@@ -216,7 +226,7 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     assert case.compiled[-1][0] == (session_id, main)
     assert case.compiled[-1][1] is not first_compiled[0][1]
     assert case.compiled[-1][2].state == "open"
-    assert case.bindings[-1] == bindings[main]
+    assert case.bindings[-1] == DEEP_AGENT_GRAPH_BINDING
     assert case.tracker.snapshot(session_id, main).generation > main_generation
     assert case.tracker.snapshot(session_id, sibling).residency == "cold"
     for thread in (main, child, sibling):
@@ -240,3 +250,5 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     assert case.tracker.snapshot(session_id, child).generation == generation
     assert case.compiled[3][0] == (session_id, child)
     assert case.compiled[3][2].state == "open"
+    with closing(SessionControlStore(control_path, read_only=True)) as control:
+        assert {thread: control.get_thread_graph_binding(thread) for thread in threads} == bindings

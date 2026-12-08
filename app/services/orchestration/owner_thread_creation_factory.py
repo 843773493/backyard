@@ -23,6 +23,7 @@ from pathlib import Path
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
+from app.core.session_catalog_store import SessionCreationRecord
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.collaboration_fanout import (
@@ -74,15 +75,20 @@ class OwnerThreadCreationFactory:
             control.bind_collaboration_publication(callback, publication_lock)
 
     @contextmanager
-    def for_owner_session(self, session_id: str) -> Iterator[ThreadCreationService]:
+    def for_owner_session(
+        self, session_id: str, *, read_only: bool = False,
+        prepared_copy: SessionCreationRecord | None = None,
+    ) -> Iterator[ThreadCreationService]:
         """连接覆盖本次查询或完整创建，成功、异常和取消都显式关闭。"""
         resolver = self._require_catalog_resolver()
-        session_dir = self._session_dir_for(session_id)
-        control_store = SessionControlStore(session_dir / CONTROL_DATABASE_NAME)
+        session_dir = (self._session_dir_for(session_id) if prepared_copy is None
+                       else resolver.resolve_prepared_session_node(prepared_copy))
+        control_store = SessionControlStore(session_dir / CONTROL_DATABASE_NAME, read_only=read_only)
         with closing(control_store):
-            self._controls.add(control_store)
+            if not read_only and prepared_copy is None:
+                self._controls.add(control_store)
             try:
-                if self._collaboration_publication is not None:
+                if not read_only and prepared_copy is None and self._collaboration_publication is not None:
                     control_store.bind_collaboration_publication(self._collaboration_publication, self._collaboration_lock)
                 yield ThreadCreationService(
                     store=resolver.catalog_store,
@@ -91,9 +97,10 @@ class OwnerThreadCreationFactory:
                     workspace_id=self._workspace_id,
                     compute_capability_profile_hash=compute_capability_profile_hash,
                     gate=self._gate,
+                    prepared_owner=(prepared_copy, session_dir) if prepared_copy is not None else None,
                 )
             finally:
-                self._controls.remove(control_store)
+                self._controls.discard(control_store)
 
     def validate_owner_thread(self, session_id: str, thread_id: str) -> None:
         self._require_catalog_resolver().resolve_thread_node(session_id, thread_id)

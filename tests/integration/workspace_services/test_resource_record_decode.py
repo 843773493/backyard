@@ -12,16 +12,16 @@ from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources.records import ResourceRecordStore
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    browser_client as browser_client,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_client as resource_client,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.browser.test_browser_owner_revision_drain import (
-    owner_mount as owner_mount,  # noqa: PLC0414
+from tests.support.browser_plugin_runtime import (
+    resource_owner_mount as resource_owner_mount,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_record_errors import (
+from tests.support.browser_plugin_runtime import (
     resource_workspace as resource_workspace,  # noqa: PLC0414
 )
-from tests.integration.workspace_services.test_resource_release import (
+from tests.support.resource_owners.api import (
     resource_api as resource_api,  # noqa: PLC0414
 )
 from tests.support.workspace_tool_runtime import workspace_tool_runtime
@@ -30,11 +30,11 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_resource_record_decode_rejects_original_without_redirecting_or_recreating(
     resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
-    owner_mount: MountedWorkspace, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
+    resource_owner_mount: MountedWorkspace, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     _browser, root, run = resource_workspace
     async with (
-        workspace_tool_runtime(root, startup_mount=owner_mount) as (container, sid, _context),
+        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context),
         resource_api(container, kind) as api,
     ):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner

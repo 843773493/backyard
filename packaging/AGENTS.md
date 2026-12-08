@@ -2,6 +2,8 @@
 
 `packaging/` 存放 BoxTeam 可分发产物的构建实现、固定版本元数据和验证逻辑；项目级发布入口位于 `scripts/release/`。
 
+`runtime/` 构建后台运行时，`electron/` 构建桌面客户端；两者共用的归档实现位于 `archives/`，安装模板位于 `installers/`。公开产品名使用 runtime／desktop，Electron 仅表示桌面实现技术。
+
 # 可修改内容
 
 - Linux、Windows 等目标平台的 staging 与打包编排。

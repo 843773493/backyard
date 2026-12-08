@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { t } from "../../../../../shared/core/i18n/index.js";
 import {
   addSessionFileTreeShortcut,
   applyFileTreeShortcutToWorkspace,
@@ -17,13 +18,15 @@ import type {
   WorkspaceFileList,
   WorkspaceFileNode,
 } from "../../../types/backend";
-import { errorDisplayMessage } from "../../../utils/errorMessage";
+import { errorMessage } from "../../../utils/errorMessage";
 import {
   copyTextToClipboard,
   readFilePathTextFromClipboard,
   readFilePathTextFromClipboardData,
 } from "../../../utils/clipboard";
 import { filesFromClipboardData, getFileTransferHost } from "../../../utils/fileTransferHost";
+import { workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
+import { serverFileSourceOwner } from "../../../api/workspaceFileTransfers";
 import { parentFileTreePath, parseClipboardFilePaths } from "./workspaceFileTreePaths";
 import { useWorkspaceFileOperations, type PendingFileCreation } from "./useWorkspaceFileOperations";
 
@@ -86,6 +89,7 @@ export interface WorkspaceFileTreeContextMenuApi {
   requestUpload: (target: FileTreeContextMenuTarget) => void;
   uploadInputRef: RefObject<HTMLInputElement>;
   handleUploadInput: (files: readonly File[]) => void;
+  dropFiles: (treePath: string, files: readonly File[]) => void;
   createEntry: (target: FileTreeContextMenuTarget, kind: "file" | "directory") => Promise<void>;
   pasteEntries: (target: FileTreeContextMenuTarget, clipboardText?: string) => Promise<void>;
   copyEntryToClipboard: (target: FileTreeContextMenuTarget) => Promise<void>;
@@ -114,7 +118,7 @@ export async function runCurrentAndDefaultShortcutMutation(
     } catch (recoveryError) {
       throw new AggregateError(
         [mutationError, recoveryError],
-        "快捷路径组合操作失败，且重新同步后端状态失败",
+        t("fileTree.shortcut.mutationAndRecoveryFailed"),
       );
     }
     throw mutationError;
@@ -144,8 +148,12 @@ export function useWorkspaceFileTreeContextMenu({
   const [actionError, setActionError] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const uploadTargetRef = useRef<FileTreeContextMenuTarget | null>(null);
+  const reportActionError = useCallback((message: string) => {
+    setActionError(message);
+    onStatusChange(message);
+  }, [onStatusChange]);
   const operations = useWorkspaceFileOperations({ port, workspaceId, reconcileDirectories, acceptSnapshots, directoryVersion, onCommitted, onStatusChange,
-    onError: (message) => { setActionError(message); onStatusChange(message); } });
+    onError: reportActionError });
 
   const openContextMenu = (
     event: ReactMouseEvent,
@@ -172,7 +180,7 @@ export function useWorkspaceFileTreeContextMenu({
     target: FileTreeContextMenuTarget,
     kind: "file" | "directory",
   ) => {
-    const name = window.prompt(kind === "file" ? "新文件名称" : "新文件夹名称");
+    const name = window.prompt(kind === "file" ? t("fileTree.create.fileName") : t("fileTree.create.directoryName"));
     if (name === null) {
       return;
     }
@@ -185,17 +193,23 @@ export function useWorkspaceFileTreeContextMenu({
     clipboardText?: string,
   ) => {
     const directoryPath = contextTargetDirectory(target);
+    const sourcePaths = parseClipboardFilePaths(
+      clipboardText ?? await readFilePathTextFromClipboard(),
+    );
     try {
-      const sourcePaths = parseClipboardFilePaths(
-        clipboardText ?? await readFilePathTextFromClipboard(),
-      );
+      const source = sourcePaths.length === 1 ? sourcePaths[0] : null;
+      const sourceOwner = source && serverFileSourceOwner(source);
+      if (source && sourceOwner && sourceOwner !== workspaceId) {
+        await operations.submit(directoryPath, { kind: "serverTransfer", source }, target.createdByOperationId);
+        return;
+      }
       if (
         copiedEntry
         && sourcePaths.length === 1
         && sourcePaths[0] === copiedEntry.uri
       ) {
         if (copiedEntry.workspaceId !== workspaceId) {
-          throw new Error("暂不支持跨工作区粘贴，请在来源工作区下载后再上传");
+          throw new Error(t("fileTree.paste.crossWorkspaceUnsupported"));
         }
         await operations.submit(directoryPath, { kind: "copy", sourcePath: copiedEntry.location.path,
           sourceScope: copiedEntry.location.scope }, target.createdByOperationId);
@@ -209,10 +223,10 @@ export function useWorkspaceFileTreeContextMenu({
   };
 
   const uploadEntries = async (
-    target: FileTreeContextMenuTarget,
+    target: Pick<FileTreeContextMenuTarget, "treePath" | "kind" | "createdByOperationId">,
     files: readonly File[],
   ) => {
-    const directoryPath = contextTargetDirectory(target);
+    const directoryPath = target.kind === "directory" ? target.treePath : parentFileTreePath(target.treePath);
     try {
       await operations.submit(directoryPath, { kind: "upload", entries: files.map((file) => ({
         file, name: file.name, relativePath: file.webkitRelativePath || file.name,
@@ -224,46 +238,50 @@ export function useWorkspaceFileTreeContextMenu({
   };
 
   const copyEntryToClipboard = async (target: FileTreeContextMenuTarget) => {
+    const uri = workspaceId && target.uri.startsWith("boxteam://workspace/")
+      && target.uri.includes("/resources/files/root/")
+      ? `boxteam://${workspaceOwnerFromKey(workspaceId).gatewayId}/${target.uri.slice("boxteam://".length)}`
+      : target.uri;
     setCopiedEntry({
       location: decodeFileTreePath(target.treePath),
-      uri: target.uri,
+      uri,
       label: target.label,
       workspaceId,
     });
-    await copyTextToClipboard(target.uri);
-    onStatusChange(`已复制文件: ${target.uri}`);
+    await copyTextToClipboard(uri);
+    onStatusChange(t("fileTree.status.fileCopied", uri));
   };
 
   const copyPathToClipboard = async (target: FileTreeContextMenuTarget) => {
     await copyTextToClipboard(target.uri);
-    onStatusChange(`已复制路径: ${target.uri}`);
+    onStatusChange(t("fileTree.status.pathCopied", target.uri));
   };
 
   const downloadEntry = async (target: FileTreeContextMenuTarget) => {
-    const request = await createWorkspaceFileDownloadRequest(
+    const request = createWorkspaceFileDownloadRequest(
       port,
       target.treePath,
       target.kind === "directory" ? `${target.label}.zip` : target.label,
       workspaceId,
     );
     await getFileTransferHost().downloadWorkspaceFile(request);
-    onStatusChange(`已开始下载: ${target.label}`);
+    onStatusChange(t("fileTree.status.downloadStarted", target.label));
   };
 
   const revealEntry = async (target: FileTreeContextMenuTarget) => {
     const result = await revealWorkspaceFileEntry(port, target.treePath, workspaceId);
-    onStatusChange(`已请求系统显示: ${result.path}`);
+    onStatusChange(t("fileTree.status.revealRequested", result.path));
   };
 
   const refreshTargetDirectory = async (target: FileTreeContextMenuTarget) => {
     const directoryPath = contextTargetDirectory(target);
     await loadDirectory(directoryPath, true);
-    onStatusChange(`已刷新目录: ${referenceForTreePath(directoryPath)}`);
+    onStatusChange(t("fileTree.status.directoryRefreshed", referenceForTreePath(directoryPath)));
   };
 
   const addShortcut = async (treePath: string, label: string) => {
     if (!sessionId) {
-      throw new Error("添加快捷路径需要当前会话");
+      throw new Error(t("fileTree.shortcut.addRequiresSession"));
     }
     const result = await addSessionFileTreeShortcut(
       port,
@@ -272,19 +290,19 @@ export function useWorkspaceFileTreeContextMenu({
       workspaceId,
     );
     acceptFileTreeSettings(result);
-    onStatusChange(`已添加会话快捷路径: ${label}`);
+    onStatusChange(t("fileTree.shortcut.sessionAdded", label));
   };
 
   const refreshShortcutSettings = async () => {
     if (!sessionId) {
-      throw new Error("刷新快捷路径需要当前会话");
+      throw new Error(t("fileTree.shortcut.refreshRequiresSession"));
     }
     acceptFileTreeSettings(await getSessionFileTreeSettings(port, sessionId, workspaceId));
   };
 
   const addAbsoluteShortcutAndDefault = async (path: string, label: string) => {
     if (!sessionId) {
-      throw new Error("添加当前会话和新会话默认快捷路径需要当前会话");
+      throw new Error(t("fileTree.shortcut.addDefaultRequiresSession"));
     }
     const result = await runCurrentAndDefaultShortcutMutation(
       () => addSessionFileTreeShortcut(port, sessionId, { path, label }, workspaceId),
@@ -292,7 +310,7 @@ export function useWorkspaceFileTreeContextMenu({
       refreshShortcutSettings,
     );
     acceptFileTreeSettings(result);
-    onStatusChange(`已将 ${label} 添加到当前会话，并设为新会话默认快捷路径`);
+    onStatusChange(t("fileTree.shortcut.addedCurrentAndDefault", label));
   };
 
   const addShortcutAndDefault = async (treePath: string, label: string) => {
@@ -301,7 +319,7 @@ export function useWorkspaceFileTreeContextMenu({
 
   const removeShortcutAndDefault = async (shortcut: FileTreeShortcut) => {
     if (!sessionId) {
-      throw new Error("删除当前会话和新会话默认快捷路径需要当前会话");
+      throw new Error(t("fileTree.shortcut.removeDefaultRequiresSession"));
     }
     const result = await runCurrentAndDefaultShortcutMutation(
       () => removeSessionFileTreeShortcut(port, sessionId, shortcut.path, "session", workspaceId),
@@ -309,12 +327,12 @@ export function useWorkspaceFileTreeContextMenu({
       refreshShortcutSettings,
     );
     acceptFileTreeSettings(result);
-    onStatusChange(`已从当前会话和新会话默认快捷路径中删除: ${shortcut.path}`);
+    onStatusChange(t("fileTree.shortcut.removedCurrentAndDefault", shortcut.path));
   };
 
   const removeShortcut = async (path: string) => {
     if (!sessionId) {
-      throw new Error("删除快捷路径需要当前会话");
+      throw new Error(t("fileTree.shortcut.removeRequiresSession"));
     }
     const result = await removeSessionFileTreeShortcut(
       port,
@@ -324,7 +342,7 @@ export function useWorkspaceFileTreeContextMenu({
       workspaceId,
     );
     acceptFileTreeSettings(result);
-    onStatusChange(`已删除会话快捷路径: ${path}`);
+    onStatusChange(t("fileTree.shortcut.sessionRemoved", path));
   };
 
   const toggleDefaultShortcut = async (shortcut: FileTreeShortcut, isDefault: boolean) => {
@@ -347,7 +365,13 @@ export function useWorkspaceFileTreeContextMenu({
       return;
     }
     void uploadEntries(target, files).catch((error: unknown) => {
-      onStatusChange(`上传本地文件失败: ${errorDisplayMessage(error)}`);
+      reportActionError(t("fileTree.status.uploadFailed", errorMessage(error)));
+    });
+  };
+
+  const dropFiles = (treePath: string, files: readonly File[]) => {
+    void uploadEntries({ treePath, kind: "directory" }, files).catch((error: unknown) => {
+      reportActionError(t("fileTree.status.uploadFailed", errorMessage(error)));
     });
   };
 
@@ -359,10 +383,11 @@ export function useWorkspaceFileTreeContextMenu({
       event.preventDefault();
       const target = contextMenu;
       setContextMenu(null);
+      setActionError(null);
       const files = filesFromClipboardData(event.clipboardData);
       if (files.length > 0) {
         void uploadEntries(target, files).catch((error: unknown) => {
-          onStatusChange(`上传本地文件失败: ${errorDisplayMessage(error)}`);
+          reportActionError(t("fileTree.status.uploadFailed", errorMessage(error)));
         });
         return;
       }
@@ -370,11 +395,11 @@ export function useWorkspaceFileTreeContextMenu({
       try {
         clipboardText = readFilePathTextFromClipboardData(event.clipboardData);
       } catch (error) {
-        onStatusChange(`粘贴失败: ${errorDisplayMessage(error)}`);
+        reportActionError(t("fileTree.status.pasteFailed", errorMessage(error)));
         return;
       }
       void pasteEntries(target, clipboardText).catch((error: unknown) => {
-        onStatusChange(`粘贴失败: ${errorDisplayMessage(error)}`);
+        reportActionError(t("fileTree.status.pasteFailed", errorMessage(error)));
       });
     };
     const handleCopyShortcut = (event: KeyboardEvent) => {
@@ -389,7 +414,7 @@ export function useWorkspaceFileTreeContextMenu({
       const target = contextMenu;
       setContextMenu(null);
       void copyEntryToClipboard(target).catch((error: unknown) => {
-        onStatusChange(`复制文件失败: ${errorDisplayMessage(error)}`);
+        onStatusChange(t("fileTree.status.copyFileFailed", errorMessage(error)));
       });
     };
     window.addEventListener("paste", handlePaste);
@@ -398,21 +423,19 @@ export function useWorkspaceFileTreeContextMenu({
       window.removeEventListener("paste", handlePaste);
       window.removeEventListener("keydown", handleCopyShortcut);
     };
-  }, [contextMenu, copiedEntry]);
+  }, [contextMenu, copiedEntry, reportActionError]);
 
   const runContextAction = useCallback((failurePrefix: string, action: () => Promise<unknown>) => {
     setContextMenu(null);
     setActionError(null);
     void action().catch((error: unknown) => {
-      const failureMessage = `${failurePrefix}: ${errorDisplayMessage(error)}`;
-      setActionError(failureMessage);
-      onStatusChange(failureMessage);
+      reportActionError(t("fileTree.status.actionFailed", failurePrefix, errorMessage(error)));
     });
-  }, [onStatusChange]);
+  }, [reportActionError]);
 
   const runStatusAction = useCallback((failurePrefix: string, action: () => Promise<unknown>) => {
     void action().catch((error: unknown) => {
-      onStatusChange(`${failurePrefix}: ${errorDisplayMessage(error)}`);
+      onStatusChange(t("fileTree.status.actionFailed", failurePrefix, errorMessage(error)));
     });
   }, [onStatusChange]);
 
@@ -430,6 +453,7 @@ export function useWorkspaceFileTreeContextMenu({
     requestUpload,
     uploadInputRef,
     handleUploadInput,
+    dropFiles,
     createEntry,
     pasteEntries,
     copyEntryToClipboard,

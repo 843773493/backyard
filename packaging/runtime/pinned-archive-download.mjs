@@ -12,13 +12,13 @@ import {
 } from "./versions.mjs";
 import { sha256File } from "./runtime-release-assets.mjs";
 
-export async function downloadPinnedLinuxPython(downloadRoot) {
+export async function downloadPinnedPosixPython(downloadRoot, runtime = PYTHON_RUNTIME) {
   mkdirSync(downloadRoot, { recursive: true });
-  const archivePath = path.join(downloadRoot, PYTHON_RUNTIME.archive);
+  const archivePath = path.join(downloadRoot, runtime.archive);
   if (!existsSync(archivePath)) {
     const controller = new AbortController();
     try {
-      const response = await fetch(PYTHON_RUNTIME.url, { signal: controller.signal });
+      const response = await fetch(runtime.url, { signal: controller.signal });
       if (!response.ok) {
         throw new Error(
           `下载 Python 运行时失败: HTTP ${response.status} ${response.statusText}`,
@@ -38,9 +38,9 @@ export async function downloadPinnedLinuxPython(downloadRoot) {
     }
   }
   const digest = await sha256File(archivePath);
-  if (digest !== PYTHON_RUNTIME.sha256) {
+  if (digest !== runtime.sha256) {
     throw new Error(
-      `Python 运行时摘要不匹配: expected=${PYTHON_RUNTIME.sha256} actual=${digest}`,
+      `Python 运行时摘要不匹配: expected=${runtime.sha256} actual=${digest}`,
     );
   }
   return archivePath;
@@ -151,8 +151,8 @@ async function downloadPinnedNode(nodeDownloadRoot, runtime) {
   return archivePath;
 }
 
-export function downloadPinnedLinuxNode(nodeDownloadRoot) {
-  return downloadPinnedNode(nodeDownloadRoot, NODE_RUNTIME_LINUX_X64);
+export function downloadPinnedPosixNode(nodeDownloadRoot, runtime = NODE_RUNTIME_LINUX_X64) {
+  return downloadPinnedNode(nodeDownloadRoot, runtime);
 }
 
 export function downloadPinnedWindowsNode(nodeDownloadRoot) {

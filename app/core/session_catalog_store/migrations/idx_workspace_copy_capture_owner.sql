@@ -1,0 +1,2 @@
+CREATE INDEX idx_workspace_copy_capture_owner ON fork_source_captures (workspace_copy_creation_key)
+WHERE workspace_copy_creation_key IS NOT NULL

@@ -41,7 +41,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
     detail_relative_path,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.itemized_projection_helpers import (
+from tests.support.rollout.itemized_projection import (
     _project,
     overlay_source,
     projection_draft,

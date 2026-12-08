@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.support.paths import chromium_temporary_environment
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 from tests.support.workspaces import (
@@ -24,12 +26,18 @@ async def test_query_branches_cancel_expire_and_retry_only_their_selected_owner(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     search_gateway_port: int,
-    web_workbench_assets: Path,
 ) -> None:
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if not chromium:
         pytest.fail("查询生命周期验收需要 Chromium")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    assets = source_workbench_assets(request, prepared)
+    with (assets / "out/main.js").open("rb") as main:
+        fingerprint = hashlib.file_digest(main, "sha256").hexdigest()
+    (context.artifacts_dir / "assets.json").write_text(json.dumps({
+        "assets": str(assets), "main_sha256": fingerprint, "prepared": bool(prepared),
+    }) + "\n", encoding="utf-8")
     root = Path(integration_workspace_root_path)
     template = context.project_root / "tests/fixtures/workspaces/default_test_workspace"
     workspaces = [prepare_test_workspace(workspace_root=root / name, template_root=template, template_items=())
@@ -39,11 +47,22 @@ async def test_query_branches_cancel_expire_and_retry_only_their_selected_owner(
                                       schema_path=root / ".boxteam/workspace_schema.jsonc")
         for filename in ("branchscope-file.txt", "streamdiagnostic-file.txt"):
             (target / filename).write_text(target.name + " query lifecycle\n", encoding="utf-8")
+        for directory in ("src", "tests"):
+            (target / directory).mkdir()
+            (target / directory / "typingprobe.ts").write_text("export const typingprobe = true;\n", encoding="utf-8")
+    for index in range(55):
+        (workspaces[0] / f"latencyprobe-{index:03d}.txt").write_text(f"LATENCY FILE {index:03d}\n", encoding="utf-8")
+    (workspaces[1] / "latencyprobe-sibling.txt").write_text("LATENCY SIBLING B\n", encoding="utf-8")
+    for name, content in {
+        "split-seed-a.txt": "SPLIT SEED A\n", "split-seed-b.txt": "SPLIT SEED B\n",
+        **{f"late-open-{action}.txt": f"LATE OPEN {action}\nlocation target\n" for action in ("focus", "identity", "closed-group")},
+    }.items():
+        (workspaces[0] / name).write_text(content, encoding="utf-8")
     gateway = start_gateway_process(
         workspace_root=workspaces[0], default_backend_url=None, port=search_gateway_port,
         asgi_app="tests.integration.clients.web.quick_access.query_gateway_fixture:app",
         boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        extra_env={"BOXTEAM_WEB_ASSETS": str(assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     result_path = context.artifacts_dir / "query-lifecycle.json"
     command = ["node", "tests/integration/clients/web/quick_access/query_lifecycle.mjs"]
@@ -52,9 +71,10 @@ async def test_query_branches_cancel_expire_and_retry_only_their_selected_owner(
             completed = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_QUERY_WORKSPACE_B": str(workspaces[1]),
+                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_QUERY_WORKSPACE_A": str(workspaces[0]),
+                     "BOXTEAM_QUERY_WORKSPACE_B": str(workspaces[1]),
                      "BOXTEAM_QUERY_WORKSPACE_C": str(workspaces[2]), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
-                capture_output=True, text=True, timeout=150, check=False,
+                capture_output=True, text=True, timeout=240, check=False,
             )
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(completed.stderr)
@@ -62,6 +82,7 @@ async def test_query_branches_cancel_expire_and_retry_only_their_selected_owner(
         assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}\n{result_path}"
         receipt = json.loads(result_path.read_text())
         assert receipt["onlySelectedOwners"] is True
+        assert receipt["typingCoalescesAndReusesRoots"] is True
         assert receipt["disconnectPreservesRequestIdentity"] is True
         assert receipt["serverBudget"] is True
         assert receipt["cancelledQueueAndLateResponses"] is True
@@ -70,7 +91,16 @@ async def test_query_branches_cancel_expire_and_retry_only_their_selected_owner(
         assert receipt["retryOnlyFailedBranch"] is True
         assert receipt["offlineHasNoBusinessQuery"] is True
         assert receipt["identityRevokesCandidates"] is True
+        assert receipt["continuationRecovery"]["sameCursorRetry"] is True
+        assert receipt["continuationRecovery"]["staleCursorRequery"] is True
+        assert receipt["navigationCursorRecovery"]["requeryFromFirstPage"] is True
+        assert len(receipt["secondaryInput"]) == 9
+        assert len(receipt["acceptedActions"]) == 3
+        assert len(receipt["normalLatency"]["samples"]) == 21
+        assert len(receipt["normalLatency"]["opens"]) == 6
         assert receipt["pageErrors"] == []
         assert receipt["forbiddenWrites"] == []
+        for index in range(55):
+            assert (workspaces[0] / f"latencyprobe-{index:03d}.txt").read_text(encoding="utf-8") == f"LATENCY FILE {index:03d}\n"
     finally:
         close_gateway_process(gateway)

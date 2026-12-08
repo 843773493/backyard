@@ -11,9 +11,9 @@ from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.search.providers import register_llm_request_search
 from app.services.business.search.service import WorkspaceSearchService
 from app.services.business.session_navigation.service import SessionCatalogService
-from app.services.infrastructure.llm_request_log_service import (
+from app.services.infrastructure.llm_request_log_reader import (
     LLMRequestLogError,
-    LLMRequestLogService,
+    LLMRequestLogReader,
 )
 from tests.unit.services.business.session_navigation.test_fuzzy_catalog_search import (
     catalog as catalog,  # noqa: PLC0414
@@ -25,7 +25,7 @@ GATEWAY = "gateway_0123456789abcdef0123456789abcdef"
 @pytest.fixture
 def provider(catalog: SessionCatalogService):
     sessions = catalog._session_service
-    logs = LLMRequestLogService(catalog._path_resolver.sessions_root, path_resolver=sessions.path_resolver)
+    logs = LLMRequestLogReader(catalog._path_resolver.sessions_root, path_resolver=sessions.path_resolver)
     service = WorkspaceSearchService(catalog.workspace_id)
     register_llm_request_search(service, catalog, sessions, logs)
     return service, logs
@@ -34,6 +34,9 @@ def provider(catalog: SessionCatalogService):
 async def test_provider_pages_original_session_records_and_binds_owner(catalog, provider):
     service, logs = provider
     sessions = catalog._session_service
+    for index in range(65):
+        sessions.path_resolver.catalog_store.create_folder(
+            f"ses_00000000000070008000{index:012x}", sessions.workspace_id, None, f"Folder {index}")
     owners = [await sessions.create(SessionCreateRequest(title=f"请求来源 {index}")) for index in range(2)]
     for owner in owners:
         directory = sessions.path_resolver.resolve_session_node_for_runtime(owner.session_id) / "logs" / "llm_requests"
@@ -47,6 +50,7 @@ async def test_provider_pages_original_session_records_and_binds_owner(catalog, 
     for _ in range(5):
         result = await service.search(request.model_copy(update={"cursor": cursor}), gateway_id=GATEWAY)
         assert result.llm_requests and result.domain_page is result.llm_requests
+        assert result.llm_requests.items or result.state == "complete"
         hits.extend(result.llm_requests.items)
         cursor = result.llm_requests.cursor
         if result.state == "complete":
@@ -72,7 +76,7 @@ def request_log_http(catalog, provider):
     from fastapi import FastAPI, HTTPException
 
     from app.api.deps import (
-        get_llm_request_log_service,
+        get_llm_request_log_reader,
         get_session_service,
         get_workspace_search_service,
         verify_local_token,
@@ -88,7 +92,7 @@ def request_log_http(catalog, provider):
     app.exception_handler(HTTPException)(workspace_http_exception_handler)
     app.include_router(search_router, prefix="/api/v1")
     app.include_router(sessions_router, prefix="/api/v1")
-    app.dependency_overrides[get_llm_request_log_service] = lambda: logs
+    app.dependency_overrides[get_llm_request_log_reader] = lambda: logs
     app.dependency_overrides[get_session_service] = lambda: catalog._session_service
     app.dependency_overrides[get_workspace_search_service] = lambda: service
     app.dependency_overrides[verify_local_token] = lambda: "test-token"

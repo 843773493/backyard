@@ -6,14 +6,17 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+
 from app.abstractions.workspace_resources import (
     ResourceRequestError,
+    ResourceRequestNotDispatched,
     ResourceSnapshot,
     RetentionScope,
 )
 from app.core.failures import report_failure
 from app.core.identifier import create_uuid_hex
-from app.core.shielded_cleanup import run_cleanup_shielded, run_sync_shielded
+from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.workspace_resources.facts import (
     observe_resource,
     resource_projection,
@@ -74,7 +77,7 @@ async def create_resource(
         resource_id=f"{prefix}_{create_uuid_hex()}",
         workspace_id=owner.workspace_id, source_thread=ref,
         retention_scope=retention_scope, title=title,
-        created_at=stamp, updated_at=stamp, thread_associations=[ref],
+        created_at=stamp, updated_at=stamp, thread_associations=[] if ref is None else [ref],
     )
     lock = asyncio.Lock()
     owner._resource_locks[record.resource_id] = lock
@@ -92,7 +95,9 @@ async def create_resource(
                     await prepare(record)
                     operation._assert_open()
                 lease_id = operation._lease_refs[record.resource_id]
-                async with resource_operation_dispatch(owner, record, lease_id, operation=operation):
+                async with resource_operation_dispatch(
+                    owner, record, lease_id, operation=operation, single_request=True,
+                ):
                     callback_entered = True
                     runtime = await create(record)
                     observe_resource(record, runtime, owner.kind, creation_receipt=True)
@@ -103,14 +108,14 @@ async def create_resource(
                 return projection
             except BaseException as error:
                 lease_id = operation._lease_refs.get(record.resource_id)
-                if callback_entered:
+                if callback_entered and not isinstance(error, ResourceRequestNotDispatched):
                     receipt = error.creation_receipt if isinstance(error, ResourceRequestError) else None
                     assert lease_id is not None
                     await _record_creation_failure(owner, record, receipt, lease_id, error)
                 elif (saved := owner._store.get(record.resource_id)) is None:
                     del owner._resource_locks[record.resource_id]
                 else:
-                    # 只有仍在场的原调用能证明未进入回调，终态提交后才结清其原lease。
+                    # 原调用在本地准备阶段退出，或传输明确拒绝派发，沿相同路径结清。
                     await run_cleanup_shielded(lambda: _close_unstarted_creation(
                         owner, saved, operation._created_by_turn_id, lease_id=lease_id,
                     ))
@@ -122,7 +127,7 @@ async def create_resource(
 async def _close_unstarted_creation(
     owner: WorkspaceResourceOwner, record: OwnedResourceRecord, created_by_turn_id: str | None, *, lease_id: str | None,
 ) -> None:
-    """只关闭原调用确认从未进入外部创建回调的 intent，不补造 operation lease。"""
+    """只关闭原调用确认从未派发的 intent，不补造 operation lease。"""
     # TODO(5.2)：原调用已随 Backend 退出的旧 intent 仍须接管；清单缺失不能证明未创建。
     await run_sync_shielded(owner._leases.register_external,
         resource_id=record.resource_id, kind=owner.lease_kind,

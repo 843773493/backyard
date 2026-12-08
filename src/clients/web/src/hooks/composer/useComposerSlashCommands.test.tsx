@@ -8,17 +8,21 @@ import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+const clipboardDomConstructors = ["HTMLElement", "HTMLInputElement", "HTMLTextAreaElement"] as const;
+const originalClipboardDom = clipboardDomConstructors.map(
+  name => Object.getOwnPropertyDescriptor(globalThis, name),
+);
 
 test("停止跟踪命令消费输入并转交原始参数，不进入模型发送链路", () => {
   let input = '/skill-untrack "review skill" child-thread';
   const commands: string[] = [];
-  let submit!: (index: number) => boolean;
+  let submit!: () => boolean;
   function Harness() {
     ({ submitSlashInput: submit } = useComposerSlashCommands({
       input, currentSession: null, compactLoading: false,
       getLatestAssistantContent: () => null,
       setInput: (value) => { input = typeof value === "function" ? value(input) : value; },
-      setAttachments: () => undefined, setAttachmentError: () => undefined,
+      clearAttachments: () => undefined, setAttachmentError: () => undefined,
       setComposerNotice: () => undefined, setAgentMenuOpen: () => undefined,
       setViewMenuOpen: () => undefined, setStatus: () => undefined,
       createSession: async () => { throw new Error("不应创建会话"); },
@@ -31,7 +35,7 @@ test("停止跟踪命令消费输入并转交原始参数，不进入模型发�
   }
   let renderer!: ReturnType<typeof create>;
   act(() => { renderer = create(<Harness />); });
-  act(() => { expect(submit(0)).toBe(true); });
+  act(() => { expect(submit()).toBe(true); });
   expect(input).toBe("");
   expect(commands).toEqual(['"review skill" child-thread']);
   act(() => { renderer.unmount(); });
@@ -44,31 +48,43 @@ afterEach(() => {
     Reflect.deleteProperty(navigator, "clipboard");
   }
   restoreGlobalDescriptor("document", originalDocument);
+  clipboardDomConstructors.forEach((name, index) => restoreGlobalDescriptor(name, originalClipboardDom[index]));
 });
 
 /** 测试环境没有 DOM；用最小假 document 驱动 utils/clipboard 的兼容复制路径。 */
-function installFakeDocument(): { copied: number } {
-  const state = { copied: 0 };
-  const textarea = {
-    value: "",
-    style: { position: "", left: "", top: "" },
-    setAttribute: () => undefined,
-    focus: () => undefined,
-    select: () => undefined,
-    remove: () => undefined,
-  };
+function installFakeDocument() {
+  const copied: string[] = [];
+  class Element {
+    isConnected = true;
+    focus() { activeElement = this; }
+  }
+  class TextArea extends Element {
+    value = "";
+    style = { position: "", left: "", top: "" };
+    setAttribute() {}
+    select() {}
+    remove() { this.isConnected = false; }
+  }
+  const focused = new Element();
+  let activeElement: Element = focused;
+  const textarea = new TextArea();
+  const constructors = [Element, class Input extends Element {}, TextArea];
+  clipboardDomConstructors.forEach((name, index) => {
+    Object.defineProperty(globalThis, name, { configurable: true, value: constructors[index] });
+  });
   Object.defineProperty(globalThis, "document", {
     configurable: true,
     value: {
+      get activeElement() { return activeElement; },
       createElement: () => textarea,
       body: { appendChild: () => undefined },
       execCommand: (command: string) => {
-        if (command === "copy") state.copied += 1;
+        if (command === "copy" && activeElement === textarea) copied.push(textarea.value);
         return true;
       },
     },
   });
-  return state;
+  return { copied, focused, textarea };
 }
 
 describe("Composer /new 命令", () => {
@@ -85,7 +101,7 @@ describe("Composer /new 命令", () => {
         compactLoading: false,
         getLatestAssistantContent: () => null,
         setInput: () => undefined,
-        setAttachments: () => undefined,
+        clearAttachments: () => undefined,
         setAttachmentError: () => undefined,
         setComposerNotice: () => undefined,
         setAgentMenuOpen: () => undefined,
@@ -135,7 +151,7 @@ describe("Composer /new 命令", () => {
         compactLoading: false,
         getLatestAssistantContent: () => null,
         setInput: () => undefined,
-        setAttachments: () => undefined,
+        clearAttachments: () => undefined,
         setAttachmentError: (update) => {
           attachmentError = typeof update === "function"
             ? update(attachmentError)
@@ -184,13 +200,15 @@ describe("Composer /new 命令", () => {
 });
 
 describe("Composer /compact 命令", () => {
-  test("成功后在编辑器中显示服务端返回的压缩状态", async () => {
+  test("手动压缩已受理时由实时状态栏展示进度", async () => {
     let runSlashCommand:
       | ((command: SlashCommandOption, args?: string) => void)
       | undefined;
     let notice = "";
     const result: SessionCompactResult = {
       session_id: "session",
+      thread_id: "thread",
+      task_id: "compaction-test",
       status: "scheduled",
       message: "将在下一次完整模型请求前执行",
       before_message_count: 12,
@@ -213,18 +231,16 @@ describe("Composer /compact 命令", () => {
           uri: "boxteam://workspace/workspace/resources/session/session",
           scope: "workspace",
           title: "压缩测试",
-          current_agent_id: "default",
+          archived_at: undefined,
           created_at: "2026-07-28T00:00:00Z",
           updated_at: "2026-07-28T00:00:00Z",
         },
         compactLoading: false,
         getLatestAssistantContent: () => null,
         setInput: () => undefined,
-        setAttachments: () => undefined,
+        clearAttachments: () => undefined,
         setAttachmentError: () => undefined,
-        setComposerNotice: (update) => {
-          notice = typeof update === "function" ? update(notice) : update;
-        },
+        setComposerNotice: (message) => { notice = message; },
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,
         setStatus: () => undefined,
@@ -254,7 +270,7 @@ describe("Composer /compact 命令", () => {
       await Promise.resolve();
     });
 
-    expect(notice).toBe("已安排上下文压缩，将在下一条消息发送前执行");
+    expect(notice).toBe("");
     renderer?.unmount();
   });
 });
@@ -280,11 +296,9 @@ describe("Composer /copy 命令的剪贴板唯一实现", () => {
         compactLoading: false,
         getLatestAssistantContent: () => "最近一条助手回复",
         setInput: () => undefined,
-        setAttachments: () => undefined,
+        clearAttachments: () => undefined,
         setAttachmentError: () => undefined,
-        setComposerNotice: (update) => {
-          notice = typeof update === "function" ? update(notice) : update;
-        },
+        setComposerNotice: (message) => { notice = message; },
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,
         setStatus: () => undefined,
@@ -317,7 +331,9 @@ describe("Composer /copy 命令的剪贴板唯一实现", () => {
       await Promise.resolve();
     });
 
-    expect(documentState.copied).toBe(1);
+    expect(documentState.copied).toEqual(["最近一条助手回复"]);
+    expect<unknown>(document.activeElement).toBe(documentState.focused);
+    expect(documentState.textarea.isConnected).toBe(false);
     expect(notice).toBe("已复制最近助手回复");
     renderer?.unmount();
   });

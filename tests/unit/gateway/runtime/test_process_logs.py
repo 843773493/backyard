@@ -14,9 +14,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core import file_permissions
-from app.core.logging_contract import load_runtime_log_contract
 from app.gateway.runtime.process_lifecycle import (
     AdoptedManagedProcess,
     LoggedProcessCleanupError,
@@ -61,6 +61,36 @@ def test_process_log_store_appends_and_restricts_permissions(tmp_path: Path) -> 
     if os.name == "posix":
         assert log_path.parent.stat().st_mode & 0o777 == 0o700
         assert log_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_prune_inactive_counts_archives_and_keeps_active_and_newer_instances(tmp_path: Path) -> None:
+    store = ProcessLogStore(tmp_path)
+    paths = []
+    for role, instance, modified in (("backend", 1, 1), ("browser", 2, 2), ("backend", 3, 3)):
+        with store.open(role, instance) as stream:
+            stream.write("data")
+        file = store.path_for(role, instance)
+        os.utime(file, (modified, modified))
+        paths.append(file)
+    archive = paths[0].with_name(paths[0].name + ".1")
+    archive.write_text("old!")
+    os.utime(archive, (1, 1))
+    unrelated = paths[0].with_name("notes.log")
+    unrelated.write_text("not managed")
+    with store.open("gateway") as fixed, store.open("backend", 4) as active:
+        fixed.write("fixed log")
+        active.write("active log")
+        fixed.flush()
+        active.flush()
+        assert store.prune_inactive(max_bytes=8) == 2
+        assert not paths[0].exists() and not archive.exists()
+        assert all(file.read_text() == "data" for file in paths[1:])
+        assert store.path_for("gateway").read_text() == "fixed log"
+        assert store.path_for("backend", 4).read_text() == "active log"
+        assert unrelated.read_text() == "not managed"
+        active.write(" continues")
+    assert store.path_for("backend", 4).read_text() == "active log continues"
+    assert paths[0].with_name(paths[0].name + ".owner.lock").exists()
 
 
 def test_process_log_store_uses_private_windows_acl(
@@ -285,15 +315,18 @@ def test_log_close_failure_does_not_replace_startup_failure(
 
 @pytest.mark.skipif(os.name != "nt", reason="需要真实 Windows CreateProcess")
 @pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("directory_units", [258, 259, 260, 280])
 async def test_long_working_directory_starts_in_the_original_directory(
-    tmp_path: Path, asynchronous: bool,
+    tmp_path: Path, asynchronous: bool, directory_units: int,
 ) -> None:
     from app.core.atomic_fs import native_io_path
     from app.runtime.windows_process import open_windows_process
 
-    directory = tmp_path
-    while len(str(directory)) < 280:
-        directory /= "插件工作目录 with spaces"
+    directory = tmp_path / "插件工作目录 🚀 with spaces"
+    padding = directory_units - len(str(directory).encode("utf-16-le")) // 2 - 1
+    assert padding > 0, "测试根目录过长，无法覆盖 CreateProcess 的精确长度边界"
+    directory /= "d" * padding
+    assert len(str(directory).encode("utf-16-le")) == directory_units * 2
     native_io_path(directory).mkdir(parents=True)
     command = [sys.executable, "-c",
         "from pathlib import Path; Path('relative-output.txt').write_text('same-directory', encoding='utf-8')"]
@@ -460,6 +493,7 @@ def test_active_writer_prevents_rotation_and_detach_preserves_ownership(logged_p
     path = store.path_for("backend", 12345)
     inode = path.stat().st_ino
     managed.detach()
+    assert store.prune_inactive(max_bytes=0) == 0
     with pytest.raises(RuntimeError, match="活动写入者"):
         store.open("backend", 12345)
     assert path.stat().st_ino == inode and path.read_text() == "active\n"
@@ -496,10 +530,14 @@ def test_dead_root_does_not_release_descendant_writer(logged_process, tmp_path: 
 def test_interrupted_spawn_is_not_assumed_to_be_idle(tmp_path: Path) -> None:
     store = ProcessLogStore(tmp_path)
     stream = store.open("backend", 12345)
+    stream.write("pending spawn")
     stream.begin_spawn()
     stream.close()
     with pytest.raises(RuntimeError, match="日志交付曾中断"):
         store.open("backend", 12345)
+    with pytest.raises(RuntimeError, match="日志交付曾中断"):
+        store.prune_inactive(max_bytes=0)
+    assert store.path_for("backend", 12345).read_text() == "pending spawn"
     stream.release_ownership()
 
 
@@ -597,7 +635,7 @@ def test_process_state_verifies_inherited_descriptors(
         command = [sys.executable, "-c", """
 from dataclasses import asdict
 import json
-from app.core.logging_config import configure_application_logging, runtime_logging_state
+from boxteam_plugin_sdk.logging import configure_application_logging, runtime_logging_state
 configure_application_logging(service='backend')
 print(json.dumps(asdict(runtime_logging_state())), flush=True)
 """]
@@ -605,7 +643,7 @@ print(json.dumps(asdict(runtime_logging_state())), flush=True)
         node = shutil.which("node")
         assert node is not None
         command = [node, "--input-type=module", "--eval", """
-import { runtimeLoggingState } from './src/shared/serverRuntimeLogging.mjs';
+import { runtimeLoggingState } from '@boxteam/plugin-sdk/logging';
 console.log(JSON.stringify(runtimeLoggingState('terminal')));
 """]
     store = ProcessLogStore(tmp_path)

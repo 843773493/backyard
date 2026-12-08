@@ -1,5 +1,5 @@
 // Integration：真实 Thread 附件目录、原 Quick Access 与原附件预览；仅记录网络事实。
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
@@ -9,7 +9,8 @@ const fixture = JSON.parse(required('BOXTEAM_BROWSER_FIXTURE'));
 const output = required('BOXTEAM_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_attachments.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], attachmentPages: [], contentReads: [],
-  workspaceContentReads: [], browseContentReads: [],
+  workspaceContentReads: [], browseContentReads: [], copiedReferences: [], initializationResponses: [], messageWrites: [],
+  downloadBindings: [],
   boundary: '真实 Gateway／Backend 与正式 Workbench；消息通过产品 HTTP 入口上传，附件候选来自精确 Thread 分页，原文件读取仅在接受后由原预览执行' };
 const pending = [], collectionErrors = [], pageRequests = new WeakMap();
 let page, failure;
@@ -20,12 +21,24 @@ try {
   const browser = await chromium.launch({ executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'), headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   run.addCleanup('Thread 附件 Chromium', () => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1700, height: 1100 } });
+  const context = await browser.newContext({ viewport: { width: 1700, height: 1100 }, permissions: ['clipboard-read', 'clipboard-write'] });
   run.addCleanup('Thread 附件 BrowserContext', () => context.close());
   page = await context.newPage(); page.setDefaultTimeout(20_000);
   page.on('pageerror', cause => result.pageErrors.push(String(cause)));
+  page.on('response', response => {
+    const url = new URL(response.url());
+    if (result.phase === 'initialize' && url.pathname.startsWith('/api/')) {
+      result.initializationResponses.push({ path: url.pathname, query: url.search,
+        status: response.status(), requestId: response.headers()['x-request-id'] });
+    }
+  });
   page.on('request', request => {
     const url = new URL(request.url()), headers = request.headers();
+    if (url.pathname === '/api/gateway/files/download-binding') {
+      result.downloadBindings.push({ path: url.searchParams.get('path'), sessionId: url.searchParams.get('session_id'),
+        threadId: url.searchParams.get('thread_id') });
+    }
+    if (request.method() === 'POST' && /\/threads\/[^/]+\/messages$/.test(url.pathname)) result.messageWrites.push(url.pathname);
     if (/^\/api\/v1\/sessions\/[^/]+\/threads\/[^/]+\/attachments$/.test(url.pathname)) {
       const observed = {
         phase: result.phase,
@@ -82,6 +95,9 @@ try {
   const thread = page.locator(threadSelector);
   await expect(thread).toBeVisible();
   await expect(thread.locator('textarea[data-testid="composer-input"]')).toBeEnabled({ timeout: 30_000 });
+  const composer = thread.locator('textarea[data-testid="composer-input"]');
+  const draftPrefix = '附件引用草稿 Ω';
+  await composer.fill(draftPrefix);
 
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   const rows = name => quick.locator('.monaco-list-row').filter({ hasText: name });
@@ -137,7 +153,7 @@ try {
   const more = quick.locator('.monaco-list-row').filter({ hasText: '更多附件…' });
   await expect(more).toBeVisible();
   await more.hover();
-  await more.getByRole('button', { name: '读取下一页附件', exact: true }).click();
+  await more.getByRole('button', { name: '更多附件…', exact: true }).click();
   await waitFor(() => result.attachmentPages.filter(item => item.phase === 'pagination').length === 2);
   await waitFor(() => Boolean(result.attachmentPages.find(item => item.phase === 'pagination' && item.after)?.data));
   const paginatedItems = result.attachmentPages.filter(item => item.phase === 'pagination').flatMap(item => item.data.items);
@@ -148,6 +164,44 @@ try {
   await filter(nextPage.items[0].name);
   expect(result.contentReads).toEqual([]);
   result.pagination = true;
+
+  await phase('copy-reference');
+  const tabsBeforeCopy = await page.locator('.tabs-container .tab').count();
+  for (const [name, fileId] of [[fixture.textName, result.textFileId], [fixture.mediaName, result.mediaFileId]]) {
+    await filter(name);
+    await rows(name).hover();
+    const received = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/gateway/resource-addresses/parse');
+    await rows(name).getByRole('button', { name: '复制资源 URI', exact: true }).click();
+    const response = await received, payload = await response.json();
+    expect(response.status()).toBe(200);
+    expect(response.request().postDataJSON()).toEqual({ uri: fileId, local_gateway_id: fixture.gatewayId, resource_gateway_id: fixture.gatewayId });
+    expect(payload.request_id).toBe(response.headers()['x-request-id']);
+    expect(payload.data).toMatchObject({ gateway_id: fixture.gatewayId, scope: 'workspace', scope_id: fixture.workspaceId, kind: 'attachments' });
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(payload.data.reference_uri);
+    expect(payload.data.reference_uri).toContain(`boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/attachments/`);
+    result.copiedReferences.push({ fileId, request: response.request().postDataJSON(), data: payload.data,
+      request_id: payload.request_id, header: response.headers()['x-request-id'] });
+    await expect(quick).toBeVisible(); await expect(input).toBeFocused();
+    await expect(page.locator('.tabs-container .tab')).toHaveCount(tabsBeforeCopy);
+  }
+  expect(result.contentReads).toEqual([]); result.copyWithoutRead = true;
+
+  await phase('attach-reference');
+  let expectedDraft = draftPrefix;
+  for (const [name, fileId] of [[fixture.textName, result.textFileId], [fixture.mediaName, result.mediaFileId]]) {
+    await filter(name);
+    await rows(name).hover();
+    await rows(name).getByRole('button', { name: '将资源 URI 加入聊天草稿', exact: true }).click();
+    expectedDraft += `\n${fileId}`;
+    await expect(composer).toHaveValue(expectedDraft);
+    await expect(input).toBeFocused();
+    await expect(page.locator('.tabs-container .tab')).toHaveCount(tabsBeforeCopy);
+  }
+  expect(result.contentReads).toEqual([]);
+  expect(result.messageWrites).toEqual([]);
+  result.attachedDraft = expectedDraft;
+  result.attachWithoutRead = true;
 
   await phase('text-preview');
   await acceptCurrent(fixture.textName, result.textFileId);
@@ -163,7 +217,7 @@ try {
   if (!firstMediaPage.data.items.some(item => item.name === fixture.mediaName)) {
     const mediaMore = quick.locator('.monaco-list-row').filter({ hasText: '更多附件…' });
     await mediaMore.hover();
-    await mediaMore.getByRole('button', { name: '读取下一页附件', exact: true }).click();
+    await mediaMore.getByRole('button', { name: '更多附件…', exact: true }).click();
     await waitFor(() => result.attachmentPages.some(item => item.phase === 'media-preview' && item.after && item.data));
   }
   await acceptCurrent(fixture.mediaName, result.mediaFileId, 'Alt+Enter');
@@ -172,7 +226,16 @@ try {
   preview = readRegion(fixture.mediaName);
   await expect(preview).toBeVisible();
   await expect(preview.locator('iframe[title^="PDF 附件："]')).toBeVisible();
-  await expect(preview.getByRole('link', { name: '下载原件', exact: true })).toBeVisible();
+  await expect(preview.getByRole('button', { name: '下载原件', exact: true })).toBeVisible();
+  expect(result.downloadBindings).toEqual([]);
+  const downloading = page.waitForEvent('download');
+  await preview.getByRole('button', { name: '下载原件', exact: true }).click();
+  const download = await downloading;
+  expect(new URL(download.url()).origin).toBe(new URL(page.url()).origin);
+  expect(new URL(download.url()).pathname).toMatch(/^\/api\/gateway\/files\/download\//);
+  expect(download.suggestedFilename()).toBe(fixture.mediaName);
+  expect(await readFile(await download.path(), 'utf8')).toBe(fixture.mediaContent);
+  expect(result.downloadBindings).toEqual([{ path: result.mediaFileId, sessionId: fixture.sessionId, threadId: fixture.threadId }]);
   result.sideFocus = true;
   result.mediaPreview = true;
 
@@ -186,6 +249,7 @@ try {
   await expect(activeThread.getByRole('tab', { name: '文件', exact: true })).toHaveAttribute('aria-selected', 'true');
   preview = page.locator('.editor-group-container.active').getByRole('region', { name: `附件预览：${fixture.mediaName}` });
   await expect(preview.locator('iframe[title^="PDF 附件："]')).toBeVisible({ timeout: 30_000 });
+  await expect(activeThread.locator('textarea[data-testid="composer-input"]')).toHaveValue(expectedDraft);
   result.stateRestored = true;
 
   await Promise.all(pending);
@@ -196,6 +260,7 @@ try {
   expect(result.attachmentPages.every(item => item.data.items.every(attachment => !('data_url' in attachment) && !('content' in attachment)))).toBe(true);
   expect(result.contentReads.every(item => item.variant === 'original')).toBe(true);
   expect(result.pageErrors).toEqual([]);
+  expect(result.messageWrites).toEqual([]);
   await phase('complete');
 } catch (cause) {
   failure = cause;

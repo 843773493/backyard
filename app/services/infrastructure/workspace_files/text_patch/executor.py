@@ -42,7 +42,7 @@ def _prepare_steps(commit: Commit, snapshots: dict[str, FileSnapshot]) -> list[T
     steps = []
     for name, change in commit.changes.items():
         source = snapshots[name]
-        # 补丁匹配逻辑行；纯 CRLF 原件发布时保留其行结尾，版本始终按原字节。
+        # 补丁匹配逻辑行；纯 CRLF 原件发布时保留其行结尾，不要求调用者提供文件版本。
         content = (change.new_content or "").replace("\n", _line_ending(source.before)).encode("utf-8")
         if change.type == ActionType.DELETE:
             steps.append(TextPublication(source, None, "delete"))

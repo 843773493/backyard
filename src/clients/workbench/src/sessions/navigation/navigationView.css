@@ -1,0 +1,28 @@
+.native-session-navigation { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+/* 原生侧栏已承载材质，嵌入的会话树不再叠加另一层底色或模糊。 */
+.native-session-navigation .agent-sessions-panel { border: 0; background: transparent; backdrop-filter: none; }
+.native-session-navigation .agent-sessions-panel-shell { padding: 0; }
+.native-session-navigation .agent-sessions-panel-body { min-height: 0; padding: 0; gap: 0; }
+.native-session-navigation .session-resource-explorer { flex: 1; }
+.native-session-navigation .session-resource-list.navigation-root { flex: 1; min-height: 64px; outline-offset: -1px; }
+.native-session-navigation .sessions-search-box { padding: 4px 8px; }
+.native-navigation-diagnostic { margin: 0; padding: 12px 16px; }
+
+.archive-session-list { height: 100%; overflow: auto; padding: 4px 0; }
+.archive-session-list > :is(select, input, p) { margin: 2px 8px 4px; }
+.archive-session-list > :is(select, input) {
+  width: calc(100% - 16px);
+  min-height: 23px;
+  padding: 2px 6px;
+  border: 1px solid var(--bt-input-border, transparent);
+  background: var(--bt-input-background);
+  color: var(--bt-input-foreground);
+}
+.archive-session-list > button { margin: 4px 8px; }
+.archive-session-row { display: flex; align-items: center; gap: 2px; padding: 0 5px 0 8px; }
+.archive-session-row:hover, .archive-session-row:focus-within { background: var(--bt-hover-background); }
+.archive-session-row > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; }
+.archive-session-row > button:first-child { border: 0; background: transparent; padding: 2px; min-height: 23px; }
+.archive-session-row > button:first-child > span:nth-child(2),
+.archive-session-row > button:first-child > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-session-row > button:first-child > small { color: var(--bt-text-muted); max-width: 45%; }

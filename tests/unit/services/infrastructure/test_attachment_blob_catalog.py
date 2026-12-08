@@ -37,7 +37,6 @@ from app.core.resource_uri import (
     resource_display_uri,
 )
 from app.core.session_catalog_store import SessionCatalogStore
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
     SessionDeletionPendingError,
@@ -56,6 +55,7 @@ from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import user_input_payload
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
@@ -134,7 +134,7 @@ def _original_path(store: AttachmentBlobStore, file_id: str) -> Path:
 def _store(tmp_path: Path, session_bundle_factory, *session_ids: str) -> AttachmentBlobStore:
     for session_id in session_ids:
         session_bundle_factory(tmp_path / ".boxteam" / "sessions", session_id)
-    return AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".boxteam/resources.json"))
+    return AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".boxteam/resources.sqlite"))
 
 
 async def test_upload_restricts_original_before_publication(
@@ -307,8 +307,12 @@ def fork_source_point_service(attachment_tool_owner):
     async def get_goal(session_id):
         assert session_id == owner.session_id
 
+    async def thread_selection(session_id, thread_id):
+        assert (session_id, thread_id) == (owner.session_id, owner.thread_id)
+        return SimpleNamespace(agent_id="workspace-assistant")
+
     service = SessionContextForkService(
-        session_service=SimpleNamespace(get=get_session),
+        session_service=SimpleNamespace(get=get_session, thread_selection=thread_selection),
         checkpointer=attachment_tool_owner.saver,
         thread_creation_factory=SimpleNamespace(), goal_service=SimpleNamespace(get=get_goal),
         terminal_resource_owner=SimpleNamespace(list_resources=AsyncMock(return_value=[])),
@@ -333,7 +337,7 @@ async def test_source_point_projects_ingress_attachment_with_frozen_scope(
     def unexpected_body_read(*args, **kwargs):
         raise AssertionError("SourcePoint 展示不能解析 canonical 或附件正文")
 
-    monkeypatch.setattr(attachment_tool_owner.saver._storage.storage, "_read_v2_item_at", unexpected_body_read)
+    monkeypatch.setattr(attachment_tool_owner.saver._storage.storage, "_read_item_at", unexpected_body_read)
     monkeypatch.setattr(attachment_tool_owner.store, "_fork_directory_manifest", unexpected_body_read)
     point = await fork_source_point_service.source_point(
         session_id=owner.session_id, thread_id=owner.thread_id, turn_id=attachment_tool_owner.turn_id,
@@ -560,13 +564,14 @@ async def test_fork_source_attachment_candidates_require_frozen_ref_thread(
         ).fetchall() == []
         assert connection.execute("SELECT resource_uri FROM item_resource_references WHERE item_id=?", (root.item_id,)).fetchall() == [(case.ref.file_id,)]
     observed = []
-    project = case.saver.forks.source.project_display_resources
+    project = case.saver.forks.source._project_display_resources
 
-    async def project_resources(**kwargs):
-        observed.append((kwargs["source_owner"], kwargs["source_view_id"], kwargs["source_view_revision"]))
-        return await project(**kwargs)
+    def project_resources(connection, **kwargs):
+        point = kwargs["point"]
+        observed.append((kwargs["source_owner"], point.source_view_id, point.source_view_revision))
+        return project(connection, **kwargs)
 
-    monkeypatch.setattr(case.saver.forks.source, "project_display_resources", project_resources)
+    monkeypatch.setattr(case.saver.forks.source, "_project_display_resources", project_resources)
     assert get_current_gateway_id() == "gateway_332f92ee6191880e797569a47e22922b"
     point = await fork_source_point_service.source_point(
         session_id=SESSION_A, thread_id=case.owner.thread_id, item_id=answer.item_id,
@@ -939,6 +944,11 @@ async def test_read_thumbnail_generates_bounded_cached_webp(
     with Image.open(BytesIO(thumbnail.data)) as image:
         assert max(image.size) == 512
     assert store.read_thumbnail(SESSION_A, stored.file_id).data == thumbnail.data
+    model_preview = AttachmentContentService(workspace_root=tmp_path, attachment_store=store).image_preview_data_url(stored)
+    with Image.open(BytesIO(base64.b64decode(model_preview.split(",", 1)[1]))) as image:
+        assert image.size == (1600, 900)
+    assert store.read(SESSION_A, stored.file_id).data == buffer.getvalue()
+    assert store.read_thumbnail(SESSION_A, stored.file_id).data == thumbnail.data
     store.close()
 
 
@@ -959,7 +969,7 @@ async def test_read_thumbnail_reports_corrupt_image_as_value_error(
 
 
 @pytest.mark.asyncio
-async def test_preview_cache_io_error_keeps_uri_and_errno_in_generated_diagnostics(
+async def test_preview_source_io_error_keeps_uri_and_errno_in_generated_diagnostics(
     tmp_path, session_bundle_factory, monkeypatch,
 ) -> None:
     import errno
@@ -975,7 +985,7 @@ async def test_preview_cache_io_error_keeps_uri_and_errno_in_generated_diagnosti
     original_open = Path.open
 
     def denied_preview_open(target, mode="r", *args, **kwargs):
-        if target.parts[-2:] == ("preview", "512.webp") and mode == "xb":
+        if target.parts[-2:] == ("original", "content") and mode == "rb":
             raise PermissionError(errno.EACCES, "Permission denied", str(target))
         return original_open(target, mode, *args, **kwargs)
 

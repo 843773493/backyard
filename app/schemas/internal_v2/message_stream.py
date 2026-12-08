@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 MessageStreamJsonObject = dict[str, JsonValue]
@@ -19,6 +20,7 @@ ToolExecutionOutcome = Literal[
     "provider_error",
     "execution_lost",
     "outcome_unknown",
+    "cancelled",
 ]
 ActivityStatus = Literal[
     "running",
@@ -40,15 +42,30 @@ ActivityOutcome = Literal[
 class _MessageStreamDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+class TranscriptHistoryVersionDTO(_MessageStreamDTO):
+    projection_epoch: int = Field(ge=1)
+    history_view_revision: int = Field(ge=0)
+
+class TranscriptPositionDTO(TranscriptHistoryVersionDTO):
+    active_turn_stream_id: str | None
+
+
+class TranscriptSettledDTO(_MessageStreamDTO):
+    job_id: str = Field(min_length=1)
+
 
 class MessageStreamFailureDTO(_MessageStreamDTO):
     code: str = Field(min_length=1)
     message: str = Field(min_length=1)
+    details: dict[str, JsonValue] | None = None
     after_interrupt_requested: bool | None = None
     resumable: bool | None = None
+    terminal_commit_id: int | None = Field(default=None, ge=1)
+    terminal_outcome: str | None = None
 
 
 class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
+    activity_timing: ActivityTiming | None = None
     block_id: str = Field(min_length=1)
     block_index: int | None = Field(default=None, ge=0)
     carrier_type: str | None = None
@@ -69,6 +86,8 @@ class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
 
 
 class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
+    ui: ToolUi | None = None
+    activity_timing: ActivityTiming | None = None
     # tool_execution_id 标识一次工具执行；tool_call_id 是对应模型调用作用域内
     # 的规范工具调用身份。当前工具执行事件将 tool_attempt_id 写成同一个执行 ID；
     # 它是执行关联标识，不是模型调用序号，也不表示工具重试次数。
@@ -86,6 +105,8 @@ class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
     started_at: str | None = None
     updated_at: str | None = None
     completed_at: str | None = None
+    # 真实完成观察，区别于完成事件的 completed_at 镜像发布时间。
+    execution_completed_at: str | None = None
     tool_invocation_id: str | None = None
     # 当前与 tool_execution_id 相同，用于关联这次执行；不是模型调用序号或重试计数。
     tool_attempt_id: str | None = None
@@ -109,6 +130,8 @@ class MessageStreamToolCallDTO(_MessageStreamDTO):
     # 若投影提供此关联标识，表示对应工具执行；当前执行事件将它写成执行 ID，
     # 不用它表示模型调用序号或工具重试次数。
     tool_attempt_id: str | None = None
+    provider_call_index: int | None = Field(default=None, ge=0)
+    model_call_id: str | None = Field(default=None, min_length=1)
 
 
 class MessageStreamModelCallSnapshotDTO(_MessageStreamDTO):
@@ -200,6 +223,10 @@ class MessageStreamSnapshotDTO(_MessageStreamDTO):
     turn_id: str = Field(min_length=1)
     turn_stream_id: str = Field(min_length=1)
     workspace_id: str | None = Field(default=None, min_length=1)
+    terminal_commit_id: int | None = Field(default=None, ge=1)
+    terminal_outcome: str | None = None
+    execution_id: str | None = None
+    started_at: str | None = None
     snapshot_seq: int = Field(ge=0)
     stream_status: StreamStatus
     agent_loop_status: str = Field(min_length=1)

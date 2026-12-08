@@ -10,17 +10,17 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Self
+from typing import Annotated, Self
 
 from app.core.config_sources import config_revision
 from app.core.sqlite_state import (
+    Migration,
     SQLiteDiagnostics,
     SQLiteStateDatabase,
     load_sql,
     utc_now_text,
 )
 from app.services.infrastructure.config.state import (
-    build_secret_binding_summary,
     dump_json,
     load_json_object,
     migrate_legacy_secret_payload,
@@ -40,6 +40,9 @@ from app.services.infrastructure.workspace_config_source.workspace_config_source
 )
 
 from .apply import WorkspaceStateStoreApplyMixin
+from .migrations.v28_sqlite_to_v29_sqlite import (
+    migrate as migrate_task_session_associations,
+)
 from .pending import WorkspaceStateStorePendingMixin
 from .restart import WorkspaceStateStoreRestartMixin
 from .snapshot import WorkspaceStateStoreSnapshotMixin
@@ -129,7 +132,10 @@ def _migrate_workspace_config_into_source_layers(
 
 assert __package__ is not None
 
-_WORKSPACE_MIGRATIONS = (
+_WORKSPACE_MIGRATIONS: Annotated[
+    tuple[Migration, ...],
+    "boxteam.version:workspace.state.sqlite", "boxteam.contract-files:migrations/*.sql",
+] = (
     load_sql(__package__, "migrations/001.sql"),
     load_sql(__package__, "migrations/002.sql"),
     load_sql(__package__, "migrations/003.sql"),
@@ -158,6 +164,11 @@ _WORKSPACE_MIGRATIONS = (
     load_sql(__package__, "migrations/022.sql"),
     load_sql(__package__, "migrations/023.sql"),
     load_sql(__package__, "migrations/024.sql"),
+    load_sql(__package__, "migrations/025.sql"),
+    load_sql(__package__, "migrations/026.sql"),
+    load_sql(__package__, "migrations/027.sql"),
+    load_sql(__package__, "migrations/v27_sqlite_to_v28_sqlite.sql"),
+    migrate_task_session_associations,
 )
 
 
@@ -170,12 +181,13 @@ class WorkspaceStateStore(
     WorkspaceStateStorePendingMixin,
     WorkspaceStateStoreRestartMixin,
 ):
-    def __init__(self, *, workspace_root: Path) -> None:
+    def __init__(self, *, workspace_root: Path, require_current: bool = False) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self._database = SQLiteStateDatabase(
             path=self.workspace_root / ".boxteam" / "state" / "workspace.sqlite",
             schema_version=len(_WORKSPACE_MIGRATIONS),
             migrations=_WORKSPACE_MIGRATIONS,
+            require_current=require_current,
         )
 
     @property
@@ -243,49 +255,6 @@ class WorkspaceStateStore(
         finally:
             connection.close()
         return tuple(sorted(blocked))
-
-    def migrate_legacy_active_snapshot_secrets(
-        self,
-        *,
-        config_domain: str,
-    ) -> tuple[str, ...]:
-        """升级旧 active payload，并对无法恢复的旧摘要秘密建立恢复态。"""
-
-        connection = self._database.connection()
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT payload_json FROM config_active_snapshot WHERE config_domain = ?",
-                (config_domain,),
-            ).fetchone()
-            if row is None:
-                connection.execute("COMMIT")
-                return ()
-            migrated, blocked = migrate_legacy_secret_payload(json.loads(str(row[0])))
-            connection.execute(
-                """
-                UPDATE config_active_snapshot
-                SET payload_json = ?, secret_bindings_json = ?,
-                    state = CASE WHEN ? = 1 THEN 'recovery_required' ELSE state END,
-                    last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END
-                WHERE config_domain = ?
-                """,
-                (
-                    dump_json(migrated),
-                    dump_json(build_secret_binding_summary(migrated)),
-                    int(bool(blocked)),
-                    int(bool(blocked)),
-                    "旧 active snapshot 含无法恢复的秘密摘要，需重新导入引用",
-                    config_domain,
-                ),
-            )
-            connection.execute("COMMIT")
-            return blocked
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
 
     def _next_config_revision(
         self,

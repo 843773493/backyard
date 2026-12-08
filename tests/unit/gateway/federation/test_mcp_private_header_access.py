@@ -176,15 +176,28 @@ async def test_private_header_rechecks_write_permission_after_runtime_wait(
     assert not case.calls and case.registry.route_reference_counts(case.workspace_id) == (0, 0)
 
 
-async def test_private_header_rechecks_write_permission_before_disclosing_reference(
+@pytest.mark.parametrize("retained_capability", ["configuration_read", "configuration_write"])
+async def test_private_header_requires_read_permission_to_disclose_accepted_write_reference(
     private_header_access: PrivateHeaderAccess,
+    retained_capability: str,
 ) -> None:
     case = private_header_access
     case.allow("configuration_read", "configuration_write")
-    case.before_response = lambda: case.allow("configuration_read")
-    response = await case.client.post(case.path, json=case.request())
-    assert response.status_code == 403 and "configuration_write" in response.text and "version" not in response.text
-    assert len(case.calls) == 1 and case.registry.route_reference_counts(case.workspace_id) == (0, 0)
+    case.before_response = lambda: case.allow(retained_capability)
+    payload = case.request()
+    response = await case.client.post(case.path, json=payload)
+    if retained_capability == "configuration_read":
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["workspace_id"] == case.workspace_id
+        assert response.json()["data"]["header_name"] == payload["header_name"]
+        assert "value" not in response.json()["data"]
+    else:
+        assert response.status_code == 403
+        assert "configuration_read" in response.text and "version" not in response.text
+    assert str(payload["value"]) not in response.text
+    assert response.headers["X-Request-ID"] == "mcp-private-header-access"
+    assert case.calls == [("POST", case.path)]
+    assert case.registry.route_reference_counts(case.workspace_id) == (0, 0)
 
 
 @pytest.mark.parametrize("path", [

@@ -7,12 +7,15 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.testing.model_stream import load_scenario
+from app.testing.model_stream import StreamScenario, load_scenario
+from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import (
+    patch_main_thread_selection,
+    read_llm_request_logs,
+    with_message_run_operation_id,
+)
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.messages import last_assistant_message
-from tests.support.paths import output_root_for_test
-from tests.support.sse import read_sse_events_until
-from tests.support.trace import get_trace_payload
 
 FIXTURE_ROOT = Path.cwd() / "tests" / "fixtures" / "model_stream"
 SCENARIO_ID = "responses-reasoning-tool"
@@ -57,11 +60,10 @@ EXPECTED_SECOND_EVENTS = [
     "response.output_item.done",
     "response.completed",
 ]
-MODEL_STREAM_CONFIG_NAME = "model_stream_responses_tool.jsonc"
+MODEL_STREAM_CONFIG_NAME = "model_stream_responses.jsonc"
 
 
-def _load_and_validate_recorded_data() -> dict[str, object]:
-    scenario = load_scenario(FIXTURE_ROOT, SCENARIO_ID)
+def _validate_recorded_data(scenario: StreamScenario) -> dict[str, object]:
     assert scenario.cassette.metadata["protocol"] == "openai_responses_sse"
     assert len(scenario.cassette.interactions) == 2
 
@@ -146,8 +148,7 @@ def _load_and_validate_recorded_data() -> dict[str, object]:
 
 def _write_review_artifact(review: dict[str, object]) -> Path:
     output_path = (
-        output_root_for_test(Path(__file__), test_layer="e2e")
-        / "artifacts"
+        TestRunContext.from_test_file(Path(__file__)).artifacts_dir
         / "responses-reasoning-tool-e2e-review.json"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,10 +161,11 @@ def _write_review_artifact(review: dict[str, object]) -> Path:
 
 @pytest.mark.asyncio
 async def test_responses_replay_records_reasoning_and_tool_call_loop(
-    client: httpx.AsyncClient,
-    is_debug: bool,
+    gateway_client: httpx.AsyncClient,
 ) -> None:
-    review = _load_and_validate_recorded_data()
+    client = gateway_client
+    scenario = load_scenario(FIXTURE_ROOT, SCENARIO_ID)
+    review = _validate_recorded_data(scenario)
 
     create_response = await client.post(
         "/api/v1/sessions",
@@ -172,64 +174,50 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
     assert create_response.status_code == 200, create_response.text
     session_id = create_response.json()["data"]["session_id"]
 
-    provider_response = await client.patch(
-        f"/api/v1/sessions/{session_id}",
-        json={"provider_id": "backup_3"},
-    )
+    provider_response = await patch_main_thread_selection(client, session_id, model_plan_id="backup-3")
     assert provider_response.status_code == 200, provider_response.text
-    assert provider_response.json()["data"]["current_provider_id"] == "backup_3"
+    assert provider_response.json()["data"]["model_plan_id"] == "backup-3"
 
-    async with client.stream(
-        "GET",
-        f"/api/v1/sessions/{session_id}/traces/stream",
-        timeout=None,
-    ) as stream_response:
-        assert stream_response.status_code == 200, await stream_response.aread()
-        message_response = await client.post(
-            f"/api/v1/sessions/{session_id}/messages",
-            json={
-                "message": {
-                    "content": (
-                        "请先读取当前工作区的 README.md，然后只回复最终结论，"
-                        "不要补充其它解释。"
-                    )
-                },
-                "run": {
-                    "mode": "single_agent",
-                    "agent_id": "default",
-                },
+    message_response = await client.post(
+        f"/api/v1/sessions/{session_id}/messages",
+        json=with_message_run_operation_id({
+            "message": {
+                "content": (
+                    "请先读取当前工作区的 README.md，然后只回复最终结论，"
+                    "不要补充其它解释。"
+                )
             },
-        )
-        assert message_response.status_code == 200, message_response.text
-        job_id = message_response.json()["data"]["job_id"]
-        events = await read_sse_events_until(
-            stream_response,
-            lambda event: event.get("type") == "agent_end",
-            timeout_seconds=100000 if is_debug else 60,
-        )
-
+            "run": {"mode": "single_agent", "agent_id": "default"},
+        }),
+    )
+    assert message_response.status_code == 200, message_response.text
+    accepted = message_response.json()["data"]
+    job_id, turn_id = accepted["job_id"], accepted["turn_id"]
     job = await wait_for_job_done(client, job_id)
     assert job["status"] in {"completed", "succeeded"}
+    stream_response = await client.get(
+        f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream/events",
+    )
+    assert stream_response.status_code == 200, stream_response.text
+    events = stream_response.json()["data"]
     event_types = [event.get("type") for event in events]
-    assert "tool_call_start" in event_types
-    assert "tool_call_end" in event_types
-    assert "text_delta" in event_types
-    assert "agent_end" in event_types
-    tool_start = next(event for event in events if event.get("type") == "tool_call_start")
-    tool_end = next(event for event in events if event.get("type") == "tool_call_end")
-    tool_start_payload = get_trace_payload(tool_start)
-    tool_end_payload = get_trace_payload(tool_end)
+    assert event_types[-1] == "stream.completed"
+    assert events[-1]["payload"]["terminal_outcome"] == "completed"
+    tool_call = next(event["payload"] for event in events if event["type"] == "tool_call.completed")
+    tool_start_payload = next(event["payload"] for event in events if event["type"] == "tool.started")
+    tool_end_payload = next(event["payload"] for event in events if event["type"] == "tool.completed")
     assert tool_start_payload["tool_name"] == "read_file"
-    assert tool_start_payload["args"] == {"path": "README.md"}
+    assert tool_call["arguments_complete"] is True
+    assert tool_call["tool_call_id"] == tool_start_payload["tool_call_id"] == tool_end_payload["tool_call_id"]
     assert tool_end_payload["tool_name"] == "read_file"
-    assert tool_end_payload["status"] == "success"
+    assert tool_end_payload["status"] == "completed"
     assert "# 统一测试工作区" in str(tool_end_payload["result"])
     reasoning_trace_texts = [
-        str(get_trace_payload(event).get("text"))
+        event["payload"]["text"]
         for event in events
-        if event.get("type") == "text_delta"
-        and get_trace_payload(event).get("kind") == "reasoning"
-        and get_trace_payload(event).get("text")
+        if event["type"] == "block.delta"
+        and event["payload"]["carrier_type"] == "reasoning"
+        and event["payload"]["operation"] == "append"
     ]
     reasoning_trace_text = "".join(reasoning_trace_texts)
     assert (
@@ -247,17 +235,8 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
     assert messages_response.status_code == 200, messages_response.text
     messages = messages_response.json()["data"]["items"]
     assert last_assistant_message(messages) == EXPECTED_FINAL_TEXT
-    assistant_message = next(
-        message for message in reversed(messages) if message.get("role") == "assistant"
-    )
-    assert assistant_message["metadata"]["provider_id"] == "backup_3"
-    assert assistant_message["metadata"]["custom_llm_provider"] == "openai"
 
-    logs_response = await client.get(
-        f"/api/v1/sessions/{session_id}/llm-request-logs"
-    )
-    assert logs_response.status_code == 200, logs_response.text
-    logs = logs_response.json()["data"]
+    logs = await read_llm_request_logs(client, session_id)
     assert len(logs) == 2
     assert all(log["job_id"] == job_id for log in logs)
     upstream_attempts = [
@@ -269,12 +248,11 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
         "aresponses",
     ]
     assert all(attempt["provider"] == "openai" for attempt in upstream_attempts)
-    assert all(attempt["model"] == "gpt-5.6-luna" for attempt in upstream_attempts)
-    assert all(
-        attempt["api_base"] == "https://www.cctq.ai/v1/responses"
-        for attempt in upstream_attempts
-    )
-    assert upstream_attempts[0]["request"]["input"][-1]["type"] == "message"
+    cassette = scenario.cassette
+    for attempt, interaction in zip(upstream_attempts, cassette.interactions, strict=True):
+        assert attempt["model"] == interaction.request.match["model"]
+        assert attempt["api_base"] == interaction.request.url
+    assert upstream_attempts[0]["request"]["input"][-1]["role"] == "user"
     assert upstream_attempts[1]["request"]["input"][-1]["type"] == "function_call_output"
     assert "# 统一测试工作区" in str(upstream_attempts[1]["request"]["input"][-1]["output"])
     assert upstream_attempts[0]["response"]["output"][0]["type"] == "reasoning"
@@ -296,8 +274,13 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
         "encrypted-reasoning-tool-2"
     )
     assert [
-        item["type"] for item in upstream_attempts[1]["request"]["input"]
-    ] == ["message", "message", "reasoning", "function_call", "function_call_output"]
+        item.get("type", "message") for item in upstream_attempts[1]["request"]["input"]
+    ] == cassette.interactions[1].request.match["input_types"]
+    replayed_reasoning = next(
+        item for item in upstream_attempts[1]["request"]["input"] if item.get("type") == "reasoning"
+    )
+    first_reasoning = upstream_attempts[0]["response"]["output"][0]
+    assert replayed_reasoning["summary"] == first_reasoning["summary"]
 
     review["observed"] = {
         "session_id": session_id,
@@ -305,7 +288,7 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
         "job_status": job["status"],
         "trace_event_types": event_types,
         "trace_reasoning": reasoning_trace_texts,
-        "assistant_text": assistant_message["content"],
+        "assistant_text": last_assistant_message(messages),
         "tool_call_start": tool_start_payload,
         "tool_call_end": {
             "tool_name": tool_end_payload["tool_name"],
@@ -315,8 +298,9 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
         "upstream_tool_result_preview": str(
             upstream_attempts[1]["request"]["input"][-1]["output"]
         )[:120],
+        "replayed_summary": replayed_reasoning["summary"],
         "trace_contains_tool_call": (
-            "tool_call_start" in event_types and "tool_call_end" in event_types
+            "tool.started" in event_types and "tool.completed" in event_types
         ),
         "llm_request_log_count": len(logs),
         "upstream": [
@@ -325,7 +309,7 @@ async def test_responses_replay_records_reasoning_and_tool_call_loop(
                 "provider": attempt["provider"],
                 "model": attempt["model"],
                 "api_base": attempt["api_base"],
-                "input_last_type": attempt["request"]["input"][-1]["type"],
+                "input_last_type": attempt["request"]["input"][-1].get("type", "message"),
                 "response_output_types": [
                     item["type"] for item in attempt["response"]["output"]
                 ],

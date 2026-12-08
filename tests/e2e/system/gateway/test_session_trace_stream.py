@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-import time
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import pytest
+from websockets.asyncio.client import connect
 
 from app.core.path_utils import get_session_path_resolver
 from app.schemas.event import JobStartedEvent, JobStartedPayload
-from app.services.infrastructure.trace_event_store import TraceEventStore
-from tests.support.ports import e2e_port_block_for_file
+from app.services.infrastructure.session_trace.store import TraceEventStore
+from tests.support.api_helpers import running_job_dispatch_snapshot
+from tests.support.ports import e2e_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -25,7 +27,7 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
     e2e_workspace_root_path: str,
 ) -> None:
     workspace_root = Path(e2e_workspace_root_path).resolve()
-    gateway_port = e2e_port_block_for_file(Path(request.node.fspath)).port(20)
+    gateway_port = e2e_ports_for_file(Path(request.node.fspath)).port(20)
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=None,
@@ -40,7 +42,7 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
         ) as client:
             create_response = await client.post(
                 "/api/v1/sessions",
-                json={"title": "SSE 心跳 E2E"},
+                json={"title": "Trace 心跳 E2E"},
             )
             assert create_response.status_code == 200, create_response.text
             session_id = create_response.json()["data"]["session_id"]
@@ -50,28 +52,25 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
             trace_store = TraceEventStore(
                 sessions_dir=workspace_root / ".boxteam" / "sessions"
             )
-            for index in range(2):
+            records = ["evt_gateway_page_0", "evt_gateway_page_1", event_id]
+            for recorded_id in records:
                 await trace_store.append(
                     session_id,
                     JobStartedEvent(
-                        event_id=f"evt_gateway_page_{index}",
+                        event_id=recorded_id,
                         job_id="job_gateway_sse_cursor",
                         agent_id="default",
                         timestamp=datetime.now(UTC),
-                        payload=JobStartedPayload(session_id=session_id, thread_id=thread_id),
+                        payload=JobStartedPayload(
+                            session_id=session_id,
+                            thread_id=thread_id,
+                            dispatch=running_job_dispatch_snapshot(
+                                session_id, thread_id, "job_gateway_sse_cursor",
+                                queued_job_count=0, queue_snapshot_version=0,
+                            ),
+                        ),
                     ),
                 )
-            await trace_store.append(
-                session_id,
-                JobStartedEvent(
-                    event_id=event_id,
-                    job_id="job_gateway_sse_cursor",
-                    agent_id="default",
-                    timestamp=datetime.now(UTC),
-                    payload=JobStartedPayload(session_id=session_id, thread_id=thread_id),
-                ),
-            )
-
             trace_response = await client.get(
                 f"/api/v1/sessions/{session_id}/traces",
                 params={"limit": 1},
@@ -80,7 +79,7 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
             trace_page = trace_response.json()["data"]
             assert [event["event_id"] for event in trace_page["items"]] == [event_id]
             assert trace_page["has_more"] is True
-            assert trace_page["next_cursor"].startswith("tp1.")
+            assert trace_page["next_cursor"]
 
             older_response = await client.get(
                 f"/api/v1/sessions/{session_id}/traces",
@@ -106,35 +105,32 @@ async def test_gateway_preserves_trace_cursor_and_relays_idle_heartbeat(
             assert stale_detail["code"] == "trace_cursor_gone"
             assert stale_detail["requested_cursor"] == "evt_missing_cursor"
 
-            started_at = time.monotonic()
-            lines_before_heartbeat: list[str] = []
-            heartbeat_received = False
-            async with asyncio.timeout(20.0):
-                async with client.stream(
-                    "GET",
-                    f"/api/v1/sessions/{session_id}/traces/stream",
-                    headers={"Last-Event-ID": event_id},
-                ) as stream_response:
-                    assert stream_response.status_code == 200
-                    assert stream_response.headers["cache-control"] == "no-cache"
-                    assert stream_response.headers["x-accel-buffering"] == "no"
-                    assert stream_response.headers[
-                        "x-boxteam-route-revision"
-                    ].startswith("gw_")
-                    assert stream_response.headers["x-request-id"]
-                    async for line in stream_response.aiter_lines():
-                        if not line:
-                            continue
-                        if line == ": heartbeat":
-                            heartbeat_received = True
-                            break
-                        lines_before_heartbeat.append(line)
-
-            assert heartbeat_received is True
-            assert time.monotonic() - started_at < 20.0
-            assert lines_before_heartbeat == [], (
-                "Last-Event-ID 之后不应重放旧 Trace: "
-                f"{lines_before_heartbeat}"
-            )
+            async with (asyncio.timeout(20.0),
+                        connect(f"ws://127.0.0.1:{gateway.port}/api/gateway/realtime", proxy=None) as socket):
+                await socket.send(json.dumps({"type": "auth", "token": LOCAL_TOKEN_HEADERS["X-Local-Token"]}))
+                ready = json.loads(await socket.recv())
+                assert ready["type"] == "ready"
+                path = f"/api/v1/sessions/{session_id}/traces/stream"
+                await socket.send(json.dumps({"type": "subscribe", "subscription_id": 1, "path": path}))
+                opened = json.loads(await socket.recv())
+                assert opened["type"] == "headers" and opened["status"] == 200
+                headers = opened["headers"]
+                assert headers["content-type"] == "application/x-ndjson"
+                assert headers["cache-control"] == "no-cache"
+                assert headers["x-accel-buffering"] == "no"
+                route_revision = headers["x-boxteam-route-revision"]
+                assert route_revision
+                assert headers["x-request-id"] != ready["request_id"]
+                for recorded_id in records:
+                    frame = json.loads(await socket.recv())
+                    assert frame["subscription_id"] == 1 and frame["event"] == "trace"
+                    assert frame["data"]["event_id"] == recorded_id
+                await socket.send(json.dumps({"type": "unsubscribe", "subscription_id": 1}))
+                await socket.send(json.dumps({"type": "subscribe", "subscription_id": 2, "path": path,
+                                              "headers": {"Last-Event-ID": frame["id"]}}))
+                resumed = json.loads(await socket.recv())
+                assert (resumed["type"], resumed["status"], resumed["subscription_id"]) == ("headers", 200, 2)
+                assert resumed["headers"]["x-boxteam-route-revision"] == route_revision
+                assert json.loads(await socket.recv()) == {"type": "heartbeat", "subscription_id": 2}
     finally:
         close_gateway_process(gateway)

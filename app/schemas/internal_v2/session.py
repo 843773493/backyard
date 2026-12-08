@@ -3,14 +3,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.core.session_catalog_store.contracts import (
+from app.domain.session_catalog import (
     SessionGenerationOriginDTO,
     SessionKind,
 )
 from app.schemas.canonical_params import CanonicalThreadId
 
+from .agent import ModelPlanId
 from .common import TimestampedDTO
 from .session_context import (
     SessionContextScope,
@@ -18,7 +19,7 @@ from .session_context import (
     SessionResourceIdentity,
 )
 from .session_resource import SessionResourceKind
-from .team import TeamBoardDTO
+from .team import TeamBoardSummaryDTO
 from .workspace_resource import WorkspaceResourceDTO
 
 TitleSource = Literal["default", "user", "auto"]
@@ -34,6 +35,7 @@ class SessionCreateRequest(BaseModel):
     title: str | None = "新会话"
     agent_id: str | None = None
     folder_id: str | None = None
+    operation_id: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class ForkItemSelector(BaseModel):
@@ -115,6 +117,16 @@ class SessionForkResourceResult(BaseModel):
     )
 
 
+class SessionForkBranchContext(BaseModel):
+    """用户分支的独立上下文；空对象也启用历史参考边界。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instructions: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+
 class SessionForkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -128,9 +140,13 @@ class SessionForkRequest(BaseModel):
     target_container_uri: str = Field(min_length=1, description="创建容器 URI；结果 thread_uri/thread_id 才是实际新目标 Thread。")
     creation_kind: SessionForkCreationKind = "new_child_thread"
     title: str | None = None
+    reset_fork_number: bool = Field(default=False, exclude_if=lambda value: not value)
     relationship: Literal["detached", "pinned"] = "detached"
     resources: list[SessionForkResourceChoice] = Field(default_factory=list)
     goal: SessionForkGoalSelection | None = None
+    target_agent_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    persistent_task_ids: list[str] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
+    branch_context: SessionForkBranchContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_fork_point(self) -> Self:
@@ -142,6 +158,8 @@ class SessionForkRequest(BaseModel):
             raise ValueError("full_rollout_copy 不能携带截断锚点")
         if self.creation_kind == "new_child_thread" and self.goal is not None:
             raise ValueError("Goal 只能在显式创建新 Session main 时继承")
+        if self.creation_kind == "new_child_thread" and self.target_agent_id is not None:
+            raise ValueError("只能为新会话指定目标 Agent")
         identities = [
             ("uri", choice.resource_uri) if choice.owner_reference is None else
             (choice.owner_reference.kind, choice.owner_reference.workspace_id, choice.owner_reference.resource_id)
@@ -149,6 +167,8 @@ class SessionForkRequest(BaseModel):
         ]
         if len(set(identities)) != len(identities):
             raise ValueError("同一 fork resource 不能重复选择")
+        if len(set(self.persistent_task_ids)) != len(self.persistent_task_ids):
+            raise ValueError("同一持续任务不能重复复制")
         return self
 
     @property
@@ -178,26 +198,76 @@ class SessionForkSourcePointDTO(BaseModel):
     anchor_item_id: str | None = Field(description="所选范围的有效截止 item；完整历史或无默认点击锚点时为空。")
     child_container_uri: SessionContextURI
     main_container_uri: SessionContextURI
-    title: str = Field(description="新目标名称的可编辑预填值，不是来源 Session 名称。")
+    title: str = Field(description="下一分支名称的预览；提交时由来源 Thread 分配实际编号。")
+    source_title: str = Field(description="来源 Thread 的显示名称。")
     goal_available: bool = Field(description="来源 Session 是否有可选 Goal，不表示已经继承到目标。")
+    source_agent_id: str
     resources: list[SessionForkResourceSourceDTO]
     resource_mode: SessionForkMode
     resource_anchor_mode: Literal["inclusive", "before"]
     live_resources: list[WorkspaceResourceDTO] = Field(default_factory=list)
+    anchor_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    anchor_preview: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class SessionUpdateRequest(BaseModel):
+class ArchiveOperationDTO(BaseModel):
+    operation_id: str
+    sequence: int
+    state: Literal["running", "committed", "rejected", "cancelled", "dependency_failed"]
+    receipt_revision: int
+    error_detail: str | None = None
+
+
+class ThreadSelectionDTO(BaseModel):
+    session_id: str
+    thread_id: str
+    agent_id: str
+    model_plan_id: ModelPlanId
+    revision: int
+    session_node_revision: int | None = None
+    thread_catalog_revision: int | None = None
+    session_archived_at: datetime | None = None
+    archived_at: datetime | None = None
+    session_archive_operation: ArchiveOperationDTO | None = None
+    thread_archive_operation: ArchiveOperationDTO | None = None
+
+
+class ThreadArchiveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    agent_id: str | None = None
-    provider_id: str | None = None
+    archived: bool
+    operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
+    expected_session_node_revision: int = Field(ge=1)
+    expected_thread_catalog_revision: int = Field(ge=1)
+
+
+class ThreadArchiveResultDTO(BaseModel):
+    selection: ThreadSelectionDTO
+    operation: ArchiveOperationDTO
+
+
+class ThreadSelectionUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    agent_id: str | None = Field(default=None, min_length=1)
+    model_plan_id: ModelPlanId | None = None
+    use_agent_default: bool = False
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        if self.model_plan_id is not None and self.use_agent_default:
+            raise ValueError("显式模型方案与采用 Agent 默认互斥")
+        if self.agent_id is None and self.model_plan_id is None and not self.use_agent_default:
+            raise ValueError("请选择 Agent、模型方案或采用默认")
+        return self
 
 
 class SessionDTO(TimestampedDTO):
     """Session catalog 投影；导航祖先、fork 来源及会话时间各有独立来源。"""
 
     created_at: datetime = Field(description="Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。")
-    updated_at: datetime = Field(description="catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。")
+    updated_at: datetime = Field(description="catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。")
     session_id: str
     workspace_id: str
     resource_identity: SessionResourceIdentity
@@ -205,8 +275,8 @@ class SessionDTO(TimestampedDTO):
     scope: SessionContextScope
     title: str
     title_source: TitleSource = "default"
-    current_agent_id: str
-    current_provider_id: str | None = None
+    node_revision: int | None = None
+    archived_at: datetime | None = None
     parent_session_id: str | None = Field(default=None, description="catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。")
     context_source_session_id: str | None = Field(default=None, description="创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。")
     kind: SessionKind = "normal"
@@ -236,6 +306,7 @@ class SessionForkExportReleaseDTO(BaseModel):
 
 class SessionForkResultDTO(BaseModel):
     session: SessionDTO = Field(description="实际目标 Thread 所属的完整目标 Session；不表示应切换主会话。")
+    title: str = Field(description="实际创建时冻结的分支名称。")
     thread_id: str = Field(description="实际新目标 Thread 的稳定身份。")
     thread_uri: SessionContextURI = Field(description="实际新目标 Thread URI，区别于请求的创建容器 URI。")
     target_gateway_id: str = Field(min_length=1, description="实际发布目标的稳定 Gateway 身份；客户端据此匹配已登记路由，不自行解析 URI。")
@@ -248,6 +319,16 @@ class SessionForkResultDTO(BaseModel):
     resources: list[SessionForkResourceResult] = Field(default_factory=list)
     goal_id: str | None = None
     export_release: SessionForkExportReleaseDTO | None = None
+    pending_persistent_tasks: dict[str, str] = Field(default_factory=dict)
+
+
+class SessionForkOriginDTO(BaseModel):
+    source_uri: str
+    source_title: str | None = None
+    anchor_preview: str | None = None
+    mode: SessionForkMode
+    anchor_mode: Literal["inclusive", "before"]
+    pending_persistent_tasks: list[str] = Field(default_factory=list)
 
 
 class ChildThreadBlockerDTO(BaseModel):
@@ -265,6 +346,7 @@ class ChildThreadRuntimeDTO(BaseModel):
 
 
 class ChildThreadSummaryDTO(BaseModel):
+    archive_operation: ArchiveOperationDTO | None = None
     """owner Session 内 durable child thread 的只读投影。
 
     数据来自 owner session-control.sqlite 的 thread_catalog（child
@@ -288,13 +370,14 @@ class ChildThreadSummaryDTO(BaseModel):
     runtime: ChildThreadRuntimeDTO | None = None
     report_execution_id: str | None = None
     report_status: str | None = None
+    report_turn_id: str | None = None
 
 
 class ChildThreadListDTO(BaseModel):
     parent_session_id: str
     items: list[ChildThreadSummaryDTO] = Field(default_factory=list)
     total: int
-    teams: list[TeamBoardDTO] = Field(default_factory=list)
+    teams: list[TeamBoardSummaryDTO] = Field(default_factory=list)
 
 
 class SessionMainThreadDTO(BaseModel):
@@ -302,6 +385,10 @@ class SessionMainThreadDTO(BaseModel):
 
     session_id: str
     thread_id: str = Field(min_length=1)
+
+
+class SessionCreatedDTO(SessionDTO):
+    initial_thread_selection: ThreadSelectionDTO
 
 
 class SessionInformationWorkspaceDTO(BaseModel):
@@ -315,13 +402,11 @@ class SessionInformationSessionDTO(BaseModel):
     session_id: str
     workspace_id: str
     title: str = Field(max_length=512)
-    current_agent_id: str
-    current_provider_id: str | None = None
     parent_session_id: str | None = Field(default=None, description="catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。")
     context_source_session_id: str | None = Field(default=None, description="创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。")
     kind: SessionKind
     created_at: datetime = Field(description="Session 创建 intent 冻结并由 catalog 投影的 UTC 创建时刻；导航改名和移动不重写。")
-    updated_at: datetime = Field(description="catalog 记录的 Session 配置最近一次更新 UTC 时刻；初建等于 created_at，导航改名和移动不推进。")
+    updated_at: datetime = Field(description="catalog 记录的 Session UTC 时间；导航改名、移动与 Thread 改选不推进。")
     title_truncated: bool = False
 
 
@@ -417,6 +502,7 @@ class SessionInterruptResultDTO(BaseModel):
     session_id: str
     thread_id: CanonicalThreadId
     job_id: str
+    execution_id: str
     status: str
     interrupt_request_id: str
     phase: str
@@ -426,6 +512,8 @@ class SessionInterruptResultDTO(BaseModel):
 
 class SessionCompactResultDTO(BaseModel):
     session_id: str
+    thread_id: str
+    task_id: str | None = None
     status: Literal["scheduled", "compacted", "skipped"]
     message: str
     before_message_count: int
@@ -436,6 +524,16 @@ class SessionCompactResultDTO(BaseModel):
     summary: str | None = None
     strategy: Literal["cache_preserving", "cache_replacement"] | None = None
     compacted_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ThreadCompactionStatusDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    thread_id: str
+    status: Literal["idle", "waiting", "compressing", "scheduled", "generating", "ready", "failed"]
+    task_id: str | None = None
+    error: str | None = None
 
 
 class SessionSkillUntrackRequest(BaseModel):

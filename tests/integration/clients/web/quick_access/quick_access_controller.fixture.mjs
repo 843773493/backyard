@@ -6,20 +6,26 @@ import { QuickAccessController } from '../../../../../src/clients/workbench/upst
 
 /** 运行同一源码转换后的原 Controller；只替换 Picker 事件和读取服务边界。 */
 export async function quickAccessControllerContract({ action, canPickMany }) {
-  const lifetime = new DisposableStore(), changes = lifetime.add(new Emitter()), hides = lifetime.add(new Emitter());
-  const accepts = lifetime.add(new Emitter()), willAccept = lifetime.add(new Emitter());
+  const lifetime = new DisposableStore();
+  let visiblePicker;
   let readerCancelled = 0, providerDisposed = 0, executions = 0;
   const items = [{ label: 'alpha.txt' }, { label: 'beta.txt' }];
-  const picker = {
-    value: '', items: [], selectedItems: [], activeItems: [], canSelectMany: false,
-    onDidChangeValue: changes.event, onDidHide: hides.event, onDidAccept: accepts.event, onWillAccept: willAccept.event,
-    show() {}, hide() { hides.fire(); }, dispose() {},
-    accept() {
-      let vetoed = false;
-      willAccept.fire({ veto() { vetoed = true; } });
-      if (!vetoed) accepts.fire({ inBackground: false });
-    },
-  };
+  function createQuickPick() {
+    const changes = lifetime.add(new Emitter()), hides = lifetime.add(new Emitter());
+    const accepts = lifetime.add(new Emitter()), willAccept = lifetime.add(new Emitter());
+    return {
+      value: '', items: [], selectedItems: [], activeItems: [], canSelectMany: false,
+      onDidChangeValue: changes.event, onDidHide: hides.event, onDidAccept: accepts.event, onWillAccept: willAccept.event,
+      show() { visiblePicker?.hide(); visiblePicker = this; },
+      hide() { visiblePicker = undefined; hides.fire(); },
+      dispose() {},
+      accept() {
+        let vetoed = false;
+        willAccept.fire({ veto() { vetoed = true; } });
+        if (!vetoed) accepts.fire({ inBackground: false });
+      },
+    };
+  }
   const prefix = '_controller-contract ';
   class Provider {
     provide(picker, token) {
@@ -32,11 +38,13 @@ export async function quickAccessControllerContract({ action, canPickMany }) {
     }
   }
   lifetime.add(Registry.as(Extensions.Quickaccess).registerQuickAccessProvider({ prefix, ctor: Provider }));
-  const controller = lifetime.add(new QuickAccessController({ createQuickPick: () => picker },
-    { createInstance: ctor => new ctor() }, { contextMatchesRules: () => true, getContextKeyValue: () => undefined }, {}));
+  const controller = lifetime.add(new QuickAccessController({ createQuickPick },
+    { createInstance: ctor => new ctor() }, { contextMatchesRules: () => true, getContextKeyValue: () => undefined }, {}, { activeGroup: { id: 1 } }));
   const options = { canPickMany, preserveValue: true, enabledProviderPrefixes: [prefix], providerOptions: { fileSearchDelegate: {} } };
   try {
+    if (action === 'replace') controller.show(prefix, options);
     const pending = action === 'show' ? controller.show(prefix, options) : controller.pick(prefix, options);
+    const picker = visiblePicker;
     picker.activeItems = [items[0]];
     picker.selectedItems = action === 'cancel' && !canPickMany ? [] : canPickMany && action !== 'show' ? items : [items[0]];
     if (action === 'cancel') picker.hide();

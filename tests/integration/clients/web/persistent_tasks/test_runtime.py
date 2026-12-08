@@ -14,7 +14,7 @@ from tests.integration.clients.web.persistent_tasks.test_management import (
     product_case as product_case,  # noqa: PLC0414
 )
 from tests.integration.clients.web.persistent_tasks.test_management import (
-    recovery_case as recovery_case,  # noqa: PLC0414
+    product_workspace as product_workspace,  # noqa: PLC0414
 )
 from tests.support.api_helpers import create_session
 from tests.support.mcp.http_endpoint import (
@@ -40,7 +40,7 @@ async def test_runtime_recovery_pause_and_worker_failure_are_visible(
                 "condition": {"type_id": "builtin.always", "version": "1"},
                 "context": {"type_id": "builtin.literal", "version": "1", "content": "恢复期间的新触发"},
                 "action": {"type_id": "builtin.runtime_source", "version": "1", "target_uri": uri,
-                           "delivery_mode": "context_only", "delivery_policy": "after_turn"},
+                           "delivery_mode": "context_only", "queue_dispatch_policy": "after_execution"},
                 "policies": {"completion": "continuous", "misfire": "skip", "match_mode": "each_match"},
             },
         })

@@ -25,16 +25,16 @@ NOT_FOUND = NotFoundError(f"Session {MISSING} not found")
 class _MissingSessionStore:
     """MessageStreamStore 只实现本测试触及的入口，均按会话缺失失败。"""
 
-    async def existing_stream_ids(self, *, session_id: str, thread_id: str, turn_ids: list[str]):
-        raise CATALOG_KEY_ERROR
-
     async def open_existing(
-        self, *, session_id: str, thread_id: str, turn_id: str, turn_stream_id=None
+        self, *, session_id: str, thread_id: str, turn_id: str, turn_stream_id=None, execution_id=None
     ):
         raise CATALOG_KEY_ERROR
 
 
 class _MissingSessionService:
+    async def resolve_thread(self, session_id: str, thread_id: str):
+        raise CATALOG_KEY_ERROR
+
     async def ensure_trace_cursor(self, session_id: str, after_event_id, *, thread_id=None) -> None:
         raise NOT_FOUND
 
@@ -59,7 +59,7 @@ class _MissingChangesService:
 
 
 class _MissingReplayService:
-    async def replay(self, session_id: str, target_message_id: str, request):
+    async def replay_message(self, session_id: str, target_message_id: str, request):
         raise CATALOG_KEY_ERROR
 
     async def replay_turn(self, session_id: str, turn_id: str, request):
@@ -67,14 +67,15 @@ class _MissingReplayService:
 
 
 @pytest.mark.asyncio
-async def test_message_stream_availability_maps_missing_session_to_404() -> None:
+async def test_thread_transcript_maps_missing_session_to_404() -> None:
     with pytest.raises(HTTPException) as captured:
-        await message_stream_api.get_message_stream_availability(
+        await message_stream_api.thread_transcript_events(
             MISSING,
-            turn_ids=["turn_x"],
             thread_id="thr_00000000400070008000000000000002",
             _="local",
-            request_id="req",
+            request=_request_stub(),
+            service=_MissingSessionService(),
+            history=None,
             store=_MissingSessionStore(),
         )
 

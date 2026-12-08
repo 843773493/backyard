@@ -42,7 +42,7 @@ describe("发布版安装入口", () => {
         launcherTarball,
         runtimeTarball,
       ],
-      buildScript: path.join(fixtureProjectRoot, "scripts", "release", "package-linux-x64.mjs"),
+      buildScript: path.join(fixtureProjectRoot, "scripts", "release", "package-runtime.mjs"),
       buildResult: path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "build-result.json"),
     });
   });

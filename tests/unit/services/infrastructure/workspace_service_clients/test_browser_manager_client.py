@@ -123,7 +123,8 @@ async def test_malformed_list_and_grant_fail_at_protocol_boundary(
         else:
             await browser_manager_client.issue_transport_grant("browser_1", owner_revision=1, association=None)
     assert str(caught.value) == f"浏览器管理器响应协议错误: stage={stage}；请查看工作区浏览器服务日志"
-    assert any(isinstance(record.args, tuple) and record.args[-1] == response for record in caplog.records)
+    diagnostic, = [record for record in caplog.records if "Browser 传输响应协议错误" in record.getMessage()]
+    assert diagnostic.args[-1] == (response if operation == "list" else None)
 
 
 @pytest.mark.asyncio

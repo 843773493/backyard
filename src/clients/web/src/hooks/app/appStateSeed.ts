@@ -1,9 +1,6 @@
 import { createDefaultWebUiSettings } from "../../state/uiSettings/preferences";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import type { AppState } from "../../types/frontend";
-import {
-  readUnreadSessionKeys,
-} from "../../state/storage";
 
 // 首次渲染只用默认展示设置；异步引导随后从浏览器 IndexedDB 读取偏好。
 export const INITIAL_APP_STATE: AppState = {
@@ -25,9 +22,9 @@ export const INITIAL_APP_STATE: AppState = {
   sessions: [],
   sessionAttachmentSummaries: new Map(),
   currentSession: null,
+  threadSelection: null,
   currentSessionWorkspaceId: null,
   turnTimelinesBySession: new Map(),
-  traceEvents: [],
   messageStreamsByTurnStream: new Map(),
   llmRequestLogs: [],
   llmRequestLogsLoadedAt: null,
@@ -46,8 +43,8 @@ export const INITIAL_APP_STATE: AppState = {
   eventQueuesBySession: new Map(),
   sessionTraceHistoryBySession: new Map(),
   pendingConversations: new Map(),
+  pendingQueueVersions: new Map(),
   activeJobIdsBySession: new Map(),
-  unreadSessionKeys: readUnreadSessionKeys(),
   status: "准备就绪",
   error: null,
   isBootstrapping: true,
@@ -63,6 +60,9 @@ export const INITIAL_APP_STATE: AppState = {
   lastCompactResult: null,
   currentGoal: null,
   currentGoalSessionId: null,
+  currentGoalControlRevision: 0,
+  currentGoalSyncVersion: 0,
+  sessionExecutionSyncError: null,
   goalLoading: false,
   goalError: null,
 };

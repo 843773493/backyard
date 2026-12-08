@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from app.core.exceptions import NotFoundError
 from app.core.failures import failure_detail
 from app.core.trace_middleware import get_current_gateway_id
-from app.domain.itemized.execution_admission import UserExecutionIdentity
+from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.schemas.internal_v2.generator_import import (
     LegacyGenerationRun,
     SessionGeneratorImportRequest,
@@ -137,7 +137,7 @@ async def _run(runtime: PersistentTaskRuntime, request: SessionGeneratorImportRe
                 if len(matches) > 1:
                     raise RuntimeError("旧生成器身份对应多个会话，不能猜测迁移目标")
                 session_id = matches[0][0] if matches else None
-            identity = UserExecutionIdentity(**record["dispatched_execution_identity"]) if record.get("dispatched_execution_identity") else None
+            identity = TurnExecutionIdentity(**record["dispatched_execution_identity"]) if record.get("dispatched_execution_identity") else None
             message = None
             thread_id = None
             if session_id is not None and not terminal:
@@ -165,7 +165,7 @@ async def _run(runtime: PersistentTaskRuntime, request: SessionGeneratorImportRe
                         else:
                             if admission.turn_id is None:
                                 raise RuntimeError("旧生成器执行不是用户消息准入")
-                            found = UserExecutionIdentity(job_id=admission.job_id, turn_id=admission.turn_id,
+                            found = TurnExecutionIdentity(job_id=admission.job_id, turn_id=admission.turn_id,
                                                           admission_idempotency_key=admission.admission_idempotency_key)
                             if identity is not None and identity != found:
                                 raise RuntimeError("旧生成器执行引用与canonical身份冲突")

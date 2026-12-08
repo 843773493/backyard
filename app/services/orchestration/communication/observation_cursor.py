@@ -15,11 +15,9 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservationError,
-    canonical_json,
-)
+from app.core.session_control_communication_ledger.observations import canonical_json
 from app.core.session_control_store import SessionControlStore
+from app.domain.communication_observation import RemoteObservationError
 from app.services.business.communication.addresses import GlobalThreadAddress
 
 

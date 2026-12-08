@@ -6,11 +6,12 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    field_validator,
 )
 
+from app.schemas.internal_v2.session_navigation.operations import validate_operation_id
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryRevisionDTO,
-    WorkspaceFileListDTO,
     WorkspaceFileMutationIntentDTO,
     WorkspaceFileURI,
 )
@@ -26,6 +27,7 @@ class WorkspaceDTO(_WorkspaceMetadataDTO):
     project_type: str | None = None
     git: dict[str, Any] = Field(default_factory=dict)
     runtime: dict[str, Any] = Field(default_factory=dict)
+    data_directory: str | None = Field(default=None, description="所属工作区在目标机器上的业务数据展示位置，不作资源定位")
 
 
 class WorkspaceContextDTO(_WorkspaceMetadataDTO):
@@ -105,7 +107,15 @@ class WorkspaceFileCopyRequest(BaseModel):
 
 class WorkspaceFileWatchRequest(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=100)
-    after_event_id: int | None = Field(default=None, ge=0)
+    operation_ids: list[str] = Field(default_factory=list, max_length=100)
+    expected_workspace_id: str = ""
+
+    @field_validator("operation_ids")
+    @classmethod
+    def validate_operation_ids(cls, values: list[str]) -> list[str]:
+        for value in values:
+            validate_operation_id(value)
+        return values
 
 
 class WorkspaceFileChangeDTO(BaseModel):
@@ -117,9 +127,8 @@ class WorkspaceFileChangeBatchDTO(BaseModel):
     changes: list[WorkspaceFileChangeDTO]
     overflow: bool
     directories: list[WorkspaceDirectoryRevisionDTO] = Field(default_factory=list)
-    event_id: int = Field(default=0, ge=0)
     invalidated_roots: list[WorkspaceFileURI] = Field(default_factory=list)
-    snapshots: list[WorkspaceFileListDTO] = Field(default_factory=list)
+    operation_ids: list[str] = Field(default_factory=list)
 
 
 class WorkspaceFileRevealDTO(BaseModel):

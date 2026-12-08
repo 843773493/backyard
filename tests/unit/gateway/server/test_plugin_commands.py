@@ -140,12 +140,12 @@ async def test_publication_subscription_updates_permissions_and_finishes_revoked
         assert start["type"] == "http.response.start" and start["status"] == 200
         first = await asyncio.wait_for(outgoing.get(), 3)
         assert first["type"] == "http.response.body"
-        initial = json.loads(first["body"].decode().split("data: ", 1)[1])
+        initial = json.loads(first["body"].decode())["data"]
         assert initial["publications"][0]["registrations"] == []
         app.state.federation_policy_store.publish({"rules": [{"capability": "service_plugin_runtime_manage", "effect": "deny"}]})
         updated = await asyncio.wait_for(outgoing.get(), 3)
         assert updated["type"] == "http.response.body"
-        snapshot = json.loads(updated["body"].decode().split("data: ", 1)[1])
+        snapshot = json.loads(updated["body"].decode())["data"]
         assert snapshot["publications"][0]["registrations"][0]["registration_id"] == "registration"
         app.state.federation_policy_store.publish({"rules": [{"capability": "read", "effect": "deny"}]})
         final = await asyncio.wait_for(outgoing.get(), 3)

@@ -13,11 +13,8 @@ from app.schemas.search_federation import FederatedSearchRequest
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
 )
-from tests.integration.gateway.test_federated_search import Network
-from tests.integration.gateway.test_federated_search import (
-    network as network,  # noqa: PLC0414 - 沿当前测试路径隔离双后端、端口和运行产物。
-)
 from tests.support.api_helpers import create_session
+from tests.support.federated_search import FederatedSearchNetwork
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -26,22 +23,22 @@ from tests.support.processes.workspace import workspace_backend_id_for_root
 from tests.support.workspaces import prepare_default_test_workspace
 
 
-async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(network: Network) -> None:
-    gateway = await asyncio.to_thread(network.start)
-    origin = f"http://127.0.0.1:{network.gateway_port}"
+async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(federated_search_network: FederatedSearchNetwork) -> None:
+    gateway = await asyncio.to_thread(federated_search_network.start)
+    origin = f"http://127.0.0.1:{federated_search_network.gateway_port}"
     transport = GatewaySessionContextClient(gateway_url=origin,
         local_token_supplier=lambda: LOCAL_TOKEN_HEADERS["X-Local-Token"])
     observations = []
     expected_dispatch = {}
-    later_root = network.workspace / "later-offline-d"
+    later_root = federated_search_network.workspace / "later-offline-d"
     try:
         async with httpx.AsyncClient(base_url=origin, headers=LOCAL_TOKEN_HEADERS, timeout=25, trust_env=False) as client:
             gateway_id = (await client.get("/api/gateway/health")).json()["data"]["gateway_id"]
             listing = (await client.get("/api/gateway/workspaces", params={"check_health": False})).json()["data"]
             workspace_a, workspace_b, workspace_c = (
-                workspace_backend_id_for_root(root) for root in (network.workspace, network.secondary, network.stopped)
+                workspace_backend_id_for_root(root) for root in (federated_search_network.workspace, federated_search_network.secondary, federated_search_network.stopped)
             )
-            assert gateway_id == network.gateway_id
+            assert gateway_id == federated_search_network.gateway_id
             client.headers["X-BoxTeam-Target-Gateway-Id"] = gateway_id
             owners = {item["workspace_id"]: {"gateway_id": item["gateway_id"], "workspace_id": item["workspace_id"]}
                 for item in listing["items"]}
@@ -133,7 +130,7 @@ async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(net
                 fresh_identity=True)
             later_owner = {"gateway_id": gateway_id, "workspace_id": workspace_backend_id_for_root(later_root)}
             assert later_owner["workspace_id"] not in owners
-            control_root = network.gateway_home / "state/gateway"
+            control_root = federated_search_network.gateway_home / "state/gateway"
             with (
                 closing(GatewayStateStore(path=control_root / "gateway.sqlite")) as state,
                 closing(GatewayWorkspaceRegistry(gateway_id=gateway_id, storage_path=control_root / "workspaces.json", state_store=state)) as registry,
@@ -141,7 +138,7 @@ async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(net
                 registry.upsert(WorkspaceTarget(gateway_id=gateway_id, workspace_id=later_owner["workspace_id"],
                     name="Unrelated workspace", root_path=str(later_root), backend_url="", connection_kind="local",
                     desired_running=False), activate=False)
-            gateway = await asyncio.to_thread(network.start)
+            gateway = await asyncio.to_thread(federated_search_network.start)
 
             resumed = await search({"scope": {"mode": "resume", "scope": frozen}, "queries": [query],
                 "continuations": [{"branch": branch["branch"], "cursor": branch["cursor"]} for branch in original_branches]},
@@ -161,18 +158,18 @@ async def test_all_scope_keeps_removed_owner_and_excludes_later_registration(net
             refreshed = await search({"scope": {"mode": "all"}, "queries": [query]}, "req_scope_all_refreshed", [0])
             assert {owner["workspace_id"] for owner in refreshed[0]["scope"]["scope"]["owners"]} == {
                 owners[workspace_a]["workspace_id"], owners[workspace_c]["workspace_id"], later_owner["workspace_id"]}
-            assert not (network.stopped / ".boxteam/sessions").exists() and not (later_root / ".boxteam/sessions").exists()
+            assert not (federated_search_network.stopped / ".boxteam/sessions").exists() and not (later_root / ".boxteam/sessions").exists()
             assert not transport._http_client.cookies
     finally:
         await transport.aclose()
         if gateway is not None:
             await asyncio.to_thread(close_gateway_process, gateway)
-        (network.artifacts / "scope-registration-changes.json").write_text(json.dumps(observations, ensure_ascii=False, indent=2) + "\n")
-    logs = [(network.artifacts / f"backend-{index}.stderr.log").read_text(encoding="utf-8") for index in (0, 1)]
+        (federated_search_network.artifacts / "scope-registration-changes.json").write_text(json.dumps(observations, ensure_ascii=False, indent=2) + "\n")
+    logs = [(federated_search_network.artifacts / f"backend-{index}.stderr.log").read_text(encoding="utf-8") for index in (0, 1)]
     actual_dispatch = {request_id: [index for index, log in enumerate(logs) if any(
         f'request_id="{request_id}"' in line and "logger=uvicorn.access " in line for line in log.splitlines())]
         for request_id in expected_dispatch}
-    (network.artifacts / "actual-search-dispatch.json").write_text(json.dumps({
+    (federated_search_network.artifacts / "actual-search-dispatch.json").write_text(json.dumps({
         "expected": expected_dispatch, "actual": actual_dispatch,
     }, indent=2) + "\n")
     assert actual_dispatch == expected_dispatch

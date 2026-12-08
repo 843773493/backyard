@@ -70,17 +70,17 @@ async def test_waiting_admission_counts_toward_delete_drain(
     async with service.thread_input_admission("ses_admission", "main"):
         task = asyncio.create_task(contender())
         await waiting.wait()
-        assert service._session_preparations == {"ses_admission": 2}
+        assert service._preparations == {("ses_admission", "main"): 2}
         drain = asyncio.create_task(service.drain_preparations(["ses_admission"]))
         await asyncio.sleep(0)
         assert not drain.done()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert service._session_preparations == {"ses_admission": 1}
+        assert service._preparations == {("ses_admission", "main"): 1}
         assert not drain.done()
     await drain
-    assert not service._session_preparations
+    assert not service._preparations
     assert not service._thread_input_admission._entries
 
 

@@ -13,13 +13,11 @@ import pytest
 from app.core.workspace_identity import read_workspace_id
 from tests.support.plugin_package import install_plugin
 
-pytest_plugins = ("tests.integration.gateway.test_plugin_install_operations",)
-
 
 def test_workspace_package_uninstall_reports_external_owner_and_keeps_package(
-    source_gateway, integration_workspace_root_path: str, request: pytest.FixtureRequest,
+    plugin_control_gateway, integration_workspace_root_path: str, request: pytest.FixtureRequest,
 ) -> None:
-    client, context, _restart = source_gateway
+    client, context, _restart = plugin_control_gateway
     evidence: list[dict[str, object]] = []
 
     def exchange(method: str, path: str, body: dict[str, object] | None = None) -> httpx.Response:

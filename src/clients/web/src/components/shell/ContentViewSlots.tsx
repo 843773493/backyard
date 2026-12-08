@@ -1,9 +1,12 @@
+import { failureSummary } from "../../../../shared/core/failurePresentation";
+import { t } from '../../../../shared/core/i18n/index.js';
 import type { RequestLogNavigation } from "../../hooks/runtime/useRequestLogNavigation";
 import type { TraceNavigation } from "../../hooks/runtime/useTraceNavigation";
 import type { SessionViewState } from "../../state/sessionViewState";
 import {
   lazy,
   Suspense,
+  useContext,
   useEffect,
   useState,
   type ComponentProps,
@@ -11,10 +14,11 @@ import {
 } from "react";
 import BootstrapState from "./BootstrapState";
 import ChatPanel from "../panels/ChatPanel";
+import { TranscriptVisibilityContext } from "../chat/TranscriptViewContext";
 import { FRONTEND_EVENT_QUEUE_LIMIT } from "../../state/traceEvents";
 import type { SessionTurnTimeline } from "../../state/session/turnTimeline";
 import type {
-  LLMRequestLogRecord,
+  LLMRequestLogSummaryDTO,
   Session,
   SessionChangeset,
   SessionChangesSummary,
@@ -43,21 +47,21 @@ interface ContentViewSlotsProps extends Pick<
   ChatPanelProps,
   | "onLoadOlderMessages"
   | "onLoadNewerMessages"
+  | "onLoadLatestMessages"
   | "onLoadAroundTurn"
   | "onLoadTurnDetails"
-  | "onLoadToolDetails"
+  | "onRetainTurnBodies"
   | "onLoadAgentStateMessageRawContent"
-  | "onRetryHistory"
   | "onOpenChanges"
   | "onReplayTurn"
-  | "onRemovePending"
-  | "onChangePendingPolicy"
   | "onOpenAttachment"
   | "onForkConversation"
   | "onOpenChildReport"
   | "onViewStateChange"
   | "onViewStateRestoreStatus"
+  | "onNavigationNoticeChange"
   | "messageNavigation"
+  | "onCloseMessageNavigation"
   | "onViewportReady"
 > {
   error: string | null;
@@ -84,7 +88,7 @@ interface ContentViewSlotsProps extends Pick<
   onCloseTraceNavigation?: () => void;
   requestLogNavigation?: RequestLogNavigation;
   onCloseRequestLogNavigation?: () => void;
-  requestLogs: LLMRequestLogRecord[];
+  requestLogs: LLMRequestLogSummaryDTO[];
   requestLogsLoading: boolean;
   requestLogsError: string | null;
   requestLogsLoadedAt: string | null;
@@ -106,13 +110,14 @@ function ContentViewSlot({
   mountAfterFirstVisit?: boolean;
   children: ReactNode;
 }) {
+  const editorVisible = useContext(TranscriptVisibilityContext);
   const [hasBeenVisible, setHasBeenVisible] = useState(visible);
   const shouldRenderChildren = !mountAfterFirstVisit || hasBeenVisible || visible;
   const slotChildren = mountAfterFirstVisit ? (
     <Suspense
       fallback={
         <div className="empty-state" role="status">
-          正在加载面板...
+          {t('shell.bootstrap.panelLoading')}
         </div>
       }
     >
@@ -131,7 +136,9 @@ function ContentViewSlot({
       className={`content-view-slot${visible ? "" : " preserve-mounted-hidden"}`}
       hidden={!visible}
     >
-      {shouldRenderChildren ? slotChildren : null}
+      <TranscriptVisibilityContext.Provider value={editorVisible && visible}>
+        {shouldRenderChildren ? slotChildren : null}
+      </TranscriptVisibilityContext.Provider>
     </div>
   );
 }
@@ -174,34 +181,34 @@ export default function ContentViewSlots({
   sessionViewStates,
   onLoadOlderMessages,
   onLoadNewerMessages,
+  onLoadLatestMessages,
   onLoadAroundTurn,
   messageNavigation,
+  onCloseMessageNavigation,
   onViewportReady,
   onLoadTurnDetails,
-  onLoadToolDetails,
+  onRetainTurnBodies,
   onLoadAgentStateMessageRawContent,
-  onRetryHistory,
   onOpenChanges,
   onReplayTurn,
-  onRemovePending,
-  onChangePendingPolicy,
   onOpenAttachment,
   onForkConversation,
   onOpenChildReport,
   onViewStateChange,
   onViewStateRestoreStatus,
+  onNavigationNoticeChange,
 }: ContentViewSlotsProps) {
   if (error) {
     return (
-      <div className="empty-state error-state">
-        <div className="error-title">前端初始化失败</div>
-        <div className="error-message">{error}</div>
+      <div className="empty-state error-state bt-error-notice" role="alert">
+        <div className="error-title">{t('shell.bootstrap.failed')}</div>
+        <div className="error-message failure-summary">{failureSummary(error)}</div>
         <button
           type="button"
-          className="error-retry-button"
+          className="button-with-icon bt-error-action"
           onClick={() => void onRetryGatewayState().catch(() => undefined)}
         >
-          重新加载工作区
+          {t('shell.bootstrap.reloadWorkspace')}
         </button>
       </div>
     );
@@ -256,6 +263,8 @@ export default function ContentViewSlots({
       </ContentViewSlot>
       <ContentViewSlot visible={contentView === "requests"} mountAfterFirstVisit>
         <RequestLogPanel
+          key={activeSessionCacheKey}
+          apiPort={apiPort} workspaceId={workspaceId}
           navigation={requestLogNavigation} onCloseNavigation={onCloseRequestLogNavigation}
           logs={requestLogs}
           loading={requestLogsLoading}
@@ -281,26 +290,26 @@ export default function ContentViewSlots({
           loadingOlderMessages={activeTurnTimeline?.loadingBefore ?? false}
           hasNewerMessages={activeTurnTimeline?.hasAfter ?? false}
           loadingNewerMessages={activeTurnTimeline?.loadingAfter ?? false}
+          // 缓存可以先画，但只有本次历史 reader 校验并接管后才能消费定位意图。
           historyLoading={hasActiveSession && (
-            !activeTurnTimeline || activeTurnTimeline.phase === "bootstrapping"
+            !activeTurnTimeline || activeTurnTimeline.generation === 0 || activeTurnTimeline.phase === "bootstrapping"
           )}
           projectionState={activeTurnTimeline?.projectionState ?? "ready"}
           historyError={activeTurnTimeline?.error ?? null}
           onLoadOlderMessages={onLoadOlderMessages}
           onLoadNewerMessages={onLoadNewerMessages}
+          onLoadLatestMessages={onLoadLatestMessages}
           onLoadAroundTurn={onLoadAroundTurn}
           messageNavigation={messageNavigation}
+          onCloseMessageNavigation={onCloseMessageNavigation}
           onViewportReady={onViewportReady}
           onLoadTurnDetails={onLoadTurnDetails}
-          onLoadToolDetails={onLoadToolDetails}
+          onRetainTurnBodies={onRetainTurnBodies}
           onLoadAgentStateMessageRawContent={onLoadAgentStateMessageRawContent}
-          onRetryHistory={onRetryHistory}
           sessionChangeSummary={activeSessionChangeHint}
           sessionChangesLoading={changesHintLoading}
           onOpenChanges={onOpenChanges}
           onReplayTurn={onReplayTurn}
-          onRemovePending={onRemovePending}
-          onChangePendingPolicy={onChangePendingPolicy}
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
           onOpenChildReport={onOpenChildReport}
@@ -311,6 +320,7 @@ export default function ContentViewSlots({
           }
           onViewStateChange={onViewStateChange}
           onViewStateRestoreStatus={onViewStateRestoreStatus}
+          onNavigationNoticeChange={onNavigationNoticeChange}
         />
       </ContentViewSlot>
     </>

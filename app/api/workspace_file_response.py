@@ -9,14 +9,29 @@ from typing import Literal
 
 import anyio
 from anyio import to_thread
+from fastapi import HTTPException
+from pydantic import ValidationError
 from starlette.datastructures import Headers
 from starlette.responses import FileResponse, Response
 from starlette.types import Message, Receive, Scope, Send
 
+from app.api.errors import forbidden_http_error, state_conflict_http_error
 from app.core.atomic_fs import native_io_path
+from app.core.exceptions import ForbiddenError
+from app.core.failures import file_access, file_access_error_detail
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.services.infrastructure.file_transfers.content import (
+    UploadIntegrityError,
+)
+from app.services.infrastructure.file_transfers.reception import ReceptionConflictError
+from app.services.infrastructure.file_transfers.up2k import (
+    UploadUpstreamError,
+)
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
-    file_access,
+)
+from app.services.infrastructure.workspace_files.store import (
+    WorkspaceFileOperationConflictError,
 )
 
 
@@ -57,6 +72,10 @@ class WorkspaceFileResponse(FileResponse):
                     await access.enter_async_context(self.download.admission())
                 with file_access(self.download.uri, "文件传输"):
                     headers = Headers(scope=scope)
+                    if scope["method"] == "HEAD":
+                        # 与原 GET 核验相同的原生读取权限，只打开而不读取正文。
+                        async with await anyio.open_file(self.path, "rb"):
+                            pass
                     if self.preview_owner is not None and scope["method"] == "GET" and "range" not in headers:
                         metadata = self.download.metadata
                         # 只散列身份与 stat 观察值；这是弱校验器，不是正文 hash 或保存 CAS。
@@ -88,3 +107,31 @@ class WorkspaceFileResponse(FileResponse):
                     if primary_error is not None:
                         raise BaseExceptionGroup("文件传输失败且临时文件清理失败", [primary_error, cleanup_error]) from None
                     raise
+
+
+def file_operation_http_error(error: Exception) -> HTTPException:
+    """工作区文件写操作的统一异常翻译。
+
+    create/paste/copy/upload 四个入口逐字重复同一套映射，这里收敛为唯一实现；
+    判定顺序与原有 except 子句顺序一致（子类优先，OSError 兜底落 500）。
+    """
+    if isinstance(error, ValidationError):
+        # 内部结构损坏不能落成参数400或将input_value复制到普通错误。
+        raise error
+    if isinstance(error, KeyError):
+        return HTTPException(status_code=404, detail="文件传输或条目不存在")
+    if isinstance(error, UploadUpstreamError):
+        return HTTPException(status_code=502, detail=str(error))
+    if isinstance(error, FileNotFoundError):
+        return HTTPException(status_code=404, detail=file_access_error_detail(error))
+    if isinstance(error, FileExistsError):
+        return HTTPException(status_code=409, detail=file_access_error_detail(error))
+    if isinstance(error, (WorkspaceFileOperationConflictError, ReceptionConflictError, SessionDeletionPendingError, UploadIntegrityError)):
+        return state_conflict_http_error(error)
+    if isinstance(error, ForbiddenError):
+        return forbidden_http_error(error)
+    if isinstance(error, PermissionError):
+        return HTTPException(status_code=403, detail=file_access_error_detail(error))
+    if isinstance(error, (NotADirectoryError, ValueError)):
+        return HTTPException(status_code=400, detail=file_access_error_detail(error))
+    return HTTPException(status_code=500, detail=file_access_error_detail(error))

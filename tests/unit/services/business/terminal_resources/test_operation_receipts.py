@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 
 import pytest
 
@@ -16,16 +15,13 @@ from app.services.infrastructure.external_resource_leases import (
 from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 from tests.support.resource_owners.terminal import (
     TerminalOwnerFixture,
-    build_terminal_owner_fixture,
 )
-from tests.unit.services.business.test_terminal_resource_owner import (
+from tests.support.resource_owners.terminal import (
     managed_directory as managed_directory,  # noqa: PLC0414
 )
-
-
-@pytest.fixture
-def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
-    return build_terminal_owner_fixture(tmp_path)
+from tests.support.resource_owners.terminal import (
+    terminal_owner as terminal_owner,  # noqa: PLC0414
+)
 
 
 @pytest.fixture(params=["get", "read", "write", "background", "claim", "finish", "complete"])
@@ -45,9 +41,9 @@ def invoke(entry: str) -> Callable[[TerminalOperations, str], Awaitable[Resource
         if entry == "background":
             return await operation.mark_terminal_backgrounded(rid)
         if entry == "claim":
-            return await operation.claim_terminal_steering(rid, completion_event_id="event", command_start_sequence=1)
+            return await operation.claim_terminal_completion_notification(rid, completion_event_id="event", command_start_sequence=1)
         if entry == "finish":
-            return await operation.finish_terminal_steering(rid, completion_event_id="event", command_start_sequence=1, dispatched=True)
+            return await operation.finish_terminal_completion_notification(rid, completion_event_id="event", command_start_sequence=1, dispatched=True)
         return await operation.complete_terminal(rid)
     return call
 
@@ -64,8 +60,8 @@ async def resource(terminal_owner: TerminalOwnerFixture) -> tuple[str, ResourceS
 def reply_method(entry: str) -> str:
     return {
         "get": "get_resource", "read": "read_terminal", "write": "write_terminal",
-        "background": "mark_terminal_backgrounded", "claim": "claim_terminal_steering",
-        "finish": "finish_terminal_steering", "complete": "get_resource",
+        "background": "mark_terminal_backgrounded", "claim": "claim_terminal_completion_notification",
+        "finish": "finish_terminal_completion_notification", "complete": "get_resource",
     }[entry]
 
 
@@ -162,18 +158,30 @@ async def test_complete_and_other_transport_failures_keep_the_exact_lease(
     assert terminal_owner.owner._store.get(rid).reconciliation_status == "unknown"
 
 
+@pytest.mark.parametrize("entry", ["complete", "list"])
 async def test_workspace_completion_commits_verified_terminal_state_and_settles_only_directory_use(
-    terminal_owner: TerminalOwnerFixture, managed_directory: str,
+    terminal_owner: TerminalOwnerFixture, managed_directory: str, entry: str,
 ) -> None:
     created = await terminal_owner.create(scope="workspace")
     rid = str(created["resource_id"])
     attachment = parse_resource_uri(managed_directory).tail_segments[0]
     directory_lease, = terminal_owner.leases.leases_for_resource(attachment)
-    terminal_owner.transport.records[rid]["status"] = "terminated"
+    peer = await terminal_owner.create(scope="workspace")
+    peer_id = str(peer["resource_id"])
     async with terminal_owner.owner.operation(
         session_id=SESSION_A, thread_id=THREAD_A, holder_id="complete-holder", operation_id="complete-call",
     ) as operation:
-        result = await operation.complete_terminal(rid)
+        await operation.get_resource(rid)
+        terminal_owner.transport.records[rid]["status"] = "terminated"
+        terminal_owner.transport.records[peer_id]["status"] = "terminated"
+        if entry == "complete":
+            result = await operation.complete_terminal(rid)
+        else:
+            rows = await terminal_owner.owner.list_resources()
+            assert {row["resource_id"] for row in rows} == {rid, peer_id}
+            assert all(row["status"] == "terminated" for row in rows)
+            assert not terminal_owner.leases.leases_for_resource(attachment)
+            result = next(row for row in rows if row["resource_id"] == rid)
         assert result["status"] == "terminated"
         assert terminal_owner.owner._store.get(rid).status == "terminated"
         assert terminal_owner.leases.get_lease(directory_lease.lease_id).status == "settled"

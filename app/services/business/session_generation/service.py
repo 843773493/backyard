@@ -6,7 +6,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from app.core.failures import failure_detail
-from app.core.session_catalog_store.contracts import SessionGenerationOriginDTO
+from app.domain.session_catalog import SessionGenerationOriginDTO
 from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_navigation import (
     SessionCatalogBreadcrumbDTO,

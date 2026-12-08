@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Protocol
 
+from app.core.execution_pause import ExecutionPause
 from app.domain.itemized.execution_admission import ExecutionBinding
 from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
@@ -33,12 +34,12 @@ class JobRuntimeStateProtocol(Protocol):
     progress: int
     current_step: str | None
     error_message: str | None
-    result: str | None
     created_at: datetime
     updated_at: datetime
     ended_at: datetime | None
     progress_reporter: Callable[[str], None] | None
     protected_operations_settled: asyncio.Event
+    execution_pause: ExecutionPause
 
 
 class JobExecutorProtocol(Protocol):
@@ -52,7 +53,5 @@ class JobInputOwnerProtocol(Protocol):
     def accept_job_input(self, job: JobRuntimeStateProtocol, *, queue_input: ExecutionQueueInput) -> ExecutionQueueRecord: ...
 
     def accepted_job_message(
-        self, reference: PendingRequestControl, *, display: bool,
+        self, reference: PendingRequestControl,
     ) -> MessageDTO: ...
-
-    def accepted_job_outcome(self, reference: PendingRequestControl) -> str: ...

@@ -9,10 +9,39 @@ import pytest
 from app.core.sqlite_state import SQLiteStateDatabase
 from app.services.infrastructure import workspace_state_store as store_module
 from app.services.infrastructure.config.state import (
+    ConfigConflictError,
     SecretResolutionError,
     build_secret_binding_summary,
 )
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+
+
+def test_shared_generation_binding_uses_materialized_cas_instead_of_local_counter(workspace_root):
+    with WorkspaceStateStore(workspace_root=workspace_root) as store:
+        first = store.sync_config_source(config_key="user", uri="boxteam://config/old",
+            config_version=4, presence="present", payload={"value": "same"}, layer_digest="digest")
+        current = store.sync_config_source(config_key="user", uri="boxteam://config/current",
+            config_version=4, presence="present", payload={"value": "same"}, layer_digest="digest")
+        assert current.source_generation == 2
+        bound = store.update_source_generation(config_key="user", source_generation=1,
+            expected_layer_revision=current.layer_revision, expected_layer_digest=current.layer_digest,
+            expected_source_generation=current.source_generation)
+        assert bound.source_generation == 1
+        assert bound.payload == current.payload
+        assert bound.layer_revision == current.layer_revision
+        # 同一正文对应的较新共享代次也受 CAS 保护，旧观察不能覆盖它。
+        latest = store.update_source_generation(config_key="user", source_generation=3,
+            expected_layer_revision=bound.layer_revision, expected_layer_digest=bound.layer_digest,
+            expected_source_generation=bound.source_generation)
+        with pytest.raises(ConfigConflictError, match="CAS 冲突"):
+            store.update_source_generation(config_key="user", source_generation=1,
+                expected_layer_revision=bound.layer_revision, expected_layer_digest=bound.layer_digest,
+                expected_source_generation=bound.source_generation)
+        with pytest.raises(ConfigConflictError, match="CAS 冲突"):
+            store.update_source_generation(config_key="user", source_generation=1,
+                expected_layer_revision=first.layer_revision, expected_layer_digest=first.layer_digest,
+                expected_source_generation=latest.source_generation)
+        assert store.get_source_layer("user") == latest
 
 
 def _write_legacy_workspace_config_only_row(

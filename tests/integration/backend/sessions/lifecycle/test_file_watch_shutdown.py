@@ -19,10 +19,10 @@ from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChangeFilter,
     WorkspaceFileWatchService,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
 )
-from tests.integration.backend.sessions.test_mounted_workspace_lifespan import (
+from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414
 )
 

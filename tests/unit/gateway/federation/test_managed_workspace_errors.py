@@ -89,9 +89,9 @@ def management_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed_li
         return httpx.Response(reply.status, json=reply.payload)
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client_class(
-        **options, transport=httpx.MockTransport(respond), trust_env=False,
+        **options, transport=httpx.MockTransport(respond),
     ))
-    yield incoming, reply, registry, refresh, forwards
+    yield incoming, reply, registry, refresh
 
 
 @pytest.mark.asyncio
@@ -102,7 +102,7 @@ async def test_remote_http_rejection_keeps_status_without_copying_body_and_can_r
     management_route, managed_list: dict[str, object], operation: str, status: int, location: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    client, reply, registry, refresh, forwards = management_route
+    client, reply, registry, refresh = management_route
     reply.status, reply.payload = status, {"detail": location}
     method, path = ("GET", "/api/gateway/managed-workspaces") if operation == "list" else (
         "DELETE", "/api/gateway/managed-workspaces/remote-workspace",
@@ -116,12 +116,15 @@ async def test_remote_http_rejection_keeps_status_without_copying_body_and_can_r
         stage = "workspace_list" if operation == "list" else "workspace_remove"
         assert f"stage={stage}, error=HTTPStatusError" in response.json()["detail"]
         assert location not in response.text and "management-failure" not in response.text
-        originals = [record.exc_info[1] for record in caplog.records if record.exc_info
-                     and isinstance(record.exc_info[1], httpx.HTTPStatusError)]
-        assert any(error.response.json() == {"detail": location} for error in originals)
+        diagnostic, = (
+            record for record in caplog.records if record.name == "app.core.failures"
+            and f"stage={stage}, error=HTTPStatusError" in record.getMessage()
+        )
+        assert diagnostic.exc_info is None
+        assert f"'{status} " in diagnostic.getMessage()
+        assert "management-failure" not in diagnostic.getMessage()
         assert registry.registry_revision == before
         refresh.assert_not_awaited()
-        forwards.reconcile_workspaces.assert_not_awaited()
         reply.status, reply.payload = 200, {"data": managed_list}
         recovered = await client.request(method, path, params={"gateway_connection_id": "rgw_management"},
                                          headers={"X-Request-ID": "req_management_retry"})
@@ -130,29 +133,29 @@ async def test_remote_http_rejection_keeps_status_without_copying_body_and_can_r
                                              "gateway_name": "指定远端", "connection_kind": "remote_gateway"}
         assert recovered.json()["request_id"] == recovered.headers["X-Request-ID"] == "req_management_retry"
         refresh.assert_awaited_once_with(registry=registry, connection_id="rgw_management")
-        forwards.reconcile_workspaces.assert_awaited_once()
     assert [request.headers["X-Request-ID"] for request in reply.requests] == ["req_management_failure", "req_management_retry"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [None, [], {"detail": None}, {"detail": {"status": "blocked"}}, {"detail": {"status": "stopped"}}])
 async def test_malformed_removal_conflict_stays_explicit_and_preserves_remote_status(management_route, payload: object) -> None:
-    client, reply, _, refresh, forwards = management_route
+    client, reply, _, refresh = management_route
     reply.status, reply.payload = 409, payload
     async with client:
         response = await client.delete("/api/gateway/managed-workspaces/remote-workspace",
                                        params={"gateway_connection_id": "rgw_management"})
     assert response.status_code == 409, response.text
-    assert response.json()["detail"] == "工作区删除失败: stage=workspace_remove, error=HTTPStatusError"
+    detail = response.json()["detail"]
+    assert detail.startswith("工作区删除失败: stage=workspace_remove, error=HTTPStatusError")
+    assert "409 Conflict" in detail
     refresh.assert_not_awaited()
-    forwards.reconcile_workspaces.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_removal_conflict_preserves_complete_blocker_and_group_identity(
     management_route, blocked_removal: dict[str, object],
 ) -> None:
-    client, reply, registry, refresh, forwards = management_route
+    client, reply, registry, refresh = management_route
     reply.status, reply.payload = 409, {"detail": blocked_removal}
     before = registry.registry_revision
     async with client:
@@ -164,7 +167,6 @@ async def test_removal_conflict_preserves_complete_blocker_and_group_identity(
     assert response.json()["request_id"] == response.headers["X-Request-ID"] == "req_removal_blocked"
     assert registry.registry_revision == before
     refresh.assert_not_awaited()
-    forwards.reconcile_workspaces.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -175,8 +177,8 @@ async def test_remote_failure_keeps_original_cause_even_when_diagnostic_sink_fai
     management_route, operation: str, sink_fails: bool, error_type: type[Exception],
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, reply, registry, refresh, forwards = management_route
-    original = error_type("连接失败: /private/management-failure")
+    client, reply, registry, refresh = management_route
+    original = error_type("远程连接已关闭, token=test-management-credential")
     reply.error = original
     if sink_fails:
         def fail_log(*_, **__):
@@ -191,27 +193,33 @@ async def test_remote_failure_keeps_original_cause_even_when_diagnostic_sink_fai
                                         headers={"X-Request-ID": "req_management_native_failure"})
     status = 404 if error_type is LookupError else (409 if operation == "remove" and error_type is PermissionError else 502)
     assert response.status_code == status, response.text
-    assert "management-failure" not in response.text
-    assert f"error={error_type.__name__}" in response.json()["detail"]
+    assert "test-management-credential" not in response.text
+    detail = response.json()["detail"]
+    assert f"error={error_type.__name__}" in detail
+    assert "reason=远程连接已关闭" in detail
     assert response.json()["request_id"] == response.headers["X-Request-ID"] == "req_management_native_failure"
     if sink_fails:
-        assert "diagnostic_sink_error=RuntimeError" in response.json()["detail"]
+        assert "diagnostic_sink_error=RuntimeError" in detail
+        assert "management diagnostic sink failed" not in detail
         assert any("management diagnostic sink failed" in note for note in original.__notes__)
     else:
-        assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
+        diagnostic, = (record for record in caplog.records if record.name == "app.core.failures")
+        assert diagnostic.exc_info is None
+        assert f"{error_type.__name__}: 远程连接已关闭" in diagnostic.getMessage()
+        assert "test-management-credential" not in diagnostic.getMessage()
     assert registry.registry_revision == before
     refresh.assert_not_awaited()
-    forwards.reconcile_workspaces.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_non_json_removal_conflict_is_rejected_without_changing_http_status(management_route) -> None:
-    client, reply, _, refresh, forwards = management_route
+    client, reply, _, refresh = management_route
     reply.status, reply.content = 409, b"<html>/private/management-failure</html>"
     async with client:
         response = await client.delete("/api/gateway/managed-workspaces/remote-workspace",
                                        params={"gateway_connection_id": "rgw_management"})
     assert response.status_code == 409, response.text
-    assert response.json()["detail"] == "工作区删除失败: stage=workspace_remove, error=HTTPStatusError"
+    detail = response.json()["detail"]
+    assert detail.startswith("工作区删除失败: stage=workspace_remove, error=HTTPStatusError")
+    assert "409 Conflict" in detail and "management-failure" not in detail
     refresh.assert_not_awaited()
-    forwards.reconcile_workspaces.assert_not_awaited()

@@ -27,9 +27,8 @@ export function useComposerStateProjection({
   state,
   currentSessionCacheKey,
   latestStateRef,
-  setStatus, sendMessage, compactSession, refreshGoal, updateGoal, clearGoal,
-  interruptSession, switchAgent, switchModel, refreshAgents, switchContentView,
-  setWorkspaceDefaultAgent, setWorkspaceDefaultProvider,
+  setStatus, sendMessage, refreshTurnHistory, compactSession, refreshGoal, updateGoal, clearGoal,
+  switchAgent, switchModelPlan, switchContentView,
   createSession, renameSession, updateUiSettings,
 }: ComposerStateProjectionInput): ComposerStateProjection {
   const composerStateRef = useRef<ComposerStateSnapshot | null>(null);
@@ -68,15 +67,14 @@ export function useComposerStateProjection({
   const composerValue = useMemo<ComposerContextType>(() => ({
     state: composerState,
     getLatestAssistantContent,
-    setStatus, sendMessage, compactSession, refreshGoal, updateGoal, clearGoal,
-    interruptSession, switchAgent, switchModel, refreshAgents, switchContentView,
-    setWorkspaceDefaultAgent, setWorkspaceDefaultProvider,
+    setStatus, sendMessage, refreshTurnHistory, compactSession, refreshGoal, updateGoal, clearGoal,
+    switchAgent, switchModelPlan, switchContentView,
     createSession, renameSession, updateUiSettings,
   }), [
-    composerState, getLatestAssistantContent, setStatus, sendMessage,
-    compactSession, refreshGoal, updateGoal, clearGoal, interruptSession,
-    switchAgent, switchModel, refreshAgents, switchContentView, createSession,
-    setWorkspaceDefaultAgent, setWorkspaceDefaultProvider, renameSession,
+    composerState, getLatestAssistantContent, setStatus, sendMessage, refreshTurnHistory,
+    compactSession, refreshGoal, updateGoal, clearGoal,
+    switchAgent, switchModelPlan, switchContentView, createSession,
+    renameSession,
     updateUiSettings,
   ]);
 

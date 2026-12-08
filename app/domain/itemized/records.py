@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Annotated
 from xml.etree import ElementTree
 
 from app.core.resource_uri import (
@@ -30,6 +31,7 @@ from app.domain.itemized.identity.item_projection import (
     ItemProvenanceRelation,
     ItemSourceManifest,
     ProjectionGroup,
+    ToolExecutionEvidence,
     ToolResultEvidence,
 )
 from app.domain.itemized.schema import (
@@ -81,11 +83,12 @@ _DISPLAY_PROVENANCE_FIELDS = frozenset(
         "source_thread_id",
         "delegation_id",
         "source_execution_id",
+        "source_turn_id",
         "source_item_id",
     }
 )
 GENERATED_RESULT_ANNOTATION_FIELDS = frozenset({
-    "structured_prompt_kind", "structured_prompt_schema_version", "boxteam_session_provider_id",
+    "structured_prompt_kind", "structured_prompt_schema_version", "boxteam_model_plan_id",
 })
 
 def validate_generated_result_extensions(extensions: Mapping[str, object]) -> None:
@@ -138,6 +141,7 @@ class InternalDisplayProvenance:
     source_thread_id: str | None = None
     delegation_id: str | None = None
     source_execution_id: str | None = None
+    source_turn_id: str | None = None
     source_item_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -322,6 +326,24 @@ def _validate_producer(value: object) -> dict[str, object]:
     return validate_producer_ref(value)
 
 
+def task_input_notice(payload: object) -> object:
+    """任务根复用 runtime prompt／展示合同，来源由独立结构保存。"""
+    raw = _strict_mapping(payload, {"trigger", "source_id", "input", "reference"}, "task_input")
+    if not {"trigger", "source_id", "input"} <= raw.keys():
+        raise ItemSchemaError("task_input 缺少 trigger、source_id 或 input")
+    trigger = _non_empty_string(raw["trigger"], "task_input.trigger")
+    if trigger not in {"goal", "automation", "seed", "delegation", "communication", "follow_up"}:
+        raise ItemSchemaError("task_input.trigger 未登记")
+    _non_empty_string(raw["source_id"], "task_input.source_id")
+    if "reference" in raw:
+        _strict_mapping(raw["reference"], {"creation_idempotency_key", "task_seed_hash", "reference_binding_hash"}, "task_input.reference")
+    value = raw["input"]
+    if isinstance(value, str):
+        return _non_empty_string(value, "task_input.input")
+    RuntimeNoticePayload.from_dict(value)
+    return value
+
+
 def _validate_payload(
     semantic_kind: str,
     payload_kind: str,
@@ -336,13 +358,10 @@ def _validate_payload(
         payload, (Mapping, list, tuple)
     ):
         raise ItemSchemaError("structured_content payload 必须是 object 或 array")
-    if (
-        semantic_kind == SemanticKind.RUNTIME_NOTICE
-        and payload_kind == PayloadKind.STRUCTURED_CONTENT
-        and isinstance(payload, Mapping)
-        and set(payload) & _RUNTIME_NOTICE_PAYLOAD_FIELDS
-    ):
-        notice = RuntimeNoticePayload.from_dict(payload)
+    notice_payload = task_input_notice(payload) if semantic_kind == SemanticKind.TASK_INPUT else payload
+    if (semantic_kind in {SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT}
+            and isinstance(notice_payload, Mapping) and set(notice_payload) & _RUNTIME_NOTICE_PAYLOAD_FIELDS):
+        notice = RuntimeNoticePayload.from_dict(notice_payload)
         annotation = extensions.get("boxteam.checkpoint.annotations", {})
         annotations = annotation.get("value") if isinstance(annotation, Mapping) else None
         prompt_kind = annotations.get("structured_prompt_kind") if isinstance(annotations, Mapping) else None
@@ -368,17 +387,17 @@ def _validate_payload(
     if semantic_kind == SemanticKind.TOOL_CALL:
         if not isinstance(payload, Mapping):
             raise ItemSchemaError("tool_call payload 必须是 object")
-        calls = payload.get("tool_calls")
-        if isinstance(calls, list):
-            if not calls:
-                raise ItemSchemaError("tool_call payload 的 tool_calls 不能为空")
-            for call in calls:
-                if not isinstance(call, Mapping):
-                    raise ItemSchemaError("tool_call payload 的 tool_calls 元素非法")
-                _non_empty_string(call.get("id"), "payload.tool_calls[].id")
-                _non_empty_string(call.get("name"), "payload.tool_calls[].name")
-                if "args" not in call:
-                    raise ItemSchemaError("tool_call payload 缺少 args")
+        if "tool_calls" in payload:
+            calls = payload["tool_calls"]
+            if not isinstance(calls, list) or len(calls) != 1:
+                raise ItemSchemaError("tool_call Item 的 tool_calls 必须恰含一次调用")
+            call = calls[0]
+            if not isinstance(call, Mapping):
+                raise ItemSchemaError("tool_call payload 的 tool_calls 元素非法")
+            _non_empty_string(call.get("id"), "payload.tool_calls[].id")
+            _non_empty_string(call.get("name"), "payload.tool_calls[].name")
+            if "args" not in call:
+                raise ItemSchemaError("tool_call payload 缺少 args")
         else:
             _non_empty_string(payload.get("tool_call_id"), "payload.tool_call_id")
             _non_empty_string(payload.get("name"), "payload.name")
@@ -401,6 +420,13 @@ def _validate_payload(
             if type(confirmed) is not bool:
                 raise ItemSchemaError("payload.execution_confirmed 必须是 boolean")
             outcome = payload.get("tool_outcome")
+            if payload.get("tool_execution") is not None:
+                execution = ToolExecutionEvidence.from_dict(payload["tool_execution"])
+                if (execution.tool_invocation_id != payload.get("tool_invocation_id")
+                        or execution.tool_attempt_id != payload.get("tool_attempt_id")):
+                    raise ItemSchemaError("工具执行证据与结果的 invocation/attempt 不一致")
+                if outcome == "unknown" and execution.execution_completed_at is not None:
+                    raise ItemSchemaError("未知工具结果不得补造实际停止时刻")
         else:
             raise ItemSchemaError("tool_result payload 必须是 object 或带 evidence 的 text")
         if outcome is not None and (not isinstance(outcome, str) or outcome not in _TOOL_OUTCOMES):
@@ -453,9 +479,16 @@ class ProducerRef:
         return result
 
 
+CANONICAL_ITEM_FORMAT_VERSION: Annotated[
+    int,
+    "boxteam.version:rollout.canonical-jsonl",
+    "boxteam.contract-files:/app/services/infrastructure/rollout_context/storage/serialization.py",
+] = 4
+
+
 @dataclass(frozen=True, slots=True)
 class CanonicalItemRecord:
-    # 行协议版本与类别固定为 v2 item，不能和 v1 message 混写。
+    # canonical Item 只使用当前格式。
     format_version: int
     record_type: str
     # 物理追加序号只描述日志顺序，不决定模型 selection 顺序。
@@ -534,7 +567,7 @@ class CanonicalItemRecord:
             else None
         )
         return cls(
-            format_version=2,
+            format_version=CANONICAL_ITEM_FORMAT_VERSION,
             record_type="item",
             item_sequence=item_sequence,
             item_id=item_id,
@@ -631,13 +664,42 @@ class CanonicalItemRecord:
         return ItemProjectionManifest(
             self.projection_group, self.projection_identity, self.tool_result_evidence,
             self.source_manifest, self.provenance_relations, self.extensions,
+            self.tool_execution,
+            self.payload.get("tool_outcome")
+            if self.semantic_kind == SemanticKind.TOOL_RESULT and isinstance(self.payload, Mapping) else None,
+            self.output_block_type,
         ).to_dict()
 
+    @property
+    def output_block_type(self) -> str | None:
+        """摘要只镜像非文本输出的类型，媒体及扩展正文仍归原 payload。"""
+        if self.semantic_kind != SemanticKind.ASSISTANT_OUTPUT:
+            return None
+        content = self.payload
+        if isinstance(content, Mapping) and "content" in content:
+            content = content["content"]
+        if isinstance(content, (list, tuple)) and len(content) == 1:
+            content = content[0]
+        if isinstance(content, Mapping):
+            block_type = content.get("type")
+            if isinstance(block_type, str) and block_type not in {"text", "output_text", "refusal"}:
+                return block_type
+        return None
+
+    @property
+    def tool_execution(self) -> ToolExecutionEvidence | None:
+        """结果正文是执行证据的唯一事实源；catalog 仅镜像有界安全字段。"""
+        if self.semantic_kind == SemanticKind.TOOL_RESULT and isinstance(self.payload, Mapping):
+            value = self.payload.get("tool_execution")
+            if value is not None:
+                return ToolExecutionEvidence.from_dict(value)
+        return None
+
     def validate(self) -> None:
-        if type(self.format_version) is not int or self.format_version != 2:
-            raise FormatDispatchError("CanonicalItemRecord 必须是 v2 item envelope")
+        if type(self.format_version) is not int or self.format_version != CANONICAL_ITEM_FORMAT_VERSION:
+            raise FormatDispatchError("CanonicalItemRecord 必须是 v4 item envelope")
         if type(self.record_type) is not str or self.record_type != "item":
-            raise FormatDispatchError("CanonicalItemRecord 必须是 v2 item envelope")
+            raise FormatDispatchError("CanonicalItemRecord 必须是 v4 item envelope")
         if not isinstance(self.item_sequence, int) or isinstance(
             self.item_sequence, bool
         ):
@@ -685,12 +747,10 @@ class CanonicalItemRecord:
             if field_value is not None:
                 _non_empty_string(field_value, field_name)
         if self.turn_scope == TurnScope.TURN_ROOT:
-            if self.turn_id is None or semantic != SemanticKind.USER_INPUT:
-                raise ItemSchemaError("turn_root 必须是带 turn_id 的 user_input")
-            if producer.get("producer_kind") != "user":
-                raise ItemSchemaError(
-                    "turn_root 的 producer_ref.producer_kind 必须是 user"
-                )
+            if self.turn_id is None or semantic not in {SemanticKind.USER_INPUT, SemanticKind.TASK_INPUT}:
+                raise ItemSchemaError("turn_root 必须是带 turn_id 的用户或任务输入")
+            if producer.get("producer_kind") != ("user" if semantic == SemanticKind.USER_INPUT else "runtime"):
+                raise ItemSchemaError("turn_root 来源与语义类别不一致")
         elif self.turn_scope == TurnScope.TURN_MEMBER:
             if self.turn_id is None:
                 raise ItemSchemaError("turn_member 必须带 turn_id")
@@ -704,11 +764,14 @@ class CanonicalItemRecord:
             TurnScope.TURN_MEMBER,
         }:
             raise ItemSchemaError("带 turn_id 的 item 必须是 root/member")
-        if semantic == SemanticKind.RUNTIME_NOTICE and self.turn_scope not in {
-            TurnScope.AMBIENT,
-            TurnScope.PENDING_NEXT_TURN,
-        }:
-            raise ItemSchemaError("runtime_notice 必须位于 ambient/pending_next_turn")
+        if semantic == SemanticKind.RUNTIME_NOTICE:
+            if self.turn_scope == TurnScope.TURN_MEMBER:
+                if self.wire_role != "user" or producer.get("producer_kind") != "runtime":
+                    raise ItemSchemaError("Turn 内补充通知必须由 runtime 提供 user 协议输入")
+            elif self.turn_scope not in {TurnScope.AMBIENT, TurnScope.PENDING_NEXT_TURN}:
+                raise ItemSchemaError("runtime_notice 必须绑定现有 Turn 或作为 ambient/pending_next_turn 通知")
+        if semantic == SemanticKind.TASK_INPUT and (self.turn_scope != TurnScope.TURN_ROOT or self.wire_role != "user"):
+            raise ItemSchemaError("task_input 必须是提供给模型的 Turn 根")
         if (
             semantic != SemanticKind.TOOL_RESULT
             and isinstance(self.payload, Mapping)

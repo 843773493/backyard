@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -15,14 +14,16 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
+from app.agents.providers.request_budget import estimate_wire_input
 from app.agents.providers.wire_finalize import finalize_provider_wire
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.identifier import create_prefixed_id
-from app.core.model_request_context import SummaryCandidateScope
+from app.core.identifier import create_prefixed_id, create_uuid_hex
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
+from app.core.sqlite_state import utc_now_text
 from app.core.thread_creation import ThreadCreationService
+from app.domain.context_compaction import CompactionPolicy, ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
@@ -32,6 +33,7 @@ from app.domain.itemized.identity.refs import selection_ref_identity
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.serialization import normalize_wire_request
+from app.prompting.validation import parse_root_section
 from app.services.infrastructure.rollout_context.assembly import (
     reader as assembly_reader,
 )
@@ -44,9 +46,6 @@ from app.services.infrastructure.rollout_context.assembly.plans import (
 )
 from app.services.infrastructure.rollout_context.assembly.plans import (
     sealing as plan_sealing,
-)
-from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
-    ToolProtocolBoundaryConflict,
 )
 from app.services.infrastructure.rollout_context.checkpoint.owner import context_owner
 from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
@@ -67,12 +66,15 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     DetailUnavailableError,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
+    context_notice_metadata,
+)
 from app.services.mapping.itemized.canonical_langchain import (
     project_summary_source,
     summary_source_groups,
 )
-from tests.integration.backend.sessions.rollout_context.test_context_plan_registry import (
-    registry_db as registry_db,  # noqa: PLC0414 - fixture 根据当前测试文件隔离产物
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
 
 pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True)
@@ -92,26 +94,27 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
         ), tracking_status="tracked")
         manager.observe("instruction:R01", "基础规则第一版", revision="instructions:1")
     selected = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
-    admission = saver.execution_admission(
-        session, thread_id=thread, execution_id=accepted["initial_execution_id"],
-    )
-
     def prepare(
         key, *, supplier=None, target_format="chat_completions",
-        request_messages=(), summary_candidate=None, source_message_grouping="aggregate",
+        request_messages=(), source_message_grouping="aggregate", freeze_only=False, accepted_turn=None,
     ):
+        turn = accepted if accepted_turn is None else accepted_turn
+        admission = saver.execution_admission(
+            session, thread_id=thread, execution_id=turn["initial_execution_id"],
+        )
         with (
             session_thread_owner_scope(
                 MutationIntentOwner(session, thread), langgraph_thread_id=thread,
             ),
             execution_admission_scope(admission, langgraph_thread_id=thread),
         ):
-            return saver.prepare_context_for_provider(
-                session, thread, turn_id=accepted["turn_id"],
-                execution_id=accepted["initial_execution_id"],
+            prepare_request = saver.freeze_context_for_provider if freeze_only else saver.prepare_context_for_provider
+            return prepare_request(
+                session, thread, turn_id=turn["turn_id"],
+                execution_id=turn["initial_execution_id"],
                 plan_creation_idempotency_key="create:" + key,
                 seal_idempotency_key="seal:" + key,
-                request_messages=request_messages, summary_candidate=summary_candidate,
+                request_messages=request_messages,
                 source_message_grouping=source_message_grouping,
                 context_source_manager=manager,
                 tool_set_supplier=supplier or (lambda: selected),
@@ -413,20 +416,13 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
         ):
             assert any(f"FROM {table} WHERE" in sql for sql in statements), table
 
-    # summary 不成为常规前驱；随后新 prepare 必须对同一前驱重新完整校验。
-    items = saver._storage.storage.read_items(session, thread)
-    messages = tuple(project_summary_source(group) for group in summary_source_groups(items).values())
-    prepare(
-        "pure-validation-summary", request_messages=messages,
-        summary_candidate=SummaryCandidateScope(0, "initial", False, True, canonical_messages=messages),
-    )
+    # 下一次 Graph prepare 仍须重新完整校验；独立摘要不成为前驱另由派生请求测试证明。
     prepare("pure-validation-third")
-    assert [entry[1] for entry in registrations] == [0, 1, 0, 0, 1]
-    assert [entry[2].assembly_id for entry in registrations[2:]] == [second["assembly_id"]] * 3
-    assert [entry[3] for entry in registrations[2:]] == [(1, 1, 1, 1, 1), (1, 1, 1, 1, 1), (0, 0, 1, 1, 1)]
-    assert registrations[2][0] is not registrations[3][0]
-    assert registrations[3][0] is registrations[4][0]
-    assert registrations[0][0] is not registrations[3][0]
+    assert [entry[1] for entry in registrations] == [0, 1, 0, 1]
+    assert [entry[2].assembly_id for entry in registrations[2:]] == [second["assembly_id"]] * 2
+    assert [entry[3] for entry in registrations[2:]] == [(1, 1, 1, 1, 1), (0, 0, 1, 1, 1)]
+    assert registrations[2][0] is registrations[3][0]
+    assert registrations[0][0] is not registrations[2][0]
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         restored = cold.get_context_assembly(session, thread, assembly_id=second["assembly_id"])
         again = cold.get_context_assembly(session, thread, assembly_id=second["assembly_id"])
@@ -950,11 +946,12 @@ def test_cold_assembly_rejects_independently_damaged_tool_snapshot(production_co
 
 
 @pytest.mark.parametrize("terminal_available", [False, True])
-def test_summary_seal_reconciles_original_tool_group(production_context, terminal_available):
-    """摘要只发送早期 user；seal 仍必须提交原始末轮结果，真实缺失时明确拒绝。"""
-    saver, session, thread, connection, _manager, prepare = production_context
-    root = saver._storage.storage.read_items(session, thread)[0]
-    original_user = project_summary_source((root,))
+def test_summary_prepare_requires_closed_frozen_tool_group(
+    production_context, frozen_summary_prepare, terminal_available,
+):
+    """冻结来源自身须闭合；派生请求不会补写父工具结果。"""
+    saver, session, thread, connection, _manager, _prepare = production_context
+    root = saver.read_canonical_items(session, thread)[0]
     assistant = AIMessage(
         content="", id="summary-tail-call", response_metadata={"model_call_id": "summary-tail-model"},
         tool_calls=[{"id": "summary-tail-tool", "name": "read_file", "args": {"path": "README.md"}}],
@@ -966,77 +963,73 @@ def test_summary_seal_reconciles_original_tool_group(production_context, termina
         session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
         execution_admission_scope(admission, langgraph_thread_id=thread),
     ):
-        saver.ensure_request_items(
-            session, thread, turn_id=root.turn_id, execution_id=execution_id, messages=(assistant,),
-        )
-    original_items = saver._storage.storage.read_items(session, thread)
-    scope = SummaryCandidateScope(
-        0, "initial", False, True,
-        canonical_messages=(original_user, assistant, result) if terminal_available else (original_user, assistant),
-    )
+        saver.ensure_request_items(session, thread, turn_id=root.turn_id, execution_id=execution_id,
+                                   messages=(assistant, result) if terminal_available else (assistant,))
+    items = saver.read_canonical_items(session, thread)
     if not terminal_available:
-        with pytest.raises(ToolProtocolBoundaryConflict, match="tool-protocol-boundary-conflict"):
-            prepare("summary-tail-missing", request_messages=(original_user,), summary_candidate=scope)
-        assert saver._storage.storage.read_items(session, thread) == original_items
+        with pytest.raises(ValueError, match="未闭合 tool calls"):
+            frozen_summary_prepare(saver, session, thread, key="open-group", items=items)
         assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == []
-        return
-    prepared = prepare("summary-tail-complete", request_messages=(original_user,), summary_candidate=scope)
-    snapshot = prepared["snapshot"]
-    assert snapshot.selection_policy == "summary_candidate"
-    result_item, = [item for item in saver._storage.storage.read_items(session, thread) if item.semantic_kind == "tool_result"]
-    assert result_item.payload["content"] == result.content
-    backing = [entry for entry in snapshot.selection if entry.ref.ref_type == "canonical_item"]
-    # 摘要只追溯实际候选的来源；尾组结算到 canonical 历史，不进入摘要 selection。
-    assert {entry.ref.ref_id for entry in backing} == {root.item_id}
-    assert all(not entry.included for entry in backing)
-    assert not any(isinstance(message, ToolMessage) for message in prepared["messages"])
-    assert not any(isinstance(message, AIMessage) and message.tool_calls for message in prepared["messages"])
-    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
-        assert cold.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id) == snapshot
-        assert cold._storage.storage.read_items(session, thread, item_ids=(result_item.item_id,)) == [result_item]
+    else:
+        prepared = frozen_summary_prepare(saver, session, thread, key="closed-group", items=items)
+        snapshot = prepared["snapshot"]
+        assert snapshot.selection_policy == "derived_request"
+        backing = [entry for entry in snapshot.selection if entry.ref.ref_type == "canonical_item"]
+        assert {entry.ref.ref_id for entry in backing} == {item.item_id for item in items}
+        assert all(entry.included for entry in backing)
+        assert [message.tool_call_id for message in prepared["messages"] if isinstance(message, ToolMessage)] == ["summary-tail-tool"]
+        with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+            assert cold.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id) == snapshot
+    assert saver.read_canonical_items(session, thread) == items
 
 
 @pytest.mark.parametrize("with_predecessor", [False, True])
-@pytest.mark.parametrize("minimal_system", [False, True])
 def test_summary_prepare_keeps_canonical_sources_without_applying_pending(
-    production_context, with_predecessor, minimal_system,
+    production_context, frozen_summary_prepare, with_predecessor,
 ):
     saver, session, thread, connection, manager, prepare = production_context
     previous = prepare("summary-base") if with_predecessor else None
     manager.observe("instruction:R01", "尚未确认的摘要指引", revision="instructions:2")
     pending = manager.prepare_pending()
-    items = saver._storage.storage.read_items(session, thread)
-    messages = tuple(project_summary_source(group) for group in summary_source_groups(items).values())
-    result = prepare(
-        "summary-candidate", request_messages=messages,
-        summary_candidate=SummaryCandidateScope(0, "initial", False, minimal_system, canonical_messages=messages),
-    )
+    items = saver.read_canonical_items(session, thread)
+    result = frozen_summary_prepare(saver, session, thread, key="summary-candidate", items=items)
     snapshot = saver.get_context_assembly(session, thread, assembly_id=result["assembly_id"])
-    assert snapshot.selection_policy == "summary_candidate"
+    assert snapshot.selection_policy == "derived_request"
+    assert snapshot.turn_id is None
     assert snapshot.seal_binding.previous_assembly_id is None
     assert snapshot.seal_binding.source_revisions == ()
     assert snapshot.seal_binding.prefix.consumed_transition is None
     backing = [entry for entry in snapshot.selection if entry.ref.ref_type == "canonical_item"]
     assert {entry.ref.ref_id for entry in backing} == {item.item_id for item in items}
-    assert all(not entry.included for entry in backing)
-    assert [message.content for message in result["messages"][1:]] == [message.content for message in messages]
-    expected_system = (
-        "Summarize the provided conversation. Return only a concise factual plain-text summary. Do not call tools."
-        if minimal_system else "尚未确认的摘要指引"
-    )
-    assert json.loads(result["messages"][0].content)["sources"][0]["body"] == expected_system
+    assert all(entry.included for entry in backing)
+    messages = tuple(project_summary_source(group) for group in summary_source_groups(items).values())
+    instruction = "Summarize the provided conversation. Return only a factual plain-text summary. Do not call tools."
+    instruction_indexes = [
+        index for index, message in enumerate(result["messages"])
+        if isinstance(message, HumanMessage) and message.content == instruction
+    ]
+    assert len(instruction_indexes) == 1
+    instruction_index, = instruction_indexes
+    assert instruction_index == len(result["messages"]) - 1
+    expected_sources = [(message.type, message.content) for message in messages]
+    actual_sources = [
+        (message.type, message.content)
+        for message in result["messages"][:instruction_index]
+    ]
+    assert actual_sources == expected_sources
+    assert result["messages"][instruction_index].type == "human"
     assert manager.prepare_pending() == pending
     assert connection.execute(
         "SELECT latest_visible_committed_revision FROM context_source_control_states"
     ).fetchone() == ("instructions:1" if with_predecessor else None,)
-    cold = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
-    restored = cold.get_context_assembly(session, thread, assembly_id=result["assembly_id"])
-    assert restored.to_dict() == snapshot.to_dict()
-    projected, tools, losses = cold.project_context_plan_to_provider(
-        session, thread, restored.as_sealed_plan(), target_format="chat_completions",
-        include_runtime_notices=True, include_summaries=True,
-    )
-    assert (projected, tools, losses) == (result["messages"], result["tools"], ())
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        restored = cold.get_context_assembly(session, thread, assembly_id=result["assembly_id"])
+        assert restored.to_dict() == snapshot.to_dict()
+        projected, tools, losses = cold.project_context_plan_to_provider(
+            session, thread, restored.as_sealed_plan(), target_format="chat_completions",
+            include_runtime_notices=True, include_summaries=True,
+        )
+        assert (projected, tools, losses) == (result["messages"], result["tools"], ())
     with saver._context_reader.open_snapshot(session, thread, "") as read_snapshot:
         latest = saver._storage.assemblies.latest_context_assembly(read_snapshot)
     assert (None if latest is None else latest.assembly_id) == (
@@ -1044,11 +1037,8 @@ def test_summary_prepare_keeps_canonical_sources_without_applying_pending(
     )
 
 
-@pytest.mark.parametrize("minimal_system", [False, True])
-def test_summary_prepare_rejects_damaged_predecessor_detail(
-    production_context, minimal_system,
-):
-    saver, session, thread, connection, manager, prepare = production_context
+def test_summary_prepare_does_not_read_unrelated_parent_detail(frozen_provider_wire, production_context, frozen_summary_prepare):
+    saver, session, thread, _connection, manager, prepare = production_context
     previous = prepare("summary-damaged-base")
     snapshot = saver.get_context_assembly(session, thread, assembly_id=previous["assembly_id"])
     source = next(entry for entry in snapshot.selection if entry.included and entry.ref.ref_type == "request_only")
@@ -1056,14 +1046,20 @@ def test_summary_prepare_rejects_damaged_predecessor_detail(
     assert path is not None
     path.write_bytes(b"{}")
     pending = manager.prepare_pending()
-    items = saver._storage.storage.read_items(session, thread)
-    messages = tuple(project_summary_source(group) for group in summary_source_groups(items).values())
-    with pytest.raises(DetailUnavailableError, match="typed v3"):
-        prepare(
-            "summary-damaged-candidate", request_messages=messages,
-            summary_candidate=SummaryCandidateScope(0, "initial", False, minimal_system, canonical_messages=messages),
-        )
-    assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == [(previous["assembly_id"],)]
+    items = saver.read_canonical_items(session, thread)
+    result = frozen_summary_prepare(saver, session, thread, key="summary-damaged-candidate", items=items)
+    with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
+        assert cold.read_context_for_dispatch(
+            result["dispatch_ref"],
+            wire_profile=frozen_provider_wire("summary-provider", "chat_completions")["wire_profile"],
+            wire_params=frozen_provider_wire("summary-provider", "chat_completions")["wire_params"],
+        )["snapshot"] == result["snapshot"]
+        with pytest.raises(DetailUnavailableError, match="typed v3"):
+            cold.read_context_for_dispatch(
+                previous["dispatch_ref"],
+                wire_profile=frozen_provider_wire("production-provider", "chat_completions")["wire_profile"],
+                wire_params=frozen_provider_wire("production-provider", "chat_completions")["wire_params"],
+            )
     assert manager.prepare_pending() == pending
 
 
@@ -1103,7 +1099,7 @@ def test_initial_and_delta_use_one_seal_and_exact_prefix(production_context):
     saver, session, thread, connection, manager, prepare = production_context
     first = prepare("first")
     assert [type(message) for message in first["messages"]] == [SystemMessage, HumanMessage]
-    assert json.loads(first["messages"][0].content)["sources"][0]["body"] == "基础规则第一版"
+    assert parse_root_section(first["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
     assert first["tools"] == []
     first_snapshot = saver._storage.assemblies.get_context_assembly(
         session, thread, assembly_id=first["assembly_id"],
@@ -1119,13 +1115,56 @@ def test_initial_and_delta_use_one_seal_and_exact_prefix(production_context):
     )
     assert second_snapshot.seal_binding.root == first_snapshot.seal_binding.root
     assert second_snapshot.seal_binding.prefix.state.frames[:2] == first_snapshot.seal_binding.prefix.state.frames
-    assert json.loads(second["messages"][0].content)["sources"][0]["body"] == "基础规则第一版"
+    assert parse_root_section(second["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
     assert isinstance(second["messages"][-1], HumanMessage)
     assert "基础规则第二版" in second["messages"][-1].content
     assert manager.prepare_pending() is None
     assert connection.execute(
         "SELECT count(*) FROM storage_commits WHERE commit_kind='assembly_sealed'"
     ).fetchone() == (2,)
+
+
+@pytest.mark.parametrize("target_format,retry", [("chat_completions", False), ("responses", True)])
+def test_budget_reuses_reported_input_and_counts_only_new_wire(production_context, target_format, retry):
+    saver, session, thread, _connection, _manager, prepare = production_context
+    snapshot = prepare("usage-base", target_format=target_format)["snapshot"]
+    call_id = snapshot.model_call_id
+    saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
+        model_call_id=call_id, attempt=1, provider="production-provider",
+        assembly_id=snapshot.assembly_id, dispatch_state="dispatched")
+    if retry:
+        saver.update_model_call_outcome(session, thread_id=thread, model_call_id=call_id,
+            outcome="failed", dispatch_state="failed")
+        call_id = create_uuid_hex()
+        saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
+            model_call_id=call_id, attempt=2, provider="production-provider", assembly_id=snapshot.assembly_id,
+            retry_of_model_call_id=snapshot.model_call_id, dispatch_state="dispatched")
+    admission = saver.execution_admission(session, thread_id=thread, execution_id=snapshot.execution_id)
+    reply = AIMessage(content="中文补充" * 250, id="usage-reply",
+        response_metadata={"model_call_id": call_id},
+        usage_metadata={"input_tokens": 70000, "output_tokens": 19000, "total_tokens": 89000})
+    with (session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
+          execution_admission_scope(admission, langgraph_thread_id=thread)):
+        items = saver._storage.storage._codec().items_for_message(
+            reply, item_sequence=1, message_id=reply.id, turn_id=admission.turn_id,
+            execution_id=admission.execution_id, timestamp=utc_now_text(), model_call_id=call_id,
+        )
+        saver.append_items(session, items, thread_id=thread)
+    saver.update_model_call_outcome(session, thread_id=thread, model_call_id=call_id,
+        outcome="completed", dispatch_state="completed")
+
+    request = prepare("usage-tail", target_format=target_format, freeze_only=True).request
+    capacity = ModelCapacity(max_input_tokens=78000)
+    budget = request.budget(capacity)
+    assert 70750 <= budget.estimate.input_tokens <= 70850
+    assert budget.estimate.known_tokens > estimate_wire_input(request.wire_request).known_tokens
+    assert budget.decision(CompactionPolicy(), auto_summarize=True) == "compact"
+
+    tools = ToolSetSnapshot(selection_revision=sha256_jcs("usage-new-tools"), tools=({
+        "name": "inspect", "description": "检查", "parameters": {"type": "object"},
+    },))
+    replaced = prepare("usage-rebuilt", target_format=target_format, freeze_only=True, supplier=lambda: tools).request
+    assert replaced.budget(capacity).estimate == estimate_wire_input(replaced.wire_request)
 
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
@@ -1195,7 +1234,7 @@ async def test_prepare_source_cut_uses_owner_view_with_same_id_sibling(
         assert tuple(selection_ref_identity(ref) for ref in snapshot.refs if ref.ref_type == "canonical_item") == (
             ("canonical_item", owner_item.item_id, thread),
         )
-        assert json.loads(result["messages"][0].content)["sources"][0]["body"] == "基础规则第一版"
+        assert parse_root_section(result["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
         assert result["messages"][1].content == owner_item.payload
         assert connection.execute(
             "SELECT visible,source_kind FROM context_view_items WHERE view_id=? AND item_id=?",
@@ -1218,7 +1257,7 @@ async def test_prepare_source_cut_uses_owner_view_with_same_id_sibling(
 def test_prefix_preserves_same_id_canonical_and_request_only_on_inheritance_and_cold_read(
     production_context, target_format,
 ):
-    saver, session, thread, _connection, _manager, prepare = production_context
+    saver, session, thread, connection, _manager, prepare = production_context
     item = next(item for item in saver._storage.storage.read_items(session, thread)
                 if item.semantic_kind == "user_input")
     overlay_body = "同名 request-only 的独立正文"
@@ -1237,13 +1276,26 @@ def test_prefix_preserves_same_id_canonical_and_request_only_on_inheritance_and_
     )
     first = prepare("same-id-first", target_format=target_format)
     second = prepare("same-id-inherited", target_format=target_format)
+    for attempt, result in enumerate((first, second), 1):
+        snapshot = result["snapshot"]
+        saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
+            model_call_id=snapshot.model_call_id, attempt=attempt, provider="same-id-provider",
+            assembly_id=snapshot.assembly_id, dispatch_state="dispatched")
+    markers = context_notice_metadata(connection, second["snapshot"].active_view_id,
+        turn_ids=[second["snapshot"].turn_id], execution_ids=[])
+    overlay_markers = [row for row in markers if row.kind == "overlay:workspace_policy"]
+    assert len(overlay_markers) == 1
+    assert overlay_markers[0].model_call_id == first["snapshot"].model_call_id
+    assert overlay_markers[0].item_id is None
+    assert saver.read_context_contribution(session, thread, historical_owner=(session, thread),
+        assembly_id=overlay_markers[0].assembly_id, contribution_id=overlay_markers[0].contribution_id) == overlay_body
     for result in (first, second):
         selection = tuple(entry for entry in result["snapshot"].selection if entry.ref.ref_id == item.item_id)
         assert tuple(selection_ref_identity(entry.ref) for entry in selection) == expected_keys
         assert all(entry.included for entry in selection)
-        assert json.loads(result["messages"][0].content)["sources"][0]["body"] == "基础规则第一版"
+        assert parse_root_section(result["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
         assert result["messages"][1].content == item.payload
-        assert json.loads(result["messages"][2].content)["sources"][0]["body"] == overlay_body
+        assert parse_root_section(result["messages"][2].content, tag="context_sources")["sources"][0]["body"] == overlay_body
     assert second["snapshot"].seal_binding.prefix.state.frames == first["snapshot"].seal_binding.prefix.state.frames
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         restored = cold.get_context_assembly(session, thread, assembly_id=second["assembly_id"])
@@ -1275,6 +1327,7 @@ def test_sealed_retry_does_not_read_live_desired(production_context, monkeypatch
     first = prepare("retry")
     manager.observe("instruction:R01", "尚未发送的新 desired", revision="instructions:2")
     pending = manager.prepare_pending()
+    read_sources = manager.prepare_sources
 
     def refuse_desired():
         raise AssertionError("sealed retry 不得重新读取 desired")
@@ -1284,7 +1337,7 @@ def test_sealed_retry_does_not_read_live_desired(production_context, monkeypatch
     assert retry["assembly_id"] == first["assembly_id"]
     assert retry["messages"] == first["messages"]
     assert pending is not None
-    assert tuple(manager._pending.values()) == pending.deltas
+    assert read_sources().deltas == pending.deltas
     restored = saver._storage.assemblies.get_context_assembly(session, thread, assembly_id=retry["assembly_id"])
     assert restored.seal_binding.source_revisions[0].revision == "instructions:1"
 
@@ -1303,7 +1356,7 @@ def test_late_desired_after_seal_is_preserved_and_next_call_applies_exact_base(
 
     monkeypatch.setattr(preparation, "seal_registered_plan", seal_then_observe)
     first = prepare("late-first", target_format=target_format)
-    assert json.loads(first["messages"][0].content)["sources"][0]["body"] == "基础规则第一版"
+    assert parse_root_section(first["messages"][0].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
     pending = manager.prepare_pending()
     assert pending.deltas[0].previous_revision == "instructions:1"
     assert pending.deltas[0].revision == "instructions:2"
@@ -1324,34 +1377,7 @@ def test_same_body_new_semantic_revision_is_not_discarded(production_context):
     pending = manager.prepare_pending()
     assert pending.deltas[0].revision == "instructions:2"
     second = prepare("same-body-second")
-    assert json.loads(second["messages"][-1].content)["sources"][0]["body"] == "基础规则第一版"
+    assert parse_root_section(second["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
     assert connection.execute(
         "SELECT latest_visible_committed_revision, latest_revision FROM context_source_control_states"
     ).fetchone() == ("instructions:2", "instructions:2")
-
-
-@pytest.mark.parametrize(("target_format", "damage"), [
-    ("chat_completions", "messages"), ("responses", "input"), ("responses", "tools"),
-])
-def test_final_request_is_rechecked_against_sealed_wire(
-    production_context, monkeypatch, target_format, damage,
-):
-    _saver, _session, _thread, _connection, _manager, prepare = production_context
-    original = preparation.seal_registered_plan
-
-    def drifted_projection(*args, **kwargs):
-        receipt = original(*args, **kwargs)
-        projected = receipt.projection
-        assert projected is not None
-        messages, native = projected.messages, projected.native
-        if damage == "messages":
-            messages = [*messages, HumanMessage(content="未封存的额外正文")]
-        elif damage == "input":
-            native["request"]["input"].append({"role": "user", "content": "未封存的额外正文"})
-        else:
-            native["request"]["tools"].append({"type": "function", "name": "unsealed_tool", "parameters": {}})
-        return replace(receipt, projection=replace(projected, messages=messages, native=native))
-
-    monkeypatch.setattr(preparation, "seal_registered_plan", drifted_projection)
-    with pytest.raises(ValueError, match="最终 Provider request"):
-        prepare("wire-drift", target_format=target_format)

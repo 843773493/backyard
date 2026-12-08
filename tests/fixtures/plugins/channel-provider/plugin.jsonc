@@ -1,0 +1,160 @@
+{
+  "manifest_version": 1,
+  "package_id": "proof.channel-fixture",
+  "version": "1.0.0",
+  "name": "Channel Provider Fixture",
+  "extension_contract_version": 1,
+  "plugins": [
+    {
+      "id": "fixture",
+      "name": "Channel Provider Fixture",
+      "instance_scope": "gateway",
+      "requires": [
+        {
+          "extension_point": "services",
+          "version": 1
+        },
+        {
+          "extension_point": "channels",
+          "version": 1
+        },
+        {
+          "extension_point": "configuration",
+          "version": 1
+        },
+        {
+          "extension_point": "skills",
+          "version": 1
+        }
+      ],
+      "contributes": {
+        "services": [
+          {
+            "service_id": "channels",
+            "service_type": "channel",
+            "protocol": "http"
+          }
+        ],
+        "channels": [
+          {
+            "id": "fixture.mock",
+            "name": "Mock Channel",
+            "service_id": "channels",
+            "contract_version": 1,
+            "registration_methods": [
+              "qr",
+              "credentials"
+            ],
+            "capabilities": [
+              "direct_text",
+              "group_mention_text"
+            ]
+          }
+        ],
+        "configuration": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "channels": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "accounts"
+              ],
+              "properties": {
+                "accounts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "entries"
+                  ],
+                  "properties": {
+                    "entries": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "provider_id",
+                          "platform_identity",
+                          "display_name",
+                          "registration_method",
+                          "connect_enabled",
+                          "parameters",
+                          "credentials"
+                        ],
+                        "properties": {
+                          "provider_id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "platform_identity": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "tenant_id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "display_name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "registration_method": {
+                            "const": "credentials"
+                          },
+                          "connect_enabled": {
+                            "type": "boolean"
+                          },
+                          "parameters": {
+                            "type": "object"
+                          },
+                          "credentials": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "app_id",
+                              "app_secret"
+                            ],
+                            "properties": {
+                              "app_id": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "app_secret": {
+                                "type": "string",
+                                "minLength": 1,
+                                "writeOnly": true
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "skills": [
+          {
+            "id": "channel-communication",
+            "path": "skills/channel-communication",
+            "tool_bindings": [
+              {
+                "tool_id": "send_channel_message",
+                "contract_version": 1
+              }
+            ]
+          }
+        ]
+      },
+      "runtime": "node",
+      "entrypoint": [
+        "entry.mjs"
+      ],
+      "management_protocol_version": 1
+    }
+  ]
+}

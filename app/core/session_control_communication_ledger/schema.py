@@ -25,16 +25,16 @@ _COMMUNICATION_OUTBOX_COLUMNS = (
     "send_operation_id, session_id, source_gateway_id, source_workspace_id, "
     "source_thread_id, communication_id, target_gateway_id, "
     "target_workspace_id, target_session_id, target_thread_id, kind, "
-    "reply_to_communication_id, payload_hash, content, delivery_policy, request_id, target_ref, state, latest_receipt, "
-    "abort_reason, created_at, updated_at"
+    "reply_to_communication_id, payload_hash, content, queue_dispatch_policy, request_id, target_ref, state, latest_receipt, "
+    "abort_reason, collaboration_json, created_at, updated_at"
 )
 
 _COMMUNICATION_INBOX_COLUMNS = (
     "communication_id, session_id, source_gateway_id, source_workspace_id, "
     "source_session_id, source_thread_id, target_gateway_id, target_workspace_id, target_thread_id, kind, "
-    "reply_to_communication_id, payload_hash, content, delivery_policy, request_id, admission_id, wakeup_key, "
+    "reply_to_communication_id, payload_hash, content, queue_dispatch_policy, request_id, admission_id, wakeup_key, "
     "state, job_id, execution_id, turn_id, admission_claim_owner, "
-    "admission_claim_generation, last_error, terminal_outcome, "
+    "admission_claim_generation, last_error, terminal_outcome, collaboration_json, "
     "created_at, updated_at"
 )
 

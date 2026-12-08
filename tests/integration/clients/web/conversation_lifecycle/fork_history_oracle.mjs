@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { digestJcsJson } from "../../../../fixtures/itemized/verify_hash_vectors.mjs";
 
-export function freezeForkCanonicalItems(rows, members) {
+export function freezeForkCanonicalItems(rows, members, rolloutFormatVersion) {
   assert.equal(rows.length, members.length);
   const byId = new Map(members.map(member => [member.item_id, member]));
   return rows.map(({ bytes }) => {
     const item = JSON.parse(bytes);
-    assert.equal(item.format_version, 2);
+    assert.equal(item.format_version, rolloutFormatVersion, "canonical 原件版本必须与 rollout 索引一致");
     assert.equal(item.record_type, "item");
     const member = byId.get(item.item_id);
     assert.ok(member, "canonical 原件必须属于冻结 view");
@@ -24,23 +24,27 @@ function timestampMicros(value) {
   return BigInt(Date.parse(match[1] + match[3])) * 1000n + BigInt((match[2] ?? "").padEnd(6, "0"));
 }
 
-export function expectedForkPrefixParts(canonical, members, turn) {
-  // 先按冻结 selection 裁原件，再解析 carrier；源 view 已去重的展示部件不能代替所选原件。
+export function expectedForkPrefixItems(canonical, members, turn) {
+  // 以请求前冻结的原件独立推导；不从目标 history 反推期望，也不生成 Part 身份。
   const ordinals = new Map(members.map(member => [member.item_id, member.logical_item_ordinal]));
   const items = canonical.map(entry => entry.item).filter(item =>
     item.turn_id === turn.turn_id && ordinals.has(item.item_id));
+  const final = items.find(item => item.item_id === turn.final_item_id);
+  const finalIds = new Set(items.filter(item => item.semantic_kind === "assistant_output"
+    && final && (item.item_id === final.item_id || final.message_group_id
+      && item.message_group_id === final.message_group_id)).map(item => item.item_id));
   const candidates = new Map();
-  const callOrdinals = new Map();
-  const add = (item, kind, text, ordinal, key, preferred = false, detail = {}) => {
+  const seenCalls = new Set();
+  const add = (item, kind, text, key, preferred = false, detail = {}) => {
     assert.equal(typeof text, "string");
-    const part = { part_id: `${item.item_id}:part:${ordinal}`, kind, text, ...detail,
+    const value = { id: item.item_id, kind, text, ...detail,
       source: { item_id: item.item_id, item_sequence: item.item_sequence,
-        logical_item_ordinal: ordinals.get(item.item_id), part_ordinal: ordinal,
-        created_at: item.created_at.replace(/\+00:00$/, "Z"), elapsed_ms: 0 }, preferred };
+        logical_item_ordinal: ordinals.get(item.item_id),
+        created_at: item.created_at.replace(/\+00:00$/, "Z"), elapsed_ms: 0 } };
     const previous = candidates.get(key);
-    if (previous) assert.deepEqual([part.kind, part.text, part.arguments, part.result],
+    if (previous) assert.deepEqual([value.kind, value.text, value.arguments, value.result],
       [previous.kind, previous.text, previous.arguments, previous.result], "同 scope carrier 的正文与工具参数必须一致");
-    if (!candidates.has(key) || preferred) candidates.set(key, part);
+    if (!previous || preferred) candidates.set(key, value);
   };
   for (const item of items) {
     const identity = item.projection_identity ?? {};
@@ -48,52 +52,43 @@ export function expectedForkPrefixParts(canonical, members, turn) {
     const blockIndex = identity.block_index ?? item.projection_group?.ordinal ?? 0;
     const canonicalCall = value => value?.replace(`${scope}:tool-call:`, "");
     if (item.semantic_kind === "reasoning") {
-      assert.equal(item.payload_kind, "text", "该真实 fork 场景的独立 oracle 只接受明确的文本 reasoning");
-      add(item, "reasoning", item.payload, 0, `reasoning:${scope}:${blockIndex}`, !!identity.block_id);
+      assert.equal(item.payload_kind, "text", "该 fork fixture 的独立 oracle 只接受明确的文本 reasoning");
+      add(item, "reasoning", item.payload, `reasoning:${scope}:${blockIndex}`, !!identity.block_id);
     } else if (item.semantic_kind === "tool_call") {
       const calls = item.payload.tool_calls ?? [item.payload];
-      calls.forEach((call, index) => {
-        const callId = call.tool_call_id ?? call.id;
-        assert.equal(typeof callId, "string");
-        const ordinal = identity.block_id ? identity.block_index : index;
-        callOrdinals.set(`${scope}:${canonicalCall(callId)}`, ordinal);
-        add(item, "tool_call", call.name, ordinal, `tool_call:${scope}:${canonicalCall(callId)}`,
-          !!identity.block_id, { tool_call_id: callId, arguments: call.args });
-      });
+      assert.equal(calls.length, 1, "每个 canonical Item 只声明一次工具调用");
+      const [call] = calls;
+      const callId = call.tool_call_id ?? call.id;
+      assert.equal(typeof callId, "string");
+      seenCalls.add(`${scope}:${canonicalCall(callId)}`);
+      add(item, "tool_call", call.name, `tool_call:${scope}:${canonicalCall(callId)}`,
+        !!identity.block_id, { tool_call_id: callId, arguments: call.args });
     } else if (item.semantic_kind === "tool_result") {
       const callId = item.tool_result_evidence?.tool_call_id ?? item.payload.tool_call_id;
       assert.equal(typeof callId, "string");
-      const ordinal = callOrdinals.get(`${scope}:${canonicalCall(callId)}`);
-      assert.ok(Number.isInteger(ordinal), "selected 工具结果必须有同 scope 的先行调用");
-      add(item, "tool_result", item.payload.content, ordinal, `tool_result:${scope}:${canonicalCall(callId)}`,
+      assert.ok(seenCalls.has(`${scope}:${canonicalCall(callId)}`), "selected 工具结果必须有同 scope 的先行调用");
+      add(item, "tool_result", item.payload.content, `tool_result:${scope}:${canonicalCall(callId)}`,
         !identity.projection_message_id, { tool_call_id: callId, result: item.payload.content });
     } else if (item.semantic_kind === "compaction_summary") {
-      add(item, "compaction_summary", item.payload.summary, 0, item.item_id);
-    } else if (item.item_id === turn.final_item_id) {
+      add(item, "compaction_summary", item.payload.summary, item.item_id);
+    } else if (item.semantic_kind === "assistant_output") {
       const blocks = typeof item.payload === "string" ? [{ type: "text", text: item.payload }] : item.payload;
-      assert.ok(Array.isArray(blocks));
-      blocks.forEach((block, index) => {
-        if (block.type === "reasoning_content") add(item, "reasoning", block.reasoning_content,
-          index * 1_000_000, `reasoning:${scope}:${index}`);
-        else assert.ok(["text", "output_text"].includes(block.type), `未覆盖的 final block: ${block.type}`);
-      });
-      const text = blocks.filter(block => ["text", "output_text"].includes(block.type)).map(block => block.text).join("");
-      add(item, "final_text", text, 1_000_000_000, `${item.item_id}:final`);
-      candidates.get(`${item.item_id}:final`).part_id = `${item.item_id}:final`;
-    } else assert.ok(["user_input", "assistant_output", "runtime_notice"].includes(item.semantic_kind),
+      assert.ok(Array.isArray(blocks) && blocks.length === 1, "fixture 的输出 Item 必须是独立文本块");
+      assert.ok(["text", "output_text"].includes(blocks[0].type));
+      add(item, finalIds.has(item.item_id) ? "final_text" : "text", blocks[0].text, item.item_id);
+    } else assert.ok(["user_input", "runtime_notice"].includes(item.semantic_kind),
       `未覆盖的 prefix canonical kind: ${item.semantic_kind}`);
   }
-  const parts = [...candidates.values()].sort((left, right) =>
-    left.source.logical_item_ordinal - right.source.logical_item_ordinal || left.source.part_ordinal - right.source.part_ordinal);
+  const result = [...candidates.values()].sort((left, right) =>
+    left.source.logical_item_ordinal - right.source.logical_item_ordinal);
   let previous = timestampMicros(turn.projection_start);
-  for (const part of parts) {
-    const created = timestampMicros(part.source.created_at);
-    if (part.kind !== "final_text") {
+  for (const value of result) {
+    const created = timestampMicros(value.source.created_at);
+    if (value.kind !== "final_text") {
       assert.ok(created >= previous, "source canonical activity 时间不得倒退");
-      part.source.elapsed_ms = Number((created - previous) / 1000n);
+      value.source.elapsed_ms = Number((created - previous) / 1000n);
       previous = created;
     }
-    delete part.preferred;
   }
-  return parts;
+  return result;
 }

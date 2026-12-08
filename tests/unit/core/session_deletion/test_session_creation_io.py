@@ -14,12 +14,12 @@ import pytest
 from app.core import session_creation as creation
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_creation import SessionCreationService
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_creation import (
@@ -142,7 +142,7 @@ async def test_session_creation_settles_original_io_and_recovers_same_identity(
             async def queue_worker(operation, *args, **kwargs):
                 if operation.__name__ == expected_worker and not queued.is_set():
                     tasks.append(loop.run_in_executor(None, pool_step.block))
-                    await _entered(pool_step)
+                    await wait_for_native_step(pool_step)
                     queued.set()
                 return await worker(operation, *args, **kwargs)
 
@@ -155,13 +155,13 @@ async def test_session_creation_settles_original_io_and_recovers_same_identity(
                 await asyncio.wait_for(queued.wait(), 2)
                 assert not native_step.calls
             else:
-                await _entered(native_step)
+                await wait_for_native_step(native_step)
             tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
             if ending == "cancel":
                 operating.cancel("取消原 Session 创建等待")
             elif ending == "deadline":
                 budget.reschedule(loop.time())
-            await _turns()
+            await yield_event_loop_turns()
             assert not operating.done() and not entered[0].is_set()
             if stage in {"freeze", "publish-before", "publish-after"}:
                 assert not any(event.is_set() for event in entered)
@@ -171,7 +171,7 @@ async def test_session_creation_settles_original_io_and_recovers_same_identity(
             assert callback_threads == ([loop_thread] if phase == "recover" else [])
             pool_step.release.set()
             if pool_wait:
-                await _entered(native_step)
+                await wait_for_native_step(native_step)
             release()
             if ending == "cancel":
                 with pytest.raises(asyncio.CancelledError, match="取消原 Session 创建等待"):

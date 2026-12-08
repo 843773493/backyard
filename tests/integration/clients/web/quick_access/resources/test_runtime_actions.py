@@ -15,17 +15,14 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_case as metadata_case,  # noqa: PLC0414
-)
-from tests.integration.clients.web.test_workspace_metadata_bootstrap import (
-    metadata_port_reservations as metadata_port_reservations,  # noqa: PLC0414
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
+from tests.support.workbench.metadata import (
+    metadata_case as metadata_case,  # noqa: PLC0414
 )
 from tests.support.workspaces import (
     install_test_workspace_config,
@@ -34,8 +31,8 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture(autouse=True)
-def runtime_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+def runtime_web_assets(resource_web_assets: Path) -> Path:
+    return resource_web_assets
 
 
 async def test_manage_runtime_resources_without_opening_details(
@@ -59,12 +56,12 @@ async def test_manage_runtime_resources_without_opening_details(
             config_path=workspace / ".boxteam/workspace.jsonc",
             schema_path=context.project_root / "configs/workspace_schema.jsonc")
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
+        config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
             "url"
         ] = str(client.base_url).rstrip("/")
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     result_path = context.artifacts_dir / "runtime-actions.json"
-    copy_prepared_developer_tools_package(
+    seed_developer_tools_package(
         prepared_developer_tools_package, context.boxteam_home_for_node(request.node.nodeid),
     )
     gateway_id = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]["gateway_id"]
@@ -76,10 +73,10 @@ async def test_manage_runtime_resources_without_opening_details(
         managed_targets.append(next(item for item in managed["items"] if item["name"] == name))
     a, b = managed_targets
     await enable_developer_tools_plugins(
-        client, gateway_id=gateway_id, workspace_id=a["workspace_id"], plugin_ids=("terminal", "browser"),
+        client, gateway_id=gateway_id, workspace_id=a["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
     )
     await enable_developer_tools_plugins(
-        client, gateway_id=gateway_id, workspace_id=b["workspace_id"], plugin_ids=("terminal", "browser"),
+        client, gateway_id=gateway_id, workspace_id=b["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
     )
     supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
@@ -102,7 +99,10 @@ async def test_manage_runtime_resources_without_opening_details(
     assert result["phase"] == "complete" and result["pageErrors"] == []
     assert all(result[key] for key in ("browseOnly", "cancelOnly", "directStop", "detachedWithoutDelete",
                                       "deletedSeparately", "originalReact", "revisionConflict", "ownerB",
-                                      "focusOtherWorkspace", "focusExactTerminal", "focusBrowserWithoutAttach"))
+                                      "focusOtherWorkspace", "focusExactTerminal", "focusBrowserWithoutAttach",
+                                      "attachSelectionCancelled", "attachUnopenedThread", "detachSelectedThreadOnly",
+                                      "sessionOwnerConflict", "sessionDetach", "sessionStopConflict",
+                                      "sessionStopTerminal", "sessionStopBrowser", "sessionStopUnknown"))
     assert result["forbiddenWrites"] == []
     with provider.control._condition:
         calls = {key: count for key, count in provider.control._counters.items() if key.startswith("model_call/")}

@@ -17,7 +17,7 @@ from app.api.deps import (
 from app.api.sessions import router
 from app.core.resource_uri import thread_resource_uri
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.federation.grants import ForkGrantTarget
+from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import (
     SessionDTO,
     SessionForkRequest,
@@ -26,7 +26,7 @@ from app.schemas.internal_v2.session import (
     SessionForkSourcePointDTO,
 )
 from app.schemas.internal_v2.session_fork_transfer import SessionForkTransferRequest
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_uri,
@@ -68,11 +68,12 @@ def fork_output(fork_output_request: SessionForkTransferRequest):
     assert request.source_view_id is not None and request.source_view_revision is not None
     now = datetime(2026, 10, 30, tzinfo=UTC)
     return SessionForkResultDTO(
+        title="/ordinary/fork-title",
         session=SessionDTO(
             session_id=TARGET_SESSION, workspace_id=WORKSPACE_ID,
             resource_identity=session_resource_identity(WORKSPACE_ID, TARGET_SESSION),
             uri=request.target_container_uri, scope="workspace", title="/ordinary/session-title",
-            current_agent_id="default", created_at=now, updated_at=now,
+            created_at=now, updated_at=now,
         ),
         thread_id=TARGET_THREAD,
         thread_uri=thread_resource_uri(WORKSPACE_ID, TARGET_SESSION, TARGET_THREAD, gateway_authority=GATEWAY_ID),
@@ -93,7 +94,8 @@ def fork_source_output(fork_output_request: SessionForkTransferRequest):
         "source_view_id": "view-frozen", "source_view_revision": 7, "anchor_item_id": None,
         "child_container_uri": session_resource_uri(WORKSPACE_ID, SOURCE_SESSION),
         "main_container_uri": workspace_session_inventory_uri(WORKSPACE_ID),
-        "title": "/ordinary/branch-title", "goal_available": False,
+        "title": "/ordinary/branch-title-1", "source_title": "/ordinary/branch-title",
+        "goal_available": False, "source_agent_id": "default",
         "resource_mode": "full_rollout_copy", "resource_anchor_mode": "inclusive",
         "resources": [{"resource_uri": FILE_URI, "name": "文 件.txt", "content_type": "text/plain",
                        "availability": "unavailable", "required_for_context": True}],

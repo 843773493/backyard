@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/skill_sources.test.mjs').prepare();
 const workbench = resolve('src/clients/workbench'), bundle = join(run.artifactsDir, 'skill-sources.mjs');
 await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/resources/skill_sources.fixture.mjs')],
-  outfile: bundle, bundle: true, format: 'esm', platform: 'browser', target: 'es2024', tsconfig: join(workbench, 'tsconfig.jsonc'),
+  outfile: bundle, bundle: true, format: 'esm', platform: 'browser', target: 'es2024', loader: { '.css': 'empty' }, tsconfig: join(workbench, 'tsconfig.jsonc'),
   plugins: [buildSourcePlugin(workbench, sourceTransform(workbench, { commit: pinnedUpstreamCommit }, []))], logLevel: 'silent' });
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
   return new URL(request.url).pathname === '/' ? new Response('<!doctype html><title>Skill 来源合同</title>')
@@ -20,7 +20,7 @@ beforeAll(async () => { browser = await chromium.launch({ executablePath: proces
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] }); run.addCleanup('Chromium', () => browser.close()); });
 afterAll(() => run.close());
 async function exercise(mode) {
-  const page = await browser.newPage(), errors = [];
+  const page = await browser.newPage({ permissions: ['clipboard-read', 'clipboard-write'] }), errors = [];
   page.on('pageerror', cause => errors.push(String(cause)));
   try {
     await page.goto(server.url.href);
@@ -32,6 +32,25 @@ async function exercise(mode) {
 const metadata = result => result.requests.filter(item => ['/api/v1/resources/agent-spec', '/api/v1/resources/skill-sources', '/api/v1/resources/local-skills', '/api/v1/resources/gateway-skills'].includes(item.path));
 const workspaceReads = result => result.requests.filter(item => item.path === '/api/gateway/workspaces');
 const skillRows = result => result.rows.filter(item => item.description?.startsWith('配置 Skill'));
+
+for (const mode of ['progressive', 'progressive-failure', 'progressive-close', 'progressive-identity']) test(`${mode}慢来源不阻塞已完成候选，筛选与勾选沿稳定身份保留`, async () => {
+  const result = await exercise(mode);
+  expect(result.errors).toEqual([]);
+  expect(result.busy).toBe(false);
+  expect(result.snapshots[0].filter(item => item.label === 'AGENTS.md')).toHaveLength(2);
+  expect(result.busyWhilePartial).toBe(true);
+  expect(result.snapshots[0].some(item => item.description?.startsWith('配置 Skill · 工作区 0'))).toBe(false);
+  if (mode === 'progressive-close') expect(result.rows).toEqual(result.rowsBeforeCancel);
+  else if (mode === 'progressive-identity') expect(result.rows.map(item => item.id)).toEqual(['source-access-invalidated']);
+  else {
+    expect(result.rows.filter(item => item.selectable).every(item => item.label === 'AGENTS.md')).toBe(true);
+    expect(result.selected).toEqual([result.selectedId]); expect(result.activeIds).toEqual([result.activeId]);
+    if (mode === 'progressive-failure') {
+      expect(result.rows.find(item => !item.selectable)?.label).toContain('具名来源边界失败');
+      expect(result.diagnostic).toContain('request_id: source-failure-id');
+    }
+  }
+});
 
 test('同名 Skill 按完整 owner 和原来源 URI 分别保留，浏览只读 metadata', async () => {
   const result = await exercise('browse'), skills = skillRows(result);
@@ -62,7 +81,8 @@ test('重新打开重新发现 owner 当前接受的 metadata', async () => {
 for (const mode of ['close', 'identity', 'gateway']) test(`${mode}取消在途 metadata，不发布迟到来源`, async () => {
   const result = await exercise(mode);
   expect(result.aborted).toBeGreaterThan(0); expect(result.references).toEqual([]); expect(result.opened).toEqual([]);
-  expect(result.rows.map(item => item.id)).toEqual(mode === 'close' ? [] : ['source-access-invalidated']);
+  if (mode === 'close') expect(result.rows).toEqual(result.rowsBeforeCancel);
+  else expect(result.rows.map(item => item.id)).toEqual(['source-access-invalidated']);
 });
 test('四个 owner 的四种 metadata 共用真实三并发，第四个请求等待空位', async () => {
   const result = await exercise('parallel');
@@ -82,7 +102,8 @@ test('本地与配置同名来源按完整 owner 和原URI分别保留，筛选�
 test('本地分支失败仍保留AGENTS与HTTP来源和原request_id', async () => {
   const result = await exercise('fail-local');
   expect(result.rows.filter(item => item.selectable)).toHaveLength(6);
-  expect(result.rows.filter(item => !item.selectable)).toMatchObject([{ label: expect.stringContaining('本地 Skill'), detail: 'request_id: source-failure-id' }]);
+  expect(result.rows.filter(item => !item.selectable)).toMatchObject([{ label: expect.stringContaining('本地 Skill') }]);
+  expect(result.diagnostic).toContain('request_id: source-failure-id');
 });
 for (const mode of ['local-mismatch', 'local-unsupported', 'local-unreadable']) test(`${mode}不伪造本地来源读取能力`, async () => {
   const result = await exercise(mode);
@@ -92,7 +113,7 @@ for (const mode of ['local-mismatch', 'local-unsupported', 'local-unreadable']) 
 });
 test('关闭选择器实际取消本地metadata且不发布迟到候选', async () => {
   const result = await exercise('local-close');
-  expect(result.rows).toEqual([]); expect(result.aborted).toBeGreaterThan(0);
+  expect(result.rows).toEqual(result.rowsBeforeCancel); expect(result.aborted).toBeGreaterThan(0);
   expect(result.requests.some(item => item.path.includes('local-skills'))).toBe(true);
   expect(result.opened).toEqual([]); expect(result.references).toEqual([]);
 });
@@ -107,7 +128,7 @@ test('本地接受沿原Opener和SourceDocuments投影传递精确owner', async 
 for (const mode of ['fail-skill', 'fail-agent']) test(`${mode}只报告独立分支失败并保留其他来源`, async () => {
   const result = await exercise(mode), failure = result.rows.filter(item => !item.selectable);
   expect(failure).toHaveLength(1); expect(failure[0].label).toContain('具名来源边界失败');
-  expect(failure[0].detail).toBe('request_id: source-failure-id');
+  expect(result.diagnostic).toContain('request_id: source-failure-id');
   expect(result.rows.filter(item => item.selectable)).toHaveLength(mode === 'fail-skill' ? 4 : 5);
   expect(result.opened).toEqual([]);
 });
@@ -124,7 +145,7 @@ test('不可用来源保留原 error_code、优先级和 URI，且不可接受',
 });
 for (const mode of ['scope-change', 'scope-cancel', 'scope-pending']) test(`${mode}经原范围按钮重开并结束旧发现`, async () => {
   const result = await exercise(mode);
-  expect(result.shows).toHaveLength(1); expect(result.shows[0].options.providerOptions.resourceGroup).toBe(7);
+  expect(result.shows).toHaveLength(1); expect(result.shows[0].options.providerOptions.searchGroup).toBe(7);
   expect(workspaceReads(result)).toHaveLength(2);
   expect(result.shows[0].options.providerOptions.searchOwners).toHaveLength(mode === 'scope-cancel' ? 2 : 1);
   expect(result.rows).toHaveLength(mode === 'scope-cancel' ? 6 : 3);
@@ -137,7 +158,7 @@ for (const mode of ['open', 'side', 'pinned', 'background', 'freeze']) test(`${m
   expect(parses[0].body.resource_gateway_id).toBe(`gateway_${'b'.repeat(32)}`);
   expect(result.opened[0].source.gatewayId).toBe(`gateway_${'b'.repeat(32)}`);
   expect(result.opened[0].source.uri).toBe(parses[0].body.uri.replace('boxteam://', `boxteam://gateway_${'b'.repeat(32)}/`));
-  expect(result.opened[0].group).toBe(mode === 'side' ? 8 : 7);
+  expect(result.opened[0].group).toBe(mode === 'side' ? -2 : -1);
   expect(result.opened[0].options).toMatchObject({ preserveFocus: mode === 'background', pinned: ['pinned', 'background'].includes(mode) });
   expect(result.references).toHaveLength(1); expect(result.released).toBe(1);
 });
@@ -155,7 +176,7 @@ for (const mode of ['gateway-skill', 'gateway-skill-reuse', 'gateway-skill-reope
 for (const mode of ['fail-gateway-skill', 'gateway-skill-mismatch', 'gateway-skill-unavailable', 'gateway-skill-publication-unavailable']) test(`${mode}保留独立失败与原归属`, async () => {
   const result = await exercise(mode), failure = result.rows.filter(item => !item.selectable);
   expect(failure).toHaveLength(1);
-  if (mode === 'fail-gateway-skill') expect(failure[0].detail).toBe('request_id: source-failure-id');
+  if (mode === 'fail-gateway-skill') expect(result.diagnostic).toContain('request_id: source-failure-id');
   if (mode === 'gateway-skill-mismatch') expect(failure[0].label).toContain('归属不匹配');
   if (mode === 'gateway-skill-publication-unavailable') expect(failure[0].label).toContain('source-unavailable');
   if (mode === 'gateway-skill-unavailable') {

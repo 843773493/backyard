@@ -21,7 +21,7 @@ from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_navigation.service import SessionCatalogService
 from app.services.business.session_service import SessionService
-from app.services.infrastructure.trace_event_store import TraceEventStore
+from app.services.infrastructure.session_trace.store import TraceEventStore
 from tests.support.session_navigation.catalog_intents import (
     create_catalog_intent,
     submit_catalog_intent,
@@ -173,14 +173,15 @@ async def test_context_fork_creation_record_facade_is_typed_and_abortable(
     service, _ = catalog_service
     source = await service.create(SessionCreateRequest(title="来源会话"))
 
-    prepared, record = await service.prepare_context_fork(
+    record = await service.prepare_context_fork(
         idempotency_key="context-fork-recovery",
         title="准备中的分叉",
         agent_id="default",
         parent_session_id=None,
         context_source_session_id=source.session_id,
     )
-    assert prepared.session_id == record.session_id
+    assert record.state == "preparing"
+    assert record.display_name == "准备中的分叉"
     assert record.purpose == "context_fork"
     assert service.list_preparing_creation_records(
         purpose="context_fork"
@@ -199,6 +200,7 @@ async def test_rename_updates_catalog_name_and_strips_manifest(
 ) -> None:
     service, workspace = catalog_service
     session = await service.create(SessionCreateRequest(title="原名"))
+    sibling = await service.create(SessionCreateRequest(title="新名"))
 
     catalog = SessionCatalogService(session_service=service)
     await _submit_catalog_intent(
@@ -211,6 +213,7 @@ async def test_rename_updates_catalog_name_and_strips_manifest(
 
     assert updated.title == "新名"
     assert updated.title_source == "user"
+    assert (await service.get(sibling.session_id)).title == updated.title
     # 权威显示名已进 catalog。
     assert workspace.node(session.session_id).name == "新名"
     # manifest 保持剥离形态（不再回写 title）。
@@ -223,6 +226,8 @@ async def test_auto_title_command_updates_sqlite_title_source(
 ) -> None:
     service, workspace = catalog_service
     session = await service.create(SessionCreateRequest())
+    sibling = await service.create(SessionCreateRequest(title="由首条消息生成"))
+    workspace.create_folder("由首条消息生成")
     catalog = SessionCatalogService(session_service=service)
 
     await catalog.operations.start()
@@ -238,6 +243,7 @@ async def test_auto_title_command_updates_sqlite_title_source(
     assert result.outcome == "applied"
     assert result.session.title == "由首条消息生成"
     assert result.session.title_source == "auto"
+    assert (await service.get(sibling.session_id)).title_source == "user"
     assert workspace.node(session.session_id).title_source == "auto"
     manifest = workspace.manifest(session.session_id)
     assert "title_source" not in manifest
@@ -249,6 +255,7 @@ async def test_move_session_uses_logical_relocation(catalog_service) -> None:
     service, workspace = catalog_service
     parent = await service.create(SessionCreateRequest(title="父会话"))
     session = await service.create(SessionCreateRequest(title="待移动"))
+    await service.create(SessionCreateRequest(title=session.title, folder_id=parent.session_id))
     manifest_before = workspace.manifest(session.session_id)
     session_dir = workspace.session_dir(session.session_id)
     catalog = SessionCatalogService(session_service=service)
@@ -299,7 +306,7 @@ async def test_factory_wired_service_end_to_end(factory_resolver) -> None:
     assert isinstance(resolver, SessionCatalogPathResolver)
     assert got.title == "工厂会话"
     assert got.workspace_id == workspace_id
-    assert got.current_provider_id is not None or got.current_agent_id
+    assert got.current_model_plan_id
 
 
 # ----------------------------------------------------------------------

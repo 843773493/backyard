@@ -1,4 +1,4 @@
-// 消息流状态构造与共享原语：构造、克隆、缓存淘汰、生命周期、排序与值归一。
+// 消息流状态构造与共享原语：缓存淘汰、生命周期、排序与值归一。
 import type {
   MessageStreamActivity,
   MessageStreamBlock,
@@ -92,36 +92,6 @@ export function createMessageStreamState(
   };
 }
 
-export function cloneMessageStreamState(state: MessageStreamState): MessageStreamState {
-  return {
-    ...state,
-    blocks: state.blocks.map((block) => ({ ...block, items: block.items.map((item) => ({ ...item })) })),
-    toolExecutions: state.toolExecutions.map((tool) => ({ ...tool })),
-    toolCalls: Object.fromEntries(
-      Object.entries(state.toolCalls).map(([id, value]) => [id, { ...value }]),
-    ),
-    interruptState: state.interruptState ? { ...state.interruptState } : null,
-    failure: state.failure ? { ...state.failure } : null,
-    activeState: state.activeState ? { ...state.activeState } : null,
-    activities: state.activities.map((activity) => ({
-      ...activity,
-      resource_refs: [...activity.resource_refs],
-      detail: activity.detail ? { ...activity.detail } : undefined,
-    })),
-    modelCalls: Object.fromEntries(
-      Object.entries(state.modelCalls).map(([id, value]) => [id, { ...value }]),
-    ),
-    resourceRefs: Object.fromEntries(
-      Object.entries(state.resourceRefs).map(([id, value]) => [id, { ...value }]),
-    ),
-    recovery: state.recovery ? { ...state.recovery } : null,
-    pendingEvents: state.pendingEvents.map((event) => ({
-      ...event,
-      payload: { ...event.payload },
-    } as MessageStreamEvent)),
-  };
-}
-
 export function findBlock(state: MessageStreamState, blockId: string | null): MessageStreamBlock | undefined {
   return blockId ? state.blocks.find((block) => block.block_id === blockId) : undefined;
 }
@@ -129,6 +99,10 @@ export function findBlock(state: MessageStreamState, blockId: string | null): Me
 export function lifecycleFromValue(value: unknown): MessageStreamLifecycle {
   if (!isRecord(value)) return {};
   const lifecycle: MessageStreamLifecycle = {};
+  if (isRecord(value.activity_timing) && typeof value.activity_timing.elapsed_ms === "number"
+    && Number.isFinite(value.activity_timing.elapsed_ms) && value.activity_timing.elapsed_ms >= 0) {
+    lifecycle.activity_timing = {elapsed_ms: value.activity_timing.elapsed_ms};
+  }
   const startedSeq = lifecycleSequence(value, "started_seq");
   const lastEventSeq = lifecycleSequence(value, "last_event_seq");
   const completedSeq = lifecycleSequence(value, "completed_seq");
@@ -258,6 +232,7 @@ export function toolExecutionOutcomeValue(value: unknown): MessageStreamToolExec
     || value === "provider_error"
     || value === "execution_lost"
     || value === "outcome_unknown"
+    || value === "cancelled"
     ? value
     : undefined;
 }
@@ -287,6 +262,7 @@ export function failureFromValue(value: unknown): MessageStreamState["failure"] 
   return {
     code: stringValue(value.code) ?? "message_stream_failure",
     message,
+    ...(isRecord(value.details) ? { details: value.details } : {}),
     afterInterruptRequested: booleanValue(value.after_interrupt_requested) ?? false,
     resumable: booleanValue(value.resumable) ?? false,
   };
@@ -305,4 +281,12 @@ export function numberValue(value: unknown): number | null {
 
 export function booleanValue(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
+}
+
+/** 可选展示值只接受语言到纯文本的映射，不解释参数或目录身份。 */
+export function toolUiFromValue(value: unknown): import("../../types/backend").TurnResponseItem["ui"] {
+  if (!isRecord(value) || !isRecord(value.activity) || !isRecord(value.activity.running)) return undefined;
+  const running = Object.fromEntries(Object.entries(value.activity.running)
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1].trim())));
+  return {activity: {running}};
 }

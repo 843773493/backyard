@@ -121,86 +121,45 @@ class WorkspaceConfigSourceLayerMixin:
                     )
             row = connection.execute(
                 """
-                SELECT uri, presence, layer_revision, layer_digest,
-                       source_generation, payload_json
-                FROM config_source_layers
-                WHERE config_key = ?
+                SELECT layer.uri, layer.presence, layer.layer_revision, layer.layer_digest,
+                       layer.source_generation, layer.payload_json, layer.previous_digest,
+                       layer.previous_payload_json, event.source_event_id, event.presence,
+                       event.layer_digest
+                FROM config_source_layers AS layer
+                LEFT JOIN config_source_journal AS event
+                  ON ? IS NOT NULL AND event.source_event_id = layer.config_key || ':layer:' || layer.layer_revision
+                WHERE layer.config_key = ?
                 """,
-                (config_key,),
+                (journal_origin if source_event_id is None else None, config_key),
             ).fetchone()
+            current_revision = int(row[2]) if row is not None else None
+            current_digest = row[3] if row is not None else None
+            if (
+                (enforce_layer_cas or expected_layer_revision is not None)
+                and current_revision != expected_layer_revision
+            ) or (
+                (enforce_layer_cas or expected_layer_digest is not None)
+                and current_digest != expected_layer_digest
+            ):
+                raise ConfigConflictError(
+                    "source layer CAS 冲突: "
+                    f"key={config_key}, current_revision={current_revision}, "
+                    f"current_digest={current_digest}"
+                )
+            # 物化正文与同修订的历史事件不一致时，发布必须推进修订。
+            journal_revision_conflict = (
+                row is not None and row[8] is not None
+                and (row[9], row[10]) != (row[1], current_digest)
+            )
             if row is None:
-                if expected_layer_revision is not None or expected_layer_digest is not None:
-                    raise ConfigConflictError(
-                        f"source layer 不存在但调用方声明了旧基线: key={config_key}"
-                    )
-                layer_revision = 1
-                source_generation = 1
-                previous_digest = None
-                previous_payload_json = None
+                layer_revision = source_generation = 1
+                previous_digest = previous_payload_json = None
+            elif (row[0], row[1], current_digest) == (uri, presence, layer_digest) and not journal_revision_conflict:
+                layer_revision, source_generation = int(row[2]), int(row[4])
+                previous_digest, previous_payload_json = row[6], row[7]
             else:
-                current_uri = str(row[0]) if row[0] is not None else None
-                current_presence = str(row[1])
-                current_revision = int(row[2])
-                current_digest = str(row[3]) if row[3] is not None else None
-                if (
-                    (enforce_layer_cas or expected_layer_revision is not None)
-                    and current_revision != expected_layer_revision
-                ) or (
-                    (enforce_layer_cas or expected_layer_digest is not None)
-                    and current_digest != expected_layer_digest
-                ):
-                    raise ConfigConflictError(
-                        "source layer CAS 冲突: "
-                        f"key={config_key}, current_revision={current_revision}, "
-                        f"current_digest={current_digest}"
-                    )
-                if (
-                    current_uri == uri
-                    and current_presence == presence
-                    and current_digest == layer_digest
-                ):
-                    sanitized_json = (
-                        dump_json(prepare_config_for_persistence(payload))
-                        if payload is not None
-                        else None
-                    )
-                    now = utc_now_text()
-                    connection.execute(
-                        """
-                        UPDATE config_source_layers
-                        SET config_version = ?, payload_json = ?, updated_at = ?
-                        WHERE config_key = ?
-                        """,
-                        (config_version, sanitized_json, now, config_key),
-                    )
-                    if journal_origin is not None:
-                        self._append_config_source_journal_in_connection(
-                            connection,
-                            source_key=config_key,
-                            source_event_id=(
-                                source_event_id
-                                or f"{config_key}:layer:{current_revision}"
-                            ),
-                            uri=uri,
-                            presence=presence,
-                            layer_revision=current_revision,
-                            layer_digest=layer_digest,
-                            previous_digest=current_digest,
-                            origin=journal_origin,
-                            fanout_id=(
-                                fanout_id
-                                or f"fanout:{config_key}:event:{config_key}:layer:{current_revision}"
-                            ),
-                        )
-                    connection.execute("COMMIT")
-                    record = self.get_source_layer(config_key)
-                    if record is None:
-                        raise RuntimeError(f"source layer 提交后无法读取: {config_key}")
-                    return record
-                layer_revision = current_revision + 1
-                source_generation = int(row[4]) + 1
-                previous_digest = current_digest
-                previous_payload_json = row[5]
+                layer_revision, source_generation = int(row[2]) + 1, int(row[4]) + 1
+                previous_digest, previous_payload_json = current_digest, row[5]
 
             payload_json = (
                 dump_json(prepare_config_for_persistence(payload))
@@ -252,7 +211,7 @@ class WorkspaceConfigSourceLayerMixin:
                     presence=presence,
                     layer_revision=layer_revision,
                     layer_digest=layer_digest,
-                    previous_digest=previous_digest,
+                    previous_digest=row[10] if journal_revision_conflict else previous_digest,
                     origin=journal_origin,
                     fanout_id=(
                         fanout_id
@@ -273,6 +232,7 @@ class WorkspaceConfigSourceLayerMixin:
         source_generation: int,
         expected_layer_revision: int,
         expected_layer_digest: str | None,
+        expected_source_generation: int,
     ) -> ConfigSourceLayerRecord:
         """把本地 materialized layer 绑定到共享 source owner 的 generation。"""
 
@@ -300,16 +260,14 @@ class WorkspaceConfigSourceLayerMixin:
             if (
                 current_revision != expected_layer_revision
                 or current_digest != expected_layer_digest
+                or int(row[6]) != expected_source_generation
             ):
                 raise ConfigConflictError(
                     "source layer generation 绑定 CAS 冲突: "
                     f"key={config_key}, revision={current_revision}, digest={current_digest}"
                 )
-            if int(row[6]) > source_generation:
-                raise ConfigConflictError(
-                    "source layer generation 不能回退: "
-                    f"key={config_key}, current={row[6]}, requested={source_generation}"
-                )
+            # 本地物化次数与共享来源代次不是同一计数；以正文和修订 CAS
+            # 核实本次物化后，绑定共享 owner 的真实代次，不能比较两个计数。
             connection.execute(
                 """
                 UPDATE config_source_layers

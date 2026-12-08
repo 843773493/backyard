@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import traceback
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,47 +15,52 @@ from langgraph.types import StateSnapshot
 
 from app.abstractions.tool_selection import ToolSelectionSnapshot
 from app.abstractions.turn_terminal_status import ToolResultCompletion
-from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING, GraphBindingStorePort
+from app.agents.execution_checkpoint import AcceptedExecutionInput
+from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+from app.agents.policy import ToolPolicyResolver
 from app.agents.tools.testing import create_test_tool
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
+    AgentToolExecutionCallbackHandler,
     get_current_model_delta_sink,
     model_tool_invocation_scope,
 )
-from app.core.path_utils import get_session_catalog_components
-from app.core.session_interrupt_state import SessionInterruptState
+from app.core.path_utils import get_session_catalog_components, workspace_context
+from app.core.session_interrupt_state import JobInterrupt, current_job_interrupt
 from app.core.turn_execution_scope import ScopeCancelledError
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
-    UserExecutionIdentity,
+    TurnExecutionIdentity,
 )
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.records import CanonicalItemRecord
+from app.schemas.gateway.secrets import ResolvedSecret
 from app.services.business.resource_derivations.agents import (
     WORKSPACE_AGENTS_RESOURCE_ID,
 )
 from app.services.infrastructure.config.snapshot import build_config_snapshot
+from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
-)
-from app.services.infrastructure.mcp.catalog_activation import (
-    MCP_TOOL_CATALOG_RESOURCE_ID,
-    McpCatalogResourcePublisher,
 )
 from app.services.infrastructure.mcp.catalog_owner import (
     McpCatalogOwner,
     McpCatalogPublication,
 )
+from app.services.infrastructure.mcp.catalog_publication import (
+    McpCatalogResourcePublisher,
+)
 from app.services.infrastructure.mcp.extension_catalog import (
+    MCP_TOOL_CATALOG_RESOURCE_ID,
     build_extension_catalog_binding,
 )
 from app.services.infrastructure.mcp.tool_guidance import extension_tool_guidance
-from app.services.infrastructure.message_stream_store import MessageStreamTerminalError
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
 )
@@ -84,7 +89,7 @@ from app.services.orchestration.execution_step.reminders import (
 )
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
-from configs.runtime import read_jsonc_object
+from tests.harness.python.run_context import TestRunContext
 from tests.support.communication.probe import (
     SOURCE_SESSION,
     SOURCE_THREAD,
@@ -94,10 +99,33 @@ from tests.support.mcp.session_doubles import (
     FakeMcpSessionFactory,
     drain_pending_relists,
 )
+from tests.support.workspaces import (
+    install_test_workspace_config,
+    prepare_default_test_workspace,
+)
 
 pytestmark = pytest.mark.usefixtures("workspace_scope")
 
 _SKILL_CATALOG_RESOURCE_ID = "skill-entry:workspace:catalog:catalog"
+
+
+@pytest.fixture
+def workspace_scope(request: pytest.FixtureRequest) -> Iterator[tuple[str, Path]]:
+    """为执行装配提供真实工作区身份与隔离的默认模板。"""
+    context = TestRunContext.from_test_file(Path(request.node.path))
+    root = context.runtime_root_for_node(request.node.nodeid) / "workspace"
+    prepare_default_test_workspace(
+        workspace_root=root,
+        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
+    )
+    install_test_workspace_config(
+        workspace_root=root,
+        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    )
+    workspace_id = load_or_create_workspace_id(root)
+    with workspace_context(workspace_id, root):
+        yield workspace_id, root
 
 
 @pytest.fixture
@@ -116,7 +144,7 @@ class _AcceptedUserInputStore:
 
     def __init__(self) -> None:
         self._messages: dict[tuple[str, str, str, str], HumanMessage] = {}
-        self._bindings: dict[tuple[str, str, str], UserExecutionIdentity] = {}
+        self._bindings: dict[tuple[str, str, str], TurnExecutionIdentity] = {}
 
     def accept(
         self,
@@ -128,7 +156,7 @@ class _AcceptedUserInputStore:
         message: str,
         message_created_at: str,
         message_metadata: dict[str, object] | None,
-        execution_binding: UserExecutionIdentity,
+        execution_binding: TurnExecutionIdentity,
     ) -> None:
         if execution_binding.job_id != job_id:
             raise ValueError("已接受输入的 execution binding 与 Job 不一致")
@@ -156,7 +184,7 @@ class _AcceptedUserInputStore:
         job_id: str,
         message_id: str,
         checkpoint_ns: str = "",
-    ) -> HumanMessage:
+    ) -> tuple[ExecutionAdmission, HumanMessage]:
         if checkpoint_ns:
             raise KeyError(f"测试已接受输入没有该 checkpoint namespace: {checkpoint_ns}")
         key = (session_id, thread_id, job_id, message_id)
@@ -166,7 +194,7 @@ class _AcceptedUserInputStore:
             raise KeyError(f"没有精确匹配的已接受用户输入: {key}") from error
         if message.id != message_id:
             raise ValueError(f"已接受用户输入 message identity 不一致: {key}")
-        return message.model_copy(deep=True)
+        return self.read_admission(session_id, thread_id=thread_id, job_id=job_id, checkpoint_ns=checkpoint_ns), message.model_copy(deep=True)
 
     def read_admission(
         self,
@@ -189,7 +217,7 @@ class _AcceptedUserInputStore:
             execution_id="execution_test",
             job_id=job_id,
             admission_idempotency_key=binding.admission_idempotency_key,
-            execution_origin="user_turn",
+            execution_origin="turn",
             turn_id=binding.turn_id,
         )
 
@@ -249,35 +277,41 @@ def agent_execution_dependencies(
     monkeypatch: pytest.MonkeyPatch,
     workspace_scope: tuple[str, Path],
     extension_catalog_policy_resolver,
+    stream_writer,
 ):
     """创建一组共用的 mock 依赖。"""
     config_service = MagicMock()
-    config_service.get_snapshot.return_value = build_config_snapshot(
-        {"context": read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")["context"]},
-        source_paths=(),
-    )
+    workspace_id, workspace_root = workspace_scope
+    config_service.get_snapshot.return_value = ConfigService(
+        config_dir=Path.cwd() / "configs", workspace_root=workspace_root,
+    ).get_snapshot()
     config_service.get_revision.return_value = config_service.get_snapshot.return_value.revision
     config_service.use_snapshot.side_effect = lambda _snapshot: nullcontext()
+    config_service.prepare_llm_credentials = AsyncMock(return_value={})
+    config_service.use_llm_credentials.side_effect = lambda _credentials: nullcontext()
     config_service.resolve_agent_id.return_value = "test_agent"
+    config_service.validate_agent_id.side_effect = lambda agent_id: (
+        "test_agent" if agent_id is None else agent_id
+    )
     config_service.get_agent_runtime_config.return_value = {
-        "providers": [
+        "models": [
             {
                 "custom_llm_provider": "openai",
+                "provider_id": "test-service",
+                "model_id": "primary",
                 "model": "primary",
                 "api_key": "k",
                 "endpoint": "e",
-                "temperature": 0.7,
-                "top_p": 1.0,
-                "max_output_tokens": 1024,
+                "request_options": {"parameters": {"temperature": 0.7, "top_p": 1.0, "max_output_tokens": 1024}},
             },
             {
                 "custom_llm_provider": "openai",
+                "provider_id": "test-service",
+                "model_id": "fallback",
                 "model": "fallback",
                 "api_key": "k",
                 "endpoint": "e",
-                "temperature": 0.7,
-                "top_p": 1.0,
-                "max_output_tokens": 1024,
+                "request_options": {"parameters": {"temperature": 0.7, "top_p": 1.0, "max_output_tokens": 1024}},
             },
         ],
         "temperature": 0.7,
@@ -287,7 +321,13 @@ def agent_execution_dependencies(
         "runtime_identity_description": "",
         "require_delegated_report": False,
     }
-    config_service.get_agent_tool_config.return_value = {"denylist": []}
+    config_service.freeze_model_plan.side_effect = lambda _agent, plan: {
+        **config_service.get_agent_runtime_config.return_value,
+        "model_plan_id": plan, "model_plan_name": "测试方案", "config_revision": "fixture-revision",
+    }
+    config_service.get_agent_behavior.side_effect = lambda _agent: config_service.get_agent_runtime_config.return_value
+    config_service.expand_llm_model.side_effect = lambda model: model
+    config_service.get_agent_tool_config.return_value = {"custom": [], "denylist": []}
     config_service.resolve_agent_tool_policy.return_value.enabled_names = frozenset(
         {"test_tool_2"}
     )
@@ -318,8 +358,11 @@ def agent_execution_dependencies(
             "update_model_call_outcome",
             "execution_for_turn",
             "execution_admission_for_job",
+            "execution_queue_record",
+            "execution_model_plan",
+            "execution_admission",
             "internal_execution_interrupt",
-            "get_canonical_item",
+            "read_canonical_items",
             "converge_execution",
             "mark_execution_lost",
             "accepted_user_message",
@@ -327,11 +370,23 @@ def agent_execution_dependencies(
             "frozen_resource_activation_for_admission",
             "frozen_resource_activation_for_model_call",
             "save_resource_activation_snapshot",
-            "register_execution_retry_source",
+            "register_execution_source",
         ]
     )
     saver.accepted_user_message.side_effect = accepted_inputs.read_user_message
     saver.execution_admission_for_job.side_effect = accepted_inputs.read_admission
+    def read_execution_admission(session_id, *, thread_id, execution_id, checkpoint_ns=""):
+        admissions = [accepted_inputs.read_admission(session_id, thread_id=thread_id, job_id=job_id,
+            checkpoint_ns=checkpoint_ns) for stored_session, stored_thread, job_id in accepted_inputs._bindings
+            if (stored_session, stored_thread) == (session_id, thread_id)]
+        admission, = [candidate for candidate in admissions if candidate.execution_id == execution_id]
+        return admission
+    saver.execution_queue_record.return_value.input.model_plan_id = "default"
+    saver.execution_queue_record.return_value.claim_generation = 1
+    saver.execution_model_plan.side_effect = lambda _admission, *, checkpoint_ns, binding=None: (
+        binding if binding is not None else config_service.freeze_model_plan("test_agent", "default")
+    )
+    saver.execution_admission.side_effect = read_execution_admission
     saver.internal_execution_interrupt.return_value = None
     saver.context_owner_namespace.side_effect = lambda checkpoint_ns: checkpoint_ns
     saver.frozen_resource_activation_for_admission.return_value = None
@@ -380,8 +435,7 @@ def agent_execution_dependencies(
     saver.consume_prepared_context_for_dispatch.side_effect = consume_prepared
 
     saver.execution_for_turn.return_value = "execution_test"
-    saver.register_execution_retry_source.return_value = None
-    saved_items: dict[str, CanonicalItemRecord] = {}
+    saver.register_execution_source.return_value = None
 
     def commit_tool_result(
         *, session_id: str, thread_id: str, job_id: str,
@@ -421,49 +475,26 @@ def agent_execution_dependencies(
             message_group_id=f"message-{completion.tool_attempt_id}",
             wire_role="tool",
         )
-        saved_items[item.item_id] = item
         return item
 
     saver.commit_tool_result.side_effect = commit_tool_result
 
-    def persist_final(
-        *, message_id, turn_id, final_text, before_persist=None, **_kwargs
-    ):
-        if not final_text:
-            return False
-        if before_persist is not None:
-            before_persist(
-                AIMessage(
-                    id=message_id,
-                    content=final_text,
-                    response_metadata={"phase": "final_answer"},
-                )
-            )
-        item = CanonicalItemRecord.create(
-            item_sequence=1,
-            item_id=f"item-{message_id}",
-            semantic_kind="assistant_output",
-            wire_role="assistant",
-            payload_kind="text",
-            status="completed",
-            producer_ref={"producer_kind": "provider", "producer_id": "model_test"},
-            payload=final_text,
-            turn_id=turn_id,
-            turn_scope="turn_member",
-        )
-        saved_items[item.item_id] = item
-        return True
+    def finalize_original(*, checkpointer, thread_id, message_id, on_finalize):
+        # 此夹具只检查编排；原组持久化和冷读在真实 Saver 集成测试中验收。
+        assert checkpointer is saver
+        assert message_id
+        on_finalize(AIMessage(id=message_id, content="已提交的原输出"))
 
-    saver.get_canonical_item.side_effect = (
-        lambda _session_id, *, item_id, checkpoint_ns: saved_items.get(item_id)
+    monkeypatch.setattr(
+        "app.services.orchestration.execution_step.runner.checkpoint_accepted_execution_input",
+        MagicMock(side_effect=lambda **kwargs: AcceptedExecutionInput(
+            *saver.accepted_user_message(kwargs["session_id"], thread_id=kwargs["thread_id"], job_id=kwargs["job_id"], message_id=kwargs["message_id"]),
+            checkpointed=True,
+        )),
     )
     monkeypatch.setattr(
-        "app.services.orchestration.execution_step.runner.persist_user_message_checkpoint",
-        MagicMock(return_value=True),
-    )
-    monkeypatch.setattr(
-        "app.services.orchestration.execution_step.runner.persist_standard_assistant_checkpoint",
-        persist_final,
+        "app.services.orchestration.execution_step.runner.finalize_assistant_checkpoint",
+        finalize_original,
     )
     dependency_provider.get_checkpointer.return_value = saver
     workspace_id, workspace_root = workspace_scope
@@ -473,22 +504,15 @@ def agent_execution_dependencies(
         watch_service=WorkspaceFileWatchService(workspace_root=workspace_root),
     )
 
-    message_stream_writer = MagicMock()
-    message_stream_writer.turn_stream_id = "strm_test"
-    message_stream_writer.commit = AsyncMock()
-    message_stream_writer.close_completed = AsyncMock()
-    message_stream_writer.close_interrupted = AsyncMock()
-    message_stream_writer.close_failed = AsyncMock()
+    message_stream_writer = stream_writer(turn_stream_id="strm_test")
+    message_stream_writer.close_from_execution = AsyncMock()
     message_stream_store = MagicMock()
     message_stream_store.open = AsyncMock(return_value=message_stream_writer)
     message_stream_store.get_state = AsyncMock(
         return_value={"stream_status": "open", "interrupt_state": None}
     )
 
-    graph_store = MagicMock(spec=GraphBindingStorePort)
-    graph_store.load_graph_binding.return_value = DEEP_AGENT_GRAPH_BINDING
     return {
-        "graph_binding_store": graph_store,
         "residency_tracker": ThreadResidencyTracker(),
         "resource_activation_factory": activation_factory,
         "config_service": config_service,
@@ -575,8 +599,8 @@ def stream_metadata(
     }
 
 
-def _user_execution_binding(job_id: str) -> UserExecutionIdentity:
-    return UserExecutionIdentity(
+def _user_execution_binding(job_id: str) -> TurnExecutionIdentity:
+    return TurnExecutionIdentity(
         job_id=job_id,
         turn_id=f"turn_{job_id}",
         admission_idempotency_key=f"adm_{job_id}",
@@ -586,7 +610,7 @@ def _user_execution_binding(job_id: str) -> UserExecutionIdentity:
 async def _run_accepted_step(service, agent_execution_dependencies, **step_args):
     """先登记真实 owner/job/message 输入，再从正式 Step 入口执行。"""
     execution_binding = step_args["execution_binding"]
-    if not isinstance(execution_binding, UserExecutionIdentity):
+    if not isinstance(execution_binding, TurnExecutionIdentity):
         raise TypeError("测试 helper 只接受已登记的用户执行身份")
     agent_execution_dependencies["accepted_user_inputs"].accept(
         session_id=step_args["session_id"],
@@ -604,13 +628,12 @@ async def _run_accepted_step(service, agent_execution_dependencies, **step_args)
 def _build_agent_execution_service(dependencies):
     """用当前测试夹具构造 AgentExecutionService。"""
     return AgentExecutionService(
-        graph_binding_store=dependencies["graph_binding_store"],
         residency_tracker=dependencies["residency_tracker"],
         resource_activation_factory=dependencies["resource_activation_factory"],
         team_resource_subscriber=lambda _session, _thread, _registry, _scope: None,
         config_service=dependencies["config_service"],
         background_task_registry=dependencies["registry"],
-        background_message_bus=dependencies["msg_bus"],
+        background_mailbox=dependencies["msg_bus"],
         job_event_bus=dependencies["job_event_bus"],
         dependency_provider=dependencies["dependency_provider"],
         session_changes_service=dependencies["session_changes_service"],
@@ -629,70 +652,15 @@ def _build_agent_execution_service(dependencies):
     )
 
 
-def test_tool_face_blueprint_cache_is_keyed_without_session(
-    agent_execution_dependencies,
-):
-    """OpenSpec 8.4：复用的是不含 session/thread 的工具面 blueprint 投影。
-
-    运行选择不能从管理目录中移除定义；同一配置 revision 复用定义，配置变化才重建。
-    缓存键不含 session_id，真实 invocation 的 session/thread 依赖不在其中。
-    """
-    service = _build_agent_execution_service(agent_execution_dependencies)
-    agent_execution_dependencies["config_service"].get_revision.side_effect = [
-        "revision-a",
-        "revision-a",
-        "revision-b",
-    ]
-
-    def fake_definitions(_agent: object, *, extension_tools: object) -> list[dict]:
-        assert list(extension_tools) == []
-        return [{"id": "read_file", "name": "read_file"}]
-
-    with (
-        patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
-            side_effect=[object(), object()],
-        ) as build_runtime,
-        patch(
-            "app.services.orchestration.agent_execution_service.build_agent_tool_definitions",
-            side_effect=fake_definitions,
-        ),
-    ):
-        first = service.get_available_tools("test_agent")
-        agent_execution_dependencies["tool_selection_store"].snapshot.side_effect = lambda agent_id: ToolSelectionSnapshot(
-            agent_id, {"read_file": False}, {"read_file": False},
-        )
-        assert service.get_available_tools("test_agent") is first  # 命中缓存
-        second = service.get_available_tools("test_agent")
-
-    assert build_runtime.call_count == 2  # 配置 revision 变化 → 重建
-    assert all(call.kwargs["execution_overrides"] == {} and call.kwargs["model_visibility_overrides"] == {}
-               for call in build_runtime.call_args_list)
-    assert all(
-        call.kwargs["workspace_file_resource_registry"]
-        is agent_execution_dependencies["workspace_file_resource_registry"]
-        for call in build_runtime.call_args_list
-    )
-    assert second is not first
-    # 缓存键不含 session_id：不含任何会话身份。
-    keys = list(service._tool_face_cache)
-    assert len(keys) == 1
-    key = keys[0]
-    assert key[0] == "test_agent"
-    assert key[1] == "revision-b"
-    assert "ses_test" not in str(key)
-    assert service._tool_face_cache[key] == [{"id": "read_file", "name": "read_file"}]
-
-
 @pytest.mark.asyncio
 async def test_run_step_pins_snapshot_through_async_tool_stage(
     agent_execution_dependencies,
 ):
     service = _build_agent_execution_service(agent_execution_dependencies)
-    snapshot = build_config_snapshot({
-        "test": "pinned",
-        "context": agent_execution_dependencies["config_service"].get_snapshot.return_value.to_dict()["context"],
-    }, source_paths=())
+    base = agent_execution_dependencies["config_service"].get_snapshot.return_value
+    payload = base.to_dict()
+    payload["context"]["source_messages"]["grouping"] = "separate"
+    snapshot = build_config_snapshot(payload, source_paths=base.source_paths, graph=base.graph)
     active_snapshot: ContextVar[object | None] = ContextVar(
         "test_config_snapshot", default=None
     )
@@ -728,6 +696,7 @@ async def test_run_step_pins_snapshot_through_async_tool_stage(
         # 模拟模型返回后进入异步工具阶段，snapshot 仍必须固定。
         assert active_snapshot.get() is snapshot
         return AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="ok",
             latest_model_content_blocks=({"type": "text", "text": "ok"},),
             last_tool_result_text="",
@@ -735,7 +704,7 @@ async def test_run_step_pins_snapshot_through_async_tool_stage(
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             side_effect=fake_build_agent,
         ) as build_agent,
         patch(
@@ -819,6 +788,7 @@ def test_session_question_reply_requires_matching_communication_id():
 async def test_delegated_report_is_not_enforced_by_default(agent_execution_dependencies):
     service = _build_agent_execution_service(agent_execution_dependencies)
     stream_result = AgentEventStreamResult(
+            final_message_id="test-original-message",
         final_text="普通文本结果",
         latest_model_content_blocks=(),
         last_tool_result_text="",
@@ -826,7 +796,7 @@ async def test_delegated_report_is_not_enforced_by_default(agent_execution_depen
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -863,6 +833,7 @@ async def test_delegated_first_turn_fails_after_two_missing_tool_reports(
     service = _build_agent_execution_service(agent_execution_dependencies)
     stream_results = [
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text=f"普通文本 {index}",
             latest_model_content_blocks=(),
             last_tool_result_text="",
@@ -872,7 +843,7 @@ async def test_delegated_first_turn_fails_after_two_missing_tool_reports(
 
     with (  # noqa: SIM117 - 保持异常断言的作用域清晰。
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -917,6 +888,7 @@ async def test_delegated_progress_only_cannot_replace_final_result(
     )
     stream_results = [
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text=f"普通结论 {index}",
             latest_model_content_blocks=(),
             last_tool_result_text="accepted",
@@ -927,7 +899,7 @@ async def test_delegated_progress_only_cannot_replace_final_result(
 
     with (  # noqa: SIM117 - 保持异常断言的作用域清晰。
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -960,11 +932,13 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
     input_messages: list[object] = []
     stream_results = [
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="普通回答",
             latest_model_content_blocks=(),
             last_tool_result_text="",
         ),
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="已通过会话工具回复",
             latest_model_content_blocks=(),
             last_tool_result_text="accepted",
@@ -987,7 +961,7 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -1016,7 +990,7 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
     assert result == "已通过会话工具回复"
     assert len(input_messages) == 2
     assert input_messages[1] == []
-    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "session_question_reply_retry"
 
 
@@ -1030,7 +1004,7 @@ async def test_primary_success_no_fallback(stream_agent, agent_execution_depende
     service = _build_agent_execution_service(deps)
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
 
         async def mock_events(*args, **kwargs):
@@ -1044,6 +1018,12 @@ async def test_primary_success_no_fallback(stream_agent, agent_execution_depende
                         index=0,
                     )
                 },
+                "metadata": stream_metadata(),
+            }
+
+            yield {
+                "event": "on_chat_model_end", "name": "ChatOpenAI",
+                "data": {"output": AIMessage(id="test-original-message", content="")},
                 "metadata": stream_metadata(),
             }
 
@@ -1075,9 +1055,11 @@ async def test_reasoning_stream_not_mixed_into_final_text(stream_agent, agent_ex
     """reasoning 流只参与最终聚合，不应污染正式回复或旧实时事件。"""
     deps = agent_execution_dependencies
     deps["config_service"].get_agent_runtime_config.return_value = {
-        "providers": [
+        "models": [
             {
                 "custom_llm_provider": "openai",
+                "provider_id": "test-service",
+                "model_id": "primary",
                 "model": "primary",
                 "api_key": "k",
                 "endpoint": "e",
@@ -1092,7 +1074,7 @@ async def test_reasoning_stream_not_mixed_into_final_text(stream_agent, agent_ex
     service = _build_agent_execution_service(deps)
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
 
         async def mock_events(*args, **kwargs):
@@ -1131,6 +1113,12 @@ async def test_reasoning_stream_not_mixed_into_final_text(stream_agent, agent_ex
                 "metadata": stream_metadata(),
             }
 
+            yield {
+                "event": "on_chat_model_end", "name": "ChatOpenAI",
+                "data": {"output": AIMessage(id="test-original-message", content="")},
+                "metadata": stream_metadata(),
+            }
+
         mock_agent = stream_agent
         mock_agent.astream_events = mock_events
         mock_build.return_value = mock_agent
@@ -1164,7 +1152,7 @@ async def test_model_event_stream_does_not_recreate_legacy_text_events(
     service = _build_agent_execution_service(deps)
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
 
         async def mock_events(*args, **kwargs):
@@ -1190,6 +1178,12 @@ async def test_model_event_stream_does_not_recreate_legacy_text_events(
                         index=0,
                     )
                 },
+                "metadata": stream_metadata(),
+            }
+
+            yield {
+                "event": "on_chat_model_end", "name": "ChatOpenAI",
+                "data": {"output": AIMessage(id="test-original-message", content="")},
                 "metadata": stream_metadata(),
             }
 
@@ -1221,9 +1215,11 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
     """reasoning-only 空响应应继续请求模型产生工具调用或最终正文。"""
     deps = agent_execution_dependencies
     deps["config_service"].get_agent_runtime_config.return_value = {
-        "providers": [
+        "models": [
             {
                 "custom_llm_provider": "openai",
+                "provider_id": "test-service",
+                "model_id": "primary",
                 "model": "primary",
                 "api_key": "k",
                 "endpoint": "e",
@@ -1240,7 +1236,7 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
     input_messages: list[object] = []
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
 
         async def mock_events(input_payload, *args, **kwargs):
@@ -1265,7 +1261,7 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
                 }
                 return
             assert input_payload["messages"] == []
-            reminder = deps["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+            reminder = deps["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
             assert "<system_reminder>" in reminder.content
             yield {
                 "event": "on_chat_model_stream",
@@ -1282,6 +1278,12 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
                         ]
                     )
                 },
+                "metadata": stream_metadata(),
+            }
+
+            yield {
+                "event": "on_chat_model_end", "name": "ChatOpenAI",
+                "data": {"output": AIMessage(id="test-original-message", content="")},
                 "metadata": stream_metadata(),
             }
 
@@ -1303,7 +1305,7 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
     assert result == "OK"
     assert len(input_messages) == 2
     assert input_messages[1] == []
-    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "empty_response_retry"
 
 
@@ -1311,12 +1313,14 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
 async def test_requested_custom_tool_missing_result_retries_with_system_reminder(
     agent_execution_dependencies,
 ):
-    """用户点名配置 custom tool 但模型只输出正文时，应继续要求真实工具调用。"""
+    """点名工具按静态策略和持久禁用项筛选，缺少真实调用结果时重试。"""
     deps = agent_execution_dependencies
     deps["config_service"].get_agent_runtime_config.return_value = {
-        "providers": [
+        "models": [
             {
                 "custom_llm_provider": "openai",
+                "provider_id": "test-service",
+                "model_id": "primary",
                 "model": "primary",
                 "api_key": "k",
                 "endpoint": "e",
@@ -1334,14 +1338,30 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
             {
                 "name": "test_tool_2",
                 "factory": "app.agents.tools.testing:create_test_tool_2",
-            }
+            },
+            {"name": "web_search", "factory": "example.tools:create_web_search"},
+            {"tool_id": "read_context"},
+            {"name": "start_debugging", "factory": "example.debug:create_tool"},
+            {"name": "muted_tool", "factory": "example.tools:create_tool"},
         ],
     }
+    deps["config_service"].get_tool_policy_resolver.return_value = ToolPolicyResolver(
+        policy_defaults={"execution_enabled": False},
+        policy_rules={"by_group": {
+            group: {"execution_enabled": True}
+            for group in ("extension:testing", "extension:tools", "agent-collaboration", "mcp:tui-mcp")
+        }},
+        restrictions={},
+    )
+    deps["tool_selection_store"].snapshot.side_effect = lambda agent_id: ToolSelectionSnapshot(
+        agent_id, {"muted_tool": False, "start_debugging": True}, {"web_search": False},
+    )
     service = _build_agent_execution_service(deps)
 
     input_messages: list[object] = []
     stream_results = [
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="根据 AG",
             latest_model_content_blocks=(
                 {
@@ -1355,6 +1375,7 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
             completed_custom_tool_names=(),
         ),
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="4568",
             latest_model_content_blocks=(
                 {
@@ -1365,13 +1386,13 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
                 },
             ),
             last_tool_result_text="4568",
-            completed_custom_tool_names=("test_tool_2",),
+            completed_custom_tool_names=("test_tool_2", "web_search", "read_context"),
         ),
     ]
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+            "app.services.orchestration.agent_execution_service.assemble_agent"
         ) as mock_build,
         patch(
             "app.services.orchestration.execution_step.retry.process_agent_event_stream"
@@ -1387,7 +1408,7 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
 
         result = await _run_accepted_step(service, agent_execution_dependencies,
             session_id="test",
-            message="请调用 test_tool_2",
+            message="请调用 test_tool_2、web_search、read_context、start_debugging、muted_tool 和 mcp_tool",
             agent_id="test_agent",
             job_id="job_test",
             execution_binding=_user_execution_binding("job_test"),
@@ -1399,9 +1420,9 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
     assert result == "4568"
     assert len(input_messages) == 2
     assert input_messages[1] == []
-    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_retry_source.call_args.kwargs["message"]
+    retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "missing_custom_tool_retry"
-    assert "test_tool_2" in retry.metadata["missing_tools"]
+    assert retry.metadata["missing_tools"] == ["read_context", "test_tool_2", "web_search"]
 
 
 @pytest.mark.asyncio
@@ -1412,9 +1433,11 @@ async def test_standard_content_blocks_stream_split_reasoning_and_text(
     """标准 content blocks 流应拆分为 reasoning/text 两种事件。"""
     deps = agent_execution_dependencies
     deps["config_service"].get_agent_runtime_config.return_value = {
-        "providers": [
+        "models": [
             {
                 "custom_llm_provider": "openai",
+                "provider_id": "test-service",
+                "model_id": "primary",
                 "model": "primary",
                 "api_key": "k",
                 "endpoint": "e",
@@ -1439,7 +1462,7 @@ async def test_standard_content_blocks_stream_split_reasoning_and_text(
     ]
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
 
         async def mock_events(*args, **kwargs):
@@ -1447,6 +1470,12 @@ async def test_standard_content_blocks_stream_split_reasoning_and_text(
                 "event": "on_chat_model_stream",
                 "name": "ChatOpenAI",
                 "data": {"chunk": create_chunk(content_blocks)},
+                "metadata": stream_metadata(),
+            }
+
+            yield {
+                "event": "on_chat_model_end", "name": "ChatOpenAI",
+                "data": {"output": AIMessage(id="test-original-message", content="")},
                 "metadata": stream_metadata(),
             }
 
@@ -1481,9 +1510,11 @@ async def test_tool_events_use_tool_start_input_and_tool_message_content(
     """工具卡片应使用 on_tool_start 的完整参数和 ToolMessage.content。"""
     deps = agent_execution_dependencies
     deps["config_service"].get_agent_runtime_config.return_value = {
-        "providers": [
+        "models": [
             {
                 "custom_llm_provider": "openai",
+                "provider_id": "test-service",
+                "model_id": "primary",
                 "model": "primary",
                 "api_key": "k",
                 "endpoint": "e",
@@ -1499,7 +1530,7 @@ async def test_tool_events_use_tool_start_input_and_tool_message_content(
     tool_arguments = {"code": "print('LC_BLOCK_OK_2')"}
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
 
         async def mock_events(*args, **kwargs):
@@ -1545,6 +1576,9 @@ async def test_tool_events_use_tool_start_input_and_tool_message_content(
             await delta_sink.prepare_tool_execution(model_run_id)
             lifecycle_callback = AgentRunLifecycleCallbackHandler(delta_sink)
             with model_tool_invocation_scope(model_run_id, "call_1"):
+                AgentToolExecutionCallbackHandler(delta_sink).on_tool_start(
+                    run_id="run_python_exec", tool_call_id="call_1",
+                )
                 tool_callback = asyncio.create_task(
                     lifecycle_callback.on_tool_start(
                         run_id="run_python_exec",
@@ -1559,6 +1593,7 @@ async def test_tool_events_use_tool_start_input_and_tool_message_content(
                 "metadata": stream_metadata(),
             }
             await tool_callback
+            AgentToolExecutionCallbackHandler(delta_sink).on_tool_end(run_id="run_python_exec")
             yield {
                 "event": "on_tool_end",
                 "run_id": "run_python_exec",
@@ -1599,7 +1634,7 @@ async def test_tool_events_use_tool_start_input_and_tool_message_content(
                 "event": "on_chat_model_end",
                 "name": "ChatOpenAI",
                 "run_id": final_model_run_id,
-                "data": {"output": AIMessage(content="完成")},
+                "data": {"output": AIMessage(id="test-original-message", content="完成")},
                 "metadata": event_metadata,
             }
 
@@ -1674,9 +1709,9 @@ async def test_execution_builds_single_agent_runtime_without_model_override(
     service = _build_agent_execution_service(deps)
 
     with patch(  # noqa: SIM117 - 两个运行时入口必须共享同一个 mock。
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
-        with patch("app.runtime.agent_runtime.build_session_agent_runtime", mock_build):
+        with patch("app.runtime.agent_runtime.assemble_agent", mock_build):
 
             def create_mock_agent(*args, **kwargs):
                 mock_agent = stream_agent
@@ -1692,6 +1727,12 @@ async def test_execution_builds_single_agent_runtime_without_model_override(
                                 index=0,
                             )
                         },
+                        "metadata": stream_metadata(),
+                    }
+
+                    yield {
+                        "event": "on_chat_model_end", "name": "ChatOpenAI",
+                        "data": {"output": AIMessage(id="test-original-message", content="")},
                         "metadata": stream_metadata(),
                     }
 
@@ -1724,7 +1765,7 @@ async def test_agent_runtime_build_exception_propagates(agent_execution_dependen
     service = _build_agent_execution_service(deps)
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
         mock_build.side_effect = Exception("Agent runtime 构建失败")
 
@@ -1748,9 +1789,9 @@ async def test_successful_agent_stream_publishes_agent_start_once(stream_agent, 
     service = _build_agent_execution_service(deps)
 
     with patch(  # noqa: SIM117 - 两个运行时入口必须共享同一个 mock。
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime"
+        "app.services.orchestration.agent_execution_service.assemble_agent"
     ) as mock_build:
-        with patch("app.runtime.agent_runtime.build_session_agent_runtime", mock_build):
+        with patch("app.runtime.agent_runtime.assemble_agent", mock_build):
 
             def create_mock_agent(*args, **kwargs):
                 mock_agent = stream_agent
@@ -1766,6 +1807,12 @@ async def test_successful_agent_stream_publishes_agent_start_once(stream_agent, 
                                 index=0,
                             )
                         },
+                        "metadata": stream_metadata(),
+                    }
+
+                    yield {
+                        "event": "on_chat_model_end", "name": "ChatOpenAI",
+                        "data": {"output": AIMessage(id="test-original-message", content="")},
                         "metadata": stream_metadata(),
                     }
 
@@ -1801,11 +1848,13 @@ async def test_agent_loop_retry_keeps_model_attempt_boundaries(
     service = _build_agent_execution_service(agent_execution_dependencies)
     stream_results = [
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="",
             latest_model_content_blocks=(),
             last_tool_result_text="",
         ),
         AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="最终答案",
             latest_model_content_blocks=(),
             last_tool_result_text="",
@@ -1830,7 +1879,7 @@ async def test_agent_loop_retry_keeps_model_attempt_boundaries(
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -1861,7 +1910,7 @@ async def test_agent_loop_retry_keeps_model_attempt_boundaries(
     assert committed_types.count("model.retrying") == 1
     agent_execution_dependencies[
         "message_stream_store"
-    ].open.return_value.close_completed.assert_awaited_once()
+    ].open.return_value.close_from_execution.assert_awaited_once()
     completed_outcomes = [
         call.args[1]["outcome"]
         for call in agent_execution_dependencies[
@@ -1873,12 +1922,11 @@ async def test_agent_loop_retry_keeps_model_attempt_boundaries(
 
 
 @pytest.mark.asyncio
-async def test_interrupt_wins_when_completion_races_with_persisted_request(
+async def test_committed_success_wins_when_interrupt_arrives_before_stream_mirror(
     agent_execution_dependencies,
 ):
     service = _build_agent_execution_service(agent_execution_dependencies)
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_completed.side_effect = MessageStreamTerminalError("已进入中断闸门")
     agent_execution_dependencies["message_stream_store"].get_state.return_value = {
         "stream_status": "interrupting",
         "interrupt_state": {
@@ -1891,6 +1939,7 @@ async def test_interrupt_wins_when_completion_races_with_persisted_request(
         await message_stream_runtime.start_model("model_race", "primary")
         await message_stream_runtime.finish_model()
         return AgentEventStreamResult(
+            final_message_id="test-original-message",
             final_text="竞态结果",
             latest_model_content_blocks=(),
             last_tool_result_text="",
@@ -1898,7 +1947,7 @@ async def test_interrupt_wins_when_completion_races_with_persisted_request(
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -1918,8 +1967,11 @@ async def test_interrupt_wins_when_completion_races_with_persisted_request(
         )
 
     assert result == "竞态结果"
-    writer.close_interrupted.assert_awaited_once_with("intr_race")
-    writer.close_failed.assert_not_awaited()
+    writer.close_from_execution.assert_awaited_once()
+    saver = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value
+    assert saver.converge_execution.call_args.kwargs["outcome"] in {"completed", "completed_empty"}
+    assert "failure" not in saver.converge_execution.call_args.kwargs
+    saver.mark_execution_lost.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1933,7 +1985,7 @@ async def test_cancelled_without_user_interrupt_persists_checkpoint_and_closes_a
 
     with (  # noqa: SIM117 - 取消异常需要单独断言原始 CancelledError。
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -1941,7 +1993,7 @@ async def test_cancelled_without_user_interrupt_persists_checkpoint_and_closes_a
             side_effect=process_cancelled,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.persist_interrupt_checkpoint",
+            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
         ) as persist_checkpoint,
     ):
         with pytest.raises(asyncio.CancelledError):
@@ -1959,11 +2011,7 @@ async def test_cancelled_without_user_interrupt_persists_checkpoint_and_closes_a
     persist_checkpoint.assert_called_once()
     assert persist_checkpoint.call_args.kwargs["checkpoint_source"] == "execution_lost"
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_failed.assert_awaited_once_with(
-        code="execution_lost",
-        message="AgentLoop 因内部取消而结束，未收到用户中断请求",
-        resumable=False,
-    )
+    _assert_terminal_failure(agent_execution_dependencies, writer, code="execution_lost", message="AgentLoop 因内部取消而结束，未收到用户中断请求")
 
 
 @pytest.mark.asyncio
@@ -1977,7 +2025,7 @@ async def test_scope_job_timeout_cancelled_error_keeps_job_timeout_code(
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -1985,7 +2033,7 @@ async def test_scope_job_timeout_cancelled_error_keeps_job_timeout_code(
             side_effect=process_job_timeout,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.persist_interrupt_checkpoint",
+            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
         ),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -2001,11 +2049,7 @@ async def test_scope_job_timeout_cancelled_error_keeps_job_timeout_code(
         )
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_failed.assert_awaited_once_with(
-        code="job_timeout",
-        message="Job 执行超过总超时上限",
-        resumable=False,
-    )
+    _assert_terminal_failure(agent_execution_dependencies, writer, code="job_timeout", message="Job 执行超过总超时上限")
 
 
 @pytest.mark.asyncio
@@ -2019,7 +2063,7 @@ async def test_scope_deadline_failure_persists_checkpoint_without_user_interrupt
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -2027,7 +2071,7 @@ async def test_scope_deadline_failure_persists_checkpoint_without_user_interrupt
             side_effect=process_scope_deadline,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.persist_interrupt_checkpoint",
+            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
         ) as persist_checkpoint,
         pytest.raises(ScopeCancelledError, match="scope_deadline_exceeded"),
     ):
@@ -2047,12 +2091,7 @@ async def test_scope_deadline_failure_persists_checkpoint_without_user_interrupt
         "scope_deadline_exceeded"
     )
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_failed.assert_awaited_once_with(
-        code="scope_deadline_exceeded",
-        message="运行时 scope 已取消: reason=scope_deadline_exceeded",
-        after_interrupt_requested=False,
-        resumable=False,
-    )
+    _assert_terminal_failure(agent_execution_dependencies, writer, code="scope_deadline_exceeded", message="运行时 scope 已取消: reason=scope_deadline_exceeded", after_interrupt_requested=False)
 
 
 @pytest.mark.asyncio
@@ -2081,7 +2120,7 @@ async def test_cancelled_with_complete_tool_call_closes_as_dispatch_timeout(
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -2089,7 +2128,7 @@ async def test_cancelled_with_complete_tool_call_closes_as_dispatch_timeout(
             side_effect=process_cancelled,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.persist_interrupt_checkpoint",
+            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
         ),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -2105,14 +2144,8 @@ async def test_cancelled_with_complete_tool_call_closes_as_dispatch_timeout(
         )
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_failed.assert_awaited_once_with(
-        code="tool_dispatch_timeout",
-        message=(
-            "模型工具调用参数已完整，但工具执行分派在取消前没有启动: "
-            "tool_calls=['model_dispatch_timeout:tool-call:call_dispatch_timeout']"
-        ),
-        resumable=False,
-    )
+    _assert_terminal_failure(agent_execution_dependencies, writer, code="tool_dispatch_timeout", message="模型工具调用参数已完整，但工具执行分派在取消前没有启动: "
+            "tool_calls=['model_dispatch_timeout:tool-call:call_dispatch_timeout']")
 
 
 @pytest.mark.asyncio
@@ -2126,7 +2159,7 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
 
     with (
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -2147,39 +2180,35 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
         )
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_failed.assert_awaited_once_with(
-        code="job_timeout",
-        message="Job 执行超过总超时上限",
-        resumable=False,
-    )
+    _assert_terminal_failure(agent_execution_dependencies, writer, code="job_timeout", message="Job 执行超过总超时上限")
 
 
 @pytest.mark.asyncio
-async def test_cancelled_after_user_interrupt_closes_as_interrupted(
-    agent_execution_dependencies,
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), RuntimeError("工具停止后抛出异常")])
+async def test_cancelled_after_user_interrupt_leaves_terminal_to_job(
+    agent_execution_dependencies, error,
 ):
     service = _build_agent_execution_service(agent_execution_dependencies)
+    interrupt = JobInterrupt()
 
     async def process_user_cancelled(**_kwargs):
-        SessionInterruptState.set(
-            "ses_user_cancelled", thread_id="thr_test",
-            interrupt_request_id="intr_user_cancelled",
-            cancellation_reason="user_requested",
-            user_interrupt_reminder_injected=True,
-        )
-        raise asyncio.CancelledError()
+        interrupt.request_id = "intr_user_cancelled"
+        interrupt.reminder_persisted = True
+        raise error
 
-    with (  # noqa: SIM117 - 取消异常需要单独断言原始 CancelledError。
-        patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
-            return_value=MagicMock(),
-        ),
-        patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
-            side_effect=process_user_cancelled,
-        ),
-    ):
-        with pytest.raises(asyncio.CancelledError):
+    token = current_job_interrupt.set(interrupt)
+    try:
+        with (
+            patch(
+                "app.services.orchestration.agent_execution_service.assemble_agent",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+                side_effect=process_user_cancelled,
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
             await _run_accepted_step(service, agent_execution_dependencies,
                 session_id="ses_user_cancelled",
                 message="用户打断",
@@ -2190,10 +2219,13 @@ async def test_cancelled_after_user_interrupt_closes_as_interrupted(
                 message_created_at="2026-07-20T00:00:00+00:00",
                 thread_id="thr_test",
             )
+    finally:
+        current_job_interrupt.reset(token)
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_interrupted.assert_awaited_once_with("intr_user_cancelled")
-    writer.close_failed.assert_not_awaited()
+    writer.close_from_execution.assert_not_awaited()
+    saver = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value
+    saver.converge_execution.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -2208,7 +2240,7 @@ async def test_agent_exception_persists_stream_failure_before_rethrow(
 
     with (  # noqa: SIM117 - 异常路径需要单独断言原始执行异常。
         patch(
-            "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+            "app.services.orchestration.agent_execution_service.assemble_agent",
             return_value=MagicMock(),
         ),
         patch(
@@ -2233,30 +2265,51 @@ async def test_agent_exception_persists_stream_failure_before_rethrow(
         record
         for record in caplog.records
         if record.name == "app.services.orchestration.execution_step.runner"
-        and record.getMessage() == "上游异常；完整诊断见异常链"
+        and record.getMessage().startswith("上游异常\n")
     ]
     assert (failure_record.session_id, failure_record.thread_id, failure_record.job_id,
             failure_record.turn_id, failure_record.execution_id) == (
         "ses_execution_error", "thr_test", "job_execution_error",
         "turn_job_execution_error", "execution_test",
     )
-    assert failure_record.exc_info is not None
-    error_type, logged_error, error_traceback = failure_record.exc_info
-    assert error_type is RuntimeError
-    assert logged_error is original_error
-    assert error_traceback is not None
-    assert any(
-        frame.name == "process_failed"
-        for frame in traceback.extract_tb(error_traceback)
-    )
+    assert failure_record.exc_info is None
+    assert "RuntimeError" in failure_record.getMessage()
+    assert "process_failed" in failure_record.getMessage()
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    writer.close_failed.assert_awaited_once_with(
-        code="execution_error",
-        message="上游异常",
-        after_interrupt_requested=False,
-        resumable=False,
-    )
+    _assert_terminal_failure(agent_execution_dependencies, writer, code="execution_error", message="上游异常", after_interrupt_requested=False)
+
+
+@pytest.mark.asyncio
+async def test_runtime_generation_uses_the_execution_graph_selector(
+    agent_execution_dependencies,
+):
+    """代 key 与编译使用同一执行 selector。"""
+    dependencies = agent_execution_dependencies
+    service = _build_agent_execution_service(dependencies)
+    builder = MagicMock(return_value=object())
+    original_graph = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision - 1)
+    try:
+        with patch("app.agents.graph_binding.GRAPH_FACTORY_REGISTRY.resolve", return_value=builder) as resolve:
+            lease = await service._acquire_step_agent(
+                admission=ExecutionAdmission(
+                    session_id="ses_frozen_graph", thread_id="thr_test",
+                    execution_id="exec_frozen_graph", job_id="job_frozen_graph",
+                    admission_idempotency_key="adm_frozen_graph",
+                    execution_origin="turn", turn_id="turn_frozen_graph",
+                ),
+                agent_id="test_agent", execution_overrides={},
+                model_visibility_overrides={}, model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
+                include_team_tools=False,
+                graph_binding=original_graph,
+            )
+            async with lease:
+                assert lease.runtime.agent is builder.return_value
+                assert dependencies["residency_tracker"]._states[("ses_frozen_graph", "thr_test")].runtime.generation_key[0] == original_graph.selector_fields()
+            resolve.assert_called_once_with(original_graph)
+            builder.assert_called_once()
+    finally:
+        await service.shutdown()
 
 
 @pytest.mark.asyncio
@@ -2280,18 +2333,18 @@ async def test_generation_reactor_release_is_isolated_per_thread(agent_execution
                 execution_id=f"exec_{job_id}",
                 job_id=job_id,
                 admission_idempotency_key=f"adm_{job_id}",
-                execution_origin="user_turn",
+                execution_origin="turn",
                 turn_id=f"turn_{job_id}",
             ),
             agent_id="test_agent",
             execution_overrides={},
             model_visibility_overrides={},
-            preferred_provider_id=None,
+            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
             include_team_tools=False,
         )
 
     with patch(
-        "app.services.orchestration.agent_execution_service.build_session_agent_runtime",
+        "app.services.orchestration.agent_execution_service.assemble_agent",
         side_effect=fake_build,
     ):
         first, active = await asyncio.gather(
@@ -2345,16 +2398,16 @@ async def test_mcp_catalog_change_updates_resident_registry_without_rebuilding_r
             admission=ExecutionAdmission(
                 session_id="ses_mcp_resident", thread_id="thr_test",
                 execution_id=f"exec_{job_id}", job_id=job_id,
-                admission_idempotency_key=f"adm_{job_id}", execution_origin="user_turn", turn_id=f"turn_{job_id}",
+                admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}",
             ),
             agent_id="test_agent",
             execution_overrides={} if mcp_enabled is None else {"mcp__mini__echo": mcp_enabled},
             model_visibility_overrides={} if mcp_enabled is None else {"mcp__mini__echo": mcp_enabled},
-            preferred_provider_id=None, include_team_tools=False,
+            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"), include_team_tools=False,
         )
 
     try:
-        with patch("app.services.orchestration.agent_execution_service.build_session_agent_runtime", side_effect=build) as builder:
+        with patch("app.services.orchestration.agent_execution_service.assemble_agent", side_effect=build) as builder:
             first = await acquire("job_empty")
             async with first:
                 original = first.runtime
@@ -2382,3 +2435,107 @@ async def test_mcp_catalog_change_updates_resident_registry_without_rebuilding_r
     finally:
         await service.shutdown()
         await owner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_named_secret_rotation_rebuilds_resident_model_on_next_turn(agent_execution_dependencies):
+    dependencies = agent_execution_dependencies
+    config = dependencies["config_service"]
+    secret_id = "sec_00000000000040008000000000000001"
+    config.get_agent_runtime_config.return_value["models"][0]["api_key"] = "secret:" + secret_id
+    resolved_new_revision = asyncio.Event()
+    prepared = ContextVar("prepared-test-key", default=None)
+    revision = 1
+    deleted = False
+
+    async def resolve_credentials(models):
+        assert models == config.get_agent_runtime_config.return_value["models"]
+        if deleted:
+            raise KeyError(secret_id)
+        if revision == 2:
+            resolved_new_revision.set()
+        return {secret_id: ResolvedSecret(revision=revision, value="before" if revision == 1 else "after")}
+
+    config.prepare_llm_credentials = AsyncMock(side_effect=resolve_credentials)
+
+    @contextmanager
+    def use_credentials(values):
+        token = prepared.set(values)
+        try:
+            yield
+        finally:
+            prepared.reset(token)
+
+    config.use_llm_credentials.side_effect = use_credentials
+    released = []
+
+    def build(*, reactor_lifetime_scope, **_kwargs):
+        value = prepared.get()[secret_id].value.get_secret_value()
+        close = AsyncMock()
+        released.append(close)
+        reactor_lifetime_scope.register(close, label="compiled model")
+        return value
+
+    service = _build_agent_execution_service(dependencies)
+
+    async def acquire(job_id):
+        return await service._acquire_step_agent(admission=ExecutionAdmission(
+            session_id="ses_named_secret", thread_id="thr_test", execution_id=f"exec_{job_id}", job_id=job_id,
+            admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}"),
+            agent_id="test_agent", execution_overrides={}, model_visibility_overrides={},
+            model_plan=config.freeze_model_plan("test_agent", "default"), include_team_tools=False)
+
+    try:
+        with patch("app.services.orchestration.agent_execution_service.assemble_agent", side_effect=build) as builder:
+            async with await acquire("first") as first:
+                original = first.runtime
+                assert original.agent == "before"
+                async with await acquire("second") as second:
+                    assert second.runtime is original
+                revision = 2
+                third_task = asyncio.create_task(acquire("third"))
+                try:
+                    async with asyncio.timeout(5):
+                        await resolved_new_revision.wait()
+                    # 换代等待真实 lease 排空；不能关闭仍在使用的旧模型。
+                    assert not third_task.done()
+                    assert first.runtime.agent == "before"
+                    released[0].assert_not_awaited()
+                finally:
+                    first.release()
+                    third = await third_task
+            async with third:
+                assert third.runtime is not original
+                assert third.runtime.agent == "after"
+                assert third.generation > first.generation
+            released[0].assert_awaited_once()
+            assert builder.call_count == 2
+            deleted = True
+            with pytest.raises(KeyError, match=secret_id):
+                await acquire("deleted")
+            assert builder.call_count == 2
+            assert config.prepare_llm_credentials.await_count == 4
+    finally:
+        await service.shutdown()
+
+
+def _assert_terminal_failure(dependencies, writer, *, code, message, after_interrupt_requested=False):
+    """失败必须先交给原 Saver；消息流只镜像该 owner 的精确准入。"""
+    saver = dependencies["dependency_provider"].get_checkpointer.return_value
+    terminal = saver.converge_execution if code == "execution_error" else saver.mark_execution_lost
+    terminal.assert_called_once()
+    failure = terminal.call_args.kwargs["failure"]
+    assert failure["code"] == code and failure["message"] == message
+    if code == "execution_error":
+        assert terminal.call_args.kwargs["outcome"] == "failed"
+    else:
+        assert terminal.call_args.kwargs["reason"] == code
+    assert terminal.call_args.kwargs.get("after_interrupt_requested", False) is after_interrupt_requested
+    saver.execution_admission.assert_not_called()
+    writer.close_from_execution.assert_awaited_once()
+    owner, admission = writer.close_from_execution.await_args.args
+    assert owner is saver
+    assert (admission.session_id, admission.thread_id, admission.execution_id) == (
+        terminal.call_args.args[0], terminal.call_args.kwargs["thread_id"],
+        terminal.call_args.kwargs["execution_id"],
+    )

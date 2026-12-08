@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
-from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.core.resource_uri import thread_resource_uri
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.session import (
@@ -24,7 +23,7 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferResultDTO,
 )
 from app.services.business.session_context_fork_service import SessionContextForkService
-from app.services.business.session_context_resource import (
+from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_uri,
@@ -111,12 +110,13 @@ def fork_request() -> SessionForkRequest:
 def fork_result(fork_request: SessionForkRequest) -> SessionForkResultDTO:
     now = datetime.now(UTC)
     return SessionForkResultDTO(
+        title="远端目标",
         target_gateway_id="gateway_target",
         session=SessionDTO(
             session_id=TARGET_SESSION_ID, workspace_id=TARGET_WORKSPACE_ID,
             resource_identity=session_resource_identity(TARGET_WORKSPACE_ID, TARGET_SESSION_ID),
             uri=session_resource_uri(TARGET_WORKSPACE_ID, TARGET_SESSION_ID),
-            scope="workspace", title="远端目标", current_agent_id="default", created_at=now, updated_at=now,
+            scope="workspace", title="远端目标", created_at=now, updated_at=now,
         ),
         thread_id=TARGET_THREAD_ID,
         thread_uri=thread_resource_uri(
@@ -136,7 +136,7 @@ def source_intent(fork_request: SessionForkRequest) -> dict[str, object]:
         "source_thread_id": SOURCE_THREAD_ID, "source_gateway_id": "gateway_source",
         "source_point": asdict(RolloutForkResult(source_checkpoint_id="checkpoint-frozen",
             source_view_id=fork_request.source_view_id, source_view_revision=fork_request.source_view_revision)),
-        "source_graph_binding": asdict(DEEP_AGENT_GRAPH_BINDING), "display_title": "冻结来源",
+        "display_title": "冻结来源",
         "source_agent_id": "default", "goal_snapshot": None,
         "source_owner_instance_id": "ephemeral-source-instance", "source_target_creation_preimage_hash": None,
         "source_storage_domain_id": SOURCE_WORKSPACE_ID,

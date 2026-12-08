@@ -109,7 +109,8 @@ def test_child_thread_creation_journal_uses_default_monotonic_uuid7(
     store = SessionControlStore(tmp_path / "session-control.sqlite")
     fixed_main_thread_id = f"thr_{uuid7_payload(FIXED_EPOCH_MS, 100_000)}"
     store.initialize_main_thread(
-        fixed_main_thread_id, FIXED_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+        fixed_main_thread_id, FIXED_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+        agent_id="default", model_plan_id="default",
     )
     store.initialize_fence("active", 1)
     try:
@@ -211,7 +212,8 @@ def test_session_journal_bucket_uses_session_id_across_midnight(
         )
         session_created_at = datetime.fromisoformat(record.created_at)
         control_store.initialize_main_thread(
-            record.main_thread_id, session_created_at, TEST_THREAD_GRAPH_BINDING
+            record.main_thread_id, session_created_at, TEST_THREAD_GRAPH_BINDING,
+            agent_id="default", model_plan_id="default",
         )
         control_store.initialize_fence("active", 1)
         main_row = control_store.get_main_thread()

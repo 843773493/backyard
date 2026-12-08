@@ -5,6 +5,7 @@ from contextlib import closing
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from ssl import SSLContext
 
 import httpx
 import pytest
@@ -69,8 +70,8 @@ def remote_peers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Remot
 
     original_client = httpx.AsyncClient
 
-    def client(*, timeout: float) -> httpx.AsyncClient:
-        return original_client(timeout=timeout, transport=httpx.MockTransport(response))
+    def client(*, timeout: float, trust_env: bool, verify: SSLContext) -> httpx.AsyncClient:
+        return original_client(timeout=timeout, trust_env=trust_env, verify=verify, transport=httpx.MockTransport(response))
 
     monkeypatch.setattr(remote_gateway, "obtain_pairing_credential_over_ssh", pairing)
     monkeypatch.setattr(remote_gateway, "start_remote_gateway_tunnel", tunnel)
@@ -222,8 +223,8 @@ async def test_remote_identity_preserves_owner_across_publish_refresh_and_cold_r
             expected = {target.key: asdict(target) for target in registry.targets()}
             expected_connections = {connection.connection_id: connection for connection in registry.remote_gateway_connections()}
         finally:
-            registry.release_route_reference(keys[0], streaming=False)
-            registry.release_route_reference(keys[1], streaming=True)
+            registry.release_route_reference(first_lease, streaming=False)
+            registry.release_route_reference(second_lease, streaming=True)
 
     state.close()
     with (
@@ -291,5 +292,5 @@ async def test_same_source_connections_share_one_resource_until_explicit_unbind(
             assert (lease.gateway_id, lease.workspace_id) == key
             assert registry.route_reference_counts(key) == ((0, 1) if streaming else (1, 0))
         finally:
-            registry.release_route_reference(key, streaming=streaming)
+            registry.release_route_reference(lease, streaming=streaming)
         assert registry.route_reference_counts(key) == (0, 0)

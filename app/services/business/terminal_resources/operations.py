@@ -43,6 +43,7 @@ class TerminalOperations(ResourceOperations):
 
     async def list_resources(self) -> list[TerminalSnapshot]:
         self._assert_open()
+        assert self._thread is not None
         return await self._owner.list_resources(
             session_id=self._thread.session_id, thread_id=self._thread.thread_id,
         )
@@ -60,19 +61,24 @@ class TerminalOperations(ResourceOperations):
     async def mark_terminal_backgrounded(self, terminal_id: str) -> TerminalSnapshot:
         return await self._call(terminal_id, lambda: self._owner._transport.mark_terminal_backgrounded(terminal_id))
 
-    async def claim_terminal_steering(
+    async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.claim_terminal_steering(
-            terminal_id, completion_event_id=completion_event_id,
-            command_start_sequence=command_start_sequence,
-        ))
+        async with self._resource(terminal_id) as record:
+            result = await self._call_locked(record, lambda: self._owner._transport.claim_terminal_completion_notification(
+                terminal_id, completion_event_id=completion_event_id,
+                command_start_sequence=command_start_sequence,
+            ))
+            origin = self._owner._leases.get(terminal_id)
+            if origin is not None and origin.created_by_turn_id is not None:
+                result["source_turn_id"] = origin.created_by_turn_id
+            return result
 
-    async def finish_terminal_steering(
+    async def finish_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
         dispatched: bool,
     ) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.finish_terminal_steering(
+        return await self._call(terminal_id, lambda: self._owner._transport.finish_terminal_completion_notification(
             terminal_id, completion_event_id=completion_event_id,
             command_start_sequence=command_start_sequence, dispatched=dispatched,
         ))
@@ -111,7 +117,9 @@ class TerminalOperations(ResourceOperations):
         self, record: OwnedResourceRecord, call: Callable[[], Awaitable[TerminalSnapshot]],
     ) -> TerminalSnapshot:
         # 工作区命令完成与普通工具调用共用回执链；只有已核实终态才能结清受管cwd占用。
-        async with resource_operation_dispatch(self._owner, record, self._lease_refs[record.resource_id], operation=self):
+        async with resource_operation_dispatch(
+            self._owner, record, self._lease_refs[record.resource_id], operation=self, single_request=True,
+        ):
             result = await call()
             runtime = result.get("terminal", result)
             if not isinstance(runtime, dict):

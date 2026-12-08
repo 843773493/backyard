@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Mapping
 
+_current_model_plan = contextvars.ContextVar[Mapping[str, object] | None]("current_model_plan", default=None)
 _current_job_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_job_id", default=None)
 _current_agent_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_agent_id", default=None)
 _current_active_tool_name: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -30,6 +32,10 @@ def reset_current_job_id(token: contextvars.Token[str | None]) -> None:
 def set_current_agent_id(agent_id: str | None) -> contextvars.Token[str | None]:
     """设置当前 agent_id，返回 token 用于恢复。"""
     return _current_agent_id.set(agent_id)
+
+
+def get_current_agent_id() -> str | None:
+    return _current_agent_id.get()
 
 
 def reset_current_agent_id(token: contextvars.Token[str | None]) -> None:
@@ -65,3 +71,15 @@ def set_interruptible_phase(phase: str | None) -> contextvars.Token[str | None]:
 def reset_interruptible_phase(token: contextvars.Token[str | None]) -> None:
     """恢复之前的可中断阶段。"""
     _current_interruptible_phase.reset(token)
+
+
+def get_current_model_plan() -> Mapping[str, object] | None:
+    return _current_model_plan.get()
+
+
+def set_current_model_plan(plan: Mapping[str, object]) -> contextvars.Token[Mapping[str, object] | None]:
+    return _current_model_plan.set(plan)
+
+
+def reset_current_model_plan(token: contextvars.Token[Mapping[str, object] | None]) -> None:
+    _current_model_plan.reset(token)

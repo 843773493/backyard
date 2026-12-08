@@ -15,16 +15,16 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
-from app.gateway.federation.errors import FEDERATION_AUTHORIZATION_REVOKED
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from app.protocol.federation import FEDERATION_AUTHORIZATION_REVOKED
+from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.communication.cases import (
     FederatedCommunicationCase,
     _completed,
     _tool,
 )
-from tests.integration.backend.sessions.test_session_communication_pipeline import (
+from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 跨文件复用正式进程 fixture
 )
-from tests.support.api_helpers import create_session
 from tests.support.communication.federation import CommunicationNode
 from tests.support.e2e_control.harness import control_request
 
@@ -63,10 +63,10 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
     )
     phase = "communication.source.receipt_received"
     control.arm(operation_id, phase)
-    accepted = await source.client.post(f"/api/v1/sessions/{source_session}/messages", json={
+    accepted = await source.client.post(f"/api/v1/sessions/{source_session}/messages", json=with_message_run_operation_id({
         "message": {"content": "Send once, then recover the pinned outbox."},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    })
+    }))
     assert accepted.status_code == 200, accepted.text
     try:
         await asyncio.to_thread(control.acknowledged, operation_id, phase, 30)
@@ -93,7 +93,7 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         assert source.gateway_home is not None
         config_path = source.gateway_home / "config/gateway.jsonc"
         configuration = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        configuration.setdefault("permissions", {}).setdefault("federation", {})["rules"] = [
+        configuration.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {})["rules"] = [
             {"capability": "discovery", "effect": "deny"},
         ]
         config_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -17,14 +17,15 @@ import pytest
 from app.core.path_utils import get_session_path_resolver
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.terminal_plugin import copy_prepared_developer_tools_package
 
 
 @dataclass(frozen=True)
@@ -45,17 +46,19 @@ def logging_case(
     artifacts = context.artifacts_dir / request.node.name
     artifacts.mkdir(parents=True, exist_ok=True)
     home = context.boxteam_home_for_node(request.node.nodeid)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, home)
+    seed_developer_tools_package(prepared_developer_tools_package, home)
     workspace = Path(integration_workspace_root_path)
-    port = integration_port_block_for_file(Path(request.node.path)).port(0)
+    port = integration_ports_for_file(Path(request.node.path)).port(0)
     config_path = workspace / ".boxteam/workspace.jsonc"
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    provider = next(item for item in config["llm"]["providers"] if item["id"] == "primary")
-    provider.update({"model": "e2e-stub-model", "api_key": "logging-fixture-key"})
-    config["agents"]["default"]["model"] = {"primary_provider": "primary", "fallback_providers": []}
-    config.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{port}"
-    config.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [
-        {"package_id": "boxteam.developer-tools", "package_version": "0.1.0", "plugin_id": plugin_id, "enabled": True}
+    workspace_settings = config["settings"]["workspace"]
+    provider = workspace_settings["llm"]["providers"]["primary"]
+    provider["models"]["default"]["model"] = "e2e-stub-model"
+    config["profiles"]["provider.primary"]["settings"]["model_options"]["api_key"] = ""
+    workspace_settings["llm"]["model_plans"]["default"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{port}"
+    workspace_settings.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [
+        {"package_id": "boxteam.developer-tools", "package_version": prepared_developer_tools_package.name, "plugin_id": plugin_id, "enabled": True}
         for plugin_id in ("terminal", "browser")
     ]
     config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -126,7 +129,7 @@ def test_logging_faults_settle_real_processes_and_sqlite(
         active = _active(database)
         config_path = case.home / "config/gateway.jsonc"
         document = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        document["logging"] = {"runtime": {"level": "debug", "pretty": False}}
+        document.setdefault("settings", {}).setdefault("gateway", {})["logging"] = {"runtime": {"level": "debug", "pretty": False}}
         config_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
         expected = "conflict" if failure == "cas" else "recovery_required" if failure == "rollback" else "rejected"
         status = _wait_status(case.client, {expected})
@@ -169,7 +172,7 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
     case = logging_case
     config_path = case.home / "config/gateway.jsonc"
     document = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    document["logging"] = {"runtime": {"level": "warning", "pretty": False}}
+    document.setdefault("settings", {}).setdefault("gateway", {})["logging"] = {"runtime": {"level": "warning", "pretty": False}}
     config_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
     deadline = time.monotonic() + 20
     settings: dict[str, dict] = {}
@@ -197,10 +200,10 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
             finish_reason="tool_calls" if "tool_calls" in reply else "stop",
         ),
     ).raw["interactions"])[0] for index, reply in enumerate(replies)])
-    accepted = case.client.post(f"/api/v1/sessions/{session_id}/messages", json={
+    accepted = case.client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
         "message": {"content": "执行命令并核对输出；退出码7是预期结果。"},
         "run": {"mode": "single_agent", "agent_id": "default"},
-    }).raise_for_status().json()["data"]
+    })).raise_for_status().json()["data"]
     deadline = time.monotonic() + 60
     job: dict = {}
     while time.monotonic() < deadline:
@@ -233,7 +236,7 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
         "include": ["tool_call", "tool_result"],
     }).raise_for_status().json()["data"]
     (case.artifacts / "terminal-history.json").write_text(json.dumps(detail, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    visible_result, = [part for item in detail["items"] for part in item["response_parts"] if part["kind"] == "tool_result"]
+    visible_result, = [part for item in detail["items"] for part in item["response_items"] if part["kind"] == "tool_result"]
     assert json.loads(visible_result["result"]) == result
     assert visible_result["tool_call_id"] == tool_item["payload"]["tool_call_id"]
     logs = sorted((node / "logs/llm_requests").glob("*.json"))
@@ -241,9 +244,10 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
     persisted = [json.loads(path.read_text(encoding="utf-8")) for path in logs]
     model_tools = [message for record in persisted for message in record["request"]["messages"] if message["type"] == "tool"]
     assert len(model_tools) == 1 and json.loads(model_tools[0]["content"]) == result
-    trace = node / "logs/traces/events.jsonl"
+    trace = node / "logs/traces/trace.sqlite"
     assert trace.stat().st_size > 0
-    assert result["terminal_id"] in trace.read_text(encoding="utf-8")
+    from tests.support.trace_storage import trace_bytes
+    assert result["terminal_id"] in trace_bytes(trace).decode("utf-8")
     global_files = [path for path in (case.home / "state/logs").rglob("*") if path.is_file()]
     assert all(path.name != "rollout.jsonl" and "llm_requests" not in path.parts and "traces" not in path.parts for path in global_files)
     assert _states(case.client) == settings

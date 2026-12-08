@@ -22,6 +22,8 @@ def database_digest(connection: sqlite3.Connection) -> str:
     return hashlib.sha256("\n".join(sorted(connection.iterdump())).encode()).hexdigest()
 
 
+# boxteam.migrations:gateway.workspace-registry:13:14
+# boxteam.plan:workspace-identity
 def migrated_registry(payload: dict[str, object], preview: WorkspaceIdentityPreview) -> dict[str, object]:
     mappings = {item.legacy_workspace_id: item for item in preview.mappings}
     old_targets = payload["targets"]
@@ -98,6 +100,8 @@ def migrated_registry(payload: dict[str, object], preview: WorkspaceIdentityPrev
     return result
 
 
+# boxteam.migrations:gateway.workspace-navigation:1:2
+# boxteam.plan:workspace-identity
 def migrated_navigation(payload: dict[str, object], preview: WorkspaceIdentityPreview) -> dict[str, object]:
     mappings = {item.legacy_workspace_id: item for item in preview.mappings}
     nodes = []

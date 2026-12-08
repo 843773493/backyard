@@ -1,7 +1,8 @@
 // Integration：原版 Profile／FolderConfiguration；故障变体只延迟原 IDB provider 的一个实际写入。
 import { createHash } from 'node:crypto';
 import { cp, readFile, writeFile } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
@@ -12,16 +13,16 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 
 async function prepareAssets(original, destination, artifacts) {
   const { default: ts } = await import('../../../../../src/clients/workbench/node_modules/typescript/lib/typescript.js');
-  const metadata = JSON.parse(await readFile(join(original, 'build-meta.json'), 'utf8'));
-  const outputs = Object.entries(metadata.outputs).filter(([, output]) => Object.keys(output.inputs)
-    .some(input => input.endsWith('/indexedDBFileSystemProvider.ts')));
-  check(outputs.length === 1, '正式产物必须只有一个 IDB provider 输出');
-  const input = resolve('src/clients/workbench', outputs[0][0]);
-  const file = relative(original, input);
-  check(file && !file.startsWith('..'), 'IDB provider 输出不在正式资产内');
-  const source = await readFile(input, 'utf8');
   // 正式主包很大；唯一构造器锚点定位原 provider，只完整解析包含它的类。
   const marker = 'this.writeManyThrottler=new';
+  const assets = JSON.parse(await readFile(join(original, 'immutable-assets.json'), 'utf8'));
+  const outputs = [];
+  for (const file of new Set(['out/main.js', ...assets.filter(file => file.startsWith('out/chunks/') && file.endsWith('.js'))])) {
+    const source = await readFile(join(original, file), 'utf8');
+    if (source.includes(marker)) outputs.push({ file, source });
+  }
+  check(outputs.length === 1, '正式产物必须只有一个 IDB provider 输出');
+  const [{ file, source }] = outputs;
   check(source.split(marker).length === 2, '原 IDB provider 构造器锚点必须唯一');
   const markerOffset = source.indexOf(marker), classStart = source.lastIndexOf('=class ', markerOffset) + 1;
   check(classStart > 0, '原 IDB provider class 起点不匹配');
@@ -56,9 +57,12 @@ await new Promise(release=>{gate.release=release;});gate.resumed=true;
   check(modified.slice(0, offset) + modified.slice(offset + insertion.length) === source, '插桩必须只是唯一插入');
   await cp(original, destination, { recursive: true, errorOnExist: true, force: false });
   await writeFile(join(destination, file), modified);
+  // Chromium 通过 Gateway 优先使用预压缩资源，两种表示必须执行同一插桩。
+  const gzipFile = assets.includes(file + '.gz') ? file + '.gz' : null;
+  if (gzipFile) await writeFile(join(destination, gzipFile), gzipSync(modified));
   await writeFile(join(artifacts, 'instrumentation.diff.json'), JSON.stringify({
     boundary: '测试独占副本；原 IDB provider writeFile 入口精确屏障，放行后继续原方法',
-    file, offset_utf16: offset, delete_utf16: 0, insert_utf8: insertion,
+    file, gzip_file: gzipFile, offset_utf16: offset, delete_utf16: 0, insert_utf8: insertion,
     original_sha256: digest(source), instrumented_sha256: digest(modified),
     original_class_sha256: digest(originalClass), class_start_utf16: classStart, method_start_utf16: methodStart,
     original_method: method.getText(ast),
@@ -77,9 +81,16 @@ async function runBrowser() {
   const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_configuration_cache.py');
   let page, failure;
   const profileName = 'Configuration Cache Profile B';
-  const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
-    await globalThis.workbench.commands.executeCommand(id, ...args);
-  }, { id, args });
+  const legacyPath = '/Workspace/.vscode/settings.json';
+  const legacyText = '{ "editor.fontSize": 43, "editor.lineHeight": 72 }\n';
+  const localSettingsCommand = 'workbench.action.openSettingsJson';
+  const projectSettingsCommand = 'workbench.action.openWorkspaceSettingsFile';
+  async function command(id, ...args) {
+    await page.waitForFunction(() => typeof globalThis.workbench?.commands?.executeCommand === 'function');
+    await page.evaluate(async ({ id, args }) => {
+      await globalThis.workbench.commands.executeCommand(id, ...args);
+    }, { id, args });
+  }
   const api = (path, owner) => page.evaluate(async ({ path, owner }) => {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { headers: { 'X-Local-Token': token,
@@ -125,7 +136,7 @@ async function runBrowser() {
   async function protectedSettings() {
     return {
       user: (await userEntries()).filter(entry => /\/settings\.json$/.test(entry.path)),
-      local: (await readStore('boxteam-workbench-files', 'files')).filter(entry => entry.path === '/Workspace/.vscode/settings.json'),
+      local: (await readStore('boxteam-workbench-files', 'files')).filter(entry => entry.path === legacyPath),
     };
   }
   async function openSettings(id) {
@@ -145,13 +156,31 @@ async function runBrowser() {
     await command('workbench.action.files.save');
     await command('workbench.action.closeActiveEditor'); await expect(dialog).not.toBeVisible();
   }
-  async function verifySettings(fontSize, lineHeight) {
-    const dialog = await openSettings('workbench.action.openWorkspaceSettingsFile');
+  async function verifySettings(fontSize, lineHeight, id = projectSettingsCommand) {
+    const dialog = await openSettings(id);
     await expect(dialog.locator('.view-lines')).toContainText(`"editor.fontSize": ${fontSize}`);
     const line = dialog.locator('.view-line').first();
     await expect.poll(() => line.evaluate(element => getComputedStyle(element).fontSize)).toBe(`${fontSize}px`);
     await expect.poll(() => line.evaluate(element => getComputedStyle(element).lineHeight)).toBe(`${lineHeight}px`);
     await command('workbench.action.closeActiveEditor'); await expect(dialog).not.toBeVisible();
+  }
+  async function verifyScopeTabs(fontSize, projectFontSize) {
+    await command('workbench.action.openSettings2', { query: '@id:editor.fontSize' });
+    const settings = page.locator('.settings-editor:visible');
+    const size = settings.locator('[data-key="editor.fontSize"]').first().getByRole('spinbutton');
+    await expect(size).toHaveValue(String(fontSize));
+    const scopes = settings.locator('.settings-target-container');
+    if (projectFontSize !== undefined) {
+      await expect(scopes).toBeVisible();
+      const tabs = scopes.locator('.action-item:not(.disabled)');
+      await expect(tabs).toHaveCount(2);
+      await tabs.last().locator('.action-label').click();
+      await expect(size).toHaveValue(String(projectFontSize));
+    } else {
+      await expect(scopes).toBeHidden();
+    }
+    await command('workbench.action.closeActiveEditor');
+    await expect(settings).toBeHidden();
   }
   async function switchProfile(name) {
     const switched = command('workbench.profiles.actions.switchProfile');
@@ -181,7 +210,7 @@ async function runBrowser() {
     scope: 'workspace', path: owner.root + '/.vscode/settings.json',
   }), owner);
   async function saveFolder(owner, fontSize) {
-    await saveSettings('workbench.action.openWorkspaceSettingsFile', { 'editor.fontSize': fontSize, 'files.autoSave': 'off' });
+    await saveSettings(projectSettingsCommand, { 'editor.fontSize': fontSize, 'files.autoSave': 'off' });
     const response = await ownedContent(owner);
     expect(JSON.parse(response.data.content)['editor.fontSize']).toBe(fontSize);
     result.network.push({ phase: result.phase, owner, requestId: response.request_id, settings: JSON.parse(response.data.content) });
@@ -195,7 +224,7 @@ async function runBrowser() {
   async function navigate(folder) {
     await page.goto(folderUrl(folder), { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
-    await expect(page.getByRole('button', { name: '刷新资源树', exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   }
   async function closeReopen(context, folder, pending = false) {
     const closing = page;
@@ -220,21 +249,44 @@ async function runBrowser() {
     run.addCleanup('ConfigurationCache Chromium', () => browser.close());
     const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     run.addCleanup('ConfigurationCache context', () => context.close());
+    // 本场景用英文原生控件名称定位 Profile 和通知，固定浏览器自己的语言偏好。
+    await context.addInitScript(() => localStorage.setItem('vscode.nls.locale', 'en'));
     page = attachPage(await context.newPage()); await navigate();
     const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
     expect(health.data.gateway_id).toBe(fixture.owners.A.gatewayId);
     expect(workspaces.data.active_workspace.workspace_id).toBe(fixture.owners.A.workspaceId);
     result.initialization = { health, workspaces, metadata: await api('/api/v1/workspace', fixture.owners.A) };
     result.phase = 'local-settings-and-real-profile';
-    await saveSettings('workbench.action.openSettingsJson', { 'editor.lineHeight': 31, 'files.autoSave': 'off' });
-    await saveSettings('workbench.action.openWorkspaceSettingsFile', { 'editor.fontSize': 15, 'files.autoSave': 'off' });
-    await verifySettings(15, 31);
+    await command(projectSettingsCommand);
+    await expect(page.locator('.notifications-toasts')).toContainText('Open a folder or workspace first');
+    expect((await protectedSettings()).local).toEqual([]);
+    // 只注入旧版已经保存的文件原件，实际配置读取、保存和刷新继续走产品。
+    await page.evaluate(async ({ path, text }) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('boxteam-workbench-files', 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction('files', 'readwrite');
+          transaction.objectStore('files').put(new TextEncoder().encode(text), path);
+          transaction.oncomplete = resolve;
+          transaction.onabort = () => reject(transaction.error);
+        });
+      } finally { db.close(); }
+    }, { path: legacyPath, text: legacyText });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await saveSettings(localSettingsCommand, { 'editor.fontSize': 15, 'editor.lineHeight': 31, 'files.autoSave': 'off' });
+    await verifySettings(15, 31, localSettingsCommand);
+    await verifyScopeTabs(15);
     expect(await folderCaches()).toEqual([]);
     await createProfile();
-    await saveSettings('workbench.action.openSettingsJson', { 'editor.lineHeight': 39, 'files.autoSave': 'off' });
-    await verifySettings(15, 39);
-    await switchProfile('Default'); await verifySettings(15, 31);
+    await saveSettings(localSettingsCommand, { 'editor.fontSize': 16, 'editor.lineHeight': 39, 'files.autoSave': 'off' });
+    await verifySettings(16, 39, localSettingsCommand);
+    await switchProfile('Default'); await verifySettings(15, 31, localSettingsCommand);
     const protectedBefore = await protectedSettings();
+    expect(protectedBefore.local).toEqual([{ path: legacyPath, text: legacyText }]);
     const profileSettings = protectedBefore.user.filter(entry => entry.path.startsWith(result.namedProfile.location.path + '/'));
     expect(profileSettings).toHaveLength(1);
     expect(JSON.parse(profileSettings[0].text)['editor.lineHeight']).toBe(39);
@@ -248,6 +300,7 @@ async function runBrowser() {
     result.folderUris = folders;
     result.phase = 'nonlocal-A-and-profile';
     await navigate(folders.A); await verifySettings(17, 31);
+    await verifyScopeTabs(15, 17);
     await saveFolder(fixture.owners.A, 19); const cacheA = await cacheAt(19);
     await switchProfile(profileName); await verifySettings(19, 39);
     await saveFolder(fixture.owners.A, 20); await cacheAt(20, cacheA.path);

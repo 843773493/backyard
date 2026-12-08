@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from ssl import SSLContext
 from unittest.mock import Mock
 
 import httpx
@@ -29,11 +30,12 @@ from app.gateway.federation import (
     RemoteGatewayConnection,
     request_remote_gateway_management,
 )
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import health_config, workspaces_lifecycle
 from app.gateway.routes._shared import get_gateway_config_reload_service
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.protocol.event_stream import EVENT_HEARTBEAT, encode_event
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.config import (
     GatewayConfigEventsDTO,
     GatewayConfigPendingDiscardRequest,
@@ -52,6 +54,11 @@ CONNECTION = "rgw_source_relay"
 SOURCE = "gateway_mutable_override"
 ENDPOINT = "/api/gateway/config/sources/" + SOURCE
 STREAM_ENDPOINT = "/api/gateway/config/events/stream"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def integration_workspace_config_path() -> None:
+    """Relay 装具自带隔离 registry，不初始化或重建真实业务工作区。"""
 
 
 @dataclass
@@ -111,7 +118,7 @@ class RelayReply:
     client_close_release: asyncio.Event = field(default_factory=asyncio.Event)
     client_close_blocked: bool = False
     client_close_error: OSError | None = None
-    response_type: str = "text/event-stream; charset=utf-8"
+    response_type: str = "application/x-ndjson; charset=utf-8"
     response_request_id: str | None = None
 
 
@@ -185,7 +192,7 @@ async def relay_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
             data = GatewayConfigSourceDocumentDTO(
                 gateway_id=reply.wrong_owner or REMOTE, source_key=SOURCE if not reply.wrong_source else "other",
                 layer="user", writable=True, jsonc="{ // B 原文\n}\n", file_presence="present",
-                json_schema={}, effective={}, source_effective={}, layers=[], origins=[],
+                json_schema={}, effective={}, source_effective={}, source_inherited={}, layers=[], nodes=[], origins=[],
                 status=GatewayConfigReloadStatusDTO(),
             ).model_dump(mode="json")
             if request.url.path.endswith("/preflight"):
@@ -204,8 +211,8 @@ async def relay_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
             if reply.client_close_error is not None:
                 raise reply.client_close_error
 
-    def outbound_client(*, timeout: httpx.Timeout) -> httpx.AsyncClient:
-        outgoing = client_class(timeout=timeout, transport=RelayTransport(respond))
+    def outbound_client(*, timeout: httpx.Timeout, trust_env: bool, verify: SSLContext) -> httpx.AsyncClient:
+        outgoing = client_class(timeout=timeout, trust_env=trust_env, verify=verify, transport=RelayTransport(respond))
         reply.clients.append(outgoing)
         return outgoing
 
@@ -478,7 +485,8 @@ async def _call_stream(case: RelayCase, send: Callable[[Message], Awaitable[None
 async def test_stream_forwards_original_frames_without_claim_ack_or_reconnection(relay_case: RelayCase) -> None:
     case = relay_case
     stream = case.reply.stream = RelayStream(close_events=case.reply.close_events)
-    original = b'id: 17\nevent: config\ndata: {"source":"B"}\n\n: config-heartbeat\n\nevent: error\ndata: {"message":"revoked"}\n\n'
+    original = (encode_event("config", {"source": "B"}, id=17) + EVENT_HEARTBEAT
+                + encode_event("error", {"message": "revoked"})).encode()
     for chunk in (original[:9], original[9:47], original[47:], None):
         stream.chunks.put_nowait(chunk)
     messages: list[Message] = []
@@ -491,7 +499,7 @@ async def test_stream_forwards_original_frames_without_claim_ack_or_reconnection
     assert messages[0]["status"] == 200
     headers = httpx.Headers(messages[0]["headers"])
     assert headers["X-Request-ID"] == "stream-request" and headers["Cache-Control"] == "no-cache"
-    assert headers["X-Accel-Buffering"] == "no" and "text/event-stream" in headers["Content-Type"]
+    assert headers["X-Accel-Buffering"] == "no" and "application/x-ndjson" in headers["Content-Type"]
     assert case.reply.close_events == ["body-close", "client-close"] and stream.close_calls == 1
     assert len(case.reply.requests) == 1
     forwarded = case.reply.requests[0]
@@ -538,7 +546,7 @@ async def test_httpx_eof_auto_close_waits_for_cleanup_and_preserves_cancellation
     stream = case.reply.stream = RelayStream(close_events=case.reply.close_events, close_blocked=blocked_close == "body")
     case.reply.client_close_blocked = blocked_close == "client"
     case.reply.status = status
-    stream.chunks.put_nowait(b"snapshot_required" if status == 410 else b": heartbeat\n\n")
+    stream.chunks.put_nowait(b"snapshot_required" if status == 410 else EVENT_HEARTBEAT.encode())
     stream.chunks.put_nowait(None)
 
     async def send(_: Message) -> None:
@@ -580,12 +588,35 @@ async def test_stream_protocol_rejection_closes_without_reading_body(relay_case:
     case = relay_case
     stream = case.reply.stream = RelayStream(close_events=case.reply.close_events)
     case.reply.response_request_id = "wrong-request" if wrong == "request-id" else None
-    case.reply.response_type = "application/json" if wrong == "content-type" else "text/event-stream"
+    case.reply.response_type = "application/json" if wrong == "content-type" else "application/x-ndjson"
     response = await case.client.get(STREAM_ENDPOINT, headers={TARGET_GATEWAY_ID_HEADER: REMOTE})
     assert response.status_code == 502 and not stream.read_entered.is_set()
     assert stream.close_calls == 1 and case.reply.close_events == ["body-close", "client-close"]
     case.registry.remove_remote_gateway(CONNECTION)
     assert case.process.closed
+
+
+async def test_remote_config_watch_stops_on_disable_and_preserves_metadata_rename(relay_case: RelayCase) -> None:
+    case = relay_case
+    stream = case.reply.stream = RelayStream(close_events=case.reply.close_events)
+
+    async def send(_: Message) -> None:
+        pass
+
+    task = asyncio.create_task(_call_stream(case, send))
+    try:
+        await asyncio.wait_for(stream.read_entered.wait(), 1)
+        case.registry.update_remote_gateway_metadata(replace(case.connection, name="仅修改名称"),
+                                                     case.registry.remote_connection_revision(CONNECTION))
+        assert not stream.closed
+        case.registry.disable_remote_gateway(CONNECTION, case.registry.remote_connection_revision(CONNECTION))
+        await asyncio.wait_for(task, 2)
+        assert stream.closed and case.process.closed
+        assert case.registry._remote_gateway_reference_counts == {} and case.registry._commit_observers == []
+        assert stream.close_calls == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_pending_transport_failure_does_not_replay_or_advertise_source_idempotency(relay_case: RelayCase) -> None:

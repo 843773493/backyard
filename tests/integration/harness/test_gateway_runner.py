@@ -17,7 +17,7 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import integration_port_block_for_file
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.workspace import (
     ensure_local_port_available,
     terminate_process,
@@ -47,7 +47,7 @@ def record(event):
 class Owner:
     async def quiesce(self):
         record("quiesce-enter")
-        if mode == "quiesce_error":
+        if mode in {"quiesce_error", "startup_and_quiesce_error"}:
             raise RuntimeError("original-quiesce-failure")
         async with asyncio.timeout(5):
             while not (artifacts / "release").exists():
@@ -64,7 +64,7 @@ async def lifespan(app):
     record("startup")
 
     async def after_http_startup():
-        if mode == "after_http_startup_error":
+        if mode in {"after_http_startup_error", "startup_and_quiesce_error"}:
             record("after-http-startup-enter")
             raise RuntimeError("original-after-http-startup-failure")
         if mode == "after_http_startup_wait":
@@ -135,7 +135,7 @@ def runner_process(request: pytest.FixtureRequest) -> Iterator[RunnerProcess]:
     mode, control = parameter if isinstance(parameter, tuple) else (parameter, "signal")
     source = _APP_SOURCE.replace("ARTIFACTS_PATH", repr(str(artifacts))).replace("FAILURE_MODE", repr(mode))
     (workspace / "runner_fixture.py").write_text(source, encoding="utf-8")
-    port = integration_port_block_for_file(Path(__file__).resolve()).port(1)
+    port = integration_ports_for_file(Path(__file__).resolve()).port(1)
     ensure_local_port_available(port, service_name="Gateway runner隔离进程")
     command = [
         sys.executable, "-m", "app.runtime.http_server", "runner_fixture:app",
@@ -249,6 +249,18 @@ def test_after_http_startup_failure_runs_lifespan_cleanup_and_exits_nonzero(
 
 
 @pytest.mark.parametrize("runner_process", [
+    ("startup_and_quiesce_error", "eof"), ("startup_and_quiesce_error", "direct"),
+], indirect=True)
+def test_runner_reports_both_listener_startup_and_quiesce_failures(runner_process: RunnerProcess) -> None:
+    runner = runner_process
+    assert runner.process.wait(timeout=8) != 0
+    assert runner.events() == ["startup", "after-http-startup-enter", "quiesce-enter", "lifespan-exit"]
+    stderr = runner.stderr()
+    assert "RuntimeError: original-after-http-startup-failure" in stderr
+    assert "RuntimeError: original-quiesce-failure" in stderr
+
+
+@pytest.mark.parametrize("runner_process", [
     pytest.param(("quiesce_error", "signal"), marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX 信号")),
     ("quiesce_error", "eof"),
 ], indirect=True)
@@ -262,9 +274,13 @@ def test_runner_reports_original_quiesce_failure(runner_process: RunnerProcess) 
     else:
         runner.process.send_signal(signal.SIGTERM)
     assert runner.process.wait(timeout=5) == 1
-    assert "quiesce-enter" in runner.events()
-    assert "quiesce-finish" not in runner.events()
+    assert runner.events() == ["startup", "quiesce-enter", "lifespan-exit"]
     assert "RuntimeError: original-quiesce-failure" in runner.stderr()
+    port = urlsplit(runner.url).port
+    assert port is not None
+    ensure_local_port_available(port, service_name="领域关闭失败后的 Gateway runner")
+    with httpx.Client(trust_env=False, timeout=1) as client, pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
+        client.get(runner.url + "/health")
 
 
 @pytest.mark.parametrize("runner_process", ["startup_error"], indirect=True)

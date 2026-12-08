@@ -8,13 +8,14 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from shutil import copytree
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 import httpx
 import pytest
 import websockets
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
+from langchain_core.tools import ToolException
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.agents.custom_tools import CustomToolFactoryContext
@@ -31,20 +32,24 @@ from app.agents.tools.browser import (
     create_screenshot_page_tool,
     create_type_in_page_tool,
 )
+from app.api.deps import workspace_container_scope
 from app.container import AppContainer
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.main import workspace_api, workspace_http_exception_handler
+from app.main import workspace_http_exception_handler, workspace_routers
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from tests.harness.python.run_context import TestRunContext
-from tests.harness.python.terminal_plugin import (
-    TerminalPluginGateway,
-    browser_plugin_gateway_for_workspace,
+from tests.harness.python.developer_tools_gateway import (
+    DeveloperToolsGateway,
+    developer_tools_gateway_for_workspace,
 )
+from tests.harness.python.run_context import TestRunContext
+from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.browser_plugin_runtime import browser_process_health
 from tests.support.messages import last_assistant_message
+from tests.support.ports import TestFilePorts
 from tests.support.trace import get_trace_payload
 from tests.support.workspace_tool_runtime import (
     WorkspaceToolRuntime,
@@ -68,7 +73,7 @@ def _json_tool_result(raw: object) -> dict[str, object]:
     return parsed
 
 
-def _browser_client(container: AppContainer, gateway: TerminalPluginGateway) -> BrowserManagerClient:
+def _browser_client(container: AppContainer, gateway: DeveloperToolsGateway) -> BrowserManagerClient:
     return BrowserManagerClient(
         workspace_id=container.workspace_id,
         config_service=container.config_service,
@@ -77,31 +82,25 @@ def _browser_client(container: AppContainer, gateway: TerminalPluginGateway) -> 
     )
 
 
-def _browser_http_url(gateway: TerminalPluginGateway, path: str) -> str:
-    route = gateway.http_service_url.split("?", 1)[0]
-    query = urlencode({"package_version": gateway.binding.package_version, "workspace_id": gateway.workspace_id})
-    return f"{route}{path}?{query}"
+def _browser_http_request(gateway: DeveloperToolsGateway, path: str) -> Request:
+    return Request(gateway.http_service_url(path), headers=gateway.workspace_headers)
 
 
-def _browser_http_request(gateway: TerminalPluginGateway, path: str) -> Request:
-    return Request(_browser_http_url(gateway, path), headers=gateway.workspace_headers)
-
-
-async def _browser_http_get(gateway: TerminalPluginGateway, path: str) -> httpx.Response:
-    target = urlsplit(_browser_http_url(gateway, path))
+async def _browser_http_get(gateway: DeveloperToolsGateway, path: str) -> httpx.Response:
+    target = urlsplit(gateway.http_service_url(path))
     return await gateway.client.get(
         f"{target.path}?{target.query}", headers=gateway.workspace_headers,
     )
 
 
-def _browser_websocket_url(gateway: TerminalPluginGateway) -> str:
+def _browser_websocket_url(gateway: DeveloperToolsGateway) -> str:
     return (
         f"{gateway.websocket_url}&target_gateway_id={gateway.gateway_id}"
         f"&token={gateway.client.headers['X-Local-Token']}"
     )
 
 
-def _browser_plugin_log(gateway: TerminalPluginGateway) -> str:
+def _browser_plugin_log(gateway: DeveloperToolsGateway) -> str:
     slot = gateway.runtime.slots[(gateway.binding.package_id, gateway.binding.plugin_id, gateway.workspace_id)]
     if slot.receipt is None or slot.receipt.log_sink is None:
         raise RuntimeError("Browser 插件缺少真实进程日志")
@@ -210,7 +209,7 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
         template_items=CUSTOM_TOOL_WORKSPACE_TEMPLATE_ITEMS,
     )
     copytree(
-        project_root / "resources" / "plugins" / "developer-tools" / "skills" / BROWSER_CONTROL_SKILL_NAME,
+        project_root / "plugins" / "developer-tools" / "skills" / BROWSER_CONTROL_SKILL_NAME,
         workspace_root / ".boxteam" / "skills" / BROWSER_CONTROL_SKILL_NAME,
         dirs_exist_ok=True,
     )
@@ -225,23 +224,23 @@ def integration_startup_mount(integration_workspace_root_path: str) -> MountedWo
 
 @pytest.fixture(scope="module")
 def browser_plugin_artifacts() -> Path:
-    return TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    return TestRunContext.from_test_file(Path(__file__)).run_root / "artifacts"
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 async def browser_plugin_gateway(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     browser_plugin_artifacts: Path,
-    integration_backend_port: int,
+    integration_backend_port: int, integration_service_ports: TestFilePorts,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[TerminalPluginGateway]:
+) -> AsyncIterator[DeveloperToolsGateway]:
     run = TestRunContext.from_test_file(Path(__file__))
     workspace = Path(integration_workspace_root_path).resolve()
     home = run.boxteam_home_for_node(request.node.nodeid)
-    async with browser_plugin_gateway_for_workspace(
-        workspace, browser_plugin_artifacts, integration_backend_port + 60, home,
-        prepared_package_root=prepared_developer_tools_package,
+    async with developer_tools_gateway_for_workspace(
+        workspace, browser_plugin_artifacts, integration_service_ports.port(60), home,
+        plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
     ) as gateway:
         yield gateway
 
@@ -251,13 +250,14 @@ def browser_application() -> FastAPI:
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
     application.add_exception_handler(HTTPException, workspace_http_exception_handler)
-    application.include_router(workspace_api, prefix="/api/v1")
+    for router in workspace_routers:
+        application.include_router(router, prefix="/api/v1", dependencies=[Depends(workspace_container_scope)])
     return application
 
 
 @pytest.fixture
 async def browser_runtime(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     integration_workspace_root_path: str,
     integration_startup_mount: MountedWorkspace,
     browser_application: FastAPI,
@@ -273,12 +273,12 @@ async def browser_runtime(
 
 @pytest.fixture
 def browser_context(browser_runtime: WorkspaceToolRuntime) -> CustomToolFactoryContext:
-    container, session_id, invocation = browser_runtime
+    container, _session_id, invocation = browser_runtime
     return CustomToolFactoryContext(
-        session_id=session_id, agent_id="default", sender_agent_id="default",
+        agent_id="default", sender_agent_id="default",
         workspace_root=container.workspace_root,
         background_task_registry=container.background_task_registry,
-        background_message_bus=container.background_message_bus, job_event_bus=container.job_event_bus,
+        background_message_bus=container.background_mailbox, job_event_bus=container.job_event_bus,
         job_service=container.job_service, session_context_query_service=container.session_context_query_service,
         workspace_session_context_client=container.agent_execution_service._dependency_provider.get_workspace_session_context_client(),
         session_orchestrator=container.session_orchestrator, config_service=container.config_service,
@@ -305,7 +305,7 @@ async def _grant(client: httpx.AsyncClient, resource_id: str, context: CustomToo
     resource = detail.json()["data"]
     granted = await client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
         "expected_revision": resource["owner_revision"],
-        "thread": {"session_id": context.session_id, "thread_id": context.invocation_context.thread_binding.thread_id},
+        "thread": {"session_id": context.invocation_context.thread_binding.session_id, "thread_id": context.invocation_context.thread_binding.thread_id},
     })
     assert granted.status_code == 200, granted.text
     return granted.json()["data"]
@@ -315,7 +315,7 @@ async def _detach_delete(client: httpx.AsyncClient, resource_id: str, context: C
     detail = (await client.get(f"/api/v1/resources/{resource_id}")).json()["data"]
     detached = await client.post(f"/api/v1/resources/{resource_id}/detach", json={
         "expected_revision": detail["owner_revision"],
-        "thread": {"session_id": context.session_id, "thread_id": context.invocation_context.thread_binding.thread_id},
+        "thread": {"session_id": context.invocation_context.thread_binding.session_id, "thread_id": context.invocation_context.thread_binding.thread_id},
     })
     assert detached.status_code == 200, detached.text
     return await client.post(f"/api/v1/resources/{resource_id}/delete", json={"expected_revision": detached.json()["data"]["owner_revision"]})
@@ -325,11 +325,11 @@ async def _detach_delete(client: httpx.AsyncClient, resource_id: str, context: C
 @pytest.mark.parametrize("action", ["stop", "delete"])
 async def test_stop_checkpoint_failure_keeps_unknown_until_explicit_retry_is_persisted(
     action: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -403,11 +403,11 @@ async def test_stop_checkpoint_failure_keeps_unknown_until_explicit_retry_is_per
 @pytest.mark.asyncio
 async def test_checkpoint_failure_reports_stage_without_publishing_native_path(
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_plugin_gateway: TerminalPluginGateway, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
     response = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -469,11 +469,11 @@ async def test_checkpoint_failure_reports_stage_without_publishing_native_path(
 @pytest.mark.asyncio
 async def test_download_failure_publishes_stage_without_native_storage(
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_plugin_gateway: TerminalPluginGateway, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -547,12 +547,12 @@ return 'download-started';
 
 @pytest.mark.asyncio
 async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext,
     integration_workspace_root_path: str,
 ):
-    session_id = browser_context.session_id
+    session_id = browser_context.invocation_context.thread_binding.session_id
     context = browser_context
 
     list_pages = create_list_browser_page_tool(context)
@@ -763,12 +763,14 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     )
     assert reloaded["browser_id"] == page_id
     stale_started_at = time.monotonic()
-    with pytest.raises(RuntimeError) as stale_error:
+    with pytest.raises(ToolException) as stale_error:
         await click_element.ainvoke({"pageId": page_id, "ref": stale_apply_ref})
     assert time.monotonic() - stale_started_at < 1
+    assert isinstance(stale_error.value.__cause__, BrowserRequestError)
+    assert stale_error.value.__cause__.code == "browser_stale_element_ref"
     assert "请重新调用 readPage" in str(stale_error.value)
 
-    gateway_path = browser_plugin_gateway.http_service_url.split("?", 1)[0]
+    gateway_path = browser_plugin_gateway.http_service_url().split("?", 1)[0]
     local_service_path = gateway_path.removeprefix("http://") + "/api/browsers"
     bare_navigation = _json_tool_result(
         await navigate_page.ainvoke({"pageId": page_id, "type": "url", "url": local_service_path})
@@ -838,11 +840,11 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
 
 @pytest.mark.asyncio
 async def test_agent_lists_current_browser_website_through_documented_tool(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext,
 ):
-    session_id = browser_context.session_id
+    session_id = browser_context.invocation_context.thread_binding.session_id
     context = browser_context
     open_page = create_open_browser_page_tool(context)
     opened = _json_tool_result(
@@ -861,12 +863,12 @@ async def test_agent_lists_current_browser_website_through_documented_tool(
 
     message_response = await integration_client.post(
         f"/api/v1/sessions/{session_id}/messages",
-        json={
+        json=with_message_run_operation_id({
             "message": {
                 "content": "你看看当前后台连接的浏览器网站是什么。"
             },
             "run": {"mode": "single_agent", "agent_id": "default"},
-        },
+        }),
     )
     assert message_response.status_code == 200, message_response.text
     job_id = message_response.json()["data"]["job_id"]
@@ -914,7 +916,7 @@ async def test_agent_lists_current_browser_website_through_documented_tool(
 
 @pytest.mark.asyncio
 async def test_playwright_timeout_recovery_allows_immediate_page_actions(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext,
 ):
@@ -971,11 +973,11 @@ async def test_playwright_timeout_recovery_allows_immediate_page_actions(
 async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
     mode: str, integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext, browser_runtime: WorkspaceToolRuntime,
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1048,11 +1050,11 @@ async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
 async def test_injected_registration_failure_shares_safe_http_state_and_record(
     mode: str, integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext, browser_runtime: WorkspaceToolRuntime,
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1140,11 +1142,11 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
 ])
 async def test_page_control_failure_keeps_native_details_in_diagnostics(
     stage: str, mode: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1235,11 +1237,11 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
 @pytest.mark.parametrize("mode", ["stream", "close", "stream_close"])
 async def test_artifact_stream_and_close_failures_keep_server_available(
     mode: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_plugin_gateway: TerminalPluginGateway, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id, "url": "about:blank",
     })
     assert created.status_code == 200, created.text
@@ -1322,11 +1324,11 @@ delete context.__artifactOriginalOpen;
 @pytest.mark.parametrize("kind", ["screenshot", "download"])
 async def test_browser_artifact_read_failure_reports_identity_and_allows_retry(
     kind: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_plugin_gateway: TerminalPluginGateway, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id, "url": "about:blank",
     })
     assert created.status_code == 200, created.text
@@ -1430,11 +1432,11 @@ await started;
 @pytest.mark.parametrize("mode", ["async"])
 async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery(
     mode: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1512,11 +1514,11 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
 @pytest.mark.parametrize("stage", ["read_clipboard", "find_text"])
 async def test_text_query_failure_keeps_native_details_in_diagnostics_and_allows_retry(
     stage: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1587,11 +1589,11 @@ await page.locator('#text').evaluate((input) => input.select());
 @pytest.mark.parametrize("stage", ["debug_dom", "debug_sources", "debug_title"])
 async def test_debug_snapshot_failure_keeps_native_details_in_diagnostics_and_allows_retry(
     stage: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1664,11 +1666,11 @@ async def test_debug_snapshot_failure_keeps_native_details_in_diagnostics_and_al
 async def test_dialog_failure_keeps_native_details_in_diagnostics_and_allows_retry(
     method: str, mode: str, arguments: dict[str, object], integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext, browser_runtime: WorkspaceToolRuntime,
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1738,11 +1740,11 @@ async def test_dialog_failure_keeps_native_details_in_diagnostics_and_allows_ret
 @pytest.mark.asyncio
 async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allows_retry(
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_plugin_gateway: TerminalPluginGateway, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -1827,7 +1829,7 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     deleted = await _detach_delete(integration_client, browser_id, browser_context)
     assert deleted.status_code == 200, deleted.text
-    assert (await integration_client.get(f"/api/v1/sessions/{browser_context.session_id}/resources")).status_code == 200
+    assert (await integration_client.get(f"/api/v1/sessions/{browser_context.invocation_context.thread_binding.session_id}/resources")).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -1840,7 +1842,7 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
 async def test_device_switch_failure_preserves_primary_and_cleanup_details(
     stage: str, enabling: bool, integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext, browser_runtime: WorkspaceToolRuntime,
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     root = Path(container.workspace_root)
@@ -1849,7 +1851,7 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
                           '<body><script>setInterval(() => {document.body.textContent = String(Date.now())}, 50)</script>', encoding="utf-8")
     url = native_page.as_uri()
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id, "url": url,
     })
     assert created.status_code == 200, created.text
@@ -1983,11 +1985,11 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
 ])
 async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
     stage: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     command = {
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     }
@@ -2032,7 +2034,7 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
     assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
     assert f"stage={stage}" in failed.text
     assert str(root) not in failed.text
-    listed = await integration_client.get(f"/api/v1/sessions/{browser_context.session_id}/resources")
+    listed = await integration_client.get(f"/api/v1/sessions/{browser_context.invocation_context.thread_binding.session_id}/resources")
     listed_failure, = [item for item in listed.json()["data"]["items"] if item["kind"] == "browser" and item["resource_id"] != seed_id]
     assert listed_failure["available_actions"] == []
     assert listed_failure["metadata"]["reconciliation_status"] == "verified"
@@ -2087,11 +2089,11 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
 async def test_navigation_failure_keeps_native_details_in_diagnostics(
     navigation_type: str, method: str, mode: str, integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext, browser_runtime: WorkspaceToolRuntime,
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -2157,11 +2159,11 @@ async def test_navigation_failure_keeps_native_details_in_diagnostics(
 async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
     stage: str, mode: str, action: str, expected_state: str, reconciliation: str,
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -2258,7 +2260,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
 @pytest.mark.asyncio
 async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     container, _session, _invocation = browser_runtime
     root = Path(container.workspace_root)
@@ -2270,7 +2272,7 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     )
     url = native_page.as_uri()
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": url,
     })
@@ -2342,7 +2344,7 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
 
 @pytest.mark.asyncio
 async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext,
 ):
@@ -2429,12 +2431,12 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
 
 @pytest.mark.asyncio
 async def test_browser_open_failure_is_exposed_as_failed_resource(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext,
 ):
     del browser_plugin_gateway
-    session_id = browser_context.session_id
+    session_id = browser_context.invocation_context.thread_binding.session_id
     open_page = create_open_browser_page_tool(browser_context)
 
     with pytest.raises(RuntimeError) as exc_info:
@@ -2461,7 +2463,7 @@ async def test_browser_open_failure_is_exposed_as_failed_resource(
 
 @pytest.mark.asyncio
 async def test_browser_delete_while_attached_keeps_manager_alive(
-    browser_plugin_gateway: TerminalPluginGateway,
+    browser_plugin_gateway: DeveloperToolsGateway,
     integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext,
 ):
@@ -2480,11 +2482,7 @@ async def test_browser_delete_while_attached_keeps_manager_alive(
         deleted = await _detach_delete(integration_client, page_id, browser_context)
         assert deleted.status_code == 200, deleted.text
 
-    health_status, _ = await asyncio.to_thread(
-        _read_http,
-        _browser_http_url(browser_plugin_gateway, "/health"),
-    )
-    assert health_status == 200
+    await browser_process_health(browser_plugin_gateway)
 
 
 @pytest.mark.asyncio
@@ -2497,7 +2495,7 @@ async def test_real_node_agent_lock_rejection_preserves_owner_and_never_executes
     resource_id = opened["pageId"]
     owner = browser_context.browser_resource_owner
     resource = await owner.get_resource(resource_id)
-    thread = ThreadRef(browser_context.session_id, browser_context.invocation_context.thread_binding.thread_id)
+    thread = ThreadRef(browser_context.invocation_context.thread_binding.session_id, browser_context.invocation_context.thread_binding.thread_id)
     arguments = {
         "expected_revision": resource["owner_revision"], "thread": thread,
         "holder_id": "request:lock-real", "operation_id": "lock-real",
@@ -2539,11 +2537,11 @@ async def test_real_node_agent_lock_rejection_preserves_owner_and_never_executes
 @pytest.mark.asyncio
 async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_plugin_gateway: TerminalPluginGateway, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -2598,7 +2596,9 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
         expected = artifact_path.read_bytes()
         assert expected.startswith(b"\x89PNG\r\n\x1a\n")
         assert len(expected) == saved["byte_length"]
-        status, body = await asyncio.to_thread(_read_http, _browser_http_url(browser_plugin_gateway, str(saved["screenshot_url"])))
+        status, body = await asyncio.to_thread(
+            _read_http, browser_plugin_gateway.http_service_url(str(saved["screenshot_url"])),
+        )
         assert status == 200 and body == expected
         (artifacts / f"screenshot-failure-{time.time_ns()}.json").write_text(json.dumps({
             "transport_failures": failures, "resource_response": observed.json(),
@@ -2630,11 +2630,12 @@ async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
             record = container.checkpointer.execution_queue_record(session_id, thread_id, admission.job_id)
             assert record.phase == "started"
             assert record.cursor.admission == admission
-            assert record.input.agent_id == (await container.session_service.get(session_id)).current_agent_id
+            selection = await container.session_service.thread_selection(session_id, thread_id)
+            assert record.input.agent_id == selection.agent_id
             accepted = container.checkpointer.accepted_user_message(
                 session_id, thread_id=thread_id, job_id=admission.job_id,
                 message_id=record.input.message_id,
-            )
+            )[1]
             assert accepted.id == record.input.message_id
             assert accepted.content == "运行真实 工作区资源工具"
             async with ThreadExecutionHolderGate(workspace / ".boxteam/sessions").lock_for(session_id, thread_id) as competing:
@@ -2643,7 +2644,7 @@ async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
                 prior_session, prior_thread, prior_job = previous
                 settled = container.checkpointer.execution_queue_record(prior_session, prior_thread, prior_job)
                 assert (settled.phase, settled.outcome) == ("terminal", "cancelled")
-                assert await container.pending_request_store.records(session_id=prior_session) == ()
+                assert await container.execution_queue_service.records(session_id=prior_session) == ()
             facts.append({"session_id": session_id, "thread_id": thread_id, "job_id": admission.job_id,
                           "message_id": record.input.message_id, "claim_generation": record.claim_generation})
             previous = session_id, thread_id, admission.job_id
@@ -2659,12 +2660,12 @@ async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
 @pytest.mark.parametrize("native_failure", ["filesystem", "esm-loader", "commonjs-loader"])
 async def test_script_native_failure_keeps_paths_out_of_http_and_operation_records(
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: TerminalPluginGateway,
+    browser_runtime: WorkspaceToolRuntime, browser_plugin_gateway: DeveloperToolsGateway,
     native_failure: str,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })
@@ -2752,11 +2753,11 @@ async def test_script_native_failure_keeps_paths_out_of_http_and_operation_recor
 @pytest.mark.asyncio
 async def test_state_publish_failure_reports_workspace_stage_and_allows_explicit_retry(
     integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
-    browser_plugin_gateway: TerminalPluginGateway, browser_runtime: WorkspaceToolRuntime,
+    browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
     created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.session_id,
+        "session_id": browser_context.invocation_context.thread_binding.session_id,
         "thread_id": browser_context.invocation_context.thread_binding.thread_id,
         "url": "about:blank",
     })

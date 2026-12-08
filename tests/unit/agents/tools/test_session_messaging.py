@@ -46,7 +46,7 @@ async def test_send_returns_durable_acceptance_and_software_identity(send_tool, 
 
 def test_model_schema_contains_only_business_parameters(send_tool):
     fields = send_tool.args_schema.model_json_schema()["properties"]
-    assert set(fields) == {"target_session_id", "target_workspace_id", "content", "kind", "reply_to_communication_id", "delivery_policy"}
+    assert set(fields) == {"target_session_id", "target_workspace_id", "content", "kind", "reply_to_communication_id", "queue_dispatch_policy"}
     assert send_tool.args_schema.model_json_schema()["additionalProperties"] is False
 
 
@@ -59,10 +59,10 @@ async def test_send_rejects_foreign_business_state_before_transport(send_tool, c
     assert communication_probe.calls == []
 
 
-@pytest.mark.parametrize("policy", ["after_turn", "after_tool_result", "after_interrupt"])
-async def test_delivery_policy_reaches_single_communication_owner(send_tool, communication_probe, policy):
-    await send_tool.ainvoke({"target_session_id": TARGET_SESSION, "content": "数据", "delivery_policy": policy})
-    assert communication_probe.calls[0][1]["payload"].delivery_policy == policy
+@pytest.mark.parametrize("policy", ["after_execution", "after_execution_interrupt"])
+async def test_queue_dispatch_policy_reaches_single_communication_owner(send_tool, communication_probe, policy):
+    await send_tool.ainvoke({"target_session_id": TARGET_SESSION, "content": "数据", "queue_dispatch_policy": policy})
+    assert communication_probe.calls[0][1]["payload"].queue_dispatch_policy == policy
 
 
 async def test_question_and_reply_keep_directional_correlation(send_tool, communication_probe):

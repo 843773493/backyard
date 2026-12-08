@@ -1,24 +1,21 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import secrets
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from traceback import format_exception
-from typing import Literal
+
+import portalocker
 
 from app.core.file_permissions import (
     require_private_file_access,
     restrict_private_path_access,
 )
-from app.core.identifier import validate_gateway_id
-from app.core.trace_middleware import get_current_request_id
-
-logger = logging.getLogger(__name__)
+from app.core.gateway_credentials import credential_file_error
+from app.core.identifier import create_prefixed_id, validate_gateway_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,15 +49,11 @@ class FederationCredentialStore:
             token=secrets.token_urlsafe(48),
             expires_at=datetime.now(UTC) + lifetime,
         )
-        credentials = self._load()
-        credentials[connection_id] = credential
-        self._save(credentials)
+        self.put(credential)
         return credential
 
     def put(self, credential: FederationCredential) -> None:
-        credentials = self._load()
-        credentials[credential.connection_id] = credential
-        self._save(credentials)
+        self._update_credential(credential.connection_id, credential)
 
     def get(self, connection_id: str) -> FederationCredential:
         credential = self._load().get(connection_id)
@@ -93,8 +86,18 @@ class FederationCredentialStore:
         return tuple(self._load().values())
 
     def remove(self, connection_id: str) -> None:
-        credentials = self._load()
-        if credentials.pop(connection_id, None) is not None:
+        self._update_credential(connection_id, None)
+
+    def _update_credential(self, connection_id: str, credential: FederationCredential | None) -> None:
+        # SSH 配对命令与 Gateway 可能并发写同一文件；原子替换只保护读者，
+        # 读改写须共同持有独立锁文件，不能锁住即将被替换的凭据 inode。
+        self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(self._storage_path.with_suffix(".lock"), mode="a+b", timeout=10):
+            credentials = self._load()
+            if credential is not None:
+                credentials[connection_id] = credential
+            elif credentials.pop(connection_id, None) is None:
+                return
             self._save(credentials)
 
     def _load(self) -> dict[str, FederationCredential]:
@@ -201,48 +204,6 @@ class FederationCredentialStore:
                 ) from primary_error
 
 
-def credential_file_error(
-    storage_path: Path,
-    artifact: Literal["federation_credentials", "gateway_identity", "local_token"],
-    operation: Literal["read", "write"],
-    stage: str,
-    error: OSError | ValueError | TypeError | KeyError | RuntimeError,
-) -> Exception:
-    action = "读取" if operation == "read" else "写入"
-    label = {
-        "gateway_identity": "Gateway 身份文件非法",
-        "federation_credentials": f"联邦凭据{action}失败",
-        "local_token": f"Gateway 本地凭据{action}失败",
-    }[artifact]
-    if artifact == "local_token" and stage == "validate":
-        label = "Gateway 本地凭据文件为空"
-    detail = f"{label}: artifact={artifact}, stage={stage}, error={type(error).__name__}"
-    if isinstance(error, OSError):
-        detail += f", errno={error.errno}, winerror={getattr(error, 'winerror', None)}"
-    # 解码与字段校验的原异常可能含凭据正文，只保留在cause，不写入日志。
-    try:
-        logger.error("%s path=%s request_id=%s", detail, storage_path, get_current_request_id(),
-                     exc_info=(type(error), error, error.__traceback__) if isinstance(error, (OSError, RuntimeError)) else None)
-    except Exception as sink_error:  # noqa: BLE001 — 次错留在原原因，不能改变认证拒绝或阻断原收尾。
-        error.add_note("诊断日志输出失败：\n" + "".join(format_exception(sink_error)))
-        detail += f", diagnostic_sink_error={type(sink_error).__name__}"
-    projected: Exception
-    if isinstance(error, OSError):
-        if error.errno is None:
-            projected = type(error)(detail)
-        else:
-            projected = type(error)(error.errno, detail, None, getattr(error, "winerror", None))
-    elif isinstance(error, UnicodeDecodeError):
-        projected = UnicodeDecodeError(error.encoding, error.object, error.start, error.end, detail)
-    elif isinstance(error, UnicodeEncodeError):
-        projected = UnicodeEncodeError(error.encoding, error.object, error.start, error.end, detail)
-    elif isinstance(error, json.JSONDecodeError):
-        projected = json.JSONDecodeError(detail, error.doc, error.pos)
-    else:
-        projected = type(error)(detail)
-    projected.__cause__ = error
-    return projected
-
 def load_or_create_gateway_id(storage_path: Path, *, read_only: bool = False) -> str:
     descriptor: int | None = None
     primary_error: BaseException | None = None
@@ -261,7 +222,7 @@ def load_or_create_gateway_id(storage_path: Path, *, read_only: bool = False) ->
             return validate_gateway_id(gateway_id)
         stage = "prepare"
         storage_path.parent.mkdir(parents=True, exist_ok=True)
-        gateway_id = f"gateway_{secrets.token_hex(16)}"
+        gateway_id = create_prefixed_id("gateway")
         stage = "create"
         descriptor = os.open(storage_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         stage = "open_stream"

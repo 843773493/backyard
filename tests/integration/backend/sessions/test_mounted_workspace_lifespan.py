@@ -7,26 +7,19 @@ import json
 import logging
 import sqlite3
 import threading
-from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from app import container as container_module
 from app import main
-from app.agents import agent_factory
 from app.container import AppContainer
 from app.core.job_event_bus import EventType
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import (
-    get_workspace_id,
-    get_workspace_root,
     workspace_context,
 )
-from app.core.session_thread_context import current_session_thread_owner
-from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.model_stream import ModelStreamTransportController
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.goal import GoalStatus
@@ -34,145 +27,25 @@ from app.services.business.job.service import JobState
 from app.services.infrastructure.config import ConfigRestartRequiredError
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.message_stream_store import MessageStreamNotFoundError
-from app.services.infrastructure.resource_platform.bootstrap import ResourcePlatform
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.testing.model_stream import (
-    build_cassette,
-    chat_completion_frames,
     load_model_stream_config,
 )
-from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_runner_cancellation import (
+from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
+from tests.support.resource_owners.workspace_lifespan import (
+    MountedCase,
+    _plan_model_call,
+    assert_closed,
+)
+from tests.support.resource_owners.workspace_lifespan import (
+    mounted_case as mounted_case,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.rollout.execution import (
     RunnerCase,
     _session,
     _start_job,
 )
-from tests.support.model_stream.config import ModelStreamReplay
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
-from tests.support.workspaces import prepare_default_test_workspace
-
-
-def _plan_model_call(
-    replay: ModelStreamReplay, container: AppContainer, session_id: str, thread_id: str,
-    *, response_status: int = 200,
-) -> str:
-    provider_id = container.config_service.get_workspace_default_provider_id("default")
-    provider = container.config_service.get_llm_provider(provider_id)
-    interaction = build_cassette(
-        asset_id="mounted-workspace", model=provider["model"],
-        url=provider["endpoint"].rstrip("/") + "/chat/completions",
-        status=response_status,
-        frames=chat_completion_frames(
-            response_id="mounted-workspace", model=provider["model"],
-            deltas=({"role": "assistant", "content": f"工作区 {container.workspace_id} 的真实编译图"},),
-            finish_reason="stop",
-        ),
-    ).raw["interactions"][0]
-    call_id, = replay.control.plan_model_calls(session_id, thread_id, [interaction])
-    return call_id
-
-
-@dataclass
-class MountedCase:
-    roots: dict[str, Path]
-    containers: list[AppContainer] = field(default_factory=list)
-    closed: list[tuple[str, str]] = field(default_factory=list)
-    close_started: list[str] = field(default_factory=list)
-    compiled: list[tuple[str, Path, str, str]] = field(default_factory=list)
-    fail_second: bool = False
-
-
-@pytest.fixture
-def mounted_case(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    roots = {}
-    for name in ("a", "b"):
-        root = context.workspace_root / name
-        prepare_default_test_workspace(workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace")
-        (root / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
-        roots[load_or_create_workspace_id(root)] = root
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
-    # 旧进程根刻意指向未挂载目录，任何隐式回退都会破坏隔离或在此留下数据。
-    unmounted_root = context.workspace_root / "unmounted-process-default"
-    monkeypatch.setenv("WORKSPACE_ROOT", str(unmounted_root))
-    monkeypatch.setenv("BOXTEAM_MOUNTED_WORKSPACES", json.dumps([{"workspace_id": identity, "workspace_root": str(root), "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None} for identity, root in roots.items()]))
-    monkeypatch.setattr(main, "_model_stream_controller", None)
-    case = MountedCase(roots)
-    factory = container_module.build_app_container
-    platform_close = ResourcePlatform.close
-
-    async def close_platform(platform):
-        owner = next(container for container in case.containers if container.resource_platform is platform)
-        case.closed.append((owner.workspace_id, "platform"))
-        await platform_close(platform)
-
-    monkeypatch.setattr(ResourcePlatform, "close", close_platform)
-    original_close = main.WorkspaceLifespan.close
-
-    async def close_workspace(workspace):
-        case.close_started.append(workspace.container.workspace_id)
-        await original_close(workspace)
-
-    monkeypatch.setattr(main.WorkspaceLifespan, "close", close_workspace)
-
-    def build(**kwargs):
-        container = factory(**kwargs)
-        case.containers.append(container)
-        drain = container.job_service.force_interrupt_active
-        shutdown = container.agent_execution_service.shutdown
-        validate = container.config_service.validate_workspace_config
-
-        async def drain_jobs(**options):
-            case.closed.append((container.workspace_id, "jobs"))
-            await drain(**options)
-
-        async def shutdown_runtime():
-            case.closed.append((container.workspace_id, "runtime"))
-            await shutdown()
-
-        def validate_config():
-            validate()
-            if case.fail_second and len(case.containers) == 2:
-                raise RuntimeError("第二工作区启动校验失败")
-
-        monkeypatch.setattr(container.job_service, "force_interrupt_active", drain_jobs)
-        monkeypatch.setattr(container.agent_execution_service, "shutdown", shutdown_runtime)
-        monkeypatch.setattr(container.config_service, "validate_workspace_config", validate_config)
-        return container
-
-    monkeypatch.setattr(container_module, "build_app_container", build)
-
-    model_builder = agent_factory.build_model_from_provider
-    def model_runtime(*args, **kwargs):
-        owner = current_session_thread_owner()
-        assert owner is not None
-        identity, root = get_workspace_id(), get_workspace_root()
-        assert roots[identity] == root
-        case.compiled.append((identity, root, owner.session_id, owner.thread_id))
-        return model_builder(*args, **kwargs)
-
-    # 只观察真实编译绑定；模型请求沿共用 model_stream 和实际 SDK 流转。
-    monkeypatch.setattr(agent_factory, "build_model_from_provider", model_runtime)
-    yield case
-    assert not unmounted_root.exists(), "Backend 不得使用未挂载的进程默认根"
-
-
-def assert_closed(case: MountedCase, *, retried_jobs: str | None = None):
-    identities = list(case.roots)
-    assert case.close_started[:len(identities)] == list(reversed(identities))
-    assert {identity for identity, _phase in case.closed} == set(identities)
-    for identity in identities:
-        phases = ("jobs", "jobs", "runtime", "platform") if identity == retried_jobs else ("jobs", "runtime", "platform")
-        # 不同挂载可交错完成；同一挂载的完整阶段、次数与依赖顺序保持精确。
-        assert [phase for owner, phase in case.closed if owner == identity] == list(phases)
-    for container in case.containers:
-        assert container.agent_execution_service._sweep_task is None
-        assert container.resource_platform.process_root_scope.is_closed
-        assert container.session_catalog_service.operations._worker_task is None
-        with pytest.raises(RuntimeError, match="已关闭|closed"):
-            _ = container.session_catalog.resolver.catalog_store.connection
-    assert main.app.state.workspace_container_registry is None
 
 
 @pytest.mark.asyncio
@@ -430,7 +303,7 @@ async def test_registry_failure_closes_configured_transport(
                 await _main_lifespan_state["after_http_startup"]()
                 raise AssertionError("registry 构造失败不得进入 ready")
         assert closed == ["transport"]
-        assert controller.client is None
+        assert not controller.installed
         assert not mounted_case.containers
         assert main.app.state.workspace_container_registry is None
     finally:
@@ -459,9 +332,9 @@ async def test_shutdown_waits_for_real_goal_terminal_state_before_catalog_close(
     # 本用例只规划一次失败请求；使用真实配置关闭候选模型切换，保持原次数和期限断言。
     for root in mounted_case.roots.values():
         config_path = root / ".boxteam/workspace.jsonc"
-        payload = read_jsonc_object(config_path) if config_path.exists() else {}
-        model = payload.setdefault("agents", {}).setdefault("default", {}).setdefault("model", {})
-        model["fallback_providers"] = []
+        payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+            "llm": {"model_plans": {"default": {"fallbacks": []}}},
+        }}}
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     lifespan_ready = asyncio.Event()
     model_entered, model_release = asyncio.Event(), asyncio.Event()
@@ -510,7 +383,7 @@ async def test_shutdown_waits_for_real_goal_terminal_state_before_catalog_close(
                 job = await _start_job(case, "user", session_id, thread_id)
                 jobs.append(job)
                 await asyncio.wait_for(model_entered.wait(), 5)
-                assert runtime._goal_job_owners[job.job_id] == (await goals.get(session_id)).goal_id
+                assert ((await goals.get(session_id)).goal_id, "goal") in runtime.store.execution_owners(job.job_id)
                 await goals.set(session_id, status=user_status)
                 lock = goals.lock_for(session_id)
                 await lock.acquire()
@@ -721,7 +594,7 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
             ]
             for container, node in zip((a, b), nodes, strict=True):
                 assert node.is_relative_to(container.workspace_root / ".boxteam/sessions")
-                assert (node / "logs/traces/events.jsonl").is_file()
+                assert (node / "logs/traces/trace.sqlite").is_file()
             for container, session_id in zip((a, b), sessions, strict=True):
                 writer = await container.message_stream_store.open(thread_id=container.message_stream_store._path_resolver.main_thread_id(session_id),
                     session_id=session_id, turn_id=job_id, job_id=job_id,
@@ -746,7 +619,7 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
             for index, (container, other, session_id, node) in enumerate(zip(
                 (a, b), (b, a), sessions, nodes, strict=True,
             )):
-                await writers[index].close_completed()
+                await writers[index].commit("stream.completed", {"status": "completed"})
                 state = await container.message_stream_store.get_state(writers[index].turn_stream_id)
                 assert state["blocks"][0]["text"] == ("仅 A" if index == 0 else "仅 B")
                 events = await container.message_stream_store.list_events(
@@ -761,8 +634,8 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
 
             from datetime import UTC, datetime
 
-            from app.core.background_task_contracts import BackgroundTaskDescriptor
-            from app.services.infrastructure.background_work_handlers import (
+            from app.domain.background_work import BackgroundTaskDescriptor
+            from app.services.orchestration.background_work.system_time_emitter import (
                 SystemTimeEmitterHandler,
             )
 
@@ -796,8 +669,8 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
             assert b.background_task_registry.get_handle(session_b, handle_b.task_id).status == "running"
             finish_b.set()
             await asyncio.wait_for(task_b, 2)
-            assert [(handle.task_id, handle.status) for handle in a.background_task_registry.list_closed_handles(session_a)] == [(handle_a.task_id, "cancelled")]
-            assert [(handle.task_id, handle.status) for handle in b.background_task_registry.list_closed_handles(session_b)] == [(handle_b.task_id, "completed")]
+            assert [(handle.task_id, handle.status) for handle in a.background_task_registry.list_summaries(session_a, include_history=True)] == [(handle_a.task_id, "cancelled")]
+            assert [(handle.task_id, handle.status) for handle in b.background_task_registry.list_summaries(session_b, include_history=True)] == [(handle_b.task_id, "completed")]
             for container, session_id, expected in ((a, session_a, handle_a.task_id), (b, session_b, handle_b.task_id)):
                 with container.background_task_registry._store.control(session_id, read_only=True) as control:
                     assert [item.task_id for item in control.list_background_tasks()] == [expected]
@@ -838,6 +711,40 @@ async def test_double_mount_event_trace_message_background_and_catalog_isolation
                 await container.job_event_bus.unsubscribe(job_id, subscription, reason="double-mount-test-completed")
             for container, subscription in zip((a, b), message_subscriptions, strict=False):
                 await container.message_stream_store.unsubscribe(subscription)
+        trace_connections = [
+            container.trace_event_store._writers[container.trace_event_store._shard(session_id)]._writer
+            for container, session_id in zip((a, b), sessions, strict=True)
+        ]
+    for connection in trace_connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+    assert_closed(mounted_case)
+
+
+@pytest.mark.asyncio
+async def test_subtree_delete_closes_trace_writer_before_directory_isolation(mounted_case: MountedCase) -> None:
+    from datetime import UTC, datetime
+
+    from app.schemas.event import AgentStartEvent, AgentStartPayload
+
+    async with main.lifespan(main.app) as lifespan_state:
+        await lifespan_state["after_http_startup"]()
+        container = mounted_case.containers[0]
+        with workspace_context(container.workspace_id, container.workspace_root, session_catalog=container.session_catalog):
+            session_id = (await _session(RunnerCase(container, container.workspace_root)))[0]
+            trace = container.trace_event_store
+            await trace.append(session_id, AgentStartEvent(
+                event_id="trace_before_delete", job_id="trace_delete", timestamp=datetime.now(UTC),
+                payload=AgentStartPayload(message="删除前已持久化", agent_id="default"),
+            ))
+            connection = trace._writers[trace._shard(session_id)]._writer
+            node = container.session_service.path_resolver.resolve_session_node(session_id)
+            await container.session_service.path_resolver.delete_subtree(
+                idempotency_key="delete-trace-writer", root_node_id=session_id,
+            )
+            assert not node.exists()
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                connection.execute("SELECT 1")
     assert_closed(mounted_case)
 
 
@@ -859,7 +766,9 @@ async def test_double_mount_consumes_each_explicit_candidate_and_ignores_process
             prompt = f"仅挂载工作区 {identity} 的候选说明"
             # 由候选应用器要求重启，两个工作区分别消费自己的说明候选。
             (root / ".boxteam/workspace.jsonc").write_text(json.dumps({
-                "agents": {agent_id: {"instructions": {"system_prompt": prompt}}},
+                "config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+                    "agents": {agent_id: {"instructions": {"system_prompt": prompt}}},
+                }},
             }))
             with pytest.raises(ConfigRestartRequiredError):
                 await config.reload(candidate_applier=require_restart)

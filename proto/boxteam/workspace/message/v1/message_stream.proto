@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package boxteam.workspace.message.v1;
 
+import "boxteam/common/v1/tool_ui.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -29,6 +30,7 @@ enum ModelCallOutcome {
   MODEL_CALL_OUTCOME_UPSTREAM_ERROR = 3;
   MODEL_CALL_OUTCOME_EXECUTION_LOST = 4;
   MODEL_CALL_OUTCOME_USER_INTERRUPT = 5;
+  MODEL_CALL_OUTCOME_INTERRUPTED = 6;
 }
 
 enum ToolExecutionStatus {
@@ -44,6 +46,7 @@ enum ToolExecutionOutcome {
   TOOL_EXECUTION_OUTCOME_PROVIDER_ERROR = 2;
   TOOL_EXECUTION_OUTCOME_EXECUTION_LOST = 3;
   TOOL_EXECUTION_OUTCOME_OUTCOME_UNKNOWN = 4;
+  TOOL_EXECUTION_OUTCOME_CANCELLED = 5;
 }
 
 enum ActivityStatus {
@@ -67,6 +70,8 @@ enum ActivityOutcome {
 
 message StreamOpened {
   StreamStatus status = 1;
+  optional string execution_id = 2;
+  optional string started_at = 3;
 }
 
 message ModelStarted {
@@ -95,6 +100,7 @@ message ModelFailed {
   string error_code = 4;
   string message = 5;
   optional bool retryable = 6;
+  optional string completion_reason = 7;
 }
 
 message BlockStarted {
@@ -102,6 +108,7 @@ message BlockStarted {
   int32 block_index = 2;
   string carrier_type = 3;
   string projection = 4;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 6;
 }
 
 message BlockDelta {
@@ -140,6 +147,9 @@ message ToolCall {
   google.protobuf.Timestamp completed_at = 12;
   optional string tool_invocation_id = 13;
   optional string tool_attempt_id = 14;
+  // 仅为 Provider 调用数组的来源顺序，不是 Item 身份或消息组 ordinal。
+  optional int32 provider_call_index = 15;
+  optional string model_call_id = 16;
 }
 
 message ToolCallDelta {
@@ -150,6 +160,7 @@ message ToolCallDelta {
   optional bool arguments_complete = 5;
   optional string tool_invocation_id = 6;
   optional string tool_attempt_id = 7;
+  optional int32 provider_call_index = 8;
 }
 
 message ToolCallCompleted {
@@ -168,6 +179,10 @@ message ToolStarted {
   string tool_name = 3;
   optional string tool_invocation_id = 4;
   optional string tool_attempt_id = 5;
+  // 原工具 callback 的开始观察；缺来源时不以镜像时间补造。
+  google.protobuf.Timestamp started_at = 6;
+  optional boxteam.common.v1.ToolUi ui = 7;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 8;
 }
 
 message ToolCompleted {
@@ -181,6 +196,11 @@ message ToolCompleted {
   string completion_reason = 8;
   optional string tool_invocation_id = 9;
   optional string tool_attempt_id = 10;
+  // 原 owner 的真实完成观察，不是本事件的 emitted_at。
+  google.protobuf.Timestamp execution_completed_at = 11;
+  optional boxteam.common.v1.ToolUi ui = 12;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 13;
+  google.protobuf.Timestamp started_at = 14;
 }
 
 message InterruptRequested {
@@ -195,11 +215,15 @@ message InterruptRejected {
 
 message StreamCompleted {
   StreamStatus status = 1;
+  optional int64 terminal_commit_id = 2;
+  optional string terminal_outcome = 3;
 }
 
 message StreamInterrupted {
   string interrupt_request_id = 1;
   StreamStatus status = 2;
+  optional int64 terminal_commit_id = 3;
+  optional string terminal_outcome = 4;
 }
 
 message StreamFailure {
@@ -207,6 +231,9 @@ message StreamFailure {
   string message = 2;
   optional bool after_interrupt_requested = 3;
   optional bool resumable = 4;
+  optional google.protobuf.Struct details = 5;
+  optional int64 terminal_commit_id = 6;
+  optional string terminal_outcome = 7;
 }
 
 message MessageBlockSnapshot {
@@ -227,6 +254,7 @@ message MessageBlockSnapshot {
   google.protobuf.Timestamp started_at = 15;
   google.protobuf.Timestamp updated_at = 16;
   google.protobuf.Timestamp completed_at = 17;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 18;
 }
 
 message ToolExecutionSnapshot {
@@ -246,6 +274,9 @@ message ToolExecutionSnapshot {
   google.protobuf.Timestamp completed_at = 14;
   optional string tool_invocation_id = 15;
   optional string tool_attempt_id = 16;
+  google.protobuf.Timestamp execution_completed_at = 17;
+  optional boxteam.common.v1.ToolUi ui = 18;
+  optional boxteam.common.v1.ActivityTiming activity_timing = 19;
 }
 
 message ModelCallSnapshot {
@@ -348,6 +379,10 @@ message StreamSnapshot {
   optional InterruptState interrupt_state = 17;
   optional RecoveryState recovery = 18;
   optional string workspace_id = 19;
+  optional int64 terminal_commit_id = 20;
+  optional string terminal_outcome = 21;
+  optional string execution_id = 22;
+  optional string started_at = 23;
 }
 
 message MessageStreamEvent {
@@ -367,6 +402,7 @@ message MessageStreamEvent {
   optional string tool_invocation_id = 14;
   optional string tool_attempt_id = 15;
   string thread_id = 16;
+  optional string execution_id = 17;
   oneof payload {
     StreamOpened stream_opened = 20;
     ModelStarted model_started = 21;

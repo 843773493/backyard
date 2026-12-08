@@ -13,13 +13,15 @@ from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.failures import mark_public_failure
-from app.core.model_request_context import SummaryCandidateScope
 from app.core.resource_uri import parse_attachment_uri, parse_message_attachment_uri
 from app.core.sqlite_state import utc_now_text
 from app.core.trace_middleware import get_current_gateway_id
+from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
+from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.identity.tool_call_identity import (
@@ -44,8 +46,12 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.metadata impor
     canonical_message_anchor,
 )
 from app.services.infrastructure.rollout_context.checkpoint.seal.preparation import (
-    prepare_registered_context,
+    PreparedProviderContext,
+    ProviderPreparationConflict,
+    _require_sealed_wire,
+    freeze_registered_context,
     prepared_context_plan_id,
+    seal_prepared_context,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
@@ -53,6 +59,13 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
+    is_view_ancestor,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutReadSnapshot,
+)
+from app.services.mapping.itemized.carrier_dedup import select_item_carriers
 from app.services.mapping.itemized.selection import resolve_selected_item
 
 if TYPE_CHECKING:
@@ -83,6 +96,7 @@ class ContextDispatchPayload(TypedDict):
     losses: tuple[str, ...]
     resource_refs: tuple[SessionContextResourceDTO, ...]
     native_projection: NotRequired[dict[str, object]]
+    provider_params: dict[str, object]
 
 
 class ContextDispatchOwnerMixin:
@@ -108,6 +122,7 @@ class ContextDispatchOwnerMixin:
             target_format: str | None = None,
             collect_capability_losses: bool = False,
             include_request_only: bool = True, include_native: bool = False,
+            wire_profile: ChatWireProfile | ResponsesWireProfile | None = None,
         ) -> ContextProjectionResult: ...
 
     def issue_context_dispatch_ref(
@@ -120,7 +135,10 @@ class ContextDispatchOwnerMixin:
             attempt_key=attempt_key, callback_model_call_id=callback_model_call_id,
         )
 
-    def read_context_for_dispatch(self, reference: SealedContextDispatchRef) -> ContextDispatchPayload:
+    def read_context_for_dispatch(
+        self, reference: SealedContextDispatchRef, *,
+        wire_profile: ChatWireProfile | ResponsesWireProfile, wire_params: Mapping[str, object],
+    ) -> ContextDispatchPayload:
         """冷恢复只读精确 assembly；不访问 CSM、实时 ToolSet 或最新 view。"""
         if not isinstance(reference, SealedContextDispatchRef):
             raise TypeError("sealed-assembly binding violation: 缺少 typed dispatch reference")
@@ -134,13 +152,16 @@ class ContextDispatchOwnerMixin:
                 include_runtime_notices=True, include_summaries=True,
                 collect_capability_losses=True,
                 include_native=reference.target_format == "responses",
+                wire_profile=wire_profile,
             )
             snapshot = projection.assembly
+            _require_sealed_wire(snapshot, projection, wire_profile=wire_profile, wire_params=wire_params)
         result: ContextDispatchPayload = {"snapshot": snapshot, "dispatch_ref": reference,
                   "assembly_id": snapshot.assembly_id, "plan": projection.plan,
                   "execution_id": snapshot.execution_id,
                   "messages": projection.messages, "tools": projection.tools,
-                  "losses": projection.losses, "resource_refs": projection.resource_refs}
+                  "losses": projection.losses, "resource_refs": projection.resource_refs,
+                  "provider_params": {**wire_params, **({"tools": projection.tools} if projection.tools else {})}}
         if projection.native is not None:
             result["native_projection"] = projection.native
         return result
@@ -154,7 +175,7 @@ class ContextDispatchOwnerMixin:
         with self._storage.storage._connect(
             thread_id, checkpoint_ns, session_id=session_id, read_only=True,
         ) as connection:
-            self._storage.storage._require_v2_runtime(connection)
+            self._storage.storage._require_current_rollout_format(connection)
             # 分别使用调用 ID / model-call 索引定位候选；用 OR 合并会遍历全部 assistant 历史。
             # 这里只缩小候选集合，下方仍逐条核对 canonical typed provenance 与 scope。
             call_rows = connection.execute(
@@ -207,11 +228,12 @@ class ContextDispatchOwnerMixin:
     def find_sealed_context_for_provider_creation(
         self, session_id: str, thread_id: str, *,
         plan_creation_idempotency_key: str, checkpoint_ns: str = "",
+        plan_id: str | None = None,
     ) -> ContextPlanRegistration | None:
         """按唯一 plan key 完整冷恢复；将核验结果交给本次派发继续消费。"""
 
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
-        plan_id = prepared_context_plan_id(plan_creation_idempotency_key)
+        plan_id = plan_id if plan_id is not None else prepared_context_plan_id(plan_creation_idempotency_key)
         with self._lock, self._storage.storage.open_read_snapshot(
             session_id, thread_id, checkpoint_ns,
         ) as read_snapshot:
@@ -247,8 +269,8 @@ class ContextDispatchOwnerMixin:
         plan_creation_idempotency_key: str,
         seal_idempotency_key: str,
         request_messages: Sequence[BaseMessage] = (),
-        context_source_manager: ContextSourceManager,
-        tool_set_supplier: Callable[[], ToolSetSnapshot],
+        context_source_manager: ContextSourceManager | None = None,
+        tool_set_supplier: Callable[[], ToolSetSnapshot] | None = None,
         extension_policy_resolver: Callable[[Sequence[ToolMetadata]], Mapping[str, ToolCapabilityPolicy]] | None = None,
         provider_version: str,
         wire_profile: ChatWireProfile | ResponsesWireProfile,
@@ -258,10 +280,13 @@ class ContextDispatchOwnerMixin:
         model_call_id: str,
         callback_model_call_id: str | None = None,
         activation_snapshot: ResourceActivationSnapshotRef,
-        summary_candidate: SummaryCandidateScope | None = None,
+        frozen_plan: ContextRequestPlan | None = None,
+        context_preparation: ContextSealPreparation | None = None,
+        request_only_content: Mapping[str, object] | None = None,
         sealed_context: ContextPlanRegistration | None = None,
         allow_provider_reprojection: bool = False,
         source_message_grouping: Literal["aggregate", "separate"] = "aggregate",
+        model_capacity: ModelCapacity | None = None,
     ) -> ContextDispatchPayload:
         """最终过滤后显式注册；稳定请求 key 必须由 execution owner 提供。
 
@@ -273,8 +298,7 @@ class ContextDispatchOwnerMixin:
             self._storage.storage._path_resolver.thread_resolution_scope(),
             self._storage.storage.catalog_body_validation_scope(),
         ):
-            prepared = prepare_registered_context(
-                self,
+            context = self.freeze_context_for_provider(
                 session_id,
                 thread_id,
                 turn_id=turn_id,
@@ -291,22 +315,60 @@ class ContextDispatchOwnerMixin:
                 target_format=target_format,
                 model_call_id=model_call_id, activation_snapshot=activation_snapshot,
                 checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
-                summary_candidate=summary_candidate,
+                frozen_plan=frozen_plan, context_preparation=context_preparation,
+                request_only_content=request_only_content,
                 sealed_context=sealed_context,
                 allow_provider_reprojection=allow_provider_reprojection,
                 source_message_grouping=source_message_grouping,
+                model_capacity=model_capacity,
             )
+            return self.seal_context_for_provider(
+                context, callback_model_call_id=callback_model_call_id,
+                checkpoint_ns=checkpoint_ns,
+            )
+
+    def freeze_context_for_provider(
+        self, session_id: str, thread_id: str, **options,
+    ) -> PreparedProviderContext | dict[str, object]:
+        """冻结现有组装链；返回前不创建 draft、seal 或消费 pending 来源。"""
+        options["checkpoint_ns"] = self.context_owner_namespace(options.get("checkpoint_ns", ""))
+        with (
+            self._storage.storage._path_resolver.thread_resolution_scope(),
+            self._storage.storage.catalog_body_validation_scope(),
+        ):
+            for attempt in range(2):
+                try:
+                    return freeze_registered_context(self, session_id, thread_id, **options)
+                except ProviderPreparationConflict:
+                    if attempt:
+                        raise
+        raise RuntimeError("provider-preparation-unavailable: 未生成冻结请求")
+
+    def seal_context_for_provider(
+        self, context: PreparedProviderContext | dict[str, object], *,
+        callback_model_call_id: str | None = None, checkpoint_ns: str = "",
+        replacing_revision: int | None = None,
+    ) -> ContextDispatchPayload:
+        """封存同一次冻结值并登记唯一 dispatch；重试沿原 sealed receipt。"""
+        # freeze 与 seal 拆开后，仍沿原同步操作复用 locator 和正文校验。
+        # 只保留本次同步调用的实际字节回执，不跨异步等待或复用旧事务。
+        with (
+            self._storage.storage._path_resolver.thread_resolution_scope(),
+            self._storage.storage.catalog_body_validation_scope(),
+        ):
+            prepared = seal_prepared_context(self, context, replacing_revision=replacing_revision) if isinstance(context, PreparedProviderContext) else context
             snapshot = prepared["snapshot"]
             if not isinstance(snapshot, ContextAssemblySnapshot):
                 raise TypeError("sealed-assembly binding violation: Saver prepare 缺少 snapshot")
+            snapshot_namespace = self.context_owner_namespace(checkpoint_ns)
             reference = self.issue_context_dispatch_ref(
-                snapshot, checkpoint_ns=checkpoint_ns,
+                snapshot, checkpoint_ns=snapshot_namespace,
                 attempt_key=snapshot.plan_id,
-                callback_model_call_id=callback_model_call_id if callback_model_call_id is not None else model_call_id,
+                callback_model_call_id=callback_model_call_id if callback_model_call_id is not None else snapshot.model_call_id,
             )
             prepared["dispatch_ref"] = reference
             with self._lock:
-                key = (session_id, thread_id, self.context_owner_namespace(checkpoint_ns), execution_id)
+                key = (snapshot.session_id, snapshot.thread_id, snapshot_namespace, snapshot.execution_id)
                 queue = self._prepared_dispatches.setdefault(key, [])
                 existing = [item for item in queue if isinstance(stored := item.get("dispatch_ref"), SealedContextDispatchRef)
                             and stored.callback_model_call_id == reference.callback_model_call_id]
@@ -315,6 +377,7 @@ class ContextDispatchOwnerMixin:
                 if not existing:
                     queue.append(prepared)
             return cast(ContextDispatchPayload, prepared)
+
 
     def consume_prepared_context_for_dispatch(
         self,
@@ -341,6 +404,13 @@ class ContextDispatchOwnerMixin:
             if not pending:
                 del self._prepared_dispatches[key]
             return cast(ContextDispatchPayload, dict(result))
+
+    def interrupt_unsent_context(self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "") -> None:
+        self._storage.assemblies.interrupt_unsent_context(snapshot, checkpoint_ns=checkpoint_ns)
+        self.discard_prepared_context_for_dispatch(
+            snapshot.session_id, snapshot.thread_id, execution_id=snapshot.execution_id,
+            assembly_id=snapshot.assembly_id, checkpoint_ns=checkpoint_ns,
+        )
 
     def discard_prepared_context_for_dispatch(
         self,
@@ -423,6 +493,7 @@ class ContextDispatchOwnerMixin:
         self, session_id: str, thread_id: str, *, turn_id: str | None,
         execution_id: str, messages: Sequence[object], checkpoint_ns: str = "",
         validated_predecessors: _ValidatedPredecessors,
+        load_predecessor: bool = True,
     ) -> tuple[ToolProtocolBoundaryConflict | None, ContextAssemblySnapshot | None]:
         """先提交 canonical group 并检查闭合；预期冲突不撤销已提交事实。"""
         admission = require_current_execution_admission(langgraph_thread_id=thread_id)
@@ -433,7 +504,11 @@ class ContextDispatchOwnerMixin:
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
         # 独立准入只解析同一正文一次；Provider prepare 内借用外层作用域，
         # 避免重置已验证正文。作用域结束即释放，后续读取仍核实际字节与索引。
-        with self._lock, self._storage.storage.catalog_body_validation_scope():
+        with (
+            self._lock,
+            self._storage.storage._path_resolver.thread_resolution_scope(),
+            self._storage.storage.catalog_body_validation_scope(),
+        ):
             if turn_id is not None:
                 self._storage.checkpoints.ensure_active_view_contains_turn_root(
                     session_id, thread_id, turn_id=turn_id, checkpoint_ns=checkpoint_ns,
@@ -443,9 +518,19 @@ class ContextDispatchOwnerMixin:
                 messages=messages, checkpoint_ns=checkpoint_ns,
             )
             with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
-                predecessor = self._storage.assemblies.latest_context_assembly(
-                    snapshot, validated_predecessors=validated_predecessors,
+                assemblies = self._storage.assemblies
+                assembly_id = assemblies._latest_context_assembly_id_connection(
+                    snapshot.connection, session_id, thread_id, checkpoint_ns=checkpoint_ns,
                 )
+                closed = assembly_id is not None and self._provider_preflight_closed(snapshot, admission, assembly_id)
+                if closed and not load_predecessor:
+                    return None, None
+                predecessor = None if assembly_id is None else assemblies._read_context_assembly_connection(
+                    snapshot.connection, session_id, thread_id, assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
+                    validated_predecessors=validated_predecessors,
+                )[0]
+                if closed:
+                    return None, predecessor
                 items = self._storage.checkpoints.committed_context_items(
                     snapshot, predecessor=predecessor,
                 )
@@ -455,6 +540,69 @@ class ContextDispatchOwnerMixin:
                 except ToolProtocolBoundaryConflict as conflict:
                     return conflict, predecessor
         return None, predecessor
+
+    def _provider_preflight_selection(
+        self, snapshot: RolloutReadSnapshot, admission: ExecutionAdmission, assembly_id: str,
+    ) -> tuple[str, ...] | None:
+        """只有能证明旧选集仍按原样继承时，才返回当前新增成员。"""
+        if admission.turn_id is None:
+            return None
+        connection = snapshot.connection
+        storage = self._storage.storage
+        checkpoints = self._storage.checkpoints
+        frozen = self._storage.assemblies.provider_preflight_record(
+            snapshot, assembly_id=assembly_id,
+        )
+        if frozen is None or (frozen.turn_id == admission.turn_id and frozen.execution_id != admission.execution_id):
+            return None
+        branch_id = snapshot.manifest.active_branch_id
+        if not self._storage.executions.has_dispatched_assembly(
+            connection, assembly_id=assembly_id, session_id=snapshot.session_id,
+            thread_id=snapshot.thread_id, execution_id=frozen.execution_id,
+            view_id=frozen.view_id, branch_id=branch_id,
+        ) or checkpoints._pending_context_epoch_row(connection, snapshot.checkpoint_ns) is not None:
+            return None
+        view_id = checkpoints.active_view_id(snapshot)
+        if view_id is None or not is_view_ancestor(connection, frozen.view_id, view_id):
+            return None
+        if self._storage.executions.has_execution_steer(
+            connection, admission.execution_id, frozen.execution_id,
+        ):
+            return None
+        if storage.provider_preflight_prefix_changed(
+            connection, assembly_id=assembly_id, thread_id=snapshot.thread_id, branch_id=branch_id, tail=frozen.tail,
+        ):
+            return None
+        item_ids, excluded = checkpoints.execution_context_selection(
+            connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
+            checkpoint_ns=snapshot.checkpoint_ns, view_id=view_id,
+            predecessor=None, sealed_prefix=frozen,
+        )
+        return None if excluded else item_ids
+
+    def _provider_preflight_closed(
+        self, snapshot: RolloutReadSnapshot, admission: ExecutionAdmission, assembly_id: str,
+    ) -> bool:
+        item_ids = self._provider_preflight_selection(snapshot, admission, assembly_id)
+        if item_ids is None:
+            return False
+        if not item_ids:
+            return True
+        storage = self._storage.storage
+        by_id = {item.item_id: item for item in storage.read_items(
+            snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
+            item_ids=item_ids, snapshot=snapshot,
+        )}
+        items = tuple(by_id[item_id] for item_id in item_ids)
+        if any(relation.relation == "replaces" and relation.target_kind == "canonical_item"
+               for item in items for relation in item.provenance_relations):
+            return False
+        ids = tuple(item.item_id for item in select_item_carriers(items))
+        sequences = storage.appended_tool_message_sequences(
+            snapshot.connection, assembly_id=assembly_id, thread_id=snapshot.thread_id, item_ids=ids,
+            require_new_tool_groups=True,
+        )
+        return sequences is not None and ToolProtocolBoundary(snapshot.connection, sequences).is_safe(len(sequences))
 
     def read_tool_call_attachment(
         self, session_id: str, *, thread_id: str, tool_call_id: str,

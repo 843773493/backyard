@@ -10,26 +10,26 @@ afterEach(() => { act(() => renderer?.unmount()); restores.splice(0).forEach(res
 
 test('任务编辑首次保留原版本，冲突重读后保留草稿并允许用户用最新版本重试', async () => {
   const initial: api.PersistentTaskDTO = {
-    task_id: 'task-edit', workspace_id: 'backend', revision: 1, definition_revision: 1,
+    task_id: 'task-edit', workspace_id: 'backend', revision: 1, definition_revision: 1, tokens_used: 0, time_used_seconds: 0, sync_version: 1,
     application_type: 'automation', application_version: '1', lifecycle: 'active', phase: 'waiting_trigger',
     recovering: false, created_at: '2026-10-29T00:00:00Z', updated_at: '2026-10-29T00:00:00Z',
     configuration: {
       name: '编辑目标', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
       condition: { type_id: 'builtin.always', version: '1' },
       context: { type_id: 'builtin.literal', version: '1', content: '初始正文' },
-      action: { type_id: 'builtin.runtime_source', version: '1', target_uri: 'boxteam://workspace/backend/resources/session/session/threads/thread', delivery_mode: 'context_only', delivery_policy: 'after_turn' },
+      action: { type_id: 'builtin.runtime_source', version: '1', target_uri: 'boxteam://workspace/backend/resources/session/session/threads/thread', delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
       policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
     },
   };
   let records = [initial];
   let publish: ((value: api.PersistentTaskSnapshot) => void) | undefined;
-  const snapshot = (): api.PersistentTaskSnapshot => ({ items: records, runtime: { state: 'running', recovering_tasks: 0 } });
+  const snapshot = (): api.PersistentTaskSnapshot => ({ items: records, active_runs: [], runtime: { state: 'running', recovering_tasks: 0 } });
   const watch = spyOn(api, 'watchPersistentTasks').mockImplementation(async (_port, _target, signal, listener) => {
     publish = listener; listener(snapshot());
     await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
   });
   const list = spyOn(api, 'listPersistentTasks').mockImplementation(async () => snapshot());
-  const history = spyOn(api, 'listPersistentTaskRuns').mockResolvedValue([]);
+  const history = spyOn(api, 'listPersistentTaskRuns').mockResolvedValue({ items: [] });
   const versions: number[] = [];
   const update = spyOn(api, 'updatePersistentTask').mockImplementation(async (_port, _target, task, configuration) => {
     versions.push(task.revision);

@@ -14,6 +14,12 @@ from app.agents.middleware_prompts import (
     RUNTIME_WORKSPACE_SCOPE_FIELD,
 )
 from app.agents.providers import wire_finalize
+from app.agents.providers.wire_finalize import (
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
+)
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
@@ -28,10 +34,10 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_agent_production_context import (
     factory_context as factory_context,  # noqa: PLC0414 - 沿正式 factory 入口复用 fixture
 )
-from tests.integration.backend.sessions.rollout_context.test_context_plan_registry import (
-    registry_db as registry_db,  # noqa: PLC0414 - 工作区按本测试路径隔离
+from tests.support.rollout.context_registry import (
+    registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
-from tests.integration.backend.sessions.rollout_test_workspace import (
+from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
 
@@ -55,7 +61,7 @@ def outgoing_http(monkeypatch, request):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     requests = []
 
-    def send(_client, actual, **_kwargs):
+    def handle_request(_transport, actual):
         assert actual.url.path in {"/v1/chat/completions", "/v1/responses"}
         assert actual.headers["authorization"] == "Bearer factory-fixture-key"
         body = json.loads(actual.content)
@@ -65,7 +71,7 @@ def outgoing_http(monkeypatch, request):
         artifact.write_bytes(actual.content)
         raise _HTTPBoundaryReached()
 
-    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
     return requests
 
 
@@ -83,15 +89,18 @@ def _restore_and_send(saver, session, thread, model):
     reference = cold.issue_context_dispatch_ref(
         restored, attempt_key=restored.plan_id, callback_model_call_id=restored.model_call_id,
     )
-    payload = cold.read_context_for_dispatch(reference)
+    responses = reference.target_format == "responses"
+    payload = cold.read_context_for_dispatch(
+        reference, wire_profile=responses_wire_profile(model) if responses else chat_wire_profile(model),
+        wire_params=responses_wire_params(model, kwargs={}) if responses else chat_wire_params(model, stop=None, kwargs={}, stream=True),
+    )
     messages, tools, losses = payload["messages"], payload["tools"], payload["losses"]
     assert losses == ()
-    native = payload.get("native_projection")
     admission = cold.execution_admission(session, thread_id=thread, execution_id=restored.execution_id)
     with (
         session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
         execution_admission_scope(admission, langgraph_thread_id=thread),
-        sealed_assembly_dispatch_scope(reference, restored, resource_refs=payload["resource_refs"], native_projection=native),
+        sealed_assembly_dispatch_scope(reference, restored, resource_refs=payload["resource_refs"], provider_params=payload["provider_params"]),
     ):
         next(model.bind_tools(tools).stream(messages))
 
@@ -117,7 +126,7 @@ def test_runtime_scope_reaches_serialized_http_and_restores_without_host_root(fa
     try:
         result = tools["write_file"].invoke({
             "file_path": "r02-proof.txt", "content": "R02 工作区文件工具证据\n",
-            "expected_version": "absent", "runtime": runtime,
+            "runtime": runtime,
         })
         assert result.status == "success", result.content
         assert (files.workspace_root / "r02-proof.txt").read_text() == "R02 工作区文件工具证据\n"

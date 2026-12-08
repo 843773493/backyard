@@ -1,7 +1,7 @@
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { getSession } from "../../api/session/sessions";
 import { sessionScopeKey } from "../../state/session/sessionScope";
-import { applySessionListConvergence, hasSessionOwner, mergeSessionListPage, replaceSessionMetadata } from "../../state/session/sessions";
+import { hasSessionOwner, mergeSessionListPage, replaceSessionMetadata } from "../../state/session/sessions";
 import type { AppState } from "../../types/frontend";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import {
@@ -38,6 +38,7 @@ export async function refreshSessionMetadata(
       return previous;
     }
     const next = replaceSessionMetadata(previous, updatedSession, workspaceId);
+    if (next === previous) return previous;
     next.currentSessionWorkspaceId = workspaceId ?? next.currentSessionWorkspaceId;
     if (
       announceAutoTitle
@@ -77,33 +78,16 @@ export async function refreshWorkspaceSessionList(
     const previousWorkspaceSessions =
       previous.sessionsByWorkspace.get(workspaceId) ?? [];
     const sessions = mergeSessionListPage(previousWorkspaceSessions, snapshot.sessions, snapshot.complete);
-    const currentSessionIsInWorkspace =
-      (previous.currentSessionWorkspaceId ?? previous.activeGatewayWorkspaceId) === workspaceId;
-    const currentSessionId = previous.currentSession?.session_id;
-    const currentSessionRemoved = Boolean(
-      currentSessionIsInWorkspace
-      && currentSessionId
-      && !sessions.some((session) => session.session_id === currentSessionId),
-    );
-    if (
-      sessionListsMatch(previousWorkspaceSessions, sessions)
-      && !currentSessionRemoved
-    ) {
-      return previous;
-    }
-    const next = applySessionListConvergence(previous, workspaceId, sessions);
+    if (sessionListsMatch(previousWorkspaceSessions, sessions)) return previous;
+    const next = { ...previous, sessionsByWorkspace: new Map(previous.sessionsByWorkspace),
+      sessionGatewayWorkspaceById: new Map(previous.sessionGatewayWorkspaceById) };
+    next.sessionsByWorkspace.set(workspaceId, sessions);
+    if (previous.activeGatewayWorkspaceId === workspaceId) next.sessions = sessions;
     for (const session of sessions) {
       next.sessionGatewayWorkspaceById.set(
         sessionScopeKey(workspaceId, session.session_id),
         workspaceId,
       );
-    }
-    if (currentSessionIsInWorkspace) {
-      if (currentSessionRemoved) {
-        const nextSession = sessions[0] ?? null;
-        next.currentSession = nextSession;
-        next.currentSessionWorkspaceId = nextSession ? workspaceId : null;
-      }
     }
     return next;
   });

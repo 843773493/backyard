@@ -17,6 +17,7 @@ from tests.unit.services.business.session_children.helpers import (
     SUBAGENT_TYPE,
     _control_for,
     _create_child_thread,
+    _create_team,
     _owner_thread_factory,
     _start_real_child_creation_before_publish,
 )
@@ -29,6 +30,7 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
     parent = await session_service.create(SessionCreateRequest(title="读取与发布交错"))
     parent_thread_id = await session_service.resolve_main_thread(parent.session_id)
     factory = _owner_thread_factory(session_service)
+    _, board = await _create_team(session_service, parent.session_id, parent_thread_id)
     with factory.for_owner_session(parent.session_id) as owner:
         delegation_id = "del_" + "e" * 32
         (
@@ -41,7 +43,7 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
             coordinator_thread_id=parent_thread_id,
             idempotency_key="consumer-read-publication-race",
             delegation_id=delegation_id,
-            team_id="team_read_race",
+            team_id=board.team_id,
         )
         assert record.state == "preparing"
         assert (
@@ -54,23 +56,24 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
         snapshot_flags: list[bool] = []
         reader_results = []
         reader_errors: list[Exception] = []
-        original_projection = SessionControlStore._collaboration_member_from_row
+        original_projection = SessionControlStore.list_collaboration_member_summaries
 
-        def pause_after_member_row(control, row):
+        def pause_after_member_row(control, **kwargs):
+            rows = original_projection(control, **kwargs)
             if (
-                threading.current_thread().name == "child-list-reader"
+                not resume_reader.is_set()
                 and control.database_path == owner.control_store.database_path
-                and row["delegation_id"] == delegation_id
+                and any(row["delegation_id"] == delegation_id for row in rows)
             ):
                 snapshot_flags.append(control.connection.in_transaction)
                 row_loaded.set()
                 if not resume_reader.wait(timeout=10):
                     raise TimeoutError("测试读取屏障未释放")
-            return original_projection(control, row)
+            return rows
 
         monkeypatch.setattr(
             SessionControlStore,
-            "_collaboration_member_from_row",
+            "list_collaboration_member_summaries",
             pause_after_member_row,
         )
 

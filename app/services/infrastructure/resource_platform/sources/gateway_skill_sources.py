@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import hashlib
 import logging
 import time
@@ -12,15 +11,15 @@ from contextvars import Context
 from dataclasses import dataclass, field
 
 import httpx
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from boxteam_plugin_sdk.request_context import require_current_request_id
 from pydantic import ValidationError
 
-from app.core.lifecycle import LifetimeScope
 from app.core.resource_uri import (
     ParsedResourceUri,
     parse_resource_uri,
     skill_display_uri,
 )
-from app.core.trace_middleware import require_current_request_id
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillSourcesDTO,
@@ -32,6 +31,13 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationResultDTO,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    NAVIGATION_DEADLINE_HEADER,
+    ResourceFileOperationError,
+    check_navigation_deadline,
+    navigation_deadline,
+    navigation_deadline_at,
+)
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservation,
     ResourceObservationChannel,
@@ -42,13 +48,6 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
     send_navigation_request,
     send_navigation_request_sync,
-)
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    NAVIGATION_DEADLINE_HEADER,
-    ResourceFileOperationError,
-    ResourceNavigation,
-    navigation_deadline,
-    navigation_deadline_at,
 )
 from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
     configured_skill_identity,
@@ -65,7 +64,8 @@ logger = logging.getLogger(__name__)
 def _connection_refused(error: BaseException) -> bool:
     cause: BaseException | None = error
     while cause is not None:
-        if isinstance(cause, OSError) and cause.errno == errno.ECONNREFUSED:
+        # Windows Proactor 的拒绝连接可携带 errno=EINVAL 和 winerror=1225。
+        if isinstance(cause, ConnectionRefusedError):
             return True
         cause = cause.__cause__ or cause.__context__
     return False
@@ -233,7 +233,7 @@ class GatewaySkillSources:
         parsed, outgoing = self._navigation_request(request, gateway_id=gateway_id, deadline=deadline)
         response = send_navigation_request_sync(outgoing, deadline=deadline)
         result = self._navigation_response(response, parsed, outgoing.headers["X-Request-ID"], gateway_id)
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result
 
     async def navigate(
@@ -244,7 +244,7 @@ class GatewaySkillSources:
         parsed, outgoing = self._navigation_request(request, gateway_id=gateway_id, deadline=deadline)
         response = await send_navigation_request(outgoing, deadline=deadline)
         result = self._navigation_response(response, parsed, outgoing.headers["X-Request-ID"], gateway_id)
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result
 
     @staticmethod
@@ -280,7 +280,7 @@ class GatewaySkillSources:
         return result
 
     async def ensure_bound(self, gateway_id: str) -> None:
-        """真实 runtime 编译前建立来源；不参与 prepare 或 skill_load。"""
+        """为发现或首次执行建立共享来源；不参与模型请求准备或 skill_load。"""
         require_current_request_id("Gateway Skill source binding")
         state = self._state(gateway_id)
         async with state.lock:

@@ -1,16 +1,20 @@
+import { t, formatNumber } from "../../../../shared/core/i18n/index.js";
 import type {
   SessionResource,
   SessionResourceAction,
   SessionResourceKind,
 } from "../../types/backend";
 import { formatDateTime } from "../../utils/format";
+import { truncateDisplayText } from "../../utils/displayText";
+
+export type ResourceDisplay = Omit<SessionResource, "session_id"> & { session_id?: string };
 
 const ACTION_LABELS: Record<SessionResourceAction, string> = {
-  pause: "暂停",
-  resume: "继续",
-  cancel: "取消",
-  delete: "删除",
-  reconcile: "对账",
+  pause: t("resources.action.pause"),
+  resume: t("resources.action.resume"),
+  cancel: t("resources.action.cancel"),
+  delete: t("resources.action.delete"),
+  reconcile: t("resources.action.reconcile"),
 };
 
 export function actionLabelForKind(
@@ -18,13 +22,13 @@ export function actionLabelForKind(
   action: SessionResourceAction,
 ): string {
   if (kind === "terminal" && action === "cancel") {
-    return "终止";
+    return t("resources.action.terminate");
   }
   if (kind === "browser" && action === "cancel") {
-    return "关闭";
+    return t("resources.action.close");
   }
   if (kind === "browser" && action === "resume") {
-    return "重新打开";
+    return t("resources.action.reopen");
   }
   return ACTION_LABELS[action];
 }
@@ -34,25 +38,25 @@ export function resourceActionStatusLabel(
   action: SessionResourceAction,
 ): string {
   if (kind === "terminal" && action === "cancel") {
-    return "终止终端";
+    return t("resources.operation.terminateTerminal");
   }
   if (kind === "terminal" && action === "delete") {
-    return "删除终端";
+    return t("resources.operation.deleteTerminal");
   }
   if (kind === "browser" && action === "cancel") {
-    return "关闭浏览器";
+    return t("resources.operation.closeBrowser");
   }
   if (kind === "browser" && action === "delete") {
-    return "删除浏览器";
+    return t("resources.operation.deleteBrowser");
   }
   if (kind === "browser" && action === "resume") {
-    return "重新打开浏览器";
+    return t("resources.operation.reopenBrowser");
   }
   return actionLabelForKind(kind, action);
 }
 
 export function actionLabel(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   action: SessionResourceAction,
 ): string {
   return actionLabelForKind(resource.kind, action);
@@ -60,12 +64,12 @@ export function actionLabel(
 
 export function kindLabel(kind: SessionResourceKind): string {
   if (kind === "terminal") {
-    return "终端";
+    return t("resources.kind.terminal");
   }
   if (kind === "browser") {
-    return "浏览器";
+    return t("resources.kind.browser");
   }
-  return "后台任务";
+  return t("resources.kind.background_task");
 }
 
 const RESOURCE_KIND_ICONS: Record<SessionResourceKind, string> = {
@@ -75,45 +79,45 @@ const RESOURCE_KIND_ICONS: Record<SessionResourceKind, string> = {
 };
 
 const BACKGROUND_TASK_NAME_LABELS: Record<string, string> = {
-  emit_system_time_messages: "定时发送系统时间",
+  emit_system_time_messages: t("resources.task.systemTime"),
 };
 
 const RESOURCE_RUNNING_STATE_LABELS: Record<string, string> = {
-  active: "活跃",
-  background: "后台",
-  freezing: "冻结中",
-  frozen: "已冻结",
-  discarding: "释放中",
-  discarded: "可恢复",
-  restoring: "唤醒中",
+  active: t("resources.running.active"),
+  background: t("resources.running.background"),
+  freezing: t("resources.running.freezing"),
+  frozen: t("resources.running.frozen"),
+  discarding: t("resources.running.discarding"),
+  discarded: t("resources.running.discarded"),
+  restoring: t("resources.running.restoring"),
 };
 
 const RESOURCE_STATUS_LABELS: Record<string, string> = {
   // 终端 provider 会发 created/exited，浏览器 provider 会发 frozen/discarded，
-  // 记录缺失时两边都会回退 unknown；这些必须给出中文标签，不得把英文枚举漏给用户。
-  created: "已创建",
-  exited: "已退出",
-  frozen: "已冻结",
-  discarded: "已冷回收",
-  unknown: "状态未知",
-  running: "运行中",
-  terminated: "已终止",
-  deleted: "已删除",
-  completed: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-  lost: "已断开 (lost)",
-  closed: "已关闭",
-  pending: "等待中",
-  paused: "已暂停",
-  queued: "排队中",
-  accepted: "已接收",
+  // 记录缺失时两边都会回退 unknown；这些必须使用本次启动语言，不把内部枚举直接当产品文案。
+  created: t("resources.status.created"),
+  exited: t("resources.status.exited"),
+  frozen: t("resources.running.frozen"),
+  discarded: t("resources.status.discarded"),
+  unknown: t("resources.status.unknown"),
+  running: t("resources.status.running"),
+  terminated: t("resources.status.terminated"),
+  deleted: t("resources.status.deleted"),
+  completed: t("resources.status.completed"),
+  failed: t("resources.status.failed"),
+  cancelled: t("resources.status.cancelled"),
+  lost: t("resources.status.lost"),
+  closed: t("resources.status.closed"),
+  pending: t("resources.status.pending"),
+  paused: t("resources.status.paused"),
+  queued: t("resources.status.queued"),
+  accepted: t("resources.status.accepted"),
 };
 
 const LAST_INPUT_SOURCE_LABELS: Record<string, string> = {
-  user: "用户",
-  agent: "Agent",
-  interactive: "交互",
+  user: t("resources.input.user"),
+  agent: t("resources.input.agent"),
+  interactive: t("resources.input.interactive"),
 };
 
 export function resourceKindIcon(kind: SessionResourceKind): string {
@@ -127,7 +131,7 @@ export function stripTerminalNamePrefix(name: string): string {
   return name.replace(TERMINAL_NAME_PREFIX, "");
 }
 
-export function resourceName(resource: SessionResource): string {
+export function resourceName(resource: ResourceDisplay): string {
   if (resource.kind !== "background_task") {
     return resource.name;
   }
@@ -152,47 +156,47 @@ export interface ResourceTreeGroup {
 const RESOURCE_GROUP_DEFINITIONS: Omit<ResourceTreeGroup, "resources">[] = [
   {
     key: "active",
-    label: "正在使用",
-    description: "当前预览、已连接或正在执行",
+    label: t("resources.group.active"),
+    description: t("resources.group.activeDescription"),
     defaultOpen: true,
   },
   {
     key: "attention",
-    label: "需要处理",
-    description: "失败、断开或等待用户操作",
+    label: t("resources.group.attention"),
+    description: t("resources.group.attentionDescription"),
     defaultOpen: true,
   },
   {
     key: "available",
-    label: "后台可用",
-    description: "仍在运行，可随时切换",
+    label: t("resources.group.available"),
+    description: t("resources.group.availableDescription"),
     defaultOpen: true,
   },
   {
     key: "sleeping",
-    label: "已挂起 / 可恢复",
-    description: "已冻结或冷回收，打开时自动唤醒",
+    label: t("resources.group.sleeping"),
+    description: t("resources.group.sleepingDescription"),
     defaultOpen: false,
   },
   {
     key: "history",
-    label: "历史记录",
-    description: "已释放，仅保留元数据",
+    label: t("resources.group.history"),
+    description: t("resources.group.historyDescription"),
     defaultOpen: false,
   },
 ];
 
-function resourceMetadataString(resource: SessionResource, key: string): string {
+function resourceMetadataString(resource: ResourceDisplay, key: string): string {
   const value = resource.metadata[key];
   return typeof value === "string" ? value.trim() : "";
 }
 
-function resourceMetadataNumber(resource: SessionResource, key: string): number {
+function resourceMetadataNumber(resource: ResourceDisplay, key: string): number {
   const value = resource.metadata[key];
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-export function resourcePreviewPath(resource: SessionResource): string | null {
+export function resourcePreviewPath(resource: ResourceDisplay): string | null {
   if (resource.kind === "browser") {
     return `browser://${resource.resource_id}`;
   }
@@ -203,13 +207,13 @@ export function resourcePreviewPath(resource: SessionResource): string | null {
 }
 
 export function isPreviewedResource(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   activePreviewPath: string | null,
 ): boolean {
   return resourcePreviewPath(resource) === activePreviewPath;
 }
 
-export function isRecoverableBrowser(resource: SessionResource): boolean {
+export function isRecoverableBrowser(resource: ResourceDisplay): boolean {
   return resource.kind === "browser"
     && (resource.status === "running" || resource.status === "lost")
     && resourceMetadataString(resource, "resource_state") === "discarded"
@@ -217,7 +221,7 @@ export function isRecoverableBrowser(resource: SessionResource): boolean {
 }
 
 function resourceAttentionGroupFromSignals(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   isPreviewed: boolean,
   clientCount: number,
 ): ResourceAttentionGroup {
@@ -274,7 +278,7 @@ function resourceAttentionGroupFromSignals(
 }
 
 export function resourceAttentionGroup(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   activePreviewPath: string | null,
 ): ResourceAttentionGroup {
   return resourceAttentionGroupFromSignals(
@@ -284,7 +288,7 @@ export function resourceAttentionGroup(
   );
 }
 
-function resourceRecency(resource: SessionResource): number {
+function resourceRecency(resource: ResourceDisplay): number {
   const candidates = [
     resourceMetadataString(resource, "last_input_at"),
     resourceMetadataString(resource, "last_wake_at"),
@@ -343,22 +347,22 @@ export function groupSessionResources(
   }).filter((group) => group.resources.length > 0);
 }
 
-function resourceUrlSummary(resource: SessionResource): string {
+function resourceUrlSummary(resource: ResourceDisplay): string {
   const url = resourceMetadataString(resource, "url");
   if (!url || url === "about:blank") {
-    return "空白页";
+    return t("resources.url.blank");
   }
   if (url.startsWith("data:")) {
-    return "内嵌页面";
+    return t("resources.url.data");
   }
   if (url.startsWith("chrome-error:")) {
-    return "加载错误页面";
+    return t("resources.url.error");
   }
   try {
     const parsed = new URL(url);
     return parsed.hostname || parsed.protocol.replace(":", "");
   } catch {
-    return url.length > 44 ? `${url.slice(0, 41)}…` : url;
+    return url.length > 44 ? `${truncateDisplayText(url, 41)}…` : url;
   }
 }
 
@@ -367,7 +371,7 @@ function pathBaseName(path: string): string {
   return normalized.split(/[\\/]/).pop() || path;
 }
 
-export function resourceTreeTitle(resource: SessionResource): string {
+export function resourceTreeTitle(resource: ResourceDisplay): string {
   if (resource.kind === "browser") {
     const title = resourceMetadataString(resource, "title");
     return title && title !== "无标题" ? title : resourceUrlSummary(resource);
@@ -380,13 +384,13 @@ export function resourceTreeTitle(resource: SessionResource): string {
     // 只消费工作区内相对目录；"." / "" 表示工作区根，回退默认文案（裁定 D-A2/D-A3）。
     const cwdRelative = resourceMetadataString(resource, "cwd_relative");
     return cwdRelative && cwdRelative !== "."
-      ? `终端 · ${pathBaseName(cwdRelative)}`
-      : "用户终端";
+      ? t("resources.terminal.directory", pathBaseName(cwdRelative))
+      : t("resources.terminal.default");
   }
   return resourceName(resource);
 }
 
-export function resourceTreeDescription(resource: SessionResource): string {
+export function resourceTreeDescription(resource: ResourceDisplay): string {
   if (resource.kind === "browser") {
     return resourceUrlSummary(resource);
   }
@@ -394,23 +398,23 @@ export function resourceTreeDescription(resource: SessionResource): string {
     const command = resourceMetadataString(resource, "command") ||
       resourceMetadataString(resource, "last_input") ||
       resourceMetadataString(resource, "cwd_relative");
-    return command || "等待命令";
+    return command || t("resources.terminal.waiting");
   }
   const error = resourceMetadataString(resource, "error_message");
   const target = resourceMetadataString(resource, "target_session_id");
-  return error || (target ? `目标 ${target}` : statusLabel(resource.status));
+  return error || (target ? t("resources.target", target) : statusLabel(resource.status));
 }
 
-export function resourceTreeStatus(resource: SessionResource): string {
+export function resourceTreeStatus(resource: ResourceDisplay): string {
   if (isRecoverableBrowser(resource)) {
-    return "已冷回收";
+    return t("resources.status.discarded");
   }
   if (resource.status !== "running") {
     return statusLabel(resource.status);
   }
   const clientCount = resourceMetadataNumber(resource, "client_count");
   if (clientCount > 0) {
-    return `${clientCount} 个连接`;
+    return t("resources.connections", formatNumber(clientCount));
   }
   const resourceState = resourceMetadataString(resource, "resource_state");
   return RESOURCE_RUNNING_STATE_LABELS[resourceState] ?? statusLabel(resource.status);
@@ -425,7 +429,7 @@ function resourceMetadataValueLabel(
   value: unknown,
 ): string {
   if (value === null || value === undefined || value === "") {
-    return "无";
+    return t("resources.metadata.none");
   }
   if (key.endsWith("_at") && typeof value === "string") {
     return formatDateTime(value) || value;
@@ -447,60 +451,60 @@ function resourceMetadataValueLabel(
 }
 
 const RESOURCE_METADATA_LABELS: Record<string, string> = {
-  cwd_relative: "工作目录",
-  command: "最近工具命令",
-  shell_command: "启动命令",
-  command_status: "命令状态",
-  command_exit_code: "退出码",
-  command_started_at: "命令开始",
-  command_completed_at: "命令完成",
-  last_input: "最近输入",
-  last_input_source: "输入来源",
-  last_input_at: "输入时间",
-  os_pid: "系统 PID",
-  process_group_id: "进程组",
-  process_session_id: "进程会话",
-  release_reason: "释放原因",
-  page_id: "页面 ID",
-  url: "URL",
-  title: "标题",
-  viewport: "视口",
-  device_profile: "设备模拟",
-  device_orientation: "设备方向",
-  device_scale_factor: "像素比",
-  touch_simulation_enabled: "触摸模拟",
-  pending_dialog: "待处理对话框",
-  pending_file_chooser: "待处理文件选择",
-  client_count: "连接数",
-  sequence: "输出序号",
-  resource_source: "资源来源",
-  status_note: "状态说明",
-  historical_status: "历史状态",
-  error_message: "错误信息",
-  resource_state: "资源状态",
-  resource_policy: "资源策略",
-  resource_protection_reasons: "回收保护原因",
-  resource_transition_reason: "状态切换原因",
-  resource_transition_error: "状态切换错误",
-  frozen_at: "冻结时间",
-  discarded_at: "冷回收时间",
-  last_wake_at: "最近唤醒",
-  runtime_generation: "运行时代次",
-  stream_metrics: "流性能",
-  checkpoint_available: "恢复检查点",
-  target_session_id: "目标会话",
-  timeout_seconds: "超时秒数",
-  poll_interval_seconds: "轮询间隔秒数",
-  max_events: "最多转发事件数",
-  source_id: "消息来源 ID",
-  submitted_at: "提交时间",
-  started_at: "启动时间",
-  message_count: "消息数量",
-  interval_seconds: "发送间隔秒数",
-  result: "完成结果",
+  cwd_relative: t("resources.metadata.cwd"),
+  command: t("resources.metadata.command"),
+  shell_command: t("resources.metadata.shell"),
+  command_status: t("resources.metadata.commandStatus"),
+  command_exit_code: t("resources.metadata.exitCode"),
+  command_started_at: t("resources.metadata.commandStarted"),
+  command_completed_at: t("resources.metadata.commandCompleted"),
+  last_input: t("resources.metadata.lastInput"),
+  last_input_source: t("resources.metadata.inputSource"),
+  last_input_at: t("resources.metadata.inputTime"),
+  os_pid: t("resources.metadata.pid"),
+  process_group_id: t("resources.metadata.processGroup"),
+  process_session_id: t("resources.metadata.processSession"),
+  release_reason: t("resources.metadata.releaseReason"),
+  page_id: t("resources.metadata.pageId"),
+  url: t("resources.metadata.url"),
+  title: t("resources.metadata.title"),
+  viewport: t("resources.metadata.viewport"),
+  device_profile: t("resources.metadata.device"),
+  device_orientation: t("resources.metadata.orientation"),
+  device_scale_factor: t("resources.metadata.scale"),
+  touch_simulation_enabled: t("resources.metadata.touch"),
+  pending_dialog: t("resources.metadata.dialog"),
+  pending_file_chooser: t("resources.metadata.fileChooser"),
+  client_count: t("resources.metadata.clients"),
+  sequence: t("resources.metadata.sequence"),
+  resource_source: t("resources.metadata.source"),
+  status_note: t("resources.metadata.statusNote"),
+  historical_status: t("resources.metadata.historicalStatus"),
+  error_message: t("resources.metadata.error"),
+  resource_state: t("resources.metadata.state"),
+  resource_policy: t("resources.metadata.policy"),
+  resource_protection_reasons: t("resources.metadata.protection"),
+  resource_transition_reason: t("resources.metadata.transitionReason"),
+  resource_transition_error: t("resources.metadata.transitionError"),
+  frozen_at: t("resources.metadata.frozen"),
+  discarded_at: t("resources.metadata.discarded"),
+  last_wake_at: t("resources.metadata.wake"),
+  runtime_generation: t("resources.metadata.generation"),
+  stream_metrics: t("resources.metadata.metrics"),
+  checkpoint_available: t("resources.metadata.checkpoint"),
+  target_session_id: t("resources.metadata.target"),
+  timeout_seconds: t("resources.metadata.timeout"),
+  poll_interval_seconds: t("resources.metadata.poll"),
+  max_events: t("resources.metadata.maxEvents"),
+  source_id: t("resources.metadata.sourceId"),
+  submitted_at: t("resources.metadata.submitted"),
+  started_at: t("resources.metadata.started"),
+  message_count: t("resources.metadata.messages"),
+  interval_seconds: t("resources.metadata.interval"),
+  result: t("resources.metadata.result"),
 };
 
-export function resourceMetadataRows(resource: SessionResource): [string, string][] {
+export function resourceMetadataRows(resource: ResourceDisplay): [string, string][] {
   const metadata = resource.metadata;
   const rows: [string, string][] = [];
   for (const key of Object.keys(metadata)) {

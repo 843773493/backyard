@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildManualSshConnectionRequest,
   buildSelectedSshConnectionRequest,
-} from "./GatewayConnectionDialog";
+} from "./GatewayConnectionEditor";
 
 describe("添加 SSH 连接请求", () => {
   test("从 ~/.ssh/config 选项构建请求", () => {

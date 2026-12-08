@@ -1,0 +1,114 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from '../../../../shared/core/i18n/index.js';
+import { localWallpaperKeys, themeSelectionKeys, type SceneSelection } from '../../../../web/src/theme/appearance.js';
+import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { installedThemes } from '../../extensions/packages/pluginInventory.js';
+import { pluginThemeAssetUrl } from '../../extensions/packages/pluginThemes.js';
+import { browseWallpaperLibrary, configureWallpaperDirectory, wallpaperAssetUrl, type WallpaperCatalog } from '../../theme/wallpaperLibrary.js';
+import { watchPluginInventory } from '../../../../web/src/api/pluginInventory.js';
+import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
+
+export const sourceLabels = {
+  steam: 'appearance.steamWallpapers', manual: 'appearance.manualWallpapers', installed: 'appearance.installedScene',
+} as const;
+type LibrarySource = keyof typeof sourceLabels;
+
+export function sceneMatches(current: SceneSelection | undefined, candidate: SceneSelection): boolean {
+  if (!current) return false;
+  if ('source' in candidate) return 'source' in current && localWallpaperKeys.every(key => current[key] === candidate[key]);
+  return !('source' in current) && themeSelectionKeys.every(key => current[key] === candidate[key]);
+}
+
+export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInventory, inventoryError: sharedError, observeInstalled, open = true, busy, select }: {
+  gatewayId: string;
+  scene?: SceneSelection;
+  inventory?: PluginInventoryResultDTO;
+  inventoryError?: unknown;
+  observeInstalled?: boolean;
+  open?: boolean;
+  busy: boolean;
+  select(scene: SceneSelection): void;
+}) {
+  const [source, setSource] = useState<LibrarySource>(scene ? ('source' in scene ? scene.source : 'installed') : 'steam');
+  const [localInventory, setLocalInventory] = useState<{ inventory?: PluginInventoryResultDTO; error?: unknown }>();
+  const inventory = observeInstalled ? localInventory?.inventory : sharedInventory;
+  const inventoryError = observeInstalled ? localInventory?.error : sharedError;
+  useEffect(() => {
+    if (!open || !observeInstalled || source !== 'installed') return;
+    const controller = new AbortController();
+    void watchPluginInventory({ gateway_id: gatewayId }, controller.signal, inventory => setLocalInventory({ inventory }))
+      .catch(error => { if (!controller.signal.aborted) setLocalInventory({ error }); });
+    return () => controller.abort();
+  }, [gatewayId, observeInstalled, open, source]);
+  const [catalog, setCatalog] = useState<{ gatewayId: string; source: LibrarySource; result: WallpaperCatalog }>();
+  const [libraryError, setLibraryError] = useState<unknown>();
+  const [loading, setLoading] = useState(false);
+  const request = useRef<AbortController | undefined>(undefined);
+  const library = catalog?.gatewayId === gatewayId && catalog.source === source ? catalog.result : undefined;
+  const loadLibrary = useCallback((directory?: string) => {
+    if (source === 'installed') return;
+    request.current?.abort();
+    const controller = request.current = new AbortController();
+    setLoading(true);
+    setLibraryError(undefined);
+    const read = source === 'manual' && directory
+      ? configureWallpaperDirectory(gatewayId, directory, controller.signal)
+      : browseWallpaperLibrary(gatewayId, source, controller.signal);
+    void read.then(result => {
+      if (!controller.signal.aborted) setCatalog({ gatewayId, source, result });
+    }).catch(cause => {
+      if (!controller.signal.aborted) setLibraryError(cause);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+  }, [gatewayId, source]);
+  useEffect(() => {
+    if (!open) return;
+    loadLibrary();
+    return () => request.current?.abort();
+  }, [loadLibrary, open]);
+  if (!open) return null;
+  const scenes = inventory ? installedThemes(inventory, gatewayId).filter(item => item.theme.background?.scene) : [];
+  const candidates = source === 'installed' ? scenes.map(item => ({
+    selection: item.selection, title: item.theme.name, label: item.packageName,
+    thumbnail: pluginThemeAssetUrl(item.selection, item.version, 'background'),
+  })) : library?.items.map(item => {
+    const selection = { gateway_id: gatewayId, source, library_id: item.library_id, project_id: item.project_id };
+    return { selection, title: item.title, label: t(sourceLabels[source]), thumbnail: wallpaperAssetUrl(selection, 'thumbnail') };
+  });
+
+  return <>
+    <label className="appearance-field">
+      <span>{t('appearance.wallpaperLibrarySource')}</span>
+      <select value={source} onChange={event => setSource(event.currentTarget.value as LibrarySource)}>
+        {Object.entries(sourceLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+      </select>
+    </label>
+    {source !== 'installed' && <p>{t('appearance.wallpaperGatewayHost')}</p>}
+    {source === 'manual' && <form className="appearance-background-url" onSubmit={event => {
+      event.preventDefault();
+      const value = String(new FormData(event.currentTarget).get('directory')).trim();
+      if (value) loadLibrary(value);
+    }}>
+      <label className="appearance-field"><span>{t('appearance.wallpaperDirectory')}</span>
+        <input name="directory" type="text" required autoComplete="off" />
+      </label>
+      <button type="submit" className="button-with-icon" disabled={loading}>{t('appearance.configureWallpaperDirectory')}</button>
+    </form>}
+    {source !== 'installed' && <button className="button-with-icon" type="button" disabled={loading}
+      onClick={() => loadLibrary()}>{t('appearance.refreshWallpaperLibrary')}</button>}
+    {source === 'installed' && inventoryError ? <p className="bt-error-notice" role="alert">{errorSummary(inventoryError)}</p> : null}
+    {source !== 'installed' && libraryError ? <p className="bt-error-notice" role="alert">{errorSummary(libraryError)}</p> : null}
+    {(source === 'installed' ? !inventory && !inventoryError : loading) && <p role="status">{t('gateway.control.loadingPage')}</p>}
+    {candidates?.length ? <ul className="appearance-scenes">{candidates.map(item =>
+      <li key={item.thumbnail}>
+        <button type="button" className="button-with-icon" disabled={busy || (source !== 'installed' && loading)} aria-pressed={sceneMatches(scene, item.selection)}
+          onClick={() => { if (!sceneMatches(scene, item.selection)) select(item.selection); }}>
+          <img loading="lazy" alt="" src={item.thumbnail} />
+          <span><strong>{item.title}</strong><small>{item.label}</small></span>
+        </button>
+      </li>)}</ul> : candidates && !loading && <p>{t(source === 'installed' ? 'appearance.noInstalledScenes'
+      : library?.has_directory ? 'appearance.noWallpapers' : source === 'steam' ? 'appearance.noSteamWallpapers' : 'appearance.noManualWallpapers')}</p>}
+    {source !== 'installed' && !!library?.skipped && <p role="status">{t('appearance.wallpapersSkipped', library.skipped)}</p>}
+  </>;
+}

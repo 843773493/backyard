@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import {
   existsSync,
   mkdirSync,
@@ -7,20 +8,22 @@ import {
   rmSync,
 } from "node:fs";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import crossSpawn from "cross-spawn";
-import { extractZipArchive } from "../archives/zip.mjs";
+import { extractZipArchive } from "../../archives/zip.mjs";
 
 import { BOXTEAM_VERSION } from "../versions.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
 import { verifyDebugProduct } from "./debug-product.mjs";
+import { verifyFileTransferProduct } from "./file-transfer-product.mjs";
 
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
-const outputRoot = path.join(projectRoot, "out", "packaging", "windows-x64");
+const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
+const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const tarballRoot = path.join(outputRoot, "tarballs");
 const releaseAssetRoot = path.join(outputRoot, "release-assets");
 const verificationRoot = path.join(outputRoot, "verification");
@@ -41,6 +44,7 @@ function run(command, args, options = {}) {
     env: options.env ?? process.env,
     encoding: "utf8",
     stdio: options.capture ? "pipe" : "inherit",
+    timeout: options.timeout,
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
@@ -50,32 +54,6 @@ function run(command, args, options = {}) {
     );
   }
   return result.stdout?.trim() ?? "";
-}
-
-function stopWindowsProcessTree(pid) {
-  const result = spawnSync("taskkill.exe", ["/T", "/F", "/PID", String(pid)], {
-    encoding: "utf8",
-    stdio: "pipe",
-    timeout: 5_000,
-  });
-  if (result.status === 0) return;
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (error.code === "ESRCH") return;
-    throw error;
-  }
-  const message = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-  if (result.error?.code === "ETIMEDOUT") {
-    throw new Error(
-      `taskkill.exe /T /F /PID ${String(pid)} 超时（5 秒），Launcher 仍在运行\n${message}`,
-      { cause: result.error },
-    );
-  }
-  if (result.error) throw result.error;
-  throw new Error(
-    `命令失败 (${String(result.status)}): taskkill.exe /T /F /PID ${String(pid)}\n${message}`,
-  );
 }
 
 function requiredTarball(prefix) {
@@ -102,25 +80,12 @@ function requiredReleaseAsset(prefix) {
 
 function requiredStandaloneArchive() {
   const result = readdirSync(path.join(outputRoot, "standalone"))
-    .filter((name) => name.startsWith("boxteam-windows-x64-") && name.endsWith(".zip"))
+    .filter((name) => name.startsWith("boxteam-runtime-windows-x64-") && name.endsWith(".zip"))
     .map((name) => path.join(outputRoot, "standalone", name));
   if (result.length !== 1) {
     throw new Error(`期望一个 Windows 便携版 ZIP，实际: ${result.join(", ")}`);
   }
   return result[0];
-}
-
-function signalChild(child, signal) {
-  try {
-    child.kill(signal);
-  } catch (error) {
-    if (process.platform !== "win32" || error?.code !== "ENOSYS") {
-      throw error;
-    }
-    // TODO: Bun 的 Windows child_process 当前不实现信号发送，使用精确 PID
-    // 的 taskkill 兜底，避免验证失败时遗留 Gateway 进程。
-    stopWindowsProcessTree(child.pid);
-  }
 }
 
 async function waitForGatewayStopped({
@@ -180,7 +145,8 @@ async function waitForGatewayStopped({
     } catch (error) {
       if (controller.signal.aborted) {
         lastCause = controller.signal.reason;
-      } else if (phase === "fetch" && hasErrorCode(error, "ECONNREFUSED")) {
+      } else if (phase === "fetch" &&
+        (hasErrorCode(error, "ECONNREFUSED") || hasErrorCode(error, "ConnectionRefused"))) {
         if (performance.now() < deadline) return;
         lastCause = error;
       } else if (hasRetryableError(error)) {
@@ -224,39 +190,26 @@ async function requestJson(pathname, options = {}) {
   return JSON.parse(text);
 }
 
-async function stopLauncher(child) {
+async function stopLauncher(child, { nodeExecutable, launcherEntry, cwd, env }) {
   // 被信号终止时exitCode仍为null，必须同时查看signalCode。
   if (child.exitCode !== null || child.signalCode !== null) return;
-  signalChild(child, process.platform === "win32" ? "SIGBREAK" : "SIGTERM");
+  // 由发行 Node 执行原认证停机链，避免验证器重复管理 Windows 进程树。
+  run(nodeExecutable, [launcherEntry, "stop"], { cwd, env, timeout: 180_000 });
+  if (child.exitCode !== null || child.signalCode !== null) return;
   let timer;
-  let exitedGracefully;
   try {
-    exitedGracefully = await Promise.race([
-      once(child, "exit").then(() => true),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(false), 45_000);
+    await Promise.race([
+      once(child, "exit"),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("stop 命令完成后原 Launcher 仍未退出")), 5_000);
       }),
     ]);
   } finally {
     clearTimeout(timer);
   }
-  if (exitedGracefully || child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === "win32") {
-    stopWindowsProcessTree(child.pid);
-    return;
-  }
-  try {
-    process.kill(-child.pid, "SIGKILL");
-  } catch (error) {
-    if (error?.code !== "ESRCH") throw error;
-  }
 }
 
-async function verifyRunningProduct(
-  child,
-  readLauncherOutput,
-  { forceWindowsTreeShutdown = false, pluginArchive, nodeExecutable },
-) {
+async function verifyRunningProduct({ pluginArchive, nodeExecutable }) {
   const rootResponse = await fetch(`${gatewayUrl}/`);
   if (
     !rootResponse.ok ||
@@ -285,6 +238,7 @@ async function verifyRunningProduct(
   if (!workspace) {
     throw new Error("安装版 Gateway 未创建默认托管工作区");
   }
+  await verifyFileTransferProduct(requestJson, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id });
 
   const browser = await verifyBrowserResource(requestJson, {
     gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id,
@@ -295,6 +249,7 @@ async function verifyRunningProduct(
   await verifyDebugProduct(requestJson, {
     gatewayId: workspace.gateway_id,
     workspaceId: workspace.workspace_id,
+    packageVersion: browser.packageVersion,
     nodeExecutable,
   });
 
@@ -313,42 +268,34 @@ async function verifyRunningProduct(
   if (restored.data?.metadata?.page_id !== browser.page_id) {
     throw new Error(`Backend 重启后 Browser 页面身份改变: ${JSON.stringify(restored.data)}`);
   }
+}
 
-  const windowsShutdown = process.platform === "win32";
-  const forcedWindowsTreeShutdown = forceWindowsTreeShutdown && windowsShutdown;
-  if (forcedWindowsTreeShutdown) {
-    // Windows 原生启动器还会托管 Node/Python 子进程，必须连同进程树一起结束。
-    stopWindowsProcessTree(child.pid);
-  } else {
-    signalChild(child, process.platform === "win32" ? "SIGBREAK" : "SIGINT");
-  }
-  let exitResult;
-  let timer;
+async function verifyInstalledProduct(child, readLauncherOutput, options) {
+  const failures = [];
   try {
-    exitResult = await Promise.race([
-      once(child, "exit"),
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("Launcher 关闭超时")),
-          45_000,
-        );
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+    await waitForInstalledGateway({
+      child, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: gatewayReadyTimeoutMs,
+    });
+    await verifyRunningProduct(options);
+  } catch (error) {
+    failures.push(error);
   }
-  const [exitCode, signal] = exitResult;
-  // TODO: Windows 的 Node/命令外壳结束码可能是 1 或带有信号标记；以 Gateway
-  // 端口确实关闭作为清理成功条件，避免把已清理完成的进程树误报为失败。
-  if (!windowsShutdown && (exitCode !== 0 || signal !== null)) {
-    throw new Error(
-      `Launcher 关闭结果异常: exit=${String(exitCode)} signal=${String(signal)}`,
-    );
+  try {
+    await stopLauncher(child, options);
+    if (child.exitCode !== 0 || child.signalCode !== null) {
+      throw new Error(`Launcher 关闭结果异常: exit=${String(child.exitCode)} signal=${String(child.signalCode)}`);
+    }
+    await waitForGatewayStopped();
+    const launcherOutput = readLauncherOutput();
+    if (/Traceback|KeyboardInterrupt|CancelledError/.test(launcherOutput)) {
+      throw new Error(`Launcher 关闭输出包含异常堆栈:\n${launcherOutput}`);
+    }
+  } catch (error) {
+    failures.push(error);
   }
-  if (windowsShutdown) await waitForGatewayStopped();
-  const launcherOutput = readLauncherOutput();
-  if (/Traceback|KeyboardInterrupt|CancelledError/.test(launcherOutput)) {
-    throw new Error(`Launcher 关闭输出包含异常堆栈:\n${launcherOutput}`);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "Windows 安装验收及 Launcher 清理均失败");
   }
 }
 
@@ -358,6 +305,9 @@ async function main() {
       `windows-x64 验证器不支持当前平台: ${process.platform}-${process.arch}`,
     );
   }
+  // 安装验收只连接本机 Gateway，保留系统代理用于安装依赖。
+  process.env.NO_PROXY = [process.env.NO_PROXY ?? process.env.no_proxy, "127.0.0.1", "localhost"]
+    .filter(Boolean).join(",");
   const mainTarball = requiredTarball(`boxteam-${BOXTEAM_VERSION}`);
   const runtimeTarball = requiredTarball(
     `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`,
@@ -431,23 +381,21 @@ async function main() {
       process.stdout.write(text);
     });
   }
-  try {
-    await waitForInstalledGateway({
-      child: child, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: gatewayReadyTimeoutMs,
-    });
-    await verifyRunningProduct(child, () => launcherOutput, {
-      pluginArchive: path.join(relocatedRoot,
-        "node_modules/@boxteam/runtime-windows-x64/application/resources/plugins/developer-tools.zip"),
-      nodeExecutable,
-    });
-  } finally {
-    await stopLauncher(child);
-  }
+  await verifyInstalledProduct(child, () => launcherOutput, {
+    pluginArchive: path.join(relocatedRoot,
+      "node_modules/@boxteam/runtime-windows-x64/application/resources/plugins/developer-tools.zip"),
+    nodeExecutable,
+    launcherEntry,
+    cwd: relocatedRoot,
+    env: environment,
+  });
 
   for (const name of [
     "gateway.jsonc",
+    "gateway_local.jsonc",
     "gateway_schema.jsonc",
     "workspace.jsonc",
+    "workspace_local.jsonc",
     "workspace_schema.jsonc",
   ]) {
     const configPath = path.join(boxteamHome, "config", name);
@@ -565,24 +513,24 @@ async function main() {
       process.stdout.write(text);
     });
   }
-  try {
-    await waitForInstalledGateway({
-      child: standaloneChild, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: gatewayReadyTimeoutMs,
-    });
-    await verifyRunningProduct(
-      standaloneChild,
-      () => standaloneOutput,
-      { forceWindowsTreeShutdown: true, pluginArchive: path.join(
-        standalonePackageRoot, "runtime/application/resources/plugins/developer-tools.zip",
-      ), nodeExecutable: standaloneNode },
-    );
-  } finally {
-    await stopLauncher(standaloneChild);
-  }
+  await verifyInstalledProduct(
+    standaloneChild,
+    () => standaloneOutput,
+    { pluginArchive: path.join(
+      standalonePackageRoot, "runtime/application/resources/plugins/developer-tools.zip",
+    ), nodeExecutable: standaloneNode,
+      launcherEntry: path.join(standalonePackageRoot, "launcher/bin/boxteam.mjs"),
+      cwd: standalonePackageRoot,
+      env: { ...standaloneEnvironment,
+        BOXTEAM_RUNTIME_MANIFEST: path.join(standalonePackageRoot, "runtime/runtime-manifest.json") },
+    },
+  );
   for (const name of [
     "gateway.jsonc",
+    "gateway_local.jsonc",
     "gateway_schema.jsonc",
     "workspace.jsonc",
+    "workspace_local.jsonc",
     "workspace_schema.jsonc",
   ]) {
     const configPath = path.join(standaloneBoxteamHome, "config", name);

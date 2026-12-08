@@ -1,0 +1,85 @@
+{
+  "name": "@boxteam/plugin-sdk",
+  "license": "MIT",
+  "version": "0.0.58",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./commands": {
+      "types": "./src/commands.ts",
+      "default": "./dist/commands.js"
+    },
+    "./channels": {
+      "types": "./src/channels.ts",
+      "default": "./dist/channels.js"
+    },
+    "./logging": {
+      "types": "./src/logging.ts",
+      "default": "./dist/logging.js"
+    },
+    "./observation": {
+      "types": "./src/observation.ts",
+      "default": "./dist/observation.js"
+    },
+    "./realtime": {
+      "types": "./src/realtime.ts",
+      "default": "./dist/realtime.js"
+    },
+    "./process-lifecycle": {
+      "types": "./src/process-lifecycle.ts",
+      "default": "./dist/process-lifecycle.js"
+    },
+    "./control": {
+      "types": "./src/control.ts",
+      "default": "./dist/control.js"
+    },
+    "./http": {
+      "types": "./src/http.ts",
+      "default": "./dist/http.js"
+    },
+    "./failures": {
+      "types": "./src/failures.ts",
+      "default": "./dist/failures.js"
+    },
+    "./maintenance": {
+      "types": "./src/maintenance.ts",
+      "default": "./dist/maintenance.js"
+    },
+    "./terminal-protocol": {
+      "types": "./src/terminal-protocol.js",
+      "default": "./dist/terminal-protocol.js"
+    },
+    "./browser-protocol": {
+      "types": "./src/browser-protocol.js",
+      "default": "./dist/browser-protocol.js"
+    },
+    "./terminal-command-markers": {
+      "types": "./src/terminal-command-markers.js",
+      "default": "./dist/terminal-command-markers.js"
+    },
+    "./generated/boxteam/*": "./dist/generated/boxteam/*",
+    "./generated-json/boxteam/*.js": {
+      "types": "./src/generated-json/boxteam/*.ts",
+      "default": "./dist/generated-json/boxteam/*.js"
+    }
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.14.0",
+    "ajv": "^8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "5.9.3",
+    "esbuild": "^0.28.2"
+  }
+}

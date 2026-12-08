@@ -6,6 +6,8 @@
 overlays/
 ├── AnchoredOverlay.tsx           轻量入口；默认关闭时不加载定位引擎
 ├── AnchoredOverlayFloating.tsx   首次打开时加载的 Floating UI 定位实现
+├── TooltipButton.tsx             原生按钮与鼠标／键盘提示
+├── ModalDialog.tsx               模态边界、嵌套浮层与焦点恢复
 ├── SessionContextForkDialog.tsx  会话上下文分叉对话框
 ├── SessionNameDialog.tsx         会话命名对话框
 └── WarmActionDialog.tsx          通用确认与操作对话框

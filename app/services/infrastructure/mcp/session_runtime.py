@@ -11,13 +11,13 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 import anyio
 import httpx
+from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from langchain_core.tools import BaseTool
 
-from app.core.lifecycle import LifetimeScope
-from app.core.shielded_cleanup import run_cleanup_shielded
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import read_workspace_id
-from app.gateway.auth import get_gateway_local_token
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.mcp.config import McpServerConfig
 from app.services.infrastructure.mcp.invocation import CancellableMcpClientSession
@@ -101,12 +101,23 @@ class _GatewayMcpResponseStream(httpx.AsyncByteStream):
 
 
 class _McpServerSession:
-    def __init__(self, session: ClientSession, source: PluginToolSource | None = None) -> None:
+    def __init__(self, session: ClientSession, source: PluginToolSource | None = None,
+                 config_service: ConfigService | None = None) -> None:
         self._session = session
         self._source = source
+        self._config_service = config_service
 
     async def list_tools(self) -> list[BaseTool]:
-        return await list_mcp_tools(self._session, source=self._source)
+        tools = await list_mcp_tools(self._session, source=self._source)
+        source = self._source
+        if source is not None and self._config_service is not None:
+            binding = PluginBinding(package_id=source.package_id, plugin_id=source.plugin_id,
+                                    package_version=source.package_version, workspace_id=source.workspace_id, enabled=True)
+            for tool in tools:
+                ui = self._config_service.get_plugin_tool_ui(tool.name, binding=binding, service_id=source.service_id)
+                if ui is not None:
+                    tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
+        return tools
 
     def supports_tool_list_changed(self) -> bool:
         capabilities = self._session.get_server_capabilities()
@@ -187,6 +198,7 @@ async def production_mcp_session_factory(
                 raise route_error
 
         client = httpx.AsyncClient(
+            trust_env=False,
             headers=headers,
             auth=auth,
             follow_redirects=False,
@@ -221,6 +233,7 @@ async def production_mcp_session_factory(
         ).resolve_gateway_url()
         proxy_url = f"{gateway_url}/api/gateway/mcp/upstream"
         client = httpx.AsyncClient(
+            trust_env=False,
             auth=auth,
             follow_redirects=False,
             timeout=httpx.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
@@ -263,7 +276,7 @@ async def production_mcp_session_factory(
                             source = PluginToolSource.from_metadata({
                                 **server.service.model_dump(), **route_identity, "contract_version": 1,
                             })
-                        yield _McpServerSession(session, source)
+                        yield _McpServerSession(session, source, config_service)
                 finally:
                     group.cancel_scope.cancel()
         except* (httpx.HTTPError, McpPluginInstanceChanged) as error:

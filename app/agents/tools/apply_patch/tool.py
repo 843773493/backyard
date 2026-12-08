@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated
 
 from deepagents.middleware.filesystem import _check_fs_permission
 from deepagents.middleware.permissions import FilesystemPermission
@@ -28,8 +27,6 @@ class ApplyPatchInput(BaseModel):
 
     input: str = Field(description="要应用的 V4A 文件补丁。")
     explanation: str = Field(description="本次工具调用要实现的目标的简短说明。")
-    expected_versions: dict[str, Annotated[str, Field(pattern=r"^(absent|sha256:[0-9a-f]{64})$")]] = Field(
-        description="全部补丁相对文件名的预期原字节版本；已读文件使用 read_file 的 sha256:<hex>，新文件显式填 absent。移动须覆盖源和目的。")
     target: str = Field(default=".", description="固定目录根：工作区相对路径、目标原生绝对路径或 files 资源 URI。")
 
 
@@ -41,7 +38,7 @@ apply_patch 使用专用的 V4A diff 格式修改文件。input 必须使用以�
 *** End Patch
 
 target 固定一个目录根，默认当前工作区。补丁内部文件名必须相对该根，禁止绝对路径、URI 和越界。
-expected_versions 必须精确覆盖全部文件，值为先前 read_file 公布的 sha256:<hex>，新文件为 absent；移动目的也必须给出版本或 absent。
+补丁基于执行时的当前文件匹配上下文；上下文不匹配时重新读取并调整补丁，无需提供文件 hash。
 每个文件操作必须使用以下一种路径头：
 *** Add File: src/new_file.py - 创建文件，后续每一行都必须以 + 开头。
 *** Delete File: src/old_file.py - 删除文件，后面不能跟内容。
@@ -63,24 +60,24 @@ def create_apply_patch_tool(*, text_mutations: WorkspaceTextMutationOwner,
         if _check_fs_permission(permission_rules, "write", path) == "deny":
             raise ResourceUriResolveError("capability_denied", "补丁文件被当前工具写入规则拒绝")
 
-    def request(input: str, explanation: str, expected_versions: dict[str, str], target: str) -> PatchText:
-        return PatchText(input=input, explanation=explanation, expected_versions=expected_versions, target=target)
+    def request(input: str, explanation: str, target: str) -> PatchText:
+        return PatchText(input=input, explanation=explanation, target=target)
 
     def failure(error: Exception, explanation: str) -> dict[str, object]:
         result = text_mutation_failure(error)
         result["explanation"] = explanation
         return result
 
-    def apply_patch(input: str, explanation: str, expected_versions: dict[str, str], target: str = ".") -> str:
+    def apply_patch(input: str, explanation: str, target: str = ".") -> str:
         try:
-            result = text_mutations.execute(request(input, explanation, expected_versions, target), authorize=authorize)
+            result = text_mutations.execute(request(input, explanation, target), authorize=authorize)
         except (OSError, RuntimeError, ValueError) as error:
             result = failure(error, explanation)
         return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
-    async def async_apply_patch(input: str, explanation: str, expected_versions: dict[str, str], target: str = ".") -> str:
+    async def async_apply_patch(input: str, explanation: str, target: str = ".") -> str:
         try:
-            result = await text_mutations.execute_async(request(input, explanation, expected_versions, target), authorize=authorize)
+            result = await text_mutations.execute_async(request(input, explanation, target), authorize=authorize)
         except (OSError, RuntimeError, ValueError) as error:
             result = failure(error, explanation)
         return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
@@ -89,6 +86,7 @@ def create_apply_patch_tool(*, text_mutations: WorkspaceTextMutationOwner,
         func=apply_patch,
         coroutine=async_apply_patch,
         name=APPLY_PATCH_TOOL_NAME,
+        metadata={"ui": {"activity": {"running": {"zh-cn": "正在编辑代码", "en": "Editing code"}}}},
         description=APPLY_PATCH_DESCRIPTION,
         args_schema=ApplyPatchInput,
     )

@@ -4,7 +4,8 @@ import asyncio
 import copy
 import logging
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
+from pathlib import Path
 from typing import Any, ClassVar
 
 from langchain_core.callbacks import (
@@ -17,11 +18,20 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
 )
-from langchain_core.outputs import ChatGenerationChunk
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai.chat_models.base import (
+    _construct_lc_result_from_responses_api,
     _convert_responses_chunk_to_generation_chunk,
 )
+from openai._models import construct_type_unchecked
+from openai.types.responses import Response
+from pydantic import Field
 
+from app.agents.model_retry_policy import (
+    asend_model_request,
+    record_visible_model_text,
+    send_model_request,
+)
 from app.agents.provider_api_mode import parse_provider_api_mode
 from app.agents.provider_capabilities import parse_provider_capabilities
 from app.agents.providers.litellm_chat import (
@@ -29,6 +39,7 @@ from app.agents.providers.litellm_chat import (
     _message_chunk_token,
 )
 from app.agents.providers.litellm_stream_types import (
+    _as_dict,
     _ResponsesToolCall,
     _StreamPartState,
 )
@@ -41,9 +52,11 @@ from app.agents.providers.openai_response_history import (
     _responses_usage_metadata,
     _without_server_state,
 )
+from app.agents.providers.request_parameters import merge_request_parameters
+from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.agents.providers.wire_finalize import (
+    WIRE_EXCLUDED_KEYS,
     finalize_responses_body,
-    finalize_responses_wire,
     responses_send_params,
     responses_wire_profile,
     wire_request_params,
@@ -51,7 +64,7 @@ from app.agents.providers.wire_finalize import (
 from app.agents.sealed_assembly_dispatch import (
     ProviderInvocationPurpose,
     read_sealed_assembly_dispatch,
-    validate_sealed_assembly_dispatch,
+    read_sealed_provider_request,
 )
 from app.agents.upstream_request_trace import (
     apply_upstream_call_details,
@@ -70,6 +83,8 @@ from app.core.turn_execution_scope import (
     get_current_turn_execution_scope,
 )
 from app.runtime.litellm_runtime import litellm, prepare_model_request
+from app.runtime.network_proxy import ProxyRoutes
+from app.runtime.provider_errors import ProviderStreamFailure, classify_provider_failure
 from app.services.mapping.agent_content_mapper import extract_reasoning_summary
 from app.services.mapping.itemized.provider_request import (
     project_ai_message_content,
@@ -88,11 +103,25 @@ DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS = 45.0
 class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
     """LiteLLM Responses API 包装层，保留加密 reasoning 和标准 content blocks。"""
 
+    chatgpt_auth_directory: Path | None = Field(default=None, exclude=True, repr=False)
+    auth_proxy_routes: ProxyRoutes | None = Field(default=None, exclude=True, repr=False)
+
+    _uses_http_handler: ClassVar[bool] = True
     responses_include: ClassVar[list[str]] = ["reasoning.encrypted_content"]
     responses_store: bool = False
     reasoning_items_summary_replay: bool = False
     reasoning_items_encrypted_replay: bool = False
     image_input_replay: bool = False
+
+    @property
+    def _default_params(self) -> dict[str, Any]:
+        """Responses 不继承 Chat 的 n/max_tokens 等参数别名和默认值。"""
+        return {
+            "model": self.model_name or self.model,
+            "timeout": self.request_timeout,
+            "custom_llm_provider": self.custom_llm_provider,
+            **self.model_kwargs,
+        }
 
     def _history_messages(
         self,
@@ -101,11 +130,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         deadline: float | None = None,
     ) -> list[BaseMessage]:
         normalized_messages = _project_tool_history(messages, deadline=deadline)
-        target_capabilities = {"reasoning_items"}
-        if self.reasoning_items_summary_replay:
-            target_capabilities.add("reasoning_summary")
-        if self.reasoning_items_encrypted_replay:
-            target_capabilities.add("encrypted_reasoning_replay")
+        target_capabilities = responses_wire_profile(self).replay_capabilities()
         prepared: list[BaseMessage] = []
         for message in normalized_messages:
             if deadline is not None and time.monotonic() >= deadline:
@@ -129,7 +154,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
 
             projection = project_ai_message_content(
                 message.content,
-                target_provider=self.provider_id,
+                target_source=self.model_source,
                 target_capabilities=target_capabilities,
                 response_metadata=message.response_metadata,
             )
@@ -227,37 +252,24 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
     ) -> dict[str, Any]:
         if stop is not None:
             raise ValueError("Responses API 不支持 stop 参数")
-        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
         payload = responses_send_params(self, kwargs=kwargs)
         payload.update({
-            "stream": True,
+            "stream": self.streaming,
             "include": list(self.responses_include),
             "store": self.responses_store,
         })
-        if binding is not None:
-            native = binding.native_projection
-            if not isinstance(native, Mapping):
-                raise TypeError("source-mismatch: Responses binding 缺少 native projection")
-            request = native.get("request")
-            if not isinstance(request, Mapping):
-                raise TypeError("source-mismatch: native request 必须是 object")
-            if "input" not in request or "tools" not in request:
-                raise TypeError("source-mismatch: native request 缺少 input/tools")
-            # 封存正文（input/tools）与参数合并、SDK Responses 参数映射、
-            # reasoning 清洗与 chatgpt instructions 归并共用唯一 finalize。
+        sealed = read_sealed_provider_request(
+            invocation_purpose=self.invocation_purpose, profile=responses_wire_profile(self),
+            params=wire_request_params(self, payload),
+        )
+        if sealed is not None:
+            # 业务正文已经完成 SDK 参数映射、reasoning 清洗和 instructions 归并。
             if deadline is not None and time.monotonic() >= deadline:
                 raise ResponsesPayloadBuildTimeoutError(
                     "Responses 请求 payload 构造超过时间预算: "
                     f"timeout_seconds={DEFAULT_RESPONSES_PAYLOAD_BUILD_TIMEOUT_SECONDS:g}"
                 )
-            return finalize_responses_wire(
-                input_items=request["input"],
-                tools=request["tools"],
-                params=payload,
-                include=payload["include"],
-                store=payload["store"],
-                merge_system_to_instructions=self.custom_llm_provider == "chatgpt",
-            )
+            return {**{key: value for key, value in payload.items() if key in WIRE_EXCLUDED_KEYS}, **sealed}
         # 只有构建时明确指定 tool_test 才能走原非 Agent 历史输入构造。
         finalized = finalize_responses_body(
             payload,
@@ -295,7 +307,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             and event_item_dict.get("type") == "reasoning"
         ):
             provider_item_id = event_item_dict.get("id")
-            if isinstance(provider_item_id, str) and event_item_dict.get("summary"):
+            if isinstance(provider_item_id, str) and extract_reasoning_summary(event_item_dict.get("summary")):
                 part_state.reasoning_summary_provider_ids.add(provider_item_id)
             output_index = int(event.output_index)
             if current_output_index != output_index:
@@ -342,7 +354,11 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             if block is None:
                 raise RuntimeError("Responses reasoning item 转换失败")
             chunk = ChatGenerationChunk(
-                message=AIMessageChunk(content=[part_state.decorate(block)])
+                message=AIMessageChunk(
+                    content=[part_state.decorate(block)],
+                    response_metadata={"model_source": self.model_source.to_dict()}
+                    if block.get("encrypted_content") and self.model_source is not None else {},
+                ),
             )
             return current_index, current_output_index, current_sub_index, chunk
         if event_type in {"response.completed", "response.incomplete"}:
@@ -358,8 +374,11 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             usage = getattr(response, "usage", None)
             metadata = {
                 "model_provider": "litellm",
+                "status": "incomplete" if event_type == "response.incomplete" else "completed",
+                "incomplete_details": _as_dict(getattr(response, "incomplete_details", None)),
                 "custom_llm_provider": self.custom_llm_provider,
                 "provider_id": self.provider_id,
+                "model_source": self.model_source.to_dict() if self.model_source is not None else None,
             }
             chunk = ChatGenerationChunk(
                 message=AIMessageChunk(
@@ -373,10 +392,9 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             )
             return current_index, current_output_index, current_sub_index, chunk
         if event_type in {"response.failed", "error"}:
-            error = RuntimeError(f"LiteLLM Responses 请求失败: {event!r}")
-            mark_provider_failure(error)
-            record_upstream_error(error)
-            raise error
+            data = _as_dict(event)
+            body = _as_dict(_as_dict(data.get("response")).get("error") or data.get("error"))
+            raise ProviderStreamFailure(body or data)
 
         if (
             event_type == "response.output_item.added"
@@ -469,41 +487,27 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
 
         if event_type in {
             "response.reasoning_summary_part.added",
-            "response.reasoning_summary_text.delta",
             "response.reasoning_summary_part.done",
         }:
+            # 分片边界不携带 delta；避免 SDK 注入会被当成历史摘要的占位块。
+            return current_index, current_output_index, current_sub_index, None
+        if event_type == "response.reasoning_summary_text.delta":
+            delta = event.delta
+            if not isinstance(delta, str) or not delta:
+                return current_index, current_output_index, current_sub_index, None
             provider_item_id = getattr(event, "item_id", None)
+            block: dict[str, Any] = {
+                "type": "reasoning",
+                "content": [{"type": "reasoning_text", "text": delta}],
+                "summary": [{"index": event.summary_index, "type": "summary_text", "text": delta}],
+            }
             if isinstance(provider_item_id, str):
                 part_state.reasoning_summary_provider_ids.add(provider_item_id)
-            if event_type == "response.reasoning_summary_text.delta":
-                delta = getattr(event, "delta", None)
-                if not isinstance(delta, str) or not delta:
-                    return (
-                        current_index,
-                        current_output_index,
-                        current_sub_index,
-                        None,
-                    )
-                block: dict[str, Any] = {
-                    "type": "reasoning",
-                    "content": [
-                        {
-                            "type": "reasoning_text",
-                            "text": delta,
-                        }
-                    ],
-                }
-                if isinstance(provider_item_id, str):
-                    block["id"] = provider_item_id
-                chunk = ChatGenerationChunk(
-                    message=AIMessageChunk(content=[part_state.decorate(block)])
-                )
-                return (
-                    current_index,
-                    current_output_index,
-                    current_sub_index,
-                    chunk,
-                )
+                block["id"] = provider_item_id
+            chunk = ChatGenerationChunk(
+                message=AIMessageChunk(content=[part_state.decorate(block)])
+            )
+            return current_index, current_output_index, current_sub_index, chunk
 
         # TODO: langchain-openai 暴露 Responses 事件转换公共 API 后移除私有 helper。
         (
@@ -532,6 +536,148 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
             generation_chunk,
         )
 
+    def _complete_response(self, response: object, schema: Any) -> ChatResult:
+        """完整响应复用官方消息／工具／usage 转换，再进入原 canonical 归一化。"""
+        body = _as_dict(response)
+        if body.get("status") not in {"completed", "incomplete"}:
+            raise ValueError(f"Responses 完整响应缺少有效终态: {body.get('status')!r}")
+        # 采用 OpenAI 客户端自身的响应解码，避免在 LiteLLM 解码后追加更严的重校验。
+        # TODO: OpenAI 提供公共响应解码 API 后替换这个 SDK 私有入口。
+        parsed = construct_type_unchecked(value=body, type_=Response)
+        # TODO: langchain-openai 提供公共完整响应转换 API 后替换私有 helper。
+        result = _construct_lc_result_from_responses_api(parsed, schema=schema, output_version="responses/v1")
+        for generation in result.generations:
+            generation.message.response_metadata.update(
+                status=body["status"], incomplete_details=body.get("incomplete_details"),
+            )
+        record_upstream_response(body)
+        return self._canonicalize_chat_result(result)
+
+    def _record_responses_request(self, payload: dict[str, Any], *, asynchronous: bool) -> None:
+        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
+        record_upstream_request(
+            request=payload, model=self.model, provider=self.custom_llm_provider,
+            api_base=self.api_base, call_type="aresponses" if asynchronous else "responses",
+            dispatch_ref=binding.reference if binding is not None else None,
+            resource_refs=binding.resource_refs if binding is not None else (),
+        )
+
+    def _prepare_responses_request(self, payload: dict[str, Any], *, asynchronous: bool) -> None:
+        prepare_model_request()
+        payload["client"] = self._provider_http_client(is_async=asynchronous)
+        payload["max_retries"] = payload["num_retries"] = 0
+
+    def _record_responses_error(self, error: Exception, payload: dict[str, Any]) -> None:
+        mark_provider_failure(error, secrets=(self.api_key, payload.get("api_key")), diagnostic_logger=logger)
+        classify_provider_failure(error)
+        record_upstream_error(error)
+
+    def _send_responses(self, payload: dict[str, Any]) -> Any:
+        self._prepare_responses_request(payload, asynchronous=False)
+        self._prepare_oauth_request(payload)
+
+        def send() -> Any:
+            self._record_responses_request(payload, asynchronous=False)
+            try:
+                return litellm.responses(**payload)
+            except ScopeCancelledError:
+                raise
+            except Exception as error:
+                self._record_responses_error(error, payload)
+                raise
+
+        return send_model_request(send, limit=1 + int(self.max_retries or 0), delay=0.5)
+
+    async def _asend_responses(self, payload: dict[str, Any], *, stream: bool) -> Any:
+        self._prepare_responses_request(payload, asynchronous=True)
+        if self.chatgpt_auth_directory is not None:
+            await asyncio.to_thread(self._prepare_oauth_request, payload)
+
+        async def send() -> Any:
+            self._record_responses_request(payload, asynchronous=True)
+            try:
+                request = litellm.aresponses(**payload)
+                return await request if stream else await self._await_nonstream_response(request)
+            except ScopeCancelledError:
+                raise
+            except Exception as error:
+                self._record_responses_error(error, payload)
+                raise
+
+        limit = 1 + int(self.max_retries or 0)
+        if not stream:
+            return await asend_model_request(send, limit=limit, delay=0.5)
+        provider_id = self.provider_id or self.custom_llm_provider or "<unknown>"
+        open_timeout = asyncio.timeout(DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS)
+        try:
+            async with open_timeout:
+                return await asend_model_request(send, limit=limit, delay=0.5)
+        except TimeoutError as error:
+            if not open_timeout.expired():
+                raise
+            logger.warning(
+                "Responses provider stream open timeout: provider=%s model=%s timeout_seconds=%s",
+                provider_id, self.model, DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS,
+            )
+            timeout_error = ResponsesStreamOpenTimeoutError(
+                "Responses provider 在有限时间内未建立事件流: "
+                f"provider={provider_id} model={self.model} "
+                f"timeout_seconds={DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS:g}"
+            )
+            self._record_responses_error(timeout_error, payload)
+            raise timeout_error from error
+
+    def _prepare_oauth_request(self, payload: dict[str, Any]) -> None:
+        if self.chatgpt_auth_directory is None:
+            return
+        from app.runtime.chatgpt_auth import prepare_chatgpt_oauth
+
+        if self.auth_proxy_routes is None:
+            raise ValueError("ChatGPT OAuth 缺少所属 Provider 的网络路由")
+        credential = prepare_chatgpt_oauth(self.chatgpt_auth_directory, routes=self.auth_proxy_routes)
+        headers = {key: value for key, value in (payload.get("extra_headers") or {}).items()
+                   if key.casefold() not in {"authorization", "chatgpt-account-id"}}
+        headers["Authorization"] = "Bearer " + credential.access_token
+        if credential.account_id:
+            headers["ChatGPT-Account-ID"] = credential.account_id
+        payload["api_key"], payload["extra_headers"] = credential.access_token, headers
+
+    def _generate(
+        self, messages: list[BaseMessage], stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None, stream: bool | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        if stream is not None and stream != self.streaming:
+            raise ValueError("stream 不能改写已配置的 api_mode.streaming")
+        if self.streaming:
+            return super()._generate(messages, stop=stop, run_manager=run_manager, stream=stream, **kwargs)
+        payload = self._responses_payload(messages, stop, kwargs)
+        response = self._send_responses(payload)
+        try:
+            return self._complete_response(response, kwargs.get("response_format"))
+        except Exception as error:
+            self._record_responses_error(error, payload)
+            raise
+
+    async def _agenerate(
+        self, messages: list[BaseMessage], stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None, stream: bool | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        if stream is not None and stream != self.streaming:
+            raise ValueError("stream 不能改写已配置的 api_mode.streaming")
+        if self.streaming:
+            return await super()._agenerate(messages, stop=stop, run_manager=run_manager, stream=stream, **kwargs)
+        payload = self._responses_payload(messages, stop, kwargs)
+        response = await self._asend_responses(payload, stream=False)
+        try:
+            result = self._complete_response(response, kwargs.get("response_format"))
+        except Exception as error:
+            self._record_responses_error(error, payload)
+            raise
+        await self._publish_nonstream_result(result, run_manager)
+        return result
+
     def _stream(
         self,
         messages: list[BaseMessage],
@@ -540,30 +686,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
         payload = self._responses_payload(messages, stop, kwargs)
-        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
-        validate_sealed_assembly_dispatch(
-            invocation_purpose=self.invocation_purpose,
-            profile=responses_wire_profile(self),
-            wire_request=wire_request_params(self, payload),
-        )
-        prepare_model_request()
-        record_upstream_request(
-            request=payload,
-            model=self.model,
-            provider=self.custom_llm_provider,
-            api_base=self.api_base,
-            call_type="responses",
-            dispatch_ref=binding.reference if binding is not None else None,
-            resource_refs=binding.resource_refs if binding is not None else (),
-        )
-        try:
-            stream = litellm.responses(**payload)
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            mark_provider_failure(error)
-            record_upstream_error(error)
-            raise
+        stream = self._send_responses(payload)
         apply_upstream_call_details(stream)
         current_index = current_output_index = current_sub_index = -1
         part_state = _StreamPartState()
@@ -574,8 +697,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         except ScopeCancelledError:
             raise
         except Exception as error:
-            mark_provider_failure(error)
-            record_upstream_error(error)
+            self._record_responses_error(error, payload)
             raise
         terminal_received = False
         while True:
@@ -587,15 +709,13 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                         "Responses 流协议错误: EOF 前未收到 "
                         "response.completed/response.incomplete terminal event"
                     )
-                    mark_provider_failure(error)
-                    record_upstream_error(error)
+                    self._record_responses_error(error, payload)
                     raise error
                 break
             except ScopeCancelledError:
                 raise
             except Exception as error:
-                mark_provider_failure(error)
-                record_upstream_error(error)
+                self._record_responses_error(error, payload)
                 raise
             try:
                 (
@@ -612,15 +732,14 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                     original_schema=original_schema,
                 )
             except Exception as error:
-                mark_provider_failure(error)
-                record_upstream_error(error)
+                self._record_responses_error(error, payload)
                 raise
             if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
                 terminal_received = True
             if generation_chunk is None:
                 continue
             if (
-                self._message_chunk_has_semantic_delta(generation_chunk.message)
+                message_chunk_has_semantic_delta(generation_chunk.message)
                 and delta_sink is not None
             ):
                 raise RuntimeError(
@@ -642,6 +761,9 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         """通过 LiteLLM 流式调用 Responses，并补上 done reasoning 密文。"""
+        # 建流失败也要消费本次 run，不让模型方案的后继候选领取已失败的身份。
+        delta_sink = get_current_model_delta_sink()
+        model_call_id = resolve_model_run_id(delta_sink, run_manager)
         # 历史投影和 Responses payload 构造可能遍历很长的会话/附件记录。
         # 不能在 Agent 事件循环中同步执行，否则首个模型事件前会阻塞
         # watchdog、heartbeat 与 SSE；将其放到线程中，但仍由上层有限预算收敛。
@@ -674,56 +796,12 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                 f"timeout_seconds={DEFAULT_RESPONSES_PAYLOAD_BUILD_TIMEOUT_SECONDS:g}"
             ) from error
         provider_id = self.provider_id or self.custom_llm_provider or "<unknown>"
-        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
         logger.info(
             "Responses provider stream open begin: provider=%s model=%s",
             provider_id,
             self.model,
         )
-        validate_sealed_assembly_dispatch(
-            invocation_purpose=self.invocation_purpose,
-            profile=responses_wire_profile(self),
-            wire_request=wire_request_params(self, raw_payload),
-        )
-        prepare_model_request()
-        open_timeout = asyncio.timeout(DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS)
-        record_upstream_request(
-            request=raw_payload,
-            model=self.model,
-            provider=self.custom_llm_provider,
-            api_base=self.api_base,
-            call_type="aresponses",
-            dispatch_ref=binding.reference if binding is not None else None,
-            resource_refs=binding.resource_refs if binding is not None else (),
-        )
-        try:
-            async with open_timeout:
-                stream = await litellm.aresponses(**raw_payload)
-        except TimeoutError as error:
-            if not open_timeout.expired():
-                mark_provider_failure(error)
-                record_upstream_error(error)
-                raise
-            logger.warning(
-                "Responses provider stream open timeout: provider=%s model=%s "
-                "timeout_seconds=%s",
-                provider_id,
-                self.model,
-                DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS,
-            )
-            timeout_error = ResponsesStreamOpenTimeoutError(
-                "Responses provider 在有限时间内未建立事件流: "
-                f"provider={provider_id} model={self.model} "
-                f"timeout_seconds={DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS:g}"
-            )
-            record_upstream_error(timeout_error)
-            raise timeout_error from error
-        except ScopeCancelledError:
-            raise
-        except Exception as error:
-            mark_provider_failure(error)
-            record_upstream_error(error)
-            raise
+        stream = await self._asend_responses(raw_payload, stream=True)
         apply_upstream_call_details(stream)
         logger.info(
             "Responses provider stream open complete: provider=%s model=%s",
@@ -733,8 +811,6 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         original_schema = kwargs.get("response_format")
         current_index = current_output_index = current_sub_index = -1
         part_state = _StreamPartState()
-        delta_sink = get_current_model_delta_sink()
-        model_call_id = resolve_model_run_id(delta_sink, run_manager)
         scope = get_current_turn_execution_scope()
         signal = scope.effective_cancellation_signal if scope else None
 
@@ -753,8 +829,7 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
         except ScopeCancelledError:
             raise
         except Exception as error:
-            mark_provider_failure(error)
-            record_upstream_error(error)
+            self._record_responses_error(error, raw_payload)
             raise
         terminal_received = False
         async with cancelable_stream:
@@ -768,15 +843,13 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                             "Responses 流协议错误: EOF 前未收到 "
                             "response.completed/response.incomplete terminal event"
                         )
-                        mark_provider_failure(error)
-                        record_upstream_error(error)
+                        self._record_responses_error(error, raw_payload)
                         raise error
                     break
                 except ScopeCancelledError:
                     raise
                 except Exception as error:
-                    mark_provider_failure(error)
-                    record_upstream_error(error)
+                    self._record_responses_error(error, raw_payload)
                     raise
                 if scope is not None:
                     scope.raise_if_cancelled()
@@ -795,15 +868,14 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                         original_schema=original_schema,
                     )
                 except Exception as error:
-                    mark_provider_failure(error)
-                    record_upstream_error(error)
+                    self._record_responses_error(error, raw_payload)
                     raise
                 if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
                     terminal_received = True
                 if generation_chunk is None:
                     continue
                 if (
-                    self._message_chunk_has_semantic_delta(generation_chunk.message)
+                    message_chunk_has_semantic_delta(generation_chunk.message)
                     and delta_sink is not None
                 ):
                     if model_call_id is None:
@@ -813,6 +885,8 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                             generation_chunk.message,
                             model_call_id=model_call_id,
                         )
+                if delta_sink is not None:
+                    record_visible_model_text(generation_chunk.message.text)
                 if run_manager:
                     await run_manager.on_llm_new_token(
                         _message_chunk_token(generation_chunk.message),
@@ -828,23 +902,33 @@ def build_openai_responses_model(
     request_options: dict[str, Any],
     prompt_cache_key: str | None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
+    chatgpt_auth_directory: Path | None = None,
 ) -> BoxteamOpenAIResponsesModel:
     api_mode = parse_provider_api_mode(provider)
     if api_mode.protocol != "responses":
         raise ValueError(
             "build_openai_responses_model 只接受 api_mode.protocol='responses'"
         )
-    request_parameters: dict[str, Any] = {}
-    for name in ("temperature", "top_p", "max_output_tokens"):
-        if name in runtime_config:
-            request_parameters[name] = runtime_config[name]
-    request_parameters.update(request_options.get("overrides") or {})
+    if api_mode.streaming and not litellm.utils.supports_native_streaming(
+        model=provider["model"], custom_llm_provider=provider["custom_llm_provider"],
+    ):
+        # 显式选择流式就必须发送流式；SDK 对公共目录未知的模型会擅自改成完整响应再伪造事件。
+        # TODO: LiteLLM 提供逐调用禁用 fake stream 的选项后，替换这项 SDK 内存注册。
+        prefix = provider["custom_llm_provider"] + "/"
+        litellm.register_model({prefix + provider["model"].removeprefix(prefix): {
+            "litellm_provider": provider["custom_llm_provider"], "supports_native_streaming": True,
+        }})
+    request_parameters = merge_request_parameters(
+        request_options.get("parameters", {}),
+        {key: runtime_config[key] for key in ("temperature", "top_p", "max_output_tokens") if key in runtime_config},
+        protocol=api_mode.protocol,
+    )
     if provider["custom_llm_provider"] == "chatgpt":
         if prompt_cache_key is not None:
             request_parameters["litellm_session_id"] = prompt_cache_key
     elif api_mode.request_features.prompt_cache_key:
         request_parameters["prompt_cache_key"] = (
-            prompt_cache_key or f"boxteam:{provider['id']}"
+            prompt_cache_key or f"boxteam:{provider['provider_id']}:{provider['model_id']}"
         )
 
     responses_include = (
@@ -860,13 +944,16 @@ def build_openai_responses_model(
         api_base=provider.get("endpoint"),
         extra_headers=request_options.get("default_headers") or None,
         custom_llm_provider=provider["custom_llm_provider"],
-        max_retries=3,
-        streaming=True,
+        max_retries=0 if invocation_purpose in {"model_test", "derived", "compaction"} else 3,
+        streaming=api_mode.streaming,
+        disable_streaming=not api_mode.streaming,
         model_kwargs=request_parameters,
-        provider_id=provider.get("id"),
+        provider_id=provider.get("provider_id"),
         responses_include=responses_include,
         reasoning_items_summary_replay=api_mode.supports_reasoning.reasoning_items_summary,
         reasoning_items_encrypted_replay=api_mode.supports_reasoning.reasoning_items_encrypted_content,
         image_input_replay="image_input" in parse_provider_capabilities(provider),
-        no_proxy=bool(request_options.get("no_proxy")),
+        proxy_routes=provider["proxy_routes"],
+        chatgpt_auth_directory=chatgpt_auth_directory,
+        auth_proxy_routes=provider.get("auth_proxy_routes"),
     )

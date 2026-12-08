@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from copy import deepcopy
 
 import pytest
 
 from app.core.job_event_bus import EventType
+from app.schemas.internal_v2.message_stream import TranscriptSettledDTO
 from tests.integration.backend.sessions.test_persistent_task_notifications import _input
 from tests.integration.backend.sessions.test_persistent_tasks import (
     ROOT,
@@ -48,7 +50,9 @@ async def _event_runs(case: ModelReplayCase, task: dict, count: int) -> list[dic
             runs = response.json()["data"]["items"]
             if len(runs) >= count and all(run["phase"] not in {"pending", "checking", "delivering"} for run in runs):
                 assert len(runs) == count
-                return runs
+                details = [await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}") for run in runs]
+                assert all(detail.status_code == 200 for detail in details)
+                return [detail.json()["data"]["run"] for detail in details]
             await asyncio.sleep(0.02)
 
 
@@ -79,7 +83,9 @@ async def test_user_and_internal_execution_ends_share_original_identity_and_do_n
     assert _input(case, action_call, accepted["job_id"]) == [{"trigger_input": payload}]
     await case.container.job_event_bus.publish(accepted["job_id"], EventType.JOB_COMPLETED, {"session_id": source_id})
     assert await _event_runs(case, task, 1) == [first]
-    assert (await case.client.get(f"{ROOT}/{task['task_id']}/runs")).json()["data"]["items"] == [first]
+    summary, = (await case.client.get(f"{ROOT}/{task['task_id']}/runs")).json()["data"]["items"]
+    assert summary["run_id"] == first["run_id"] and summary["phase"] == first["phase"]
+    assert "trigger_payload" not in summary
 
     internal = await _create(case, _configuration(source_uri, "context_and_run"), "internal-source")
     await case.plan(source_id, [{"content": "内部工作完成。"}])
@@ -114,6 +120,33 @@ async def test_cancelled_execution_publishes_its_original_terminal_outcome(sourc
         after_commit_id=run["trigger_payload"]["commit_id"]).records == ()
     assert run["delivery"]["state"] == "saved" and run["error"] is None
     assert case.call_count(source_id, source_thread) == case.call_count(target_id, target_thread) == 0
+
+
+@pytest.mark.asyncio
+async def test_thread_settles_while_a_check_only_run_is_still_waiting(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, thread_id, uri = await _target(case)
+    task = await _create(case, _configuration(uri, "context_and_run"))
+    barrier = "thread-settles-before-dry-run"
+    case.control.arm_match(barrier, "task.check.started_before_launch", {"task_id": task["task_id"]})
+    run = await _check(case, task, check_only=True)
+    try:
+        await asyncio.to_thread(case.control.acknowledged_match, barrier)
+        await case.plan(session_id, [{"content": "不需要自动化接力的回复。"}])
+        sent = await _send(case, session_id, "请回答一次。")
+        await _job(case, sent["job_id"])
+        store = case.container.message_stream_store
+        history = case.container.session_turn_history_service
+        async with asyncio.timeout(5), aclosing(store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+            read_history_version=lambda: history.transcript_version(session_id, thread_id),
+        )) as records:
+            settled = await anext(record async for record in records if isinstance(record, TranscriptSettledDTO))
+            assert settled.job_id == sent["job_id"]
+    finally:
+        _release_match(case, barrier)
+    checked = await _run(case, task, run, "checked")
+    assert checked["delivery"] is None
 
 
 @pytest.mark.asyncio

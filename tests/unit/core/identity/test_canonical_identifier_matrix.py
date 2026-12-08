@@ -202,7 +202,8 @@ def test_invalid_thread_id_rejected_before_persistence(tmp_path: Path) -> None:
         bad_thread_id = "thr_" + create_uuid_hex().upper()
         with pytest.raises(ValueError):
             store.initialize_main_thread(
-                bad_thread_id, datetime.now(UTC), TEST_THREAD_GRAPH_BINDING
+                bad_thread_id, datetime.now(UTC), TEST_THREAD_GRAPH_BINDING,
+                agent_id="default", model_plan_id="default",
             )
         count = store.connection.execute(
             "SELECT COUNT(*) FROM thread_catalog"

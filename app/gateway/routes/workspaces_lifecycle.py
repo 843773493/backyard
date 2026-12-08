@@ -10,6 +10,7 @@ from typing import Annotated
 from urllib.parse import urlencode
 
 import httpx
+from boxteam_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Body,
@@ -22,15 +23,14 @@ from fastapi import (
 from app.core.backend_identity import validate_backend_id
 from app.core.env import get_project_root
 from app.core.failures import failure_detail
-from app.core.logging_contract import get_runtime_log_root
-from app.core.trace_middleware import get_request_id
+from app.core.logging_layout import get_runtime_log_root
+from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
     verify_gateway_access,
     verify_gateway_token,
 )
 from app.gateway.federation import (
-    build_remote_gateway_connection_id,
     request_remote_gateway_management,
 )
 from app.gateway.federation.policy import require_federation_capability
@@ -42,6 +42,7 @@ from app.gateway.registry import (
 from app.gateway.remote_gateway import register_remote_gateway
 from app.gateway.routes._shared import (
     _directory_listing,
+    directory_failure_detail,
     get_registry,
     get_workspace_runtime_controller,
     resolve_management_directory,
@@ -50,12 +51,7 @@ from app.gateway.routes._shared import (
 from app.gateway.routes.workspaces_managed import _remote_gateway_credential
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.local_workspace import wait_for_workspace_health
-from app.gateway.runtime.port_forwarding import SshPortForwardManager
 from app.gateway.runtime.workspace import WorkspaceRuntime
-from app.gateway.server.port_forwarding import (
-    get_port_forward_manager,
-    port_forward_http_error,
-)
 from app.gateway.ssh_connections import (
     list_ssh_connection_options,
     resolve_ssh_connection_request,
@@ -100,12 +96,18 @@ async def list_local_directories(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
+    filesystem_root: bool = False,
+    show_hidden: bool = True,
+    workspace_add: bool = False,
 ):
     if gateway_connection_id is not None:
         query = urlencode(
             {
                 **({"path": path} if path is not None else {}),
                 **({"base_path": base_path} if base_path is not None else {}),
+                **({"filesystem_root": "true"} if filesystem_root else {}),
+                **({"show_hidden": "false"} if not show_hidden else {}),
+                **({"workspace_add": "true"} if workspace_add else {}),
                 "limit": limit,
             }
         )
@@ -119,32 +121,35 @@ async def list_local_directories(
             )
             listing = GatewayDirectoryListDTO.model_validate(remote_data)
         except LookupError as error:
-            raise HTTPException(status_code=404, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+            raise HTTPException(status_code=404, detail=directory_failure_detail(error)) from error
         except httpx.HTTPStatusError as error:
             status_code = error.response.status_code
             raise HTTPException(
                 status_code=status_code if 400 <= status_code < 500 else 502,
-                detail=failure_detail(error, stage="directory_browse", label="目录浏览失败"),
+                detail=directory_failure_detail(error),
             ) from error
         except (PermissionError, RuntimeError, httpx.HTTPError) as error:
-            raise HTTPException(status_code=502, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+            raise HTTPException(status_code=502, detail=directory_failure_detail(error)) from error
         return APIResponse(data=listing, request_id=request_id)
 
     try:
-        listing = await _directory_listing(request, path, limit=limit, base_path=base_path)
+        listing = await _directory_listing(
+            request, path, limit=limit, base_path=base_path,
+            filesystem_root=filesystem_root, show_hidden=show_hidden, workspace_add=workspace_add,
+        )
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+        raise HTTPException(status_code=400, detail=directory_failure_detail(error)) from error
     except FileNotFoundError as error:
-        raise HTTPException(status_code=404, detail=failure_detail(error, stage="directory_browse", label="目录浏览失败")) from error
+        raise HTTPException(status_code=404, detail=directory_failure_detail(error)) from error
     except PermissionError as error:
         raise HTTPException(
             status_code=403,
-            detail=failure_detail(error, stage="directory_browse", label="目录浏览失败"),
+            detail=directory_failure_detail(error),
         ) from error
     except OSError as error:
         raise HTTPException(
             status_code=400,
-            detail=failure_detail(error, stage="directory_browse", label="目录浏览失败"),
+            detail=directory_failure_detail(error),
         ) from error
     return APIResponse(data=listing, request_id=request_id)
 
@@ -159,11 +164,11 @@ async def list_ssh_connections(
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
 ):
     try:
-        options = await asyncio.to_thread(list_ssh_connection_options, registry)
+        options = await run_sync_shielded(list_ssh_connection_options, registry)
     except (OSError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
     return APIResponse(
-        data=SshConnectionOptionListDTO(items=options),
+        data=SshConnectionOptionListDTO(items=options, config_path=str(Path.home() / ".ssh" / "config")),
         request_id=request_id,
     )
 
@@ -175,6 +180,7 @@ async def list_ssh_connections(
 async def add_local_workspace(
     payload: AddLocalWorkspaceRequest,
     request: Request,
+    controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)],
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
@@ -193,8 +199,8 @@ async def add_local_workspace(
         if payload.backend_url is None:
             await create_direct_managed_workspace(
                 registry=registry,
+                controller=controller,
                 project_root=get_project_root(),
-                log_dir=get_runtime_log_root(),
                 root_path=str(workspace_root),
                 name=payload.name,
                 create_directory=False,
@@ -241,10 +247,12 @@ async def add_local_workspace(
             )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
+    except (OSError, RuntimeError, httpx.HTTPError) as error:
+        raise HTTPException(status_code=500, detail=failure_detail(error, stage="workspace_create", label="工作区挂载失败")) from error
     return APIResponse(
         data=GatewayWorkspaceListDTO(
             active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
+            items=await registry.list_dtos(check_health=False),
         ),
         request_id=request_id,
     )
@@ -260,69 +268,32 @@ async def add_remote_gateway(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
-    port_forward_manager: SshPortForwardManager = Depends(get_port_forward_manager),
 ):
     try:
-        connection = resolve_ssh_connection_request(payload, registry)
+        connection = await run_sync_shielded(resolve_ssh_connection_request, payload, registry, request.app.state.gateway_config.workspaces)
     except (LookupError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     try:
         gateway_config = request.app.state.gateway_config
-        connection_id = build_remote_gateway_connection_id(
+        await register_remote_gateway(
+            registry=registry,
+            log_dir=get_runtime_log_root(),
+            name=payload.name,
             host=connection.host,
             port=connection.port,
             username=connection.username,
+            private_key_path=connection.private_key_path,
+            ssh_config_host=connection.ssh_config_host,
             remote_gateway_port=connection.remote_gateway_port,
+            remote_pair_command=connection.remote_pair_command,
+            activate=False,
+            health_request_timeout_seconds=(
+                gateway_config.gateway_process_health_request_timeout_seconds
+            ),
+            health_poll_interval_seconds=(
+                gateway_config.gateway_process_health_poll_interval_seconds
+            ),
         )
-        previous_commit = registry._last_committed_snapshot
-        previous_revision = registry.registry_revision
-        previous_runtime = registry._remote_gateway_runtimes.get(connection_id)
-        try:
-            await register_remote_gateway(
-                registry=registry,
-                log_dir=get_runtime_log_root(),
-                name=payload.name,
-                host=connection.host,
-                port=connection.port,
-                username=connection.username,
-                private_key_path=connection.private_key_path,
-                ssh_config_host=connection.ssh_config_host,
-                remote_gateway_port=connection.remote_gateway_port,
-                remote_pair_command=connection.remote_pair_command,
-                activate=False,
-                health_request_timeout_seconds=(
-                    gateway_config.gateway_process_health_request_timeout_seconds
-                ),
-                health_poll_interval_seconds=(
-                    gateway_config.gateway_process_health_poll_interval_seconds
-                ),
-            )
-        except BaseException as error:
-            current_runtime = registry._remote_gateway_runtimes.get(connection_id)
-            published = (
-                registry._last_committed_snapshot is not previous_commit
-                and (
-                    registry._state_store is None
-                    or registry.registry_revision > previous_revision
-                )
-                and current_runtime is not None
-                and current_runtime is not previous_runtime
-                and registry.remote_gateway_url(connection_id)
-                == current_runtime.service_urls["workspace_api"]
-            )
-            if not published:
-                raise
-            try:
-                await port_forward_manager.reconcile_workspaces()
-            # 异步对账普通失败附加原错；取消必须传播给请求调用方。
-            except Exception as secondary_error:  # noqa: BLE001
-                note = (
-                    "远程 Gateway 投影已提交，但 SSH 端口转发对账失败: "
-                    f"{secondary_error}"
-                )
-                error.add_note(note)
-            raise
-        await port_forward_manager.reconcile_workspaces()
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(
@@ -366,6 +337,38 @@ async def activate_workspace(
         raise HTTPException(status_code=404, detail=str(error)) from error
     return APIResponse(
         data=ActivateGatewayWorkspaceResultDTO(active_workspace=registry.active_workspace_dto),
+        request_id=request_id,
+    )
+
+
+@router.put(
+    "/api/gateway/workspaces/{workspace_id}/default",
+    response_model=APIResponse[GatewayWorkspaceListDTO],
+)
+async def set_default_workspace(
+    workspace_id: str,
+    request: Request,
+    expected_default_workspace_id: Annotated[str, Body(embed=True)],
+    _: Annotated[str, Depends(verify_gateway_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+) -> APIResponse[GatewayWorkspaceListDTO]:
+    gateway_id, workspace_id = resolve_workspace_key(request, workspace_id, registry)
+    if gateway_id != registry.gateway_id:
+        raise HTTPException(status_code=403, detail="只可设置当前原生 Gateway 的默认工作区")
+    try:
+        await registry.set_default_workspace(workspace_id, expected_default_workspace_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return APIResponse(
+        data=GatewayWorkspaceListDTO(
+            items=await registry.list_dtos(check_health=False),
+            active_workspace=registry.active_workspace_dto,
+        ),
         request_id=request_id,
     )
 
@@ -728,7 +731,6 @@ async def remove_workspace(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
-    port_forward_manager: SshPortForwardManager = Depends(get_port_forward_manager),
     controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)] = None,
 ):
     workspace_key = resolve_workspace_key(request, workspace_id, registry)
@@ -741,14 +743,10 @@ async def remove_workspace(
             )
             if result.status == "blocked":
                 raise HTTPException(status_code=409, detail=result.model_dump(mode="json"))
-        try:
-            await port_forward_manager.remove_workspace(workspace_key)
-        except (LookupError, ValueError, OSError, RuntimeError, httpx.HTTPError) as error:
-            raise port_forward_http_error(
-                error, stage="workspace_remove", permission_status_code=403,
-            ) from error
         if not managed_local:
             registry.remove(workspace_key, owner="manual_crud")
+            if target.connection_kind == "local":
+                await controller.reconcile_registry_dependents()
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=failure_detail(error, stage="workspace_remove", label="工作区删除失败")) from error
     except LookupError as error:

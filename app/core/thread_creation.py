@@ -82,6 +82,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.atomic_fs import (
     atomic_write_bytes as _atomic_write_bytes,
 )
@@ -95,6 +96,7 @@ from app.core.phase_observer import observe_phase
 from app.core.session_catalog_store import (
     SessionCatalogNode,
     SessionCatalogStore,
+    SessionCreationRecord,
     validate_path_budget,
 )
 from app.core.session_control_primitives import (
@@ -108,6 +110,7 @@ from app.core.session_control_store import (
     ThreadCreationRecord,
     validate_thread_id,
 )
+from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import (
     NavigationTopologyGate,
     OperationHolderGate,
@@ -561,30 +564,29 @@ def verify_node_directory(
         return actual_dirs == expected_dir_set and set(actual_files) == expected_file_set and not atomic_temporary_present
 
 
-async def settle_thread_creations_for_deletion(
+async def settle_thread_creations(
     *,
     control: SessionControlStore,
     session_id: str,
     session_dir: Path,
     sessions_root: Path,
     session_gate: SessionLifecycleGate,
+    reason: str,
+    thread_id: str | None = None,
     fork_abort: Callable[[str, ThreadCreationRecord], Awaitable[bool]] | None = None,
 ) -> None:
-    """在删除 gate 外等待原 holder，再按同记录取消无执行者的创建。
-
-    catalog 已整体 deleting，禁止新准入；旧执行者仍可短时取得原 gate
-    完成 publish 拒绝与定点取消。进程退出释放 holder 后，本入口按冻结
-    locator/清单接管取消，不扫盘、不重建或更换创建 identity。
-    """
+    """关闭创建准入后，在 gate 外等待原 holder，再按冻结记录结算未发布的创建。"""
     holders = OperationHolderGate(sessions_root, namespace="thread_creation")
 
     def abort_record(expected: ThreadCreationRecord) -> None:
         key = expected.thread_creation_idempotency_key
         if control.get_thread_creation_record(key) != expected:
-            raise RuntimeError("删除取消的创建 record 在 holder 内变化")
-        control.abort_thread_creation_record(key, "session_deletion_pending")
+            raise RuntimeError("待取消的创建 record 在 holder 内变化")
+        control.abort_thread_creation_record(key, reason)
 
     for pending in await run_sync_shielded(control.list_pending_thread_creations):
+        if thread_id is not None and pending.delegating_thread_id != thread_id:
+            continue
         key = pending.thread_creation_idempotency_key
         async with holders.lock_for(f"{session_id}/{key}"):
             async with session_gate.exclusive(session_id):
@@ -597,7 +599,7 @@ async def settle_thread_creations_for_deletion(
 
             async def abort_fork(current: ThreadCreationRecord) -> bool:
                 if fork_abort is None:
-                    raise RuntimeError("删除 fork child 缺少原资源 owner 清理回调")
+                    raise RuntimeError("取消 fork child 缺少原资源 owner 清理回调")
                 return await fork_abort(session_id, current)
 
             await ThreadCreationService._cleanup_after_failed_publish(
@@ -666,6 +668,7 @@ class ThreadCreationService:
         compute_capability_profile_hash: Callable[..., str],
         gate: NavigationTopologyGate | None = None,
         session_gate: SessionLifecycleGate | None = None,
+        prepared_owner: tuple[SessionCreationRecord, Path] | None = None,
     ) -> None:
         if not isinstance(store, SessionCatalogStore):
             raise TypeError(f"store 必须是 SessionCatalogStore: {store!r}")
@@ -687,6 +690,7 @@ class ThreadCreationService:
             )
         self._store = store
         self._control_store = control_store
+        self._prepared_owner = prepared_owner
         self._sessions_root = sessions_root.expanduser().resolve()
         # service 与 catalog store 必须指向同一物理根（owner session 目录
         # 定位与 catalog locator 一致的前提），不一致 fail fast。
@@ -716,6 +720,11 @@ class ThreadCreationService:
         """Session execution worker 的唯一 control owner 端口。"""
         return self._control_store
 
+    def _assert_archive_open(self, node: SessionCatalogNode, parent_thread_id: str | None) -> None:
+        self._store.require_session_archive_open(node.node_id, node.archived_at, parent_thread_id)
+        if parent_thread_id is not None:
+            self._control_store.require_thread_archive_open(node.node_id, parent_thread_id)
+
     # ------------------------------------------------------------------
     # 公开入口
     # ------------------------------------------------------------------
@@ -737,6 +746,8 @@ class ThreadCreationService:
         before_publish: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
         before_abort: Callable[[ThreadCreationRecord], Awaitable[bool]] | None = None,
         on_published: Callable[[ThreadCreationRecord], Awaitable[None]] | None = None,
+        selection: ThreadSelection | None = None,
+        source_thread_id: str | None = None,
     ) -> ThreadCreationResult:
         """执行（或幂等恢复）一次 child thread 创建（协议见类 docstring）。
 
@@ -744,12 +755,17 @@ class ThreadCreationService:
         时其 UUIDv7 时间戳作为固定 ID 的创建时刻。``delegation_id`` 提供即
         为 delegated child（纳入 preimage 与部分唯一约束）。
         """
-        if purpose not in {"task", "fork"}:
+        if purpose not in {"task", "fork", "workspace_copy"}:
             raise ValueError(f"thread creation purpose 非法: {purpose}")
+        if (purpose == "workspace_copy") != (self._prepared_owner is not None):
+            raise ValueError("导入 Thread 必须属于同一次未发布的会话")
         if purpose == "fork" and (request_intent is None or initial_state != "idle"
                                   or delegation_id is not None or collaboration_member is not None):
             raise ValueError("fork child 必须冻结请求、先完成物化、保持 idle 且没有 delegation/member")
-        if request_intent is not None:
+        if purpose == "workspace_copy":
+            if any(value is not None for value in (fork_delivery_request_id, before_publish, before_abort, on_published)):
+                raise ValueError("导入 Thread 的历史随私有父会话发布，不调用单 Thread Fork")
+        elif request_intent is not None:
             if before_publish is None or before_abort is None:
                 raise ValueError("继承上下文的 child 必须提供物化与清理回调")
             if purpose == "task" and (initial_state != "running" or delegation_id is None):
@@ -787,13 +803,31 @@ class ThreadCreationService:
             # 同一次worker完成准入核对和record/manifest冻结；取消先等原调用结算。
             # TODO(5.4)：业务回调的同步I/O与完整shutdown硬期限仍须沿原owner继续收口。
             def admit() -> tuple[Path, ThreadCreationRecord]:
-                node = self._store.get_node(session_id)
-                self._validate_owner_node(node)
-                session_dir = self._session_dir_for(node)
+                private = self._require_prepared_owner(session_id)
+                node = None
+                if private is None:
+                    node = self._store.get_node(session_id)
+                    self._validate_owner_node(node)
+                    session_dir, main_thread_id = self._session_dir_for(node), node.main_thread_id
+                else:
+                    owner, session_dir = private
+                    main_thread_id = owner.main_thread_id
                 self._validate_control_store_binding(session_dir)
                 self._control_store.verify_matches_catalog_main_thread(
-                    str(node.main_thread_id)
+                    str(main_thread_id)
                 )
+                reference = session_metadata["task_reference"]
+                parent_thread_id = reference.get("parent_thread_id") if delegation_id is not None and isinstance(reference, dict) else None
+                try:
+                    if node is not None:
+                        self._assert_archive_open(node, parent_thread_id)
+                except SessionArchiveConflictError as error:
+                    try:
+                        original = self._control_store.get_thread_creation_record(idempotency_key)
+                    except KeyError:
+                        raise error from None
+                    if original.state == "preparing":
+                        raise
                 # 落盘前先校验路径预算与 artifact 语义：超限/冲突的输入若
                 # 拖到 staging 准备阶段才失败，会留下裸 OSError 与半成品
                 # staging，且 record 已按同 preimage 冻结、重入永久 fail
@@ -829,6 +863,8 @@ class ThreadCreationService:
                         title=str(collaboration_member["title"]),
                     ) if collaboration_member is not None else None),
                     purpose=purpose,
+                    selection=selection,
+                    source_thread_id=source_thread_id,
                     request_intent_json=canonical_json_text(request_intent) if request_intent is not None else None,
                     fork_delivery_request_id=fork_delivery_request_id,
                     task_seed=(
@@ -867,7 +903,8 @@ class ThreadCreationService:
             final_exists = await run_sync_shielded(
                 _thread_path_exists, final_dir, session_id, record.child_thread_id, "locate",
             )
-            if record.request_intent_json is not None and record.state == "preparing":
+            has_fork = record.request_intent_json is not None and record.purpose != "workspace_copy"
+            if has_fork and record.state == "preparing":
                 capture = await run_sync_shielded(self._store.get_fork_source_capture, creation_key=idempotency_key)
                 if capture is not None:
                     request = json.loads(capture.request_json)
@@ -905,7 +942,7 @@ class ThreadCreationService:
                 )
             if final_exists:
                 # rename 后、publish 前崩溃的恢复窗口：目标内容一致才继续。
-                if record.request_intent_json is not None and record.state == "preparing":
+                if has_fork and record.state == "preparing":
                     if before_publish is None:
                         raise RuntimeError("fork child 缺少物化 owner")
                     record = await self._materialize_prepared_fork(
@@ -948,7 +985,7 @@ class ThreadCreationService:
                 session_dir,
                 inventory, record, session_id,
             )
-            if record.request_intent_json is not None:
+            if has_fork:
                 if before_publish is None:
                     raise RuntimeError("fork child 缺少物化 owner")
                 record = await self._materialize_prepared_fork(
@@ -1139,6 +1176,16 @@ class ThreadCreationService:
     def _session_dir_for(self, node: SessionCatalogNode) -> Path:
         locator = str(node.storage_relative_locator)
         return self._sessions_root / locator[len("sessions/") :]
+
+    def _require_prepared_owner(self, session_id: str) -> tuple[SessionCreationRecord, Path] | None:
+        if self._prepared_owner is None:
+            return None
+        record, directory = self._prepared_owner
+        if (record.session_id != session_id or record.workspace_id != self._workspace_id
+                or record.purpose != "workspace_copy" or record.state != "preparing"
+                or self._store.get_creation_record(record.session_creation_idempotency_key) != record):
+            raise RuntimeError(f"导入 Thread 的私有父会话已变化: {session_id}")
+        return record, directory
 
     def _validate_control_store_binding(self, session_dir: Path) -> None:
         """control store 必须绑定 owner session 目录（误绑 fail fast）。"""
@@ -1366,6 +1413,8 @@ class ThreadCreationService:
         published: ThreadCreationRecord | None = None
         publish_error: RuntimeError | None = None
         def publish() -> ThreadCreationRecord:
+            if self._require_prepared_owner(session_id) is not None:
+                return self._control_store.publish_thread_creation_record(idempotency_key, session_id=session_id)
             # fresh 复验：workspace catalog owner 节点必须仍 active
             # （与步骤 1 同一投影口径；不重基、不降级）。catalog
             # deleting → 统一 session_deletion_pending 合同（2.3-D）。
@@ -1382,6 +1431,7 @@ class ThreadCreationService:
                     "节点非 active（创建/删除双顺序红线，fail closed）: "
                     f"session_id={session_id!r}, state={node.state!r}"
                 )
+            self._assert_archive_open(node, record.delegating_thread_id)
             return self._control_store.publish_thread_creation_record(
                 idempotency_key, session_id=session_id
             )
@@ -1389,7 +1439,7 @@ class ThreadCreationService:
         async with self._gate.shared(), self._session_gate.exclusive(session_id):
             try:
                 published = await run_sync_shielded(publish)
-            except SessionDeletionPendingError as error:
+            except (SessionDeletionPendingError, SessionArchiveConflictError) as error:
                 publish_error = error
             except RuntimeError as error:
                 current = await run_sync_shielded(self._control_store.get_thread_creation_record, idempotency_key)
@@ -1423,10 +1473,11 @@ class ThreadCreationService:
         # 清理会进入其它 owner，必须先释放发布 gate。
         assert publish_error is not None
         current = await run_sync_shielded(self._control_store.get_thread_creation_record, idempotency_key)
-        if isinstance(publish_error, SessionDeletionPendingError):
-            # 2.3-D：删除先行的收敛 = 定点清理 + abort（取消原 operation），
+        if isinstance(publish_error, (SessionDeletionPendingError, SessionArchiveConflictError)):
+            # 生命周期关闭后取消原 operation，
             # 错误类型原样传播（调用方据此终止，不换 key 重放）。
-            reason = "session_deletion_pending: " + _thread_failure_detail(
+            code = publish_error.code if isinstance(publish_error, SessionArchiveConflictError) else "session_deletion_pending"
+            reason = code + ": " + _thread_failure_detail(
                 session_id, record.child_thread_id, "publish", publish_error,
             )
             if current.state == "preparing":
@@ -1438,7 +1489,9 @@ class ThreadCreationService:
                     before_abort=before_abort,
                 )
                 await run_sync_shielded(self._control_store.abort_thread_creation_record, idempotency_key, reason)
-            raise SessionDeletionPendingError(reason) from publish_error
+            if isinstance(publish_error, SessionDeletionPendingError):
+                raise SessionDeletionPendingError(reason) from publish_error
+            raise publish_error
         # TODO(8.5): 发布前 RuntimeError 仍按确定性冲突处理；新增可重试错误时明确区分。
         reason = _thread_failure_detail(session_id, record.child_thread_id, "publish", publish_error)
         if current.state != "preparing":
@@ -1492,7 +1545,7 @@ class ThreadCreationService:
         内容 fail closed（不吸收、不误删），record 保持 preparing。
         """
         materialized_rollout = False
-        if record.request_intent_json is not None:
+        if record.request_intent_json is not None and record.purpose != "workspace_copy":
             if before_abort is None:
                 raise RuntimeError("fork child 清理缺少资源 owner 回调")
             materialized_rollout = await before_abort(record)

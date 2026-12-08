@@ -43,7 +43,8 @@ class SessionHarness:
             store = SessionControlStore(tmp_path / name / "session-control.sqlite")
             resources.callback(store.close)
             store.initialize_main_thread(
-                self.main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING
+                self.main_thread_id, DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
+                agent_id="default", model_plan_id="default",
             )
             store.initialize_fence("active", 1)
             gate = SessionLifecycleGate(tmp_path)

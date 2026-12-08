@@ -8,7 +8,7 @@
 1. 单 workspace 按 ``queue_seq`` FIFO 执行；前置失败的后继已由队列层直接终结
    为 ``dependency_failed``，不会乱序或重复应用。
 2. 普通 operation 在 workspace catalog **单一 SQLite 写事务**内重新校验目标
-   node revision / 父节点 active / 无环 / 同名兄弟，提交 node 变更、terminal
+   node revision / 父节点 active / 无环 / 同级文件夹重名，提交 node 变更、terminal
    record 与导航事件 outbox 为同一事务；拒绝路径只提交 terminal reason 与事件，
    node 变更随事务整体回滚。
 3. 递归删除复用 ``SessionSubtreeDeleteService``（其 mark 事务即导航逻辑
@@ -26,14 +26,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from uuid import uuid4
 
-from app.core.failures import report_failure
+from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.core.failures import public_failure_message, report_failure
 from app.core.phase_observer import observe_phase
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import (
@@ -43,8 +45,11 @@ from app.core.session_catalog_store import (
 )
 from app.core.session_catalog_store.contracts import (
     CatalogTransactionHook,
+    SessionCatalogNode,
     SubtreeDeleteRecord,
 )
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
     NavigationMutationQueueOwnerGate,
     NavigationTopologyGate,
@@ -55,6 +60,7 @@ from app.core.session_subtree_delete import (
     SubtreeDeleteWaitTimeout,
 )
 from app.core.sqlite_state import utc_now_text
+from app.services.business.archive_stop import wait_for_archive_stop
 from app.services.business.session_navigation.queue_store import (
     NavigationMutationQueueStore,
     NavigationMutationRecord,
@@ -70,7 +76,7 @@ __all__ = [
 ]
 
 # 删除执行器：以确定性 operation_id 进入**共享**子树删除流。生产装配注入保持
-# JobService 删除 admission 与后台任务预检的版本；未注入时退回 resolver 的共享
+# JobService 准入关闭与统一停止排空的版本；未注入时使用 resolver 的共享
 # ``delete_subtree``（同一删除流，无第二套实现）。
 DeleteRunner = Callable[
     [str, str, CatalogTransactionHook, CatalogTransactionHook],
@@ -117,6 +123,8 @@ class NavigationMutationExecutor:
         path_resolver: SessionCatalogPathResolver,
         gate: NavigationTopologyGate | None = None,
         delete_runner: DeleteRunner | None = None,
+        archive_admission: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
+        stop_for_archive: Callable[[str, str | None], Awaitable[None]] | None = None,
     ) -> None:
         if not isinstance(store, SessionCatalogStore):
             raise TypeError(f"store 必须是 SessionCatalogStore: {store!r}")
@@ -129,11 +137,14 @@ class NavigationMutationExecutor:
         # 因此这里只经 resolver 进入，不另建 delete service 实例。
         self._path_resolver = path_resolver
         self._delete_runner = delete_runner
+        self._archive_admission = archive_admission
+        self._stop_for_archive = stop_for_archive
         self._gate = (
             gate if gate is not None else NavigationTopologyGate(store.sessions_root)
         )
         self._queue_owner_gate = NavigationMutationQueueOwnerGate(store.sessions_root)
         self._owner: NavigationQueueOwner | None = None
+        self._archive_tasks: asyncio.TaskGroup | None = None
 
     @asynccontextmanager
     async def queue_owner(self):
@@ -152,8 +163,16 @@ class NavigationMutationExecutor:
                 )
             self._owner = owner
             try:
-                yield owner
+                async with asyncio.TaskGroup() as tasks:
+                    self._archive_tasks = tasks
+                    yield owner
+            except ExceptionGroup as error:
+                # 单个故障沿用导航 worker 的原错误类型，多项故障保留整组。
+                if len(error.exceptions) == 1:
+                    raise error.exceptions[0] from None
+                raise
             finally:
+                self._archive_tasks = None
                 self._owner = None
 
     def _require_owner(self) -> NavigationQueueOwner:
@@ -175,8 +194,7 @@ class NavigationMutationExecutor:
     async def execute_next(self) -> NavigationExecutionOutcome | None:
         """执行下一条 runnable operation；None 表示队列已无可执行项。
 
-        只有最早非终态 operation 可以成为 candidate；claim 若发现队首变化，本轮
-        不跳到后继项。
+        已登记的归档让出队首，无冲突且无未完成依赖的后继保持领取顺序。
         """
         self._require_owner()
         with self._store.read_transaction() as connection:
@@ -205,13 +223,17 @@ class NavigationMutationExecutor:
         """持有 OS owner lock 后按新 generation 接管旧 worker 的 running 行。"""
         owner = self._require_owner()
         with self._store.write_transaction() as connection:
-            return self._queue.recover_in_flight(
+            recovered = self._queue.recover_in_flight(
                 connection,
                 workspace_id=self._workspace_id,
                 owner_id=owner.owner_id,
                 owner_generation=owner.generation,
                 now=utc_now_text(),
             )
+            archives = self._queue.running_archives(connection, self._workspace_id)
+        for record in archives:
+            self._schedule_archive(record)
+        return recovered
 
     async def recover_pending_subtree_deletes(self) -> list[SubtreeDeleteResult]:
         """恢复不再由 queued/running 导航 operation 驱动的删除 settlement。"""
@@ -269,7 +291,72 @@ class NavigationMutationExecutor:
             return await self._execute_empty_folder_delete(record)
         if record.kind in ("delete_folder", "delete_session"):
             return await self._execute_delete(record)
+        if record.kind == "archive_session":
+            return await self._begin_archive(record)
         return await self._execute_node_mutation(record)
+
+    async def _begin_archive(self, record: NavigationMutationRecord) -> NavigationExecutionOutcome:
+        session_id = str(record.target_node_id)
+        try:
+            async with self._node_mutation_admission(record):
+                with self._store.write_transaction() as connection:
+                    claimed = self._claim(connection, record)
+                    if claimed is None:
+                        raise NavigationSkipped(record.operation_id)
+                    node = self._store.check_session_archival(
+                        connection, session_id, expected_revision=int(record.params["expected_revision"]), archived=True,
+                    )
+                    if node.archived_at is not None:
+                        terminal = self._finish(connection, claimed, state="committed", result_node_id=session_id,
+                                                affected=[session_id], result_node_revision=node.revision)
+                        return self._terminal_outcome(terminal)
+        except (KeyError, ValueError, RuntimeError) as error:
+            if isinstance(error, (NavigationSkipped, NavigationQueueOwnerError)):
+                raise
+            return self._reject(record, error)
+        self._schedule_archive(claimed)
+        self._notify_directory(session_id)
+        return NavigationExecutionOutcome(record=claimed, settled=False)
+
+    def _schedule_archive(self, record: NavigationMutationRecord) -> None:
+        if self._archive_tasks is None:
+            raise NavigationQueueOwnerError("归档缺少导航 worker 生命周期")
+        self._archive_tasks.create_task(self._complete_archive(record), name=f"archive:{record.operation_id}")
+
+    def _notify_directory(self, session_id: str) -> None:
+        SessionControlStore.notify_thread_directory_change(
+            self._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
+        )
+
+    async def _complete_archive(self, record: NavigationMutationRecord) -> None:
+        session_id = str(record.target_node_id)
+        if self._stop_for_archive is None:
+            raise NavigationQueueOwnerError("会话归档未绑定停止 owner")
+        async def note_waiting() -> None:
+            with self._store.write_transaction() as connection:
+                self._queue.note_archive_waiting(connection, record, now=utc_now_text())
+            self._notify_directory(session_id)
+
+        try:
+            await wait_for_archive_stop(self._stop_for_archive(session_id, None), note_waiting)
+            await observe_phase(record.operation_id, "navigation.archive.stopped", details={"session_id": session_id})
+            async with self._node_mutation_admission(record):
+                with self._store.write_transaction() as connection:
+                    current = self._require_live(connection, record)
+                    if current is None:
+                        raise NavigationSkipped(record.operation_id)
+                    changed, node = self._apply_node_change(
+                        connection, current, None, int(record.params["expected_revision"]),
+                    )
+                    self._finish(connection, current, state="committed", result_node_id=node.node_id,
+                                 affected=changed, result_node_revision=node.revision)
+        except NavigationQueueOwnerError:
+            raise
+        except Exception as error:
+            logger.exception("会话归档未完成: operation_id=%s, session_id=%s", record.operation_id, session_id)
+            async with self._node_mutation_admission(record):
+                self._reject(record, error, claim=False)
+        self._notify_directory(session_id)
 
     # ------------------------------------------------------------------
     # 普通 node mutation（create/rename/move）：单事务提交
@@ -280,9 +367,9 @@ class NavigationMutationExecutor:
         record: NavigationMutationRecord,
     ) -> NavigationExecutionOutcome:
         """topology exclusive 内领取、变更 node、写 terminal 与事件（同一事务）。"""
-        # 锁序固定：topology exclusive → 至多一个 SQLite 写事务。
-        async with self._gate.exclusive():
-            try:
+        changed_session = None
+        try:
+            async with self._node_mutation_admission(record):
                 with self._store.write_transaction() as connection:
                     # 领取、node 变更、终态 record 与事件 outbox 在**同一**写事务内
                     # 提交。备份 generation 按事务推进；导航 triggers 按实际变化的
@@ -310,27 +397,31 @@ class NavigationMutationExecutor:
                             ),
                         )
                     else:
-                        affected, result_node_id = change
-                        result_node_revision = self._node_revision(
-                            connection, result_node_id
-                        )
+                        affected, node = change
+                        if node.kind == "session" and node.revision != expected_revision:
+                            changed_session = node.node_id
                         terminal = self._finish(
                             connection,
                             claimed,
                             state="committed",
-                            result_node_id=result_node_id,
-                            result_node_revision=result_node_revision,
+                            result_node_id=node.node_id,
+                            result_node_revision=node.revision,
                             affected=affected,
                         )
-                return NavigationExecutionOutcome(record=terminal, settled=True)
-            except NavigationSkipped:
-                # 本轮被其它 owner 抢先：不是业务拒绝，绝不可在下面被归类为
-                # RuntimeError 而误写成 rejected 终态。领取事务已整体回滚。
-                raise
-            except NavigationQueueOwnerError:
-                raise
-            except (KeyError, ValueError, RuntimeError) as error:
-                return self._reject(record, error)
+        except (NavigationSkipped, NavigationQueueOwnerError):
+            raise
+        except (KeyError, ValueError, RuntimeError) as error:
+            return self._reject(record, error)
+        if changed_session is not None:
+            self._notify_directory(changed_session)
+        return NavigationExecutionOutcome(record=terminal, settled=True)
+
+    def _node_mutation_admission(self, record: NavigationMutationRecord) -> AbstractAsyncContextManager[None]:
+        if record.kind in ("archive_session", "restore_session"):
+            if self._archive_admission is None:
+                raise RuntimeError("会话归档未绑定执行准入")
+            return self._archive_admission(str(record.target_node_id))
+        return self._gate.exclusive()
 
     def _apply_node_change(
         self,
@@ -338,8 +429,8 @@ class NavigationMutationExecutor:
         record: NavigationMutationRecord,
         parent_node_id: str | None,
         expected_revision: int | None,
-    ) -> tuple[list[str], str] | None:
-        """在同一事务内应用 node 变更；返回 (受影响 node ID, 结果 node ID)。"""
+    ) -> tuple[list[str], SessionCatalogNode] | None:
+        """在同一事务内应用 node 变更，返回受影响 ID 和结果节点。"""
         if record.kind == "create_folder":
             created = self._store.create_folder(
                 record.reserved_node_id,
@@ -348,7 +439,17 @@ class NavigationMutationExecutor:
                 str(record.params["name"]),
                 connection=connection,
             )
-            return [created.node_id], created.node_id
+            return [created.node_id], created
+        if record.kind in ("archive_session", "restore_session"):
+            updated = self._store.set_session_archived(
+                connection, record.target_node_id,
+                expected_revision=int(record.params["expected_revision"]),
+                archived=record.kind == "archive_session",
+            )
+            affected = [updated.node_id]
+            if updated.parent_node_id is not None:
+                affected.append(updated.parent_node_id)
+            return affected, updated
         if record.kind == "rename_node":
             updated = self._store.apply_navigation_mutation(
                 record.target_node_id,
@@ -356,7 +457,7 @@ class NavigationMutationExecutor:
                 new_display_name=str(record.params["name"]),
                 connection=connection,
             )
-            return [updated.node_id], updated.node_id
+            return [updated.node_id], updated
         if record.kind == "auto_title_session":
             updated = self._store.apply_auto_title_mutation(
                 record.target_node_id,
@@ -367,7 +468,7 @@ class NavigationMutationExecutor:
             )
             if updated is None:
                 return None
-            return [updated.node_id], updated.node_id
+            return [updated.node_id], updated
         if record.kind == "move_node":
             updated = self._store.apply_navigation_mutation(
                 record.target_node_id,
@@ -378,7 +479,7 @@ class NavigationMutationExecutor:
             affected = [updated.node_id]
             if parent_node_id is not None:
                 affected.append(parent_node_id)
-            return affected, updated.node_id
+            return affected, updated
         raise RuntimeError(f"executor 不处理的 operation kind: {record.kind}")
 
     # ------------------------------------------------------------------
@@ -597,6 +698,8 @@ class NavigationMutationExecutor:
                 detail += f", winerror={winerror}"
         elif isinstance(error, sqlite3.Error):
             detail += f", sqlite_errorcode={getattr(error, 'sqlite_errorcode', None)}"
+        if reason := public_failure_message(error):
+            detail += f", reason={reason}"
         detail = report_failure(error, detail=detail, diagnostic_logger=logger)
         with self._store.write_transaction() as connection:
             self._queue.require_owner_generation(
@@ -824,7 +927,8 @@ class NavigationMutationExecutor:
         """
         if record.kind == "create_folder":
             return None
-        dependency = self._predecessor_for(connection, record)
+        dependency = (None if record.kind in ("archive_session", "restore_session")
+                      else self._predecessor_for(connection, record))
         if dependency is not None and dependency.result_node_id == record.target_node_id:
             if dependency.result_node_revision is None:
                 raise RuntimeError(
@@ -881,15 +985,6 @@ class NavigationMutationExecutor:
             return None
         return max(matching, key=lambda item: item.queue_seq)
 
-    @staticmethod
-    def _node_revision(connection: sqlite3.Connection, node_id: str) -> int:
-        row = connection.execute(
-            "SELECT revision FROM nodes WHERE node_id = ?", (node_id,)
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"会话目录节点不存在: {node_id}")
-        return int(row[0])
-
     def _resolve_parent(
         self,
         connection: sqlite3.Connection,
@@ -931,6 +1026,8 @@ class NavigationMutationExecutor:
 
 
 def _error_code(error: Exception) -> str:
+    if isinstance(error, SessionArchiveConflictError):
+        return error.code
     if isinstance(error, SubtreeDeleteWaitTimeout):
         return "delete_wait_timeout"
     if isinstance(error, SessionDeletionPendingError):

@@ -12,14 +12,17 @@ from fastapi.testclient import TestClient
 from app.api.deps import (
     get_browser_resource_owner,
     get_terminal_resource_owner,
+    get_workspace_service,
     verify_local_token,
 )
 from app.api.resources import router
 from app.core.path_utils import workspace_context
 from app.core.trace_middleware import TraceMiddleware
+from app.core.workspace_identity import bind_workspace_id
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
@@ -114,6 +117,10 @@ def _resource_api_test_client(
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_terminal_resource_owner] = _owner_dependency(terminal_owner, terminal_root)
     app.dependency_overrides[get_browser_resource_owner] = _owner_dependency(browser_owner, browser_root)
+    if browser_root is not None:
+        bind_workspace_id(browser_root, WORKSPACE_ID)
+        workspace = WorkspaceService(config_service=Mock(), workspace_root=browser_root)
+        app.dependency_overrides[get_workspace_service] = lambda: workspace
     app.dependency_overrides[verify_local_token] = lambda: "authenticated-test"
     try:
         with TestClient(app, headers={"X-BoxTeam-Workspace-Id": WORKSPACE_ID}) as client:

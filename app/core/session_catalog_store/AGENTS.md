@@ -47,8 +47,8 @@ creation record journal（`creation_journal.py`）、fork source capture journal
 - 不得改动 `write_transaction` 的事务边界与 `_bump_generation` 在 COMMIT 前的无条件调用
   顺序（8.1-F 缓存失效与 10.3b 的 `current_generation()` 正确性依赖此不变量）。
 - 不得在 `_initialize` 内把权威表当空表重建；缺表/版本未知必须 fail-closed。
-- 当前v11将实际capture坐标及其journal绑定hash保存在原`fork_source_captures.source_point_json`；
-  创建请求preimage仍不可变。`upgrade_v10.py`只显式转换一份完整v10库的一致副本，
+- v11 起将实际 capture 坐标及其 journal 绑定 hash 保存在 `fork_source_captures.source_point_json`。v14 起 nodes 不保存 Agent 或模型方案，Thread 选择由会话控制库负责。创建 journal 保留冻结的初始 Agent 和模型方案；v16 起也冻结模型缓存路由 ID。同存储域的 Fork 继承来源值，跨域导入以新 Session ID 起算，不持有来源目录或导航依赖。v13 的 nodes 选择字段、v12 的 `current_model_json` 和 v10/v11 的 `current_provider_id` 仅供显式版本转换核验。
+  创建请求preimage在普通运行时不可变；固定实验来源 `bf0f2e1d9d037efcb0210c458fa157fb4d54a27a` 的 v11→v12 停写转换经用户授权可把 Provider 转为同 Provider 的 default 模型并重算创建 preimage，须先校验原 hash，完整原意图及 hash 留在原库备份。`migrations/v10_sqlite_to_v11_sqlite.py`只显式转换一份完整v10库的一致副本，
   依据原请求的精确view/revision/anchor恢复旧坐标，不安装副本、不扫描业务文件，
   不支持无法还原精确冻结点的旧capture。缺队列结构的开发半库不能自动补建。
 

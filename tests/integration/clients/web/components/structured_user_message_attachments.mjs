@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,8 +12,7 @@ const runContext = await TestRunContext.fromTestFile(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 ).prepare();
 const projectRoot = runContext.projectRoot;
-const runtimeDirectory = join(runContext.outputRoot, "runtime");
-await mkdir(runtimeDirectory, { recursive: true });
+const runtimeDirectory = runContext.runtimeDir;
 for (const name of ["TMPDIR", "TMP", "TEMP"]) process.env[name] = runtimeDirectory;
 const resultPath = join(runContext.artifactsDir, "structured-user-message-attachments-result.json");
 const screenshotPath = join(runContext.artifactsDir, "structured-user-message-attachments-failure.png");
@@ -31,6 +30,8 @@ const pdfBytes = Buffer.from(
 const attachmentRequests = [];
 let brokenThumbnailAttempts = 0;
 let failNotesOriginal = false;
+let releaseSlowThumbnail;
+const slowThumbnail = new Promise(resolve => { releaseSlowThumbnail = resolve; });
 
 const { createServer } = await import(
   pathToFileURL(
@@ -96,6 +97,7 @@ try {
     attachmentRequests.push({ fileId, variant, maxEdge, ...requestOwner });
 
     if (fileId.endsWith("att_561d18fc1caaeb847ba561feab9afd9d") && variant === "thumbnail" && brokenThumbnailAttempts++ === 0) {
+      await slowThumbnail;
       await route.fulfill({
         status: 503,
         contentType: "application/json",
@@ -139,7 +141,7 @@ try {
     thumbnailRequest: null,
     retryRecovered: false,
     noRawPayloadVisible: false,
-    imageOpenedInResourcePanel: false,
+    imageOpenedInViewer: false,
     pdfOpenedInResourcePanel: false,
     textOpenedInResourcePanel: false,
     failedOriginalVisible: false,
@@ -149,10 +151,16 @@ try {
   try {
     await page.goto(
       `http://127.0.0.1:${address.port}/structured_user_message_attachments_harness.html?${new URLSearchParams(owner)}`,
-      { waitUntil: "networkidle", timeout: 30_000 },
+      { waitUntil: "domcontentloaded", timeout: 30_000 },
     );
     const messageSurface = page.getByTestId("message-surface");
     await messageSurface.getByRole("heading", { name: "请检查这些附件" }).waitFor();
+    try {
+      // 另一张图尚未返回时，已经完成的图片必须可见。
+      await messageSurface.locator('img[alt="valid.png"]').waitFor({ state: "visible", timeout: 2_000 });
+    } finally {
+      releaseSlowThumbnail();
+    }
     await page.getByText("重新加载附件预览").waitFor({ state: "visible", timeout: 10_000 });
     result.thumbnailRequest = attachmentRequests.find(
       (request) => request.fileId.endsWith("att_ca0fdda93084dec429773195bbc9904e") && request.variant === "thumbnail",
@@ -173,14 +181,16 @@ try {
     await messageSurface.locator('img[alt="broken.png"]').waitFor({ state: "visible", timeout: 10_000 });
     result.retryRecovered = true;
 
-    await messageSurface.locator('button[aria-label="在右侧打开附件：valid.png"]').click();
+    await messageSurface.getByRole("button", { name: "预览 valid.png", exact: true }).click();
+    const viewer = page.getByRole("dialog", { name: "预览 valid.png" });
+    await viewer.locator('img[alt="valid.png"]').waitFor({ state: "visible", timeout: 10_000 });
     const resourcePanel = page.locator(".auxiliary-files-body");
-    await resourcePanel.getByRole("region", { name: "附件预览：valid.png" }).waitFor({ state: "visible", timeout: 10_000 });
-    await resourcePanel.locator('img[alt="valid.png"]').waitFor({ state: "visible", timeout: 10_000 });
-    result.imageOpenedInResourcePanel = await page.locator('[role="dialog"]').count() === 0
+    result.imageOpenedInViewer = await resourcePanel.getByRole("region", { name: "附件预览：valid.png" }).count() === 0
       && attachmentRequests.some(
         (request) => request.fileId.endsWith("att_ca0fdda93084dec429773195bbc9904e") && request.variant === "original",
       );
+    await viewer.getByRole("button", { name: "关闭媒体查看器" }).click();
+    await viewer.waitFor({ state: "hidden" });
 
     await messageSurface.locator('button[aria-label="在右侧打开附件：report.pdf"]').click();
     await resourcePanel.getByRole("region", { name: "附件预览：report.pdf" }).waitFor({ state: "visible", timeout: 10_000 });
@@ -205,7 +215,7 @@ try {
     result.failedOriginalVisible = (await failedOriginal.innerText()).includes("模拟原件已被清理");
 
     result.noPageErrors = pageErrors.length === 0;
-    if (!result.retryRecovered || !result.imageOpenedInResourcePanel || !result.pdfOpenedInResourcePanel || !result.textOpenedInResourcePanel || !result.failedOriginalVisible || !result.noPageErrors) {
+    if (!result.retryRecovered || !result.imageOpenedInViewer || !result.pdfOpenedInResourcePanel || !result.textOpenedInResourcePanel || !result.failedOriginalVisible || !result.noPageErrors) {
       throw new Error(`结构化附件边界断言失败: ${JSON.stringify(result)}`);
     }
     await writeFile(resultPath, `${JSON.stringify({ ...result, attachmentRequests }, null, 2)}\n`, "utf8");

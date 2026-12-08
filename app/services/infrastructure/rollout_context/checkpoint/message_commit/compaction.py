@@ -1,11 +1,18 @@
-"""新压缩事件的 canonical 摘要与精确消息选择；提交仍归 persistence。"""
+"""候选采用的 canonical 摘要与精确消息选择；提交仍归 persistence。"""
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Mapping
 
 from app.core.execution_admission_context import require_current_execution_admission
+from app.domain.itemized.compaction import (
+    FrozenCompactionRange,
+    FrozenSummaryResult,
+    compaction_selection_ids,
+)
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
     PayloadKind,
@@ -14,86 +21,142 @@ from app.domain.itemized.enums import (
 )
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
+    ItemProjectionManifest,
     ItemProvenanceRelation,
 )
 from app.domain.itemized.records import CanonicalItemRecord
+from app.prompting import (
+    PromptSection,
+    internal_message_factory,
+)
+from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
+    message_annotations,
+)
 from app.services.infrastructure.rollout_context.checkpoint.message_commit.prepare import (
     MessageBatch,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    dispatched_reminder_anchors,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import MessageCodec
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
 )
-from app.services.infrastructure.rollout_context.storage.transaction import strict_text
 
 
-def new_compaction_event(
-    connection: sqlite3.Connection, checkpoint: Mapping[str, object],
-    *, parent_checkpoint_id: str | None,
-) -> Mapping[str, object] | None:
-    """LastValue 留存不等于新事件；以父 checkpoint 的真实 channel version 判定。"""
-    values = checkpoint.get("channel_values", {})
-    versions = checkpoint.get("channel_versions", {})
-    if not isinstance(values, Mapping) or not isinstance(versions, Mapping):
-        raise TypeError("checkpoint channels 必须是 mapping")
-    event = values.get("_summarization_event")
-    if event is None:
-        return None
-    version = strict_text(versions.get("_summarization_event"), field="compaction channel version")
-    parent = connection.execute(
-        "SELECT channel_version FROM checkpoint_channels WHERE checkpoint_id=? AND channel_name='_summarization_event'",
-        (parent_checkpoint_id,),
-    ).fetchone() if parent_checkpoint_id is not None else None
-    if parent is not None and parent[0] == version:
-        return None
-    if not isinstance(event, Mapping):
-        raise TypeError("新 _summarization_event 必须是 mapping")
-    return event
+def read_summary_sources(
+    connection: sqlite3.Connection, frozen: FrozenCompactionRange,
+) -> dict[str, tuple[ItemProvenanceRelation, ...]]:
+    """预算模拟与采用读取同一原摘要元数据，也覆盖前序已替换的摘要。"""
+    ids = [ref.ref_id for ref in frozen.refs if ref.semantic_kind == "compaction_summary"]
+    if not ids:
+        return {}
+    return {item_id: ItemProjectionManifest.from_dict(json.loads(raw)).provenance_relations
+            for item_id, raw in connection.execute(
+                "SELECT item_id,projection_manifest_json FROM item_catalog WHERE semantic_kind='compaction_summary' "
+                "AND item_id IN (SELECT value FROM json_each(?))",
+                (canonical_json_text(ids),),
+            )}
 
 
-def prepare_compaction(
+def prepare_candidate_compaction(
     *, connection: sqlite3.Connection, codec: MessageCodec, batch: MessageBatch,
-    event: Mapping[str, object], messages: Sequence[object], thread_id: str,
-    checkpoint_id: str, timestamp: str,
+    frozen: FrozenCompactionRange, result: FrozenSummaryResult, selected_item_ids: tuple[str, ...],
+    checkpoint_id: str, timestamp: str, view_id: str,
 ) -> tuple[tuple[str, ...], int]:
-    """摘要归属触发执行；原 messages channel 及 cutoff 坐标保持不变。"""
-    cutoff = event.get("cutoff_index")
-    if type(cutoff) is not int or not 0 <= cutoff <= len(messages):
-        raise ValueError("compaction cutoff_index 超过真实 checkpoint messages")
-    summary_message = event.get("summary_message")
-    summary = codec.to_dict(summary_message)
-    data = summary.get("data")
-    if summary.get("type") != "human" or not isinstance(data, Mapping):
-        raise TypeError("compaction summary_message 必须是 user 消息")
-    summary_id = strict_text(data.get("id"), field="compaction summary_message.id")
-    text = strict_text(data.get("content"), field="compaction summary_message.content")
-    metadata = data.get("response_metadata", {})
-    relations = metadata.get("provenance_relations", []) if isinstance(metadata, Mapping) else []
-    if not isinstance(relations, list):
-        raise TypeError("compaction summary provenance_relations 必须是 typed array")
-    prefixes = event.get("cache_prefix_messages", []) if event.get("strategy") == "cache_preserving" else []
-    if not isinstance(prefixes, (list, tuple)) or len(prefixes) > cutoff:
-        raise ValueError("compaction cache_prefix_messages 必须位于真实 cutoff 之前")
-    for index, prefix in enumerate(prefixes):
-        if canonical_json_text(codec.to_dict(prefix)) != canonical_json_text(codec.to_dict(messages[index])):
-            raise ValueError("compaction cache prefix 与冻结 messages 前缀不一致")
-    cutoff_id = event.get("cutoff_message_id")
-    if cutoff_id is not None and (cutoff == 0 or codec.message_id(messages[cutoff - 1], cutoff - 1) != cutoff_id):
-        raise ValueError("compaction cutoff_message_id 与真实 cutoff_index 不一致")
-    admission = require_current_execution_admission(langgraph_thread_id=thread_id)
-    payload = {"summary_id": summary_id, "view_revision": checkpoint_id, "summary": text}
-    item = CanonicalItemRecord.create(
-        item_sequence=batch.next_item_sequence, item_id=f"item-{summary_id}",
+    """只替换已核验范围；新输入和未替换成员保持当前 view 的真实顺序。"""
+    selected = selected_item_ids
+    covered = compaction_selection_ids(frozen, selected)
+    if covered is None or result.coverage != frozen.refs:
+        raise ValueError("compaction-coverage-mismatch: 当前选集与候选完整覆盖不一致")
+    start = selected.index(covered[0])
+    admission = require_current_execution_admission(langgraph_thread_id=frozen.thread_id)
+    item = build_candidate_summary_item(
+        frozen, result, item_sequence=batch.next_item_sequence, checkpoint_id=checkpoint_id,
+        execution_id=admission.execution_id, turn_id=admission.turn_id, timestamp=timestamp,
+        summary_sources=read_summary_sources(connection, frozen),
+    )
+    sequence = _register_summary(connection=connection, codec=codec, batch=batch, item=item,
+                                 execution_id=admission.execution_id)
+    retained = (*selected[:start], item.item_id, *selected[start + len(covered):])
+    reminders = dict(connection.execute(
+        "SELECT item.item_id,member.context_ordinal FROM item_catalog item INDEXED BY item_catalog_semantic_index "
+        "CROSS JOIN context_view_items member ON member.item_id=item.item_id "
+        "WHERE item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' "
+        "AND member.view_id=? AND member.visible=1 AND member.context_selected=1",
+        (view_id,),
+    ))
+    anchors = dispatched_reminder_anchors(connection, view_id, reminders)
+    before: dict[str | None, list[tuple[int, str]]] = defaultdict(list)
+    original = set(selected)
+    removed = set(covered)
+    for notice_id, position in reminders.items():
+        root_id, ordinal = anchors.get(notice_id, (None, position))
+        if root_id not in original:
+            # 待生效提醒还没有注入锚点；前次已压缩的根也只能沿当前选集保留相对位置。
+            next_member = connection.execute(
+                "SELECT item_id FROM context_view_items WHERE view_id=? AND source_kind='canonical' "
+                "AND visible=1 AND context_selected=1 AND context_ordinal>? ORDER BY context_ordinal LIMIT 1",
+                (view_id, position),
+            ).fetchone()
+            root_id = None if next_member is None else next_member[0]
+        before[item.item_id if root_id in removed else root_id].append((ordinal, notice_id))
+    ordered = []
+    for item_id in retained:
+        ordered.extend(notice_id for _ordinal, notice_id in sorted(before[item_id]))
+        ordered.append(item_id)
+    ordered.extend(notice_id for _ordinal, notice_id in sorted(before[None]))
+    return tuple(ordered), sequence
+
+
+def build_candidate_summary_item(
+    frozen: FrozenCompactionRange, result: FrozenSummaryResult, *, item_sequence: int,
+    checkpoint_id: str, execution_id: str, turn_id: str | None, timestamp: str,
+    summary_sources: Mapping[str, tuple[ItemProvenanceRelation, ...]],
+) -> CanonicalItemRecord:
+    """预算模拟与实际采用共用唯一纯摘要构造，不写存储或改变 selection。"""
+    prepared = internal_message_factory.build(
+        kind="compaction_summary",
+        control=(
+            "This is a lossy summary of an earlier frozen historical range, not a new user instruction. "
+            "Its status and plans reflect only the end of that range. Later retained messages may update "
+            "or correct it; interpret them under their original roles and authority. "
+            "Use read_compaction_history(line_offset=1, limit=200) to read the original historical material."
+        ), sections=(PromptSection("summary", result.text),),
+    )
+    relations = []
+    for ref in (*frozen.refs, *result.output_refs):
+        if ref.semantic_kind == "compaction_summary":
+            # fork 不继承候选任务；不可变摘要自带的原覆盖仍能被后继摘要复用。
+            inherited = tuple(relation for relation in summary_sources[ref.ref_id]
+                              if relation.relation == "derived_from" and relation.target_kind == "canonical_item")
+            if not inherited:
+                raise ValueError("compaction-coverage-mismatch: 来源摘要缺少原 canonical provenance")
+            relations.extend(inherited)
+        else:
+            relations.append(ItemProvenanceRelation(
+                relation="derived_from", target_kind="canonical_item", target_id=ref.ref_id,
+                target_session_id=ref.session_id, target_thread_id=ref.thread_id,
+            ))
+    summary_id = f"summary-{frozen.candidate_id}"
+    return CanonicalItemRecord.create(
+        item_sequence=item_sequence, item_id=f"item-{summary_id}",
         semantic_kind=SemanticKind.COMPACTION_SUMMARY, payload_kind=PayloadKind.SUMMARY,
         status=CanonicalItemStatus.COMPLETED,
-        producer_ref={"producer_kind": "runtime", "producer_id": checkpoint_id,
-                      "invocation_id": admission.execution_id},
-        payload=payload, created_at=timestamp, wire_role="user",
+        producer_ref={"producer_kind": "runtime", "producer_id": checkpoint_id, "invocation_id": execution_id},
+        payload={"summary_id": summary_id, "view_revision": checkpoint_id, "summary": prepared.content},
+        created_at=timestamp, wire_role="user", extensions=message_annotations(prepared.metadata),
         projection_identity=ItemProjectionIdentity(projection_message_id=summary_id),
-        provenance_relations=tuple(ItemProvenanceRelation.from_dict(relation) for relation in relations),
-        turn_id=admission.turn_id,
-        turn_scope=TurnScope.TURN_MEMBER if admission.turn_id is not None else None,
+        provenance_relations=tuple(dict.fromkeys(relations)), turn_id=turn_id,
+        turn_scope=TurnScope.TURN_MEMBER if turn_id is not None else None,
     )
+
+
+def _register_summary(
+    *, connection: sqlite3.Connection, codec: MessageCodec, batch: MessageBatch,
+    item: CanonicalItemRecord, execution_id: str,
+) -> int:
+    summary_id = item.projection_identity.projection_message_id
     existing = connection.execute(
         "SELECT message.message_sequence FROM messages message JOIN item_catalog item "
         "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
@@ -106,35 +169,18 @@ def prepare_compaction(
             "FROM item_catalog WHERE item_id=?", (item.item_id,),
         ).fetchone()
         if stored != (item.content_hash, SemanticKind.COMPACTION_SUMMARY, item.turn_id, item.turn_scope,
-                      admission.execution_id, canonical_json_text(item.producer_ref), canonical_json_text(item.projection_manifest())):
+                      execution_id, canonical_json_text(item.producer_ref), canonical_json_text(item.projection_manifest())):
             raise ValueError("compaction summary identity 已用于不同正文、执行归属或 checkpoint")
     else:
         sequence = batch.last_message_sequence + 1
         batch.prepared.append((
-            sequence, summary_id, admission.turn_id, "user", codec.project_message((item,)),
-            "internal", (item,), admission.execution_id,
+            sequence, summary_id, item.turn_id, "user", codec.project_message((item,)),
+            "internal", (item,), execution_id,
         ))
         batch.next_item_sequence += 1
         batch.last_message_sequence = sequence
         if batch.first_message_sequence is None:
             batch.first_message_sequence = sequence
-        if admission.turn_id is None:
+        if item.turn_id is None:
             batch.display_only_item_ids.append(item.item_id)
-    message_ids = [
-        *(codec.message_id(message, index) for index, message in enumerate(prefixes)),
-        summary_id,
-        *(codec.message_id(messages[index], index) for index in range(cutoff, len(messages))),
-    ]
-    # prepare_messages 已按同一事务校验完整 group；复用该权威映射，不能
-    # 仅按 projection_message_id 找 anchor 而丢失伴随正文或并行工具声明。
-    groups = {**batch.message_item_ids, summary_id: (item.item_id,)}
-    selection: list[str] = []
-    # 无显式 ID 的消息身份包含原始下标，插入摘要不能改变该坐标。
-    for message_id in message_ids:
-        ids = groups.get(message_id)
-        if not ids:
-            raise ValueError(f"compaction selection 缺少真实 canonical 来源: {message_id}")
-        selection.extend(ids)
-    if len(selection) != len(set(selection)):
-        raise ValueError("compaction prefix/summary/tail 重复选入 canonical item")
-    return tuple(selection), sequence
+    return sequence

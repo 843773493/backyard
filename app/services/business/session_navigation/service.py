@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Literal
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.core import session_subtree_delete
-from app.core.background_task_registry import BackgroundTaskRegistry
 from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store.contracts import CatalogTransactionHook
@@ -20,6 +20,10 @@ from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationIntentDTO,
     NavigationMutationStatusPageDTO,
     NavigationSnapshotDTO,
+)
+from app.services.business.session_navigation.catalog_query import (
+    CATALOG_PROJECTION_REVISION,
+    catalog_projection_revision,
 )
 from app.services.business.session_navigation.executor import NavigationMutationExecutor
 from app.services.business.session_navigation.operations_service import (
@@ -82,12 +86,10 @@ class SessionCatalogService(SessionCatalogReadService):
         *,
         session_service: SessionService,
         job_service: JobServiceProtocol | None = None,
-        background_task_registry: BackgroundTaskRegistry | None = None,
         operations_service: SessionCatalogOperationsService | None = None,
     ) -> None:
         super().__init__(session_service=session_service)
         self._job_service = job_service
-        self._background_task_registry = background_task_registry
         # 未显式注入时按容器装配的同一 resolver/store 构造导航 operation 栈。
         self._operations_service = operations_service or self._build_operations()
         self._session_service.register_change_listener(self._on_session_changed)
@@ -113,6 +115,8 @@ class SessionCatalogService(SessionCatalogReadService):
             queue=queue,
             path_resolver=resolver,
             delete_runner=self._run_shared_delete,
+            archive_admission=self._session_service.archive_admission,
+            stop_for_archive=self._session_service.stop_for_archive,
         )
         return SessionCatalogOperationsService(
             store=store,
@@ -139,21 +143,6 @@ class SessionCatalogService(SessionCatalogReadService):
             include_self=True,
         )
 
-        if self._background_task_registry is not None:
-            target_ids = set(frozen_session_ids)
-            blockers = [
-                handle
-                for handle in self._background_task_registry.list_active_handles()
-                if handle.session_id in target_ids
-            ]
-            if blockers:
-                raise RuntimeError(
-                    "会话存在运行中后台任务，拒绝递归删除: "
-                    + ",".join(
-                        f"{handle.session_id}:{handle.task_id}" for handle in blockers
-                    )
-                )
-
         async def run() -> SubtreeDeleteResult:
             return await self._path_resolver.delete_subtree(
                 idempotency_key=idempotency_key,
@@ -165,7 +154,7 @@ class SessionCatalogService(SessionCatalogReadService):
 
         if self._job_service is None:
             return await run()
-        return await self._job_service.run_sessions_delete_operation(
+        return await self._job_service.run_sessions_control_operation(
             frozen_session_ids,
             run,
             deadline=deadline,
@@ -180,11 +169,6 @@ class SessionCatalogService(SessionCatalogReadService):
     @property
     def path_resolver(self) -> SessionCatalogPathResolver:
         return self._path_resolver
-
-    @property
-    def workspace_id(self) -> str:
-        """本工作区后端的权威 workspace 身份（导航 operation 幂等 scope 的一维）。"""
-        return self._path_resolver.workspace_id
 
     def _on_session_changed(self, action: str, session_id: str) -> None:
         self.invalidate()
@@ -296,9 +280,8 @@ class SessionCatalogService(SessionCatalogReadService):
         """返回父节点下同名 folder 投影（只读查询，不构成写路径）。"""
         return [
             node
-            for node in self._path_resolver.list_nodes()
-            if node.kind == "folder"
-            and node.parent_node_id == parent_node_id
+            for node in self._path_resolver.list_nodes(kind="folder")
+            if node.parent_node_id == parent_node_id
             and node.name == name
         ]
 
@@ -330,8 +313,23 @@ class SessionCatalogService(SessionCatalogReadService):
     ) -> NavigationMutationStatusPageDTO:
         return self.operations.status(operation_ids, scope)
 
-    def navigation_snapshot(self) -> NavigationSnapshotDTO:
-        return self.operations.snapshot()
+    def navigation_snapshot(self, *, minimum_catalog_revision: int = 0) -> NavigationSnapshotDTO:
+        snapshot = self.operations.snapshot()
+        if snapshot.catalog_revision < minimum_catalog_revision:
+            raise RuntimeError(
+                "会话目录权威版本低于读取下限: "
+                f"catalog_revision={snapshot.catalog_revision}, minimum_catalog_revision={minimum_catalog_revision}"
+            )
+        snapshot.projection_revision = catalog_projection_revision(
+            snapshot.catalog_revision, CATALOG_PROJECTION_REVISION,
+        )
+        return snapshot
+
+    async def navigation_changes(self):
+        async with aclosing(self.operations.changes()) as changes:
+            async for snapshot in changes:
+                snapshot.projection_revision = catalog_projection_revision(snapshot.catalog_revision, CATALOG_PROJECTION_REVISION)
+                yield snapshot
 
     def navigation_events(
         self,

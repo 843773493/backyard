@@ -17,12 +17,12 @@ from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteWaitTimeout,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     NativeStep,
-    _entered,
-    _turns,
+    wait_for_native_step,
+    yield_event_loop_turns,
 )
-from tests.unit.core.session_deletion.test_operation_replay_gc import (
+from tests.support.processes.native_step import (
     native_step as native_step,  # noqa: PLC0414
 )
 from tests.unit.core.test_session_subtree_delete import create_physical_session
@@ -77,7 +77,7 @@ async def test_delete_settles_original_catalog_call_before_releasing_owner(
     deleting = asyncio.create_task(delete())
     waiters: list[asyncio.Task[None]] = []
     try:
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         waiters.append(asyncio.create_task(same_key()))
         if stage in ("create", "mark", "finish"):
             waiters.append(asyncio.create_task(topology()))
@@ -85,7 +85,7 @@ async def test_delete_settles_original_catalog_call_before_releasing_owner(
             deleting.cancel("取消原 catalog 等待")
         elif ending == "deadline":
             budget.reschedule(asyncio.get_running_loop().time())
-        await _turns()
+        await yield_event_loop_turns()
         assert not deleting.done() and not same_key_entered.is_set() and not topology_entered.is_set()
         native_step.release.set()
         if ending == "complete":
@@ -139,17 +139,17 @@ async def test_gc_catalog_snapshot_settles_before_cancellation_without_starting_
         if pool_wait:
             loop.set_default_executor(executor)
             tasks.append(loop.run_in_executor(None, pool_step.block))
-            await _entered(pool_step)
+            await wait_for_native_step(pool_step)
         collecting = asyncio.create_task(service.collect_expired_operation_replays(now=now))
         tasks.append(collecting)
         if pool_wait:
-            await _turns()
+            await yield_event_loop_turns()
             assert not native_step.calls
         else:
-            await _entered(native_step)
+            await wait_for_native_step(native_step)
         if cancel:
             collecting.cancel("取消原清单等待")
-        await _turns()
+        await yield_event_loop_turns()
         assert not collecting.done() and target.is_dir()
         async with service._session_gate.exclusive(node.node_id):
             assert store.get_subtree_delete_record(key) == record
@@ -219,9 +219,9 @@ async def test_real_sqlite_write_wait_allows_cancellation_then_settles_committed
     monkeypatch.setattr(store, "mark_subtree_deleting", mark)
     deleting = asyncio.create_task(service.delete(idempotency_key=key, root_node_id=node.node_id))
     try:
-        await _entered(native_step)
+        await wait_for_native_step(native_step)
         deleting.cancel("取消真实 SQLite 写入等待")
-        await _turns()
+        await yield_event_loop_turns()
         assert not deleting.done()
         for blocker in blockers:
             blocker.rollback()

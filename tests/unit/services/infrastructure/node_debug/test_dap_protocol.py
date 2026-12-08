@@ -16,8 +16,13 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugControlActionRequest,
     NodeDebugEvaluateActionRequest,
     NodeDebugEvaluateParams,
+    NodeDebugStackFrameDTO,
 )
-from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
+from app.services.infrastructure.node_debug.runtime_state import (
+    DebugDelivery,
+    NodeDebugRuntime,
+    publish_dap_event,
+)
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.action_dispatch import (
     NodeDebugActionDispatchMixin,
@@ -66,8 +71,18 @@ def dap_owner(tmp_path: Path):
     return NodeDebugDAPSession(cast(NodeDebugService, service), runtime), service, runtime, phases
 
 
-async def test_dap_uses_one_admission_before_owner_lock_and_same_action_chain(dap_owner):
-    dap, service, _runtime, phases = dap_owner
+@pytest.fixture
+async def attached_dap(dap_owner):
+    dap, _service, runtime, phases = dap_owner
+    runtime.configuration_done = True
+    assert (await dap.dispatch({"type": "request", "seq": 1, "command": "attach"}))["success"]
+    assert (await dap.dispatch({"type": "request", "seq": 2, "command": "configurationDone"}))["success"]
+    phases.clear()
+    return dap_owner
+
+
+async def test_dap_uses_one_admission_before_owner_lock_and_same_action_chain(attached_dap):
+    dap, service, _runtime, phases = attached_dap
     response = await dap.dispatch({"type": "request", "seq": 1, "command": "terminate"})
     assert response["success"] is True
     assert phases == ["admitted", "released"]
@@ -78,14 +93,40 @@ async def test_dap_uses_one_admission_before_owner_lock_and_same_action_chain(da
 @pytest.mark.parametrize("command,arguments", [
     ("terminate", {}), ("disconnect", {"terminateDebuggee": True}),
 ])
-async def test_dap_does_not_acknowledge_unconfirmed_stop_as_success(dap_owner, command, arguments):
-    dap, service, _runtime, _phases = dap_owner
+async def test_dap_does_not_acknowledge_unconfirmed_stop_as_success(attached_dap, command, arguments):
+    dap, service, _runtime, _phases = attached_dap
     service._apply_action_admitted.side_effect = None
     service._apply_action_admitted.return_value = SimpleNamespace(
         status="reconcile_required", error_message="原目标停止结果未知",
     )
     response = await dap.dispatch({"type": "request", "seq": 1, "command": command, "arguments": arguments})
     assert response["success"] is False and response["message"] == "原目标停止结果未知"
+    service._apply_action_admitted.assert_awaited_once()
+
+
+async def test_dap_stop_finishes_under_owner_lock_when_observer_disconnects(attached_dap):
+    dap, service, runtime, phases = attached_dap
+    admitted = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def stop(*_args, **_kwargs):
+        admitted.set()
+        await finish.wait()
+        runtime.status = "exited"
+        return runtime
+
+    service._apply_action_admitted.side_effect = stop
+    request = asyncio.create_task(dap.dispatch({
+        "type": "request", "seq": 1, "command": "disconnect", "arguments": {"terminateDebuggee": True},
+    }))
+    await admitted.wait()
+    request.cancel()
+    await asyncio.sleep(0)
+    assert phases == ["admitted"] and not request.done()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert runtime.status == "exited" and phases == ["admitted", "released"]
     service._apply_action_admitted.assert_awaited_once()
 
 
@@ -97,8 +138,23 @@ async def test_dap_disconnect_without_termination_keeps_shared_target(dap_owner,
     service._apply_action_admitted.assert_not_awaited()
 
 
-async def test_dap_rejects_old_pause_handles_and_replaced_run_without_mutation(dap_owner):
-    dap, service, runtime, _phases = dap_owner
+async def test_dap_distinguishes_frame_function_from_navigable_source(attached_dap, tmp_path):
+    dap, service, runtime, _phases = attached_dap
+    source_uri = service._file_paths.reference(tmp_path / "脚本.mjs")
+    runtime.call_stack = [
+        NodeDebugStackFrameDTO(call_frame_id="1", function_name="<anonymous>", url=source_uri, line=3, column=1),
+        NodeDebugStackFrameDTO(call_frame_id="2", function_name="run", url="node:internal/main", line=1, column=1),
+    ]
+    response = await dap.dispatch({"type": "request", "seq": 1, "command": "stackTrace"})
+    assert response["success"] is True
+    first, second = response["body"]["stackFrames"]
+    assert first["name"] == "<anonymous>" and first["line"] == 3
+    assert first["source"] == {"path": source_uri, "sourceReference": 0}
+    assert second["name"] == "run" and "source" not in second
+
+
+async def test_dap_rejects_old_pause_handles_and_replaced_run_without_mutation(attached_dap):
+    dap, service, runtime, _phases = attached_dap
     dap._frames[1] = ("old-frame", runtime.pause_generation)
     dap._scopes[2] = ("local", 1, runtime.pause_generation)
     runtime.pause_generation += 1
@@ -118,8 +174,8 @@ async def test_dap_rejects_old_pause_handles_and_replaced_run_without_mutation(d
 @pytest.mark.parametrize("command", ["next", "evaluate"])
 @pytest.mark.parametrize("change", ["pause", "run"])
 @pytest.mark.parametrize("boundary", ["admission", "owner_lock"])
-async def test_queued_action_keeps_original_run_and_pause(dap_owner, entry, command, change, boundary):
-    dap, service, runtime, _phases = dap_owner
+async def test_queued_action_keeps_original_run_and_pause(attached_dap, entry, command, change, boundary):
+    dap, service, runtime, _phases = attached_dap
     owner = (runtime.session_id, runtime.thread_id)
     lock = service._owner_lock(owner)
     admitted = asyncio.Event()
@@ -139,10 +195,11 @@ async def test_queued_action_keeps_original_run_and_pause(dap_owner, entry, comm
     service._resolve_owner = lambda *_: owner
     service._apply_action_admitted = apply
     service._session_state = SimpleNamespace(ensure_loaded=lambda *_: None)
-    service._reconcile_session_sources = AsyncMock()
+    service._reconcile_run_sources = AsyncMock()
     service._inspector = SimpleNamespace(debugger_command=AsyncMock())
     service._evaluation = SimpleNamespace(evaluate=AsyncMock())
     args = {"expression": "state.counter++"} if command == "evaluate" else {"threadId": 1}
+    args["boxteamPauseGeneration"] = runtime.pause_generation
     request = (
         NodeDebugEvaluateActionRequest(action="evaluate", session_id=owner[0], thread_id=owner[1],
             params=NodeDebugEvaluateParams(expression="state.counter++"))
@@ -179,14 +236,91 @@ async def test_queued_action_keeps_original_run_and_pause(dap_owner, entry, comm
     [{"line": 1, "column": 0}],
     [{"line": 1, "logMessage": ""}],
 ])
-async def test_invalid_breakpoint_candidate_preserves_existing_source_breakpoints(dap_owner, breakpoints):
-    dap, service, runtime, _phases = dap_owner
+async def test_invalid_breakpoint_projection_input_does_not_change_source_breakpoints(attached_dap, breakpoints):
+    dap, service, runtime, _phases = attached_dap
     response = await dap.dispatch({"type": "request", "seq": 1, "command": "setBreakpoints", "arguments": {
         "source": {"path": service._file_paths.reference(runtime.script_path)}, "breakpoints": breakpoints,
     }})
     assert response["success"] is False
     service._get_state_admitted.assert_not_awaited()
     service._apply_action_admitted.assert_not_awaited()
+
+
+async def test_attach_reads_current_pause_and_keeps_existing_breakpoints(dap_owner):
+    dap, service, runtime, _phases = dap_owner
+    runtime.configuration_done = True
+    runtime.paused_breakpoint_ids = {"agent"}
+    runtime.breakpoints["agent"] = SimpleNamespace(
+        path="main.mjs", line=4, actual_line=5, verified=True, breakpoint_id="agent", relocation_message=None,
+    )
+    other = DebugDelivery()
+    runtime.dap_subscribers.add(other)
+
+    async def request(command, arguments=None):
+        result = await dap.dispatch({
+            "type": "request", "seq": 1, "command": command, "arguments": arguments or {},
+        })
+        assert result["success"], result
+        return result["body"]
+
+    source = {"path": service._file_paths.reference(runtime.script_path)}
+    with dap:
+        await request("attach")
+        assert await request("setBreakpoints", {"source": source, "breakpoints": []}) == {
+            "breakpoints": [],
+        }
+        assert await request("setBreakpoints", {"source": source, "breakpoints": [{"line": 4}]}) == {
+            "breakpoints": [{"verified": True, "line": 5}],
+        }
+        runtime.pause_generation += 1  # 握手期间后端的新暂停必须体现在首帧。
+        assert (await request("configurationDone"))["boxteamBreakpoints"] == [{
+            "boxteamBreakpointId": "agent", "breakpoint": {"verified": True, "line": 5, "message": None},
+        }]
+        assert await request("configurationDone") == {}
+        assert other.pending_count == 0
+        assert set(runtime.breakpoints) == {"agent"}
+        publish_dap_event(runtime, "output", {"output": "after snapshot"})
+        events = dap.events()
+        stopped = await anext(events)
+        output = await anext(events)
+        await events.aclose()
+        assert stopped["event"] == "stopped"
+        assert stopped["body"] == {
+            "reason": "breakpoint", "threadId": 1, "allThreadsStopped": True,
+            "boxteamPauseGeneration": runtime.pause_generation,
+        }
+        assert output["body"] == {"output": "after snapshot"} and other.pending_count == 1
+        service._apply_action_admitted.assert_not_awaited()
+    assert runtime.dap_subscribers == {other}
+    assert runtime.status == "paused"
+
+
+async def test_attached_action_carries_pause_known_to_the_operator(dap_owner):
+    dap, service, runtime, _phases = dap_owner
+    runtime.configuration_done = True
+
+    async def dispatch(command, arguments=None):
+        return await dap.dispatch({
+            "type": "request", "seq": 1, "command": command, "arguments": arguments or {},
+        })
+
+    async def apply(key, **kwargs):
+        return await NodeDebugActionDispatchMixin._apply_action_admitted(service, key, **kwargs)
+
+    service._apply_action_admitted = apply
+    service._inspector = SimpleNamespace(debugger_command=AsyncMock())
+    service._session_state = SimpleNamespace(ensure_loaded=lambda *_: None)
+    service._reconcile_run_sources = AsyncMock()
+    with dap:
+        assert (await dispatch("attach"))["success"]
+        assert (await dispatch("configurationDone"))["success"]
+        seen = runtime.pause_generation
+        runtime.pause_generation += 1
+        missing = await dispatch("next")
+        late = await dispatch("next", {"boxteamPauseGeneration": seen})
+    assert not missing["success"] and "boxteamPauseGeneration" in missing["message"]
+    assert not late["success"] and "暂停代际已失效" in late["message"]
+    service._inspector.debugger_command.assert_not_awaited()
 
 
 @pytest.mark.parametrize("command,arguments", [

@@ -83,9 +83,9 @@ async function observeControlClient(scenario, supervisorUrl) {
       } else if (scenario === "invalid-json-open") {
         assert.ok(result.error instanceof SyntaxError);
       } else if (scenario === "silent-open") {
-        assert.equal(result.error.message, "Gateway supervisor handoff 在 150ms 内未响应");
+        assert.equal(result.error.message, "Launcher 控制请求在 150ms 内未响应");
       } else {
-        assert.equal(result.error.message, "Gateway supervisor handoff 连接在完整响应前结束");
+        assert.equal(result.error.message, "Launcher 控制连接在完整响应前结束");
       }
     }
     if (scenario === "missing-control") {

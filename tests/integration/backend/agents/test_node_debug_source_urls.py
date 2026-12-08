@@ -11,7 +11,11 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.support.ports import integration_port_block_for_file
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -21,10 +25,6 @@ from tests.support.processes.gateway import (
 from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
-)
-from tests.support.terminal_plugin import (
-    copy_prepared_developer_tools_package,
-    enable_developer_tools_plugins,
 )
 
 
@@ -37,21 +37,29 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
 ) -> None:
     config_path = Path(integration_workspace_config_path)
     source = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    ports = integration_port_block_for_file(Path(request.node.fspath))
-    source.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
+    ports = integration_ports_for_file(Path(request.node.fspath))
+    workspace_settings = source["settings"]["workspace"]
+    workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
     ] = f"http://127.0.0.1:{ports.port(1)}"
     # 本场景不调用模型；显式提供配置依赖，避免借用宿主凭据。
-    source["llm"]["providers"] = [{
-        "id": "primary", "endpoint": "http://127.0.0.1:1/v1", "model": "unused-debug-model",
-        "api_key": "unused-debug-test-key", "custom_llm_provider": "openai",
-        "api_mode": {"protocol": "chat_completions",
+    workspace_settings["llm"]["providers"] = {"primary": {
+        "config_ref": "#/profiles/provider.primary",
+        "models": {"default": {"model": "unused-debug-model", "config_ref": "context:provider/primary"}},
+    }}
+    source["profiles"]["provider.primary"]["settings"]["model_options"] = {
+        "endpoint": "http://127.0.0.1:1/v1",
+        "api_key": "",
+        "custom_llm_provider": "openai",
+        "api_mode": {
+            "protocol": "chat_completions",
             "model_info": {"supports_function_calling": True, "supports_reasoning": False},
-            "supports_reasoning": {"reasoning_content": False}},
-    }]
-    for agent in source["agents"].values():
-        if "model" in agent:
-            agent["model"] = {"primary_provider": "primary", "fallback_providers": []}
+            "supports_reasoning": {"reasoning_content": False},
+        },
+    }
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
+    }}
     config_path.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     root = Path(integration_workspace_root_path)
@@ -73,14 +81,13 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             )
             cases.append((scope, form, source, code, entry))
     reset_gateway_persistent_state(workspace_root=root)
-    copy_prepared_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
     evidence = []
     with ExitStack() as processes:
         backend = start_backend_process(
             workspace_root=str(root), port=ports.port(0), log_name="source-url-backend",
             env_overrides={
                 "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
-                "BOXTEAM_RUNTIME_CONTROL_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"],
             },
         )
         processes.callback(close_backend_process, backend)
@@ -98,7 +105,7 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             gateway_id, workspace_id = active["gateway_id"], active["workspace_id"]
             installed = await enable_developer_tools_plugins(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
-                plugin_ids=("debugging",),
+                package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
             )
             assert installed["debugging"]["state"] == "ready"
             client.headers.update({

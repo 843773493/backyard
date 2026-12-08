@@ -16,6 +16,7 @@ from uuid import uuid4
 import httpx
 
 from app.core.backend_identity import load_or_create_backend_id, read_backend_id
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import (
     MountedWorkspace,
     mounted_workspace_manifest_digest,
@@ -23,7 +24,6 @@ from app.core.mounted_workspaces import (
 from app.core.path_utils import get_boxteam_home
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.runtime.logging_control import RuntimeLoggingProcessControl
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
@@ -293,10 +293,10 @@ def _request_runtime_shutdown(
 
 
 def _bind_backend_shutdown(process: ManagedProcess | AdoptedManagedProcess, contract: ManagedBackendContract) -> None:
-    if os.name == "nt":
-        # PID 来自完整健康合同与原生进程身份核验；跨代接管仍使用同一 Backend HTTP 服务。
-        process.shutdown_request = partial(_request_runtime_shutdown, f"{contract.backend_url.rstrip('/')}/api/internal/runtime/shutdown",
-            RuntimeShutdownRequest(process_id=process.pid, backend_generation=contract.generation), get_gateway_local_token())
+    # 所有平台先请求根服务结清 owner，不能用进程组 SIGTERM 提前杀掉文件监听等子进程。
+    # PID 来自完整健康合同与原生进程身份核验；超时后的整组强制回收仍归原 ManagedProcess。
+    process.shutdown_request = partial(_request_runtime_shutdown, f"{contract.backend_url.rstrip('/')}/api/internal/runtime/shutdown",
+        RuntimeShutdownRequest(process_id=process.pid, backend_generation=contract.generation), get_gateway_local_token())
 
 
 async def verify_managed_backend_group(
@@ -332,13 +332,14 @@ async def verify_managed_backend_group(
 
 async def _adopt_workspace_backend(
     *, contract: ManagedBackendContract, mounts: tuple[MountedWorkspace, ...],
-    log_dir: Path,
+    log_dir: Path, for_shutdown: bool = False,
 ) -> AdoptedManagedProcess | None:
     parsed = urlparse(contract.backend_url)
     if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.port is None:
         raise ValueError(f"持久化 Workspace API URL 必须是本机 HTTP 地址: {contract.backend_url}")
     process_id = None
-    backend_id = await asyncio.to_thread(read_backend_id, get_boxteam_home())
+    backend_id = None
+    manifest_digest = mounted_workspace_manifest_digest(mounts)
     async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
         for mount in mounts:
             try:
@@ -346,16 +347,36 @@ async def _adopt_workspace_backend(
                     f"{contract.backend_url.rstrip('/')}/api/v1/health",
                     headers=_workspace_backend_headers(mount.workspace_id),
                 )
-            except httpx.HTTPError:
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # Windows 的空闲回环端口也可能先触发客户端的连接超时；仍须核对原 owner 和独占绑定。
+                log_path = ProcessLogStore(log_dir).path_for("backend", parsed.port).absolute()
+                ownership = ProcessLogOwnership(log_path, "")
+                if ownership.record_path.exists():
+                    with ownership.guard():
+                        if ownership.writer_is_alive():
+                            raise RuntimeError("原 Backend 仍持有日志但未接受连接；不能启动第二个进程")
+                if not is_local_port_available(parsed.port):
+                    raise RuntimeError("原 Backend 端口仍被占用；不能确认原进程已退出")
                 return None
+            if for_shutdown and response.status_code in {404, 503}:
+                continue
             response.raise_for_status()
             payload = response.json()
             if not isinstance(payload, dict):
                 raise TypeError("Backend 健康响应必须是 JSON 对象")
+            if backend_id is None:
+                backend_id = await asyncio.to_thread(read_backend_id, get_boxteam_home())
+            if for_shutdown:
+                # 冷启动只回收经原代次核实的写入者，不把未发布的实际挂载接纳为权威。
+                if not isinstance(payload.get("mount_manifest_digest"), str):
+                    raise RuntimeError("原 Backend 健康证明缺少挂载摘要")
+                manifest_digest = payload["mount_manifest_digest"]
             process_id = _validate_group_health(payload, contract, mount, backend_id=backend_id,
-                manifest_digest=mounted_workspace_manifest_digest(mounts), process_id=process_id)
+                manifest_digest=manifest_digest, process_id=process_id)
+            if for_shutdown:
+                break
     if process_id is None:
-        raise RuntimeError("Backend 接管合同没有成员")
+        raise RuntimeError("不能核实原 Backend 的进程身份")
     ownership = await _adopt_process_log(
         contract.backend_url, "backend", process_id, parsed.port, log_dir=log_dir,
     )
@@ -373,6 +394,19 @@ async def validate_managed_backend_bindings(mounts: tuple[MountedWorkspace, ...]
             raise RuntimeError(f"mount 根的 Backend UUID 不匹配: expected={mount.workspace_id}, actual={actual_id}")
 
 
+async def settle_backend_before_consolidation(
+    owner: ManagedBackendOwner, *, registry: GatewayWorkspaceRegistry, log_dir: Path,
+) -> None:
+    contract = owner.contract
+    if owner.process is None and contract.backend_url:
+        adopted = await _adopt_workspace_backend(
+            contract=contract, mounts=registry.resolve_backend_mounts(contract), log_dir=log_dir, for_shutdown=True,
+        )
+        if adopted is not None:
+            owner.set_process(adopted, adopted=True)
+    await run_sync_shielded(owner.close)
+
+
 async def start_managed_backend_runtime(
     *, owner: ManagedBackendOwner, registry: GatewayWorkspaceRegistry, project_root: Path, log_dir: Path,
     reusable_runtimes: dict[str, WorkspaceRuntime] | None = None,
@@ -384,6 +418,7 @@ async def start_managed_backend_runtime(
     startup_contracts: dict[str, dict[str, object]] | None = None,
     preserve_adopted_processes_on_failure: bool = False,
     preserve_generation: bool = False,
+    start_drained: bool = False,
 ) -> tuple[ManagedBackendContract, dict[str, WorkspaceRuntime]]:
     """唯一 owner 持有启动句柄；完整候选合同仅由 registry 公布。"""
     previous = mount_contract or owner.contract
@@ -400,7 +435,11 @@ async def start_managed_backend_runtime(
     backend_id = await asyncio.to_thread(load_or_create_backend_id, get_boxteam_home())
     if owner.backend_id is not None and owner.backend_id != backend_id:
         raise RuntimeError("Backend 安装域与原 owner 不匹配，不能隐式改绑")
-    adopted = await _adopt_workspace_backend(contract=previous, mounts=mounts, log_dir=log_dir) if previous.backend_url else None
+    original = owner.contract
+    adopted = await _adopt_workspace_backend(
+        contract=original, mounts=registry.resolve_backend_mounts(original), log_dir=log_dir,
+        for_shutdown=not adopt_existing_backend,
+    ) if original.backend_url else None
     if adopted is not None and adopt_existing_backend and preferred_backend_port is not None and urlparse(previous.backend_url).port != preferred_backend_port:
         adopted.detach()
         raise RuntimeError(
@@ -446,7 +485,10 @@ async def start_managed_backend_runtime(
                 project_root=project_root, mounts=tuple(startup_mounts), backend_generation=contract.generation,
                 port=port, log_dir=log_dir,
                 logging_startup=registry.runtime_logging_startup(),
-                extra_env={"BOXTEAM_DEFAULT_SKILL_GROUPS": json.dumps(list(default_skill_groups), ensure_ascii=False, separators=(",", ":"))},
+                extra_env={
+                    "BOXTEAM_DEFAULT_SKILL_GROUPS": json.dumps(list(default_skill_groups), ensure_ascii=False, separators=(",", ":")),
+                    **({"BOXTEAM_BACKEND_START_DRAINED": "1"} if start_drained else {}),
+                },
                 debug_port=contract.debug_port, connection_drain_timeout_seconds=connection_drain_timeout_seconds,
             )
             owner.set_process(started)

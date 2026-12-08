@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from app.core.session_catalog_store.contracts import (
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.domain.session_catalog import (
     ForkCapturedPoint,
     ForkSourceCaptureRecord,
     fork_source_capture_relative_locator,
 )
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.services.infrastructure.rollout_context.fork import source_capture as capture
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
     ForkRolloutSourceSnapshot,
@@ -67,7 +67,10 @@ def capture_files(tmp_path: Path) -> CaptureFiles:
 
 @pytest.fixture
 def frozen(capture_files: CaptureFiles) -> CaptureFiles:
-    item = capture_files
+    return seal_capture_files(capture_files)
+
+
+def seal_capture_files(item: CaptureFiles) -> CaptureFiles:
     marker = capture.publish_captured_snapshot(item.record, item.snapshot)
     return replace(item, record=replace(
         item.record, state="source_captured", marker_sha256=marker, snapshot_sha256=item.snapshot.snapshot_sha256,

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { build } from '../../../../../src/clients/workbench/node_modules/esbuild/lib/main.js';
+import { build } from '../../../../support/workbench/build.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform } from '../../../../../src/clients/workbench/scripts/sourceTransform.mjs';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 
@@ -20,8 +20,6 @@ export { createFileSystemProviderError, FileSystemProviderErrorCode } from '${up
 export { UriIdentityService } from '${upstream}platform/uriIdentity/common/uriIdentityService.js';
 export { ConfigurationService } from '${upstream}platform/configuration/common/configurationService.js';
 export { NullPolicyService } from '${upstream}platform/policy/common/policy.js';
-export { InMemoryStorageService, StorageScope, StorageTarget } from '${upstream}platform/storage/common/storage.js';
-export { ExtensionStorageService } from '${upstream}platform/extensionManagement/common/extensionStorage.js';
 export { NullLogService } from '${upstream}platform/log/common/log.js';
 export { VSBuffer } from '${upstream}base/common/buffer.js';
 export { URI } from '${upstream}base/common/uri.js';
@@ -31,7 +29,7 @@ export { isWeb } from '${upstream}base/common/platform.js';
   tsconfig: join(root, 'tsconfig.jsonc'), logLevel: 'silent' });
 const moduleUrl = `data:text/javascript;base64,${(await readFile(bundle)).toString('base64')}`;
 const receipt = {
-  boundary: '真实Chromium中运行 sourceTransform 后的原 system／custom builtin scanner、manifest兼容性、FileService、URI identity及内存配置／扩展存储服务；仅资源读取、gallery和lifecycle为受控依赖。缓存项只作为坏项／坏正文和Provider读取错误的故障预备，不证明安装、Gateway或扩展宿主。',
+  boundary: '真实 Chromium 运行转换后的内置扫描器、manifest 校验、FileService、URI identity 和内存配置服务；资源读取及生命周期为受控边界。',
   checks: [],
 };
 let browser;
@@ -79,14 +77,12 @@ async function exerciseInBrowser({ moduleUrl, kind }) {
   await configuration.initialize();
   const trust = new m.WorkspaceTrustEnablementService(configuration, environment);
   const properties = new m.ExtensionManifestPropertiesService(product, configuration, trust, log);
-  const storage = new m.InMemoryStorageService();
-  storage.store('additionalBuiltinExtensions', JSON.stringify({ extensions: [], extensionGalleryResources: [] }), m.StorageScope.APPLICATION, m.StorageTarget.MACHINE);
-  const extensionStorage = new m.ExtensionStorageService(storage, product, log);
   const location = m.URI.parse('https://extensions.invalid/browser-probe/2.0.0'), resources = new Map([
     [m.URI.joinPath(location, 'package.json').toString(), JSON.stringify(manifest('2.0.0'))],
     [m.URI.joinPath(location, 'package.nls.json').toString(), '{}'],
   ]);
-  const resourceReads = [], galleryCalls = [];
+  const resourceReads = [];
+  if (kind === 'custom') environment.options.additionalBuiltinExtensions = [location.toJSON()];
   const loader = {
     async readExtensionResource(uri) {
       resourceReads.push(uri.toString());
@@ -95,10 +91,9 @@ async function exerciseInBrowser({ moduleUrl, kind }) {
     },
     isExtensionGalleryResource: async () => false,
   };
-  const gallery = { isEnabled: () => true, async getExtensions() { galleryCalls.push('getExtensions'); throw new Error('本测试不允许市场网络读取'); } };
   const builtin = new m.BuiltinExtensionsScannerService(environment, identity, loader, product, log);
-  const service = new m.WebExtensionsScannerService(environment, builtin, files, log, gallery, properties, loader,
-    extensionStorage, storage, product, { when: () => new Promise(() => {}) });
+  const service = new m.WebExtensionsScannerService(environment, builtin, files, log, properties, loader,
+    product, { when: () => new Promise(() => {}) });
   const attempt = async operation => {
     try {
       const value = await operation();
@@ -134,10 +129,10 @@ async function exerciseInBrowser({ moduleUrl, kind }) {
       results.push({ name: source.name, scan, readPaths,
         sourcePreserved: (await files.readFile(target)).value.toString() === source.text });
     }
-    return { isWeb: m.isWeb, nodeProcess: typeof globalThis.process, kind, target: target.toString(), results, galleryCalls,
+    return { isWeb: m.isWeb, nodeProcess: typeof globalThis.process, kind, target: target.toString(), results,
       extraResourceReads: resourceReads.slice(readsBefore) };
   } finally {
-    service.dispose(); extensionStorage.dispose(); storage.dispose(); properties.dispose(); trust.dispose();
+    service.dispose(); properties.dispose(); trust.dispose();
     configuration.dispose(); identity.dispose(); files.dispose(); provider.dispose(); log.dispose();
   }
 }
@@ -153,19 +148,28 @@ async function exercise(kind) {
     expect(pageErrors).toEqual([]);
     expect(result.isWeb).toBe(true);
     expect(result.nodeProcess).toBe('undefined');
-    expect(result.galleryCalls).toEqual([]);
     return result;
   } finally { await context.close(); }
 }
 
-for (const kind of ['system', 'custom']) test(`${kind}派生缓存跳过前置坏项，坏正文与读取失败仍沿原扫描入口回退`, async () => {
-  const result = await exercise(kind);
+test('系统内置扫描器跳过坏缓存项，坏正文和读取失败时使用内置贡献', async () => {
+  const result = await exercise('system');
   expect(result.extraResourceReads).toEqual([]);
   for (const observed of result.results) {
     expect(observed.readPaths).toContain(result.target);
     expect(observed.sourcePreserved).toBe(true);
     expect(observed.scan.ok).toBe(true);
-    const versions = observed.name === 'invalid-entry-before-valid' ? ['2.0.0'] : kind === 'system' ? ['1.0.0'] : [];
-    expect(observed.scan.extensions).toEqual(versions.map(version => ({ id: 'cache-probe.browser-probe', version, isValid: true })));
+    const version = observed.name === 'invalid-entry-before-valid' ? '2.0.0' : '1.0.0';
+    expect(observed.scan.extensions).toEqual([{ id: 'cache-probe.browser-probe', version, isValid: true }]);
+  }
+});
+
+test('额外内置扩展读取产品 URI，跳过已退役的缓存', async () => {
+  const result = await exercise('custom');
+  expect(result.extraResourceReads.filter(uri => uri.endsWith('/package.json'))).toHaveLength(result.results.length);
+  for (const observed of result.results) {
+    expect(observed.readPaths).not.toContain(result.target);
+    expect(observed.sourcePreserved).toBe(true);
+    expect(observed.scan).toEqual({ ok: true, extensions: [{ id: 'cache-probe.browser-probe', version: '2.0.0', isValid: true }] });
   }
 });

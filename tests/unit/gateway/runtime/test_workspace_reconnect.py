@@ -1004,6 +1004,28 @@ async def test_gateway_adopts_matching_workspace_backend(workspace_runtime_contr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("port_available", [True, False])
+async def test_backend_connect_timeout_requires_available_port(
+    workspace_runtime_controller_case, local_http, tmp_path, monkeypatch, port_available,
+) -> None:
+    registry = workspace_runtime_controller_case.registry
+    contract = workspace_runtime_controller_case.graph.owner.contract
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("旧 Backend 未接受连接", request=request)
+
+    local_http(timeout)
+    monkeypatch.setattr(local_workspace, "is_local_port_available", lambda _port: port_available)
+    options = {"contract": contract, "mounts": registry.resolve_backend_mounts(contract),
+               "log_dir": tmp_path / "logs", "for_shutdown": True}
+    if port_available:
+        assert await _adopt_workspace_backend(**options) is None
+    else:
+        with pytest.raises(RuntimeError, match="原 Backend 端口仍被占用"):
+            await _adopt_workspace_backend(**options)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("adopt_backend", [False, True])
 async def test_managed_runtime_adopts_or_reclaims_persisted_backend_once(single_workspace_graph, process_boundary, monkeypatch, tmp_path, adopt_backend, single_workspace_registry) -> None:
     single_workspace_graph.owner.close()

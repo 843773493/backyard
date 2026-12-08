@@ -347,7 +347,8 @@ async def _adopt_workspace_backend(
                     f"{contract.backend_url.rstrip('/')}/api/v1/health",
                     headers=_workspace_backend_headers(mount.workspace_id),
                 )
-            except httpx.ConnectError:
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # Windows 的空闲回环端口也可能先触发客户端的连接超时；仍须核对原 owner 和独占绑定。
                 log_path = ProcessLogStore(log_dir).path_for("backend", parsed.port).absolute()
                 ownership = ProcessLogOwnership(log_path, "")
                 if ownership.record_path.exists():

@@ -1,4 +1,4 @@
-import { captureReadingAnchor, transcriptNodeAncestors } from "./transcriptGeometry";
+import { anchorContentPoint, captureReadingAnchor, findTranscriptNode, intersectsTranscriptViewport, transcriptNodeAncestors } from "./transcriptGeometry";
 import type { LoadAroundTurn, LoadDirectionalTurnPage, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
 import React from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
@@ -19,13 +19,6 @@ export interface TranscriptViewportController {
   capture(): TranscriptViewportPosition | undefined;
   navigate(position: TranscriptViewportPosition, preview: boolean): void;
   cancel(): void;
-}
-
-export function turnFollowOutput(
-  followsLatest: boolean,
-  isAtBottom: boolean,
-): "auto" | false {
-  return followsLatest && isAtBottom ? "auto" : false;
 }
 
 export function requestTurnFollowLatestFrame(
@@ -108,7 +101,7 @@ export function useTranscriptVirtualScroller({
   const nativeScrollbarReleaseRef = React.useRef<{ scopeKey: string; scrollTop: number } | null>(null);
   const pointerButtonsRef = React.useRef(0);
   const finishNativeScrollbarDragRef = React.useRef<() => void>(() => undefined);
-  const scrollEndCleanupRef = React.useRef<(() => void) | null>(null);
+  const scrollerCleanupRef = React.useRef<(() => void) | null>(null);
   const olderRequestActiveRef = React.useRef(false);
   const newerRequestActiveRef = React.useRef(false);
   const userRequestedOlderRef = React.useRef(false);
@@ -155,6 +148,10 @@ export function useTranscriptVirtualScroller({
     ].join(":")
     : item.kind === "internal_execution" ? `${item.key}:${item.displayPart.bodyEvicted === true}` : item.key).join("|"), [items]);
 
+  const markerLayout = React.useRef<{ row: HTMLElement; height: number; itemCount: number; align: () => void } | null>(null);
+  const clearMarkerLayout = React.useCallback(() => {
+    markerLayout.current = null;
+  }, []);
   const {
     anchorRef, retainedPosition, viewportAnchored, cancelAnchor, closeMessageNavigation, navigateToTurn, navigateToAnchor, navigation, locatedMessage, locatedTool, locatedItem,
     preserveViewport, scheduleAnchorAlignment, handleAnchorHeightChanged, scrollToLatest, watchDetailFailure,
@@ -166,20 +163,46 @@ export function useTranscriptVirtualScroller({
       if (!previewRef.current) onViewStateChange?.(position, reason);
     }, onViewStateRestoreStatus,
   });
-  React.useLayoutEffect(() => { setAtBottom(true); }, [scopeKey]);
+  const captureContextInsertion = React.useCallback((row: HTMLElement) => {
+    const scroller = row.closest<HTMLElement>(".chat-transcript");
+    const bubble = row.querySelector<HTMLElement>(".chat-user-row > [data-transcript-node]");
+    if (!scroller || !bubble || nativeScrollbarDragRef.current) return;
+    const atTail = !viewportState.current.hasNewerMessages
+      && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
+    const bubbleVisible = intersectsTranscriptViewport(scroller, bubble);
+    if (followsLatestRef.current && !bubbleVisible) return;
+    const reading = (followsLatestRef.current || atTail) && bubbleVisible ? null : captureReadingAnchor(scroller);
+    const element = reading ? findTranscriptNode(scroller, reading.node_key)?.element : bubble;
+    if (!element || !intersectsTranscriptViewport(scroller, element)) return;
+    const point = () => reading
+      ? anchorContentPoint(element, reading.content_position) : element.getBoundingClientRect().top;
+    const before = point();
+    const align = () => {
+      if (scroller.contains(element)) scroller.scrollTop += point() - before;
+    };
+    return () => {
+      align();
+      // 历史 revision 确认并不代表正文增长；只抑制此次前插引起的跟尾。
+      const itemCount = viewportState.current.items.length;
+      markerLayout.current = { row, height: row.getBoundingClientRect().height, itemCount, align };
+    };
+  }, []);
+  React.useLayoutEffect(() => { setAtBottom(true); clearMarkerLayout(); }, [scopeKey, clearMarkerLayout]);
   React.useEffect(() => { previewRef.current = false; }, [messageNavigation]);
   const navigateFromUser = React.useCallback((...args: Parameters<typeof navigateToTurn>) => {
     userRequestedOlderRef.current = false;
     userRequestedNewerRef.current = false;
     previewRef.current = false;
+    clearMarkerLayout();
     navigateToTurn(...args);
-  }, [navigateToTurn]);
+  }, [navigateToTurn, clearMarkerLayout]);
   const scrollFromUser = React.useCallback((...args: Parameters<typeof scrollToLatest>) => {
     userRequestedOlderRef.current = false;
     userRequestedNewerRef.current = false;
     previewRef.current = false;
+    clearMarkerLayout();
     scrollToLatest(...args);
-  }, [scrollToLatest]);
+  }, [scrollToLatest, clearMarkerLayout]);
   const captureViewport = React.useCallback((): TranscriptViewportPosition | undefined => {
     if (retainedPosition.current) return retainedPosition.current;
     const task = anchorRef.current;
@@ -198,6 +221,7 @@ export function useTranscriptVirtualScroller({
         userRequestedOlderRef.current = false;
         userRequestedNewerRef.current = false;
         previewRef.current = preview;
+        clearMarkerLayout();
         if (position.follow_latest) {
           if (preview) retainedPosition.current = position;
           scrollToLatest("auto", true, preview);
@@ -205,15 +229,7 @@ export function useTranscriptVirtualScroller({
         else if (position.reading_anchor) navigateToAnchor(position.reading_anchor, preview);
       }, cancel: () => cancelAnchor(true) });
     return () => onViewportReady?.(undefined);
-  }, [cancelAnchor, captureViewport, historyLoading, navigateToAnchor, onViewportReady, retainedPosition, scrollToLatest]);
-  const followOutput = React.useCallback(
-    (isAtBottom: boolean) => turnFollowOutput(
-      followsLatestRef.current,
-      isAtBottom,
-    ),
-    [],
-  );
-
+  }, [cancelAnchor, captureViewport, clearMarkerLayout, historyLoading, navigateToAnchor, onViewportReady, retainedPosition, scrollToLatest]);
   const handleTranscriptClickCapture = React.useCallback((event: React.MouseEvent<HTMLElement>) => {
     const target = event.target instanceof HTMLElement
       ? event.target.closest<HTMLElement>("button[aria-expanded], summary") : null;
@@ -232,8 +248,8 @@ export function useTranscriptVirtualScroller({
       scrollerRef.current.onscroll = null;
       scrollerRef.current.onkeydown = null;
     }
-    scrollEndCleanupRef.current?.();
-    scrollEndCleanupRef.current = null;
+    scrollerCleanupRef.current?.();
+    scrollerCleanupRef.current = null;
     const scroller = typeof HTMLElement !== "undefined"
       && element instanceof HTMLElement
       ? element
@@ -258,6 +274,7 @@ export function useTranscriptVirtualScroller({
     };
     const handleUserWheel = (event: WheelEvent) => {
       if (!event.deltaY) return;
+      if (markerLayout.current) clearMarkerLayout();
       userScrollingRef.current = true;
       previewRef.current = false;
       cancelAnchor();
@@ -278,7 +295,16 @@ export function useTranscriptVirtualScroller({
       }
     };
     scroller.addEventListener("scrollend", handleScrollEnd);
-    scrollEndCleanupRef.current = () => {
+    let clientHeight = scroller.clientHeight;
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      const height = scroller.clientHeight;
+      if (height === clientHeight) return;
+      clientHeight = height;
+      if (height > 0 && followsLatestRef.current && !markerLayout.current) scrollToLatest("auto", false);
+    });
+    resize?.observe(scroller);
+    scrollerCleanupRef.current = () => {
+      resize?.disconnect();
       scroller.removeEventListener("wheel", handleUserWheel);
       scroller.removeEventListener("scrollend", handleScrollEnd);
     };
@@ -317,6 +343,7 @@ export function useTranscriptVirtualScroller({
       }, 250);
     };
     scroller.ontouchstart = () => {
+      if (markerLayout.current) clearMarkerLayout();
       userRequestedOlderRef.current = true;
       userRequestedNewerRef.current = true;
       userScrollingRef.current = true;
@@ -326,6 +353,7 @@ export function useTranscriptVirtualScroller({
     };
     scroller.onkeydown = event => {
       if (event.defaultPrevented || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
+      if (markerLayout.current) clearMarkerLayout();
       userRequestedNewerRef.current = ["ArrowDown", "PageDown", "End"].includes(event.key);
       userRequestedOlderRef.current = !userRequestedNewerRef.current;
       userScrollingRef.current = true;
@@ -335,7 +363,7 @@ export function useTranscriptVirtualScroller({
       if (userRequestedNewerRef.current) pageForwardAtEdge();
       else pageBackwardAtEdge();
     };
-  }, [anchorRef, cancelAnchor, captureViewport, onViewStateChange, onViewStateRestoreStatus, preserveViewport, retainedPosition, scheduleAnchorAlignment, scopeKey]);
+  }, [anchorRef, cancelAnchor, captureViewport, clearMarkerLayout, onViewStateChange, onViewStateRestoreStatus, preserveViewport, retainedPosition, scheduleAnchorAlignment, scopeKey, scrollToLatest]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") {
@@ -355,6 +383,7 @@ export function useTranscriptVirtualScroller({
       previewRef.current = false;
       userScrollingRef.current = true;
       if (nativeScrollbarDragRef.current) return;
+      if (markerLayout.current) clearMarkerLayout();
       nativeScrollbarWasFollowingRef.current = followsLatestRef.current;
       nativeScrollbarReleaseRef.current = null;
       cancelAnchor();
@@ -403,25 +432,27 @@ export function useTranscriptVirtualScroller({
       window.removeEventListener("mouseup", finishNativeScrollbarDrag, true);
       window.removeEventListener("pointercancel", finishNativeScrollbarDrag, true);
       window.removeEventListener("blur", finishNativeScrollbarDrag);
-      scrollEndCleanupRef.current?.();
-      scrollEndCleanupRef.current = null;
+      scrollerCleanupRef.current?.();
+      scrollerCleanupRef.current = null;
       finishNativeScrollbarDragRef.current = () => undefined;
     };
-  }, [cancelAnchor]);
+  }, [cancelAnchor, clearMarkerLayout]);
 
   React.useLayoutEffect(() => {
+    if (markerLayout.current && markerLayout.current.itemCount !== items.length) clearMarkerLayout();
     if (
       typeof window === "undefined"
       || !followsLatestRef.current
+      || markerLayout.current
       || items.length === 0
     ) return;
     const frame = requestTurnFollowLatestFrame(
       window.requestAnimationFrame.bind(window),
-      () => followsLatestRef.current,
+      () => followsLatestRef.current && !markerLayout.current,
       () => scrollToLatest("auto", false),
     );
     return () => window.cancelAnimationFrame(frame);
-  }, [items.length, layoutRevision, scrollToLatest]);
+  }, [clearMarkerLayout, items.length, layoutRevision, scrollToLatest]);
 
   React.useLayoutEffect(() => {
     if (nativeScrollbarDragging) return;
@@ -512,15 +543,24 @@ export function useTranscriptVirtualScroller({
 
   const handleListHeightChanged = React.useCallback(() => {
     handleAnchorHeightChanged();
+    const marker = markerLayout.current;
+    if (marker) {
+      if (marker.itemCount === viewportState.current.items.length && marker.row.isConnected
+        && marker.row.getBoundingClientRect().height === marker.height) {
+        marker.align();
+        return;
+      }
+      clearMarkerLayout();
+    }
     // Markdown 的延迟提交会独立改变列表高度，不能只在父层正文更新时跟随。
     if (followsLatestRef.current) scrollToLatest("auto", false);
-  }, [handleAnchorHeightChanged, scrollToLatest]);
+  }, [clearMarkerLayout, handleAnchorHeightChanged, scrollToLatest]);
 
   return {
     bindScroller,
     firstItemIndex,
-    followOutput,
     viewportAnchored,
+    captureContextInsertion,
     handleTranscriptClickCapture,
     handleAtBottomChange: setAtBottom,
     handleListHeightChanged,

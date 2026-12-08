@@ -273,8 +273,11 @@ def test_runtime_identity_separates_model_from_project_and_uses_relative_workspa
     assert by_id["R01"].content == "base prompt"
     identity = json.loads(by_id["R02"].content)
     assert identity["text"] == "测试身份说明"
+    assert ".boxteam" not in FILESYSTEM_SYSTEM_PROMPT
+    assert all(".boxteam" not in description for description in FILESYSTEM_TOOL_DESCRIPTIONS.values())
     assert identity["runtime_facts"] == {
         "agent_id": "default", "workspace_root": ".",
+        "workspace_runtime_directory": ".boxteam/",
         "identity_scope": "configured_candidates_not_actual_call",
         "configured_candidates": [
             {"provider_id": "backup_3", "model_id": "gpt-5.6-luna"},
@@ -288,15 +291,14 @@ def test_build_runtime_injects_selected_provider_and_relative_workspace_scope(
 ):
     from unittest.mock import MagicMock
 
-    from langchain_core.language_models.fake_chat_models import FakeListChatModel
-
     from app.runtime import provider_model
     from app.runtime.agent_runtime import prepare_agent_model
 
     config_service = MagicMock()
-    config_service.get_revision.return_value = "config:runtime-identity"
+    config_service.expand_llm_model.side_effect = dict
     config_service.get_agent_runtime_config.return_value = {
         "system_prompt": "base prompt",
+        "config_revision": "config:runtime-identity",
         "runtime_identity_description": "测试身份说明",
         "models": [
             {
@@ -326,9 +328,7 @@ def test_build_runtime_injects_selected_provider_and_relative_workspace_scope(
     monkeypatch.setattr(
         provider_model,
         "build_model_from_provider",
-        lambda provider, runtime_config, prompt_cache_key=None, gateway_id=None: FakeListChatModel(
-            responses=["ok"]
-        ),
+        lambda provider, *_args, **_kwargs: MagicMock(cooldown_identity=provider["provider_id"]),
     )
 
     model_setup = prepare_agent_model(
@@ -341,4 +341,5 @@ def test_build_runtime_injects_selected_provider_and_relative_workspace_scope(
     identity = next(item for item in model_setup.instruction_producers if item.producer_id == "R02")
     facts = json.loads(identity.content)["runtime_facts"]
     assert facts["workspace_root"] == "."
+    assert facts["workspace_runtime_directory"] == ".boxteam/"
     assert facts["configured_candidates"][0] == {"provider_id": "backup_3", "model_id": "gpt-5.6-luna"}

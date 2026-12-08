@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from datetime import datetime
 from pathlib import Path
@@ -30,7 +30,7 @@ from app.domain.background_work import (
     BackgroundTaskHandle,
     BackgroundTaskStep,
 )
-from app.domain.itemized.derived_execution import FrozenDerivedInput
+from app.domain.itemized.derived_execution import FrozenDerivedInput, NamingAdoption
 from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     InternalExecutionIntent,
@@ -67,7 +67,8 @@ class DerivedExecutionHandler:
                  workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol, tool_settings: Callable[[], AgentToolSettingsService],
                  tool_runtime: Callable[[FrozenDerivedInput], tuple[tuple[BaseTool, ...], tuple[AgentMiddleware, ...]]],
-                 authorize_evaluation: Callable[[AutomationEvaluationOwner, str, str], None] | None = None) -> None:
+                 authorize_evaluation: Callable[[AutomationEvaluationOwner, str, str], None] | None = None,
+                 adopt_title: Callable[[str, str, str, NamingAdoption, tuple[str, ...], bool], Awaitable[None]] | None = None) -> None:
         self._saver = saver
         self._config = config
         self._activation = activation
@@ -77,14 +78,21 @@ class DerivedExecutionHandler:
         self._tool_settings, self._tool_runtime = tool_settings, tool_runtime
         self._trace_sink = trace_sink
         self._authorize_evaluation = authorize_evaluation
+        self._adopt_title = adopt_title
 
     @staticmethod
     def descriptor_input(descriptor: BackgroundTaskDescriptor) -> tuple[DetailRef, str, datetime]:
         payload = descriptor.payload
-        if set(payload) - {"evaluation_owner"} != {"input_ref", "checkpoint_ns", "deadline"}:
+        if set(payload) - {"evaluation_owner", "naming_adoption", "naming_suggestion_revision"} != {"input_ref", "checkpoint_ns", "deadline"}:
             raise ValueError("派生 descriptor 字段无效")
         if "evaluation_owner" in payload:
             AutomationEvaluationOwner.model_validate(payload["evaluation_owner"])
+        if "naming_adoption" in payload:
+            NamingAdoption.model_validate(payload["naming_adoption"])
+        if "naming_suggestion_revision" in payload:
+            revision = payload["naming_suggestion_revision"]
+            if type(revision) is not int or revision < 1:
+                raise ValueError("命名建议缺少原会话版本")
         namespace, deadline = payload["checkpoint_ns"], payload["deadline"]
         if not isinstance(namespace, str) or not isinstance(deadline, str):
             raise TypeError("派生 descriptor 缺少合法 namespace 或期限")
@@ -120,6 +128,18 @@ class DerivedExecutionHandler:
             frozen.session_id, frozen.thread_id, self.execution_id(frozen), checkpoint_ns=frozen.checkpoint_ns,
         )
 
+    async def _complete(self, handle: BackgroundTaskHandle, result: dict[str, object], *, under_admission: bool) -> BackgroundTaskStep:
+        if "naming_adoption" in handle.descriptor.payload:
+            if self._adopt_title is None:
+                raise RuntimeError("自动命名未安装原目录结果处理")
+            with workspace_context(self._workspace_id, self._workspace_root, session_catalog=self._session_catalog):
+                await self._adopt_title(
+                    handle.session_id, handle.thread_id, handle.task_id,
+                    NamingAdoption.model_validate(handle.descriptor.payload["naming_adoption"]),
+                    tuple(ref["ref_id"] for ref in cast(list[dict[str, str]], result["output_refs"])), under_admission,
+                )
+        return BackgroundTaskStep({}, completed=True, result=cast(dict[str, JsonValue], result))
+
     async def reconcile(self, handle: BackgroundTaskHandle) -> BackgroundTaskStep | None:
         frozen = await run_sync_shielded(self.read_input, handle)
         result = await run_sync_shielded(self.completed_result, frozen)
@@ -128,7 +148,7 @@ class DerivedExecutionHandler:
                 self._saver.release_derived_input, frozen.session_id, frozen.thread_id,
                 plan_id=frozen.plan_id, checkpoint_ns=frozen.checkpoint_ns,
             ))
-        return None if result is None else BackgroundTaskStep({}, completed=True, result=cast(dict[str, JsonValue], result))
+        return None if result is None else await self._complete(handle, result, under_admission=True)
 
     async def abandon(self, handle: BackgroundTaskHandle, *, outcome: Literal["failed", "cancelled"]) -> None:
         frozen = await run_sync_shielded(self.read_input, handle)
@@ -160,7 +180,7 @@ class DerivedExecutionHandler:
                 self._saver.release_derived_input, frozen.session_id, frozen.thread_id,
                 plan_id=frozen.plan_id, checkpoint_ns=frozen.checkpoint_ns,
             ))
-            tools, middleware = await run_sync_shielded(self._tool_runtime, frozen)
+            tools, middleware = ((), ()) if frozen.bounded_text is not None else await run_sync_shielded(self._tool_runtime, frozen)
 
             def permit(tool_id: str) -> bool:
                 policies, _ = self._tool_settings().derived_tools(handle.agent_id, (tool_id,))
@@ -178,11 +198,13 @@ class DerivedExecutionHandler:
             resources.callback(reset_current_model_plan, set_current_model_plan(frozen.model_plan))
             reference = DerivedExecutionReference(frozen.task_id, frozen.plan_id)
             owner = ModelCallExecution(checkpointer=self._saver, session_id=frozen.session_id, thread_id=frozen.thread_id)
-            materialized = await run_sync_shielded(
-                self._saver._storage.storage.read_ref_items, frozen.session_id, frozen.thread_id,
-                checkpoint_ns=frozen.checkpoint_ns, refs=frozen.refs,
-            )
-            items = tuple(materialized[ref_identity(ref)] for ref in frozen.refs)
+            items = ()
+            if frozen.refs:
+                materialized = await run_sync_shielded(
+                    self._saver._storage.storage.read_ref_items, frozen.session_id, frozen.thread_id,
+                    checkpoint_ns=frozen.checkpoint_ns, refs=frozen.refs,
+                )
+                items = tuple(materialized[ref_identity(ref)] for ref in frozen.refs)
             summary = await run_sync_shielded(self._saver.read_derived_summary, frozen)
             plan, preparation, bodies = await run_sync_shielded(
                 owner.compile_derived_request, reference=reference, checkpoint_ns=frozen.checkpoint_ns,
@@ -192,6 +214,7 @@ class DerivedExecutionHandler:
                 initial_sources=frozen.initial_sources,
                 initial_tool_set=frozen.initial_tool_set,
                 summary=summary,
+                bounded_text=frozen.bounded_text,
             )
             admission = await run_sync_shielded(
                 self._saver.admit_internal_execution, frozen.session_id, thread_id=frozen.thread_id,
@@ -218,4 +241,4 @@ class DerivedExecutionHandler:
             result = await run_sync_shielded(self.completed_result, frozen)
             if result is None:
                 raise RuntimeError("派生图返回后缺少完整 canonical 结果")
-            return BackgroundTaskStep({}, completed=True, result=cast(dict[str, JsonValue], result))
+            return await self._complete(handle, result, under_admission=False)

@@ -2167,6 +2167,16 @@ export interface SessionFileTreeSettingsDTO {
   effective_shortcuts: FileTreeShortcutDTO[];
 }
 
+export interface SessionNameSuggestionRequest {
+  operation_id: string;
+  expected_revision: number;
+}
+
+export interface SessionNameSuggestionDTO {
+  title: string;
+  task_id: string;
+}
+
 export interface SessionForkRequest {
   mode?:
     | string
@@ -2202,6 +2212,7 @@ export interface SessionForkRequest {
   /** 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。 */
   branch_context?: SessionForkBranchContext | undefined;
   reset_fork_number?: boolean | undefined;
+  naming_intent?: string | undefined;
 }
 
 export interface SessionForkBranchContext {
@@ -2993,6 +3004,7 @@ export interface ThreadSelectionDTO {
   archived_at: string | undefined;
   session_archive_operation: ArchiveOperationDTO | undefined;
   thread_archive_operation: ArchiveOperationDTO | undefined;
+  display_title?: string | undefined;
 }
 
 export interface ThreadArchiveRequest {
@@ -3637,7 +3649,11 @@ export interface TurnResponseItemDTO {
   context_anchor?: string | undefined;
   context_anchor_ordinal?: number | undefined;
   context_plan_ordinal?: number | undefined;
-  context_cursor?: string | undefined;
+  context_cursor?:
+    | string
+    | undefined;
+  /** 同一历史视图中的真实派发次序，用于同一展示边界内的来源标记排序。 */
+  context_call_order?: number | undefined;
   tool_execution:
     | ToolExecutionSummaryDTO
     | undefined;
@@ -3869,6 +3885,13 @@ export interface WorkspaceFileReferencesRequest {
 
 export interface WorkspaceFileReferencesDTO {
   uris: string[];
+}
+
+export interface WorkspaceFileRelocationRequest {
+  intent: WorkspaceFileMutationIntentDTO | undefined;
+  kind: string;
+  source_path: string;
+  name?: string | undefined;
 }
 
 export interface WorkspaceFileCopyRequest {
@@ -18897,6 +18920,74 @@ export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> 
   },
 };
 
+function createBaseSessionNameSuggestionRequest(): SessionNameSuggestionRequest {
+  return { operation_id: "", expected_revision: 0 };
+}
+
+export const SessionNameSuggestionRequest: MessageFns<SessionNameSuggestionRequest> = {
+  fromJSON(object: any): SessionNameSuggestionRequest {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+    };
+  },
+
+  toJSON(message: SessionNameSuggestionRequest): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionNameSuggestionRequest>, I>>(base?: I): SessionNameSuggestionRequest {
+    return SessionNameSuggestionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionNameSuggestionRequest>, I>>(object: I): SessionNameSuggestionRequest {
+    const message = createBaseSessionNameSuggestionRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.expected_revision = object.expected_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseSessionNameSuggestionDTO(): SessionNameSuggestionDTO {
+  return { title: "", task_id: "" };
+}
+
+export const SessionNameSuggestionDTO: MessageFns<SessionNameSuggestionDTO> = {
+  fromJSON(object: any): SessionNameSuggestionDTO {
+    return {
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : "",
+    };
+  },
+
+  toJSON(message: SessionNameSuggestionDTO): unknown {
+    const obj: any = {};
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
+    if (message.task_id !== "") {
+      obj.task_id = message.task_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionNameSuggestionDTO>, I>>(base?: I): SessionNameSuggestionDTO {
+    return SessionNameSuggestionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionNameSuggestionDTO>, I>>(object: I): SessionNameSuggestionDTO {
+    const message = createBaseSessionNameSuggestionDTO();
+    message.title = object.title ?? "";
+    message.task_id = object.task_id ?? "";
+    return message;
+  },
+};
+
 function createBaseSessionForkRequest(): SessionForkRequest {
   return {
     mode: undefined,
@@ -18916,6 +19007,7 @@ function createBaseSessionForkRequest(): SessionForkRequest {
     persistent_task_ids: [],
     branch_context: undefined,
     reset_fork_number: undefined,
+    naming_intent: undefined,
   };
 }
 
@@ -18947,6 +19039,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
         ? SessionForkBranchContext.fromJSON(object.branch_context)
         : undefined,
       reset_fork_number: isSet(object.reset_fork_number) ? globalThis.Boolean(object.reset_fork_number) : undefined,
+      naming_intent: isSet(object.naming_intent) ? globalThis.String(object.naming_intent) : undefined,
     };
   },
 
@@ -19003,6 +19096,9 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     if (message.reset_fork_number !== undefined) {
       obj.reset_fork_number = message.reset_fork_number;
     }
+    if (message.naming_intent !== undefined) {
+      obj.naming_intent = message.naming_intent;
+    }
     return obj;
   },
 
@@ -19032,6 +19128,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
       ? SessionForkBranchContext.fromPartial(object.branch_context)
       : undefined;
     message.reset_fork_number = object.reset_fork_number ?? undefined;
+    message.naming_intent = object.naming_intent ?? undefined;
     return message;
   },
 };
@@ -23799,6 +23896,7 @@ function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
     archived_at: undefined,
     session_archive_operation: undefined,
     thread_archive_operation: undefined,
+    display_title: undefined,
   };
 }
 
@@ -23826,6 +23924,7 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
       thread_archive_operation: isSet(object.thread_archive_operation)
         ? ArchiveOperationDTO.fromJSON(object.thread_archive_operation)
         : undefined,
+      display_title: isSet(object.display_title) ? globalThis.String(object.display_title) : undefined,
     };
   },
 
@@ -23864,6 +23963,9 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
     if (message.thread_archive_operation !== undefined) {
       obj.thread_archive_operation = ArchiveOperationDTO.toJSON(message.thread_archive_operation);
     }
+    if (message.display_title !== undefined) {
+      obj.display_title = message.display_title;
+    }
     return obj;
   },
 
@@ -23889,6 +23991,7 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
       (object.thread_archive_operation !== undefined && object.thread_archive_operation !== null)
         ? ArchiveOperationDTO.fromPartial(object.thread_archive_operation)
         : undefined;
+    message.display_title = object.display_title ?? undefined;
     return message;
   },
 };
@@ -27525,6 +27628,7 @@ function createBaseTurnResponseItemDTO(): TurnResponseItemDTO {
     context_anchor_ordinal: undefined,
     context_plan_ordinal: undefined,
     context_cursor: undefined,
+    context_call_order: undefined,
     tool_execution: undefined,
     tool_outcome: undefined,
     content: undefined,
@@ -27581,6 +27685,7 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
         ? globalThis.Number(object.context_plan_ordinal)
         : undefined,
       context_cursor: isSet(object.context_cursor) ? globalThis.String(object.context_cursor) : undefined,
+      context_call_order: isSet(object.context_call_order) ? globalThis.Number(object.context_call_order) : undefined,
       tool_execution: isSet(object.tool_execution)
         ? ToolExecutionSummaryDTO.fromJSON(object.tool_execution)
         : undefined,
@@ -27678,6 +27783,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     if (message.context_cursor !== undefined) {
       obj.context_cursor = message.context_cursor;
     }
+    if (message.context_call_order !== undefined) {
+      obj.context_call_order = Math.round(message.context_call_order);
+    }
     if (message.tool_execution !== undefined) {
       obj.tool_execution = ToolExecutionSummaryDTO.toJSON(message.tool_execution);
     }
@@ -27736,6 +27844,7 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     message.context_anchor_ordinal = object.context_anchor_ordinal ?? undefined;
     message.context_plan_ordinal = object.context_plan_ordinal ?? undefined;
     message.context_cursor = object.context_cursor ?? undefined;
+    message.context_call_order = object.context_call_order ?? undefined;
     message.tool_execution = (object.tool_execution !== undefined && object.tool_execution !== null)
       ? ToolExecutionSummaryDTO.fromPartial(object.tool_execution)
       : undefined;
@@ -29012,6 +29121,54 @@ export const WorkspaceFileReferencesDTO: MessageFns<WorkspaceFileReferencesDTO> 
   fromPartial<I extends Exact<DeepPartial<WorkspaceFileReferencesDTO>, I>>(object: I): WorkspaceFileReferencesDTO {
     const message = createBaseWorkspaceFileReferencesDTO();
     message.uris = object.uris?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceFileRelocationRequest(): WorkspaceFileRelocationRequest {
+  return { intent: undefined, kind: "", source_path: "", name: undefined };
+}
+
+export const WorkspaceFileRelocationRequest: MessageFns<WorkspaceFileRelocationRequest> = {
+  fromJSON(object: any): WorkspaceFileRelocationRequest {
+    return {
+      intent: isSet(object.intent) ? WorkspaceFileMutationIntentDTO.fromJSON(object.intent) : undefined,
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      source_path: isSet(object.source_path) ? globalThis.String(object.source_path) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceFileRelocationRequest): unknown {
+    const obj: any = {};
+    if (message.intent !== undefined) {
+      obj.intent = WorkspaceFileMutationIntentDTO.toJSON(message.intent);
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.source_path !== "") {
+      obj.source_path = message.source_path;
+    }
+    if (message.name !== undefined) {
+      obj.name = message.name;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceFileRelocationRequest>, I>>(base?: I): WorkspaceFileRelocationRequest {
+    return WorkspaceFileRelocationRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceFileRelocationRequest>, I>>(
+    object: I,
+  ): WorkspaceFileRelocationRequest {
+    const message = createBaseWorkspaceFileRelocationRequest();
+    message.intent = (object.intent !== undefined && object.intent !== null)
+      ? WorkspaceFileMutationIntentDTO.fromPartial(object.intent)
+      : undefined;
+    message.kind = object.kind ?? "";
+    message.source_path = object.source_path ?? "";
+    message.name = object.name ?? undefined;
     return message;
   },
 };

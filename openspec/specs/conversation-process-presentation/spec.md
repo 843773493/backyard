@@ -6,7 +6,7 @@
 ## Requirements
 ### Requirement: Transcript 展示节点具有稳定且可扩展的阅读合同
 
-具有独立阅读、展开或定位意义的 transcript 内容 SHALL 使用完整 scope、稳定来源引用 source_ref 与展示部位 slot 组成 node_key，并提供其可见祖先关系和有界加载归属。消息正文、折叠标题、可展开上下文虚线、附件及数据卡片可以是不同节点；同一 Item 不必与展示节点一一对应；Item source只引用item_id，多个展示部位以客户端slot区分，不要求Part坐标。node_key MUST NOT 包含 live／settled 阶段或当前展示父容器；阶段仅参与第一层折叠状态键，slot 与消息 role、ARIA role 无关。装饰、间距和临时加载提示 MUST NOT 产生独立持久锚点。身份不得依赖行号、数组下标、DOM 路径、尺寸、可变文案、随机值或全部子项 ID 的拼接。业务存在性、顺序与读取仍由原 owner 提供，新增已可定位来源的展示类型不得要求另建注册服务、持久节点目录或第二份业务状态。
+具有独立阅读、展开或定位意义的 transcript 内容 SHALL 使用完整 scope、稳定来源引用 source_ref 与展示部位 slot 组成 node_key，并提供其可见祖先关系和有界加载归属。消息正文、折叠标题、可展开上下文虚线、附件及数据卡片可以是不同节点；同一 Item 不必与展示节点一一对应；Item source只引用item_id，多个展示部位以客户端slot区分，不要求Part坐标。node_key MUST NOT 包含 live／settled 阶段或当前展示父容器；阶段仅参与第一层折叠状态键，slot 与消息 role、ARIA role 无关。装饰、间距和临时加载提示 MUST NOT 产生独立持久锚点。身份不得依赖行号、数组下标、DOM 路径、尺寸、可变文案、随机值或全部子项 ID 的拼接。上下文虚线必须遵从 context-history-markers 中冻结的因果展示顺序；隐藏、展开或补读不可前移或后移相对边界。业务存在性、顺序与读取仍由原 owner 提供，新增已可定位来源的展示类型不得要求另建注册服务、持久节点目录或第二份业务状态。
 
 #### Scenario: 上下文虚线补读更多来源
 - **WHEN** 用户打开一条附加数据虚线并补读更多上下文来源
@@ -17,8 +17,8 @@
 - **THEN** 卡片按同一来源、展示部位、祖先及布局合同参与定位，已有阅读对象身份不变，不要求改变通用滚动规则或迁移其它业务数据
 
 #### Scenario: 上下文输出由占位变为已提交 Item
-- **WHEN** 同一消费请求／标记类型的 before-item 从占位序号变为真实输出 Item，或其插入坐标更新
-- **THEN** 标记仍使用该过程内 model_call_id＋anchor 类型的相同节点身份，插入坐标不进入 node_key，不因输出提交丢失阅读位置
+- **WHEN** 同一消费请求／标记类型从只有冻结输入边界变为同时取得真实输出 Item
+- **THEN** 标记仍使用该过程内 model_call_id＋anchor 类型的相同节点身份，插入坐标不进入 node_key，不因输出提交丢失阅读位置或越过既有消息
 
 #### Scenario: 装饰和加载占位变化
 - **WHEN** 增加分隔留白、调整边框，或真实内容暂时换成加载占位

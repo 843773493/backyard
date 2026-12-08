@@ -146,6 +146,11 @@ export class ThreadInput extends EditorInput {
     }
     return true;
   }
+  refreshChildTitle(title: string): void {
+    if (this.owner.title === title) return;
+    this.owner.title = title;
+    this._onDidChangeLabel.fire();
+  }
   override getDescription(_verbosity?: Verbosity): string | undefined {
     return workspaceContext.getSnapshot().workspaces.find(workspace =>
       gatewayWorkspaceKey(workspace) === gatewayWorkspaceKey(this.owner))?.name;

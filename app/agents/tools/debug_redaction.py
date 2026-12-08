@@ -168,8 +168,8 @@ def redact_free_text(value: str) -> tuple[str, bool]:
 
 
 def contains_redaction(value: object) -> bool:
-    if value == REDACTION_PLACEHOLDER:
-        return True
+    if isinstance(value, str):
+        return REDACTION_PLACEHOLDER in value
     if isinstance(value, Mapping):
         return any(contains_redaction(item) for item in value.values())
     if isinstance(value, list):

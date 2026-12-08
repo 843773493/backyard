@@ -195,7 +195,14 @@ async function runHttpOperation(request, browser, action, callback, { visible = 
     } else {
       result = await execute();
     }
-    return { ...result, browser: browser.snapshot() };
+    const snapshot = browser.snapshot();
+    const observedPageId = entry?.pageId ?? result?.created_page_id;
+    if (isAgentRequest(request) && browser.persistent && observedPageId && action !== "navigate:close_tab") {
+      // 全局快照仍归资源 owner；模型另取本次目标标签的观察，不能用其他标签的弹窗代替。
+      const { page_id, title, url, pending_dialog, pending_file_chooser } = browser.viewSnapshot(snapshot, observedPageId);
+      return { ...result, browser: snapshot, page_observation: { page_id, title, url, pending_dialog, pending_file_chooser } };
+    }
+    return { ...result, browser: snapshot };
   } catch (error) {
     error.browser = browser.snapshot();
     // 执行前策略拒绝或队列结清失败均有正式回执；连接断开没有此声明。

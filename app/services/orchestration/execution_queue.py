@@ -49,22 +49,26 @@ from app.services.mapping.user_message_content_projection import (
 class ExecutionQueueClaim:
     """持有精确 Thread 的 OS 执行权，直到所有写入与终态结算完成。"""
 
-    def __init__(self, record: ExecutionQueueRecord, holder, owner: ExecutionQueueOwner) -> None:
+    def __init__(self, record: ExecutionQueueRecord, holder, owner: ExecutionQueueOwner,
+                 first_user_input: Callable[[str, str, str | None, tuple[str, int, str]], None] | None) -> None:
         self.record = record
         self._holder = holder
         self._owner = owner
         self._closed = False
+        self._first_user_input = first_user_input
 
     async def start(self, *, completed_execution_id: str | None = None) -> None:
         if self._closed:
             raise RuntimeError("执行 holder 已释放")
         record = self.record
         admission = record.cursor.admission
-        await asyncio.to_thread(
+        first_input = await asyncio.to_thread(
             self._owner.start_execution_queue, admission.session_id, admission.thread_id,
             job_id=admission.job_id, claim_owner=record.claim_owner, claim_generation=record.claim_generation,
             completed_execution_id=completed_execution_id,
         )
+        if first_input is not None and self._first_user_input is not None:
+            self._first_user_input(admission.session_id, admission.thread_id, record.input.gateway_id, first_input)
         await observe_phase(admission.job_id, "execution.queue.started", details={
             "session_id": admission.session_id, "thread_id": admission.thread_id,
             "execution_id": admission.execution_id, "claim_generation": record.claim_generation,
@@ -83,10 +87,12 @@ class ExecutionQueueService:
         return await run_sync_shielded(self._owner.execution_steer_snapshot, session_id, thread_id)
 
     def __init__(self, *, sessions_dir: Path, owner: ExecutionQueueOwner,
-                 input_reader: Callable[[PendingRequestControl], MessageDTO]) -> None:
+                 input_reader: Callable[[PendingRequestControl], MessageDTO],
+                 first_user_input: Callable[[str, str, str | None, tuple[str, int, str]], None] | None = None) -> None:
         self._path_resolver = get_session_path_resolver(sessions_dir)
         self._owner = owner
         self._input_reader = input_reader
+        self._first_user_input = first_user_input
         self._holder = ThreadExecutionHolderGate(sessions_dir)
         self._topology_gate = NavigationTopologyGate(sessions_dir)
         self._session_gate = SessionLifecycleGate(sessions_dir)
@@ -409,7 +415,7 @@ class ExecutionQueueService:
         except BaseException:
             await holder.__aexit__(None, None, None)
             raise
-        return ExecutionQueueClaim(claimed, holder, self._owner)
+        return ExecutionQueueClaim(claimed, holder, self._owner, self._first_user_input)
 
     async def migrate_schema(self, session_id: str, *, source_model_plan_id: str | None = None) -> None:
         """只接受已登记 v5 控制引用；逐 Thread 原子导入，全部成功才删除输入。"""

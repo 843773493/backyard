@@ -199,12 +199,14 @@ class WorkspaceFileStore:
         for key, uri, signature, present in observations:
             identity = canonical_json(key.model_dump())
             row = db.execute("SELECT * FROM directories WHERE key=?", (identity,)).fetchone()
-            revision = 1 if row is None else int(row["revision"]) + int((row["signature"], bool(row["present"])) != (signature, present))
             if row is not None and row["uri"] != uri:
                 raise WorkspaceFileOperationConflictError(f"目录 URI 发生变化: {key.path}")
-            db.execute("INSERT INTO directories VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
-                       "revision=excluded.revision,signature=excluded.signature,present=excluded.present",
-                       (identity, uri, revision, signature, present))
+            changed = row is None or (row["signature"], bool(row["present"])) != (signature, present)
+            revision = 1 if row is None else int(row["revision"]) + int(changed)
+            if changed:
+                db.execute("INSERT INTO directories VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
+                           "revision=excluded.revision,signature=excluded.signature,present=excluded.present",
+                           (identity, uri, revision, signature, present))
             results.append(WorkspaceDirectoryRevisionDTO(directory_key=key, directory_revision=revision, exists=present))
         return results
 

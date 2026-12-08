@@ -64,13 +64,15 @@ def decode_context_cursor(token: str, snapshot: RolloutReadSnapshot, view_id: st
 def read_notice_parts(reader: RolloutContextReader, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
                       turn_ids: list[str], execution_ids: list[str],
                       cursor: ContextNoticeCursor | None = None,
-                      anchor_context: ContextNoticeAnchorDTO | None = None) -> dict[str, list[TurnResponseItemDTO]]:
+                      anchor_context: ContextNoticeAnchorDTO | None = None,
+                      model_call_id: str | None = None,
+                      through_model_call_id: str | None = None) -> dict[str, list[TurnResponseItemDTO]]:
     anchor_context = cursor.anchor_context if cursor else anchor_context
     rows = reader.read_context_notices(snapshot, chain, turn_ids=turn_ids, execution_ids=execution_ids,
         after=(cursor.after_call, cursor.after_plan) if cursor else (0, -1),
         call_upper_bound=cursor.call_upper_bound if cursor else None,
-        model_call_id=anchor_context.model_call_id if anchor_context else None,
-        anchor=anchor_context.anchor if anchor_context else None)
+        model_call_id=anchor_context.model_call_id if anchor_context else model_call_id,
+        anchor=anchor_context.anchor if anchor_context else None, through_model_call_id=through_model_call_id)
     if anchor_context and cursor is None and not rows:
         raise HistoryContextUnavailableError(session_id=snapshot.session_id, thread_id=snapshot.thread_id,
             model_call_id=anchor_context.model_call_id, anchor=anchor_context.anchor)

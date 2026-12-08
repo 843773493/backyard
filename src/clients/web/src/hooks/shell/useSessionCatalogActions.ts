@@ -7,6 +7,7 @@ import {
   DEFAULT_SESSION_TITLE,
 } from "../../api";
 import { fetchSessionCatalogSnapshot } from "../../api/session/sessionCatalogOperations";
+import { getSessionCatalogBreadcrumb, suggestSessionName } from "../../api/session/sessionCatalog";
 import { errorMessage, isErrorReported } from "../../utils/errorMessage";
 import { listGatewayWorkspaces } from "../../gatewayApi";
 import { HttpRequestError } from "../../api/http";
@@ -20,6 +21,7 @@ export interface SessionNameDialogState {
   sessionId: string;
   workspaceId: string;
   initialTitle: string;
+  suggest?: (signal: AbortSignal) => Promise<{ title: string; revision: number }>;
 }
 
 interface SessionCatalogActionsInput extends Pick<
@@ -57,6 +59,7 @@ interface SessionCatalogActionsInput extends Pick<
     sessionId: string,
     title: string,
     workspaceId?: string | null,
+    expectedRevision?: number,
   ) => Promise<void>;
   setSessionParent: (
     workspaceId: string,
@@ -289,6 +292,7 @@ export function useSessionCatalogActions({
     currentTitle: string,
     workspaceId: string,
     assertAccess?: () => void,
+    generate = false,
   ): Promise<void> => {
     if (nameDialogSubmitting) return Promise.reject(new Error(t('navigation.sessions.renameSubmitting')));
     assertAccess?.();
@@ -298,6 +302,19 @@ export function useSessionCatalogActions({
       sessionId,
       workspaceId,
       initialTitle: currentTitle || t('navigation.sessions.newDefaultTitle'),
+      suggest: generate ? async signal => {
+        assertAccess?.();
+        const target = requireGatewayWorkspaceRequestTarget(gatewayWorkspaces, workspaceId);
+        const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, target, sessionId, { signal });
+        const node = breadcrumb.items.find(item => item.node_id === sessionId && item.kind === 'session');
+        if (!node) throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+        assertAccess?.();
+        const suggestion = await suggestSessionName(apiPort, target, sessionId, {
+          operation_id: `op_${browserUuid().replaceAll('-', '')}`, expected_revision: node.node_revision,
+        }, signal);
+        assertAccess?.();
+        return { title: suggestion.title, revision: node.node_revision };
+      } : undefined,
     });
     setNameDialogError(null);
     return closed;
@@ -345,7 +362,7 @@ export function useSessionCatalogActions({
     nameDialogAction.current?.complete();
     nameDialogAction.current = undefined;
   };
-  const submitNameDialog = (title: string) => {
+  const submitNameDialog = (title: string, expectedRevision?: number) => {
     if (!nameDialog || nameDialogSubmitting) {
       return;
     }
@@ -355,7 +372,9 @@ export function useSessionCatalogActions({
     const dialogAction = nameDialogAction.current;
     const action = Promise.resolve().then(() => {
       dialogAction?.assertAccess?.();
-      return renameSession(nameDialog.sessionId, title, nameDialog.workspaceId);
+      return expectedRevision === undefined
+        ? renameSession(nameDialog.sessionId, title, nameDialog.workspaceId)
+        : renameSession(nameDialog.sessionId, title, nameDialog.workspaceId, expectedRevision);
     });
 
     void action

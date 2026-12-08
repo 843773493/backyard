@@ -1921,6 +1921,30 @@
         }
       }
     },
+    "sessionNaming": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": ["off", "manual", "automatic"],
+          "default": "off"
+        },
+        "model_plan_id": {
+          "$ref": "#/$defs/modelPlanId"
+        },
+        "instruction": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S",
+          "default": "用用户的语言生成一个简短、单行的任务标题，建议不超过 36 字。保留有用的编号和代码名称。不回答问题，只输出标题，不加引号、Markdown 或句末标点。"
+        },
+        "input_scope": {
+          "enum": ["latest_user_message", "recent_context"],
+          "default": "latest_user_message"
+        }
+      }
+    },
     "workspaceSettings": {
       "type": "object",
       "additionalProperties": false,
@@ -1939,6 +1963,15 @@
             "model_plans"
           ],
           "properties": {
+            "tasks": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "session_naming": {
+                  "$ref": "#/$defs/sessionNaming"
+                }
+              }
+            },
             "model_plans": {
               "type": "object",
               "minProperties": 1,
@@ -2504,6 +2537,18 @@
     },
     {
       "pattern": "/llm/model_plans/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/llm/tasks",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/llm/tasks/**",
       "policy": "next_job",
       "activation_scope": "next_job",
       "identity_key": null

@@ -2,7 +2,7 @@ import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from "../../../../shared/core/i18n/index.js";
 import React, { useEffect, useRef, useState } from "react";
 import { useWorkspaceFileReferenceContext, type WorkspaceFileReferenceResolution } from "../workspace/WorkspaceFileReferenceContext";
-import { isLikelyWorkspaceFileReference, isWorkspaceTextFilePath, shouldResolveWorkspaceFileReference } from "../../utils/workspaceFileReferences";
+import { isLikelyWorkspaceFileReference, isWorkspaceTextFilePath } from "../../utils/workspaceFileReferences";
 import { errorMessage } from "../../utils/errorMessage";
 import { useChatItemMenu, type ChatItemMenuAction } from "./itemContextMenu";
 import TooltipButton from "../overlays/TooltipButton";
@@ -38,7 +38,7 @@ export default function WorkspaceFileReferenceLink({ target, children, inlineCod
   const lifetime = useRef(0);
   const previewable = isWorkspaceTextFilePath(target);
   const enabled = Boolean(context && isLikelyWorkspaceFileReference(target, explicitLink)
-    && shouldResolveWorkspaceFileReference(target) && resolution?.status !== "missing");
+    && resolution?.status !== "missing");
   const menu = useChatItemMenu(() => context ? workspaceReferenceActions(context, target, exact) : [], enabled && !opening);
   useEffect(() => {
     setResolution(null); setOpening(false);

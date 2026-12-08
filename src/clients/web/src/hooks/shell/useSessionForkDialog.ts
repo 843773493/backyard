@@ -99,6 +99,7 @@ export function useSessionForkDialog({
         anchor_item_id: point.anchor_item_id, mode: point.resource_mode, anchor_mode: point.resource_anchor_mode,
         target_container_uri: point.child_container_uri,
         creation_kind: quickDestination === "child_thread" ? "new_child_thread" : "new_session_main",
+        naming_intent: "after_publish",
         branch_context: {},
         relationship: "detached",
         resources: point.resources.filter(resource => !resource.required_for_context)

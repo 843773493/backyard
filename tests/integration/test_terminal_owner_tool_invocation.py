@@ -356,11 +356,16 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     )
     result = await execute.ainvoke(
         {
-            "cmd": f"printf 'BOXTEAM_TERMINAL_OK\\n'; read value; printf 'BOXTEAM_STDIN:%s\\n' \"$value\"; exit {exit_code}",
+            "cmd": (
+                "printf 'BOXTEAM_TERMINAL_OK\\n'; read value; "
+                "printf 'BOXTEAM_STDIN:%s\\n' \"$value\"; "
+                f"printf '%016000d\\nBOXTEAM_TAIL\\n' 0; exit {exit_code}"
+            ),
             "yield_time_ms": 1000,
         }
     )
     assert "exit_code" not in result
+    assert result["status"] == "running"
     assert result["session_id"] == result["terminal_id"]
     assert (
         "BOXTEAM_TERMINAL_OK" in result["output"]
@@ -382,7 +387,11 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
         }
     )
     assert "BOXTEAM_STDIN:boxteam-input" in completed["output"]
+    assert "BOXTEAM_TAIL" in completed["output"]
+    assert "仅显示首尾" in completed["output"]
+    assert len(completed["output"].encode()) <= 8_000 < completed["original_token_count"] * 4
     assert completed["exit_code"] == exit_code
+    assert completed["status"] == ("error" if exit_code else "success")
     assert isinstance(completed["exit_code"], int)
     assert completed["chunk_id"] != result["chunk_id"]
     assert (await owner.get_resource(result["terminal_id"]))["status"] == "deleted"

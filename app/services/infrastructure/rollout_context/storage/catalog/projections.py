@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 
+from app.domain.itemized.derived_execution import BoundedDerivedText, DerivedTextField
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
     PayloadKind,
@@ -22,6 +23,24 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 _VISIBLE_TEXT_LIMIT = 64 * 1024
+_RECENT_TEXT = (("question", 2048), ("summary", 3072), ("previous_reply", 2048))
+
+_READ_VIEW_TEXT = """
+WITH candidate_block AS MATERIALIZED (
+    SELECT block_ordinal FROM context_view_text_bounds
+    WHERE view_id=:view AND facet=:facet AND first_ordinal<=:cutoff
+    ORDER BY first_ordinal DESC LIMIT 1
+), selected AS MATERIALIZED (
+    SELECT member.item_id FROM candidate_block candidate
+    CROSS JOIN context_view_item_blocks refs ON refs.view_id=:view AND refs.block_ordinal=candidate.block_ordinal
+    CROSS JOIN context_text_members member ON member.block_id=refs.block_id AND member.facet=:facet
+    WHERE member.logical_item_ordinal<=:cutoff
+    ORDER BY member.logical_item_ordinal DESC LIMIT 1
+)
+SELECT selected.item_id, substr(CAST(projection.content AS BLOB), 1, :limit)
+FROM candidate_block LEFT JOIN selected ON 1
+LEFT JOIN item_projections projection USING(item_id)
+"""
 
 
 def _preview_text_parts(value: object) -> Iterator[str]:
@@ -73,8 +92,15 @@ def _projection_text_parts(item: CanonicalItemRecord) -> Iterator[str]:
     elif item.semantic_kind == SemanticKind.COMPACTION_SUMMARY:
         value = payload.get("summary") if isinstance(payload, Mapping) else None
         yield from _preview_text_parts(value)
+    elif item.semantic_kind == SemanticKind.USER_INPUT:
+        # 审核过的用户输入结构：附件、Skill 等生成块不属于用户正文。
+        content = payload.get("content", payload) if isinstance(payload, Mapping) else payload
+        for block in content if isinstance(content, (list, tuple)) else (content,):
+            metadata = block.get("metadata") if isinstance(block, Mapping) else None
+            if isinstance(metadata, Mapping) and metadata.get("origin") == "generated":
+                continue
+            yield from _preview_text_parts(block)
     elif item.semantic_kind in {
-        SemanticKind.USER_INPUT,
         SemanticKind.ASSISTANT_OUTPUT,
         SemanticKind.REASONING,
         SemanticKind.RUNTIME_NOTICE,
@@ -212,6 +238,65 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
 class RolloutProjectionMixin:
     """只写入派生 projection，不创建第二份 canonical payload 事实源。"""
 
+    def _view_text_cut(self, connection: sqlite3.Connection) -> tuple[str, int | None] | None:
+        view_id = self._active_context_view_id(connection, "")
+        if view_id is None:
+            return None
+        row = connection.execute(
+            "SELECT member.logical_item_ordinal FROM (SELECT block_id FROM context_view_item_blocks "
+            "WHERE view_id=? ORDER BY block_ordinal DESC LIMIT 1) tail "
+            "CROSS JOIN context_membership_items member USING(block_id) "
+            "ORDER BY member.logical_item_ordinal DESC LIMIT 1", (view_id,),
+        ).fetchone()
+        return view_id, None if row is None else row[0]
+
+    def published_fork_text_cut(self, session_id: str, thread_id: str) -> tuple[str, int | None]:
+        """首次发布 owner 尚持准入 gate 时，绑定已物化目标的实际成员尾端。"""
+        with self.read_connection(session_id, thread_id) as connection:
+            cut = self._view_text_cut(connection)
+            if cut is None:
+                raise RuntimeError("已物化 Fork 缺少目标视图")
+            return cut
+
+    def read_bounded_view_text(
+        self, session_id: str, thread_id: str, *,
+        recent_context: bool, cut: tuple[str, int | None] | None = None,
+        required_question_id: str | None = None,
+    ) -> BoundedDerivedText | None:
+        """在一次读事务中索引定位。指定 cut 时绝不改读 view 的实时尾部。"""
+        try:
+            with self.read_connection(session_id, thread_id) as connection:
+                if cut is not None:
+                    view_id, upper = cut
+                    if connection.execute("SELECT 1 FROM context_views WHERE view_id=?", (view_id,)).fetchone() is None:
+                        raise LookupError(f"冻结的视图不存在: {view_id}")
+                else:
+                    active = self._view_text_cut(connection)
+                    if active is None:
+                        return None
+                    view_id, upper = active
+                if view_id is None or upper is None:
+                    return None
+                fields = []
+                for facet, limit in _RECENT_TEXT if recent_context else _RECENT_TEXT[:1]:
+                    row = connection.execute(
+                        _READ_VIEW_TEXT, {"view": view_id, "facet": facet, "cutoff": upper, "limit": limit},
+                    ).fetchone()
+                    if row is not None and (row[0] is None or row[1] is None):
+                        raise RuntimeError(f"命名视图的文本定位缺少投影: {view_id}/{facet}/{upper}")
+                    text = "" if row is None else row[1].decode("utf-8", errors="ignore").strip()
+                    if facet == "question":
+                        if required_question_id is not None and (row is None or row[0] != required_question_id):
+                            raise RuntimeError(f"命名视图与实际准入正文不一致: {required_question_id}")
+                        if not text:
+                            return None
+                    if text:
+                        fields.append(DerivedTextField(name=facet, item_id=row[0], text=text))
+                return BoundedDerivedText(view_id=view_id, last_included_ordinal=upper, fields=tuple(fields))
+        except RolloutNotMaterializedError:
+            if cut is not None:
+                raise
+            return None
 
     def _insert_item_projection(
         self,
@@ -227,6 +312,9 @@ class RolloutProjectionMixin:
             if content_length < _VISIBLE_TEXT_LIMIT:
                 parts.append(text[:_VISIBLE_TEXT_LIMIT - content_length])
             content_length += len(text)
+        content = "".join(parts)
+        if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY} and not content.strip():
+            content, content_length = "", 0
         phase = {
             SemanticKind.USER_INPUT: "user_input",
             SemanticKind.ASSISTANT_OUTPUT: "assistant_text",
@@ -249,7 +337,7 @@ class RolloutProjectionMixin:
                 item.turn_scope,
                 item.message_group_id,
                 item.wire_role,
-                "".join(parts),
+                content,
                 content_length,
                 int(content_length > _VISIBLE_TEXT_LIMIT),
                 int(item.semantic_kind == SemanticKind.REASONING),

@@ -118,6 +118,7 @@ export interface AppContextType {
     sessionId: string,
     title: string,
     workspaceId?: string | null,
+    expectedRevision?: number,
   ) => Promise<void>;
   deleteSession: (
     sessionId: string,

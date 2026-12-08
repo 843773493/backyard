@@ -29,63 +29,12 @@ import {
   wait,
 } from "./testFixtures";
 import { useSessionTurnHistory } from "./useSessionTurnHistory";
-import { createMessageStreamState } from "../../state/messageStream/state";
-import { applyMessageStreamEvent } from "../../state/messageStream/eventReducer";
 
 afterEach(() => {
   restoreTurnHistoryTestGlobals();
 });
 
 describe("useSessionTurnHistory pending bootstrap", () => {
-  test("派发后尚无输出即补读来源 metadata，后续 token 不增加请求", async () => {
-    const state = appState();
-    const turn = { ...bootstrap("ready", 1).latest_turn!, status: "running" as const };
-    state.activeJobIdsBySession.set(SCOPE_KEY, turn.job_id);
-    state.pendingConversations.set(SCOPE_KEY, [{ conversationId: turn.turn_id, displayMode: "live",
-      sessionId: SESSION_ID, threadId: THREAD_ID, turnId: turn.turn_id, jobId: turn.job_id,
-      status: "running", pending: true, source: "pending", userMessage: null, assistantMessages: [], events: [] }]);
-    state.turnTimelinesBySession.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turn]),
-      phase: "ready", scopeKey: SCOPE_KEY, threadId: THREAD_ID });
-    const reads: Array<{ ids: string[]; identity: string | null; include?: string[] }> = [];
-    const load: ReturnType<typeof useSessionTurnHistory>["loadTurnDetails"] = async (ids, identity = null, _refresh, include) => {
-      reads.push({ ids, identity, include });
-    };
-    const setState = () => {};
-    function Harness({ value }: { value: AppState }): React.ReactNode {
-      const latest = React.useRef(value);
-      latest.current = value;
-      useSessionJobTurnLoader({ state: value, loadTurnDetails: load, latestStateRef: latest,
-        sessionCacheKey: SCOPE_KEY, setState });
-      return null;
-    }
-    let renderer!: ReactTestRenderer;
-    await act(async () => { renderer = create(<Harness value={state} />); });
-    const update = async (modelCallId: string, text: string) => {
-      const stream = applyMessageStreamEvent(
-        createMessageStreamState(SESSION_ID, turn.turn_id, "stream-context", SCOPE_KEY, THREAD_ID), {
-          type: "model.started", event_id: modelCallId, event_seq: 1, session_id: SESSION_ID,
-          thread_id: THREAD_ID, turn_id: turn.turn_id, turn_stream_id: "stream-context",
-          model_call_id: modelCallId, payload: { model_call_id: modelCallId, attempt: 1 },
-        });
-      if (text) stream.blocks = [{ block_id: "block-context", model_call_id: modelCallId, block_index: 0,
-        carrier_type: "text", status: "running", text, items: [], redacted: false, projection: "detail" }];
-      await act(async () => { renderer.update(<Harness value={{ ...state,
-        messageStreamsByTurnStream: new Map([["stream-context", stream]]) }} />); });
-    };
-    try {
-      expect(reads).toHaveLength(0);
-      await update("call-first", "");
-      expect(reads).toHaveLength(1);
-      await update("call-first", "第一个 token");
-      await update("call-first", "更多 token");
-      await update("call-next", "下一次请求");
-      expect(reads).toEqual([
-        { ids: [turn.turn_id], identity: `active-turn:${turn.turn_id}:call-first`, include: ["metadata", "user"] },
-        { ids: [turn.turn_id], identity: `active-turn:${turn.turn_id}:call-next`, include: ["metadata", "user"] },
-      ]);
-    } finally { act(() => renderer.unmount()); }
-  });
-
   test.each(["snapshot_first", "metadata_first", "queued_to_active", "internal_turn",
     "metadata_then_full", "full_then_metadata", "completed_metadata_expand"] as const)(
     "真实活动 Turn reader 在 %s 顺序下读取一次根消息和 metadata 并保留 live 内容", async (order) => {

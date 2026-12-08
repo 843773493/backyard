@@ -17,6 +17,7 @@ from app.agents.tool_invocation_context import (
 from app.agents.tools.browser import (
     OpenBrowserPageInput,
     RunPlaywrightCodeInput,
+    create_click_element_tool,
     create_list_browser_page_tool,
     create_navigate_page_tool,
     create_open_browser_page_tool,
@@ -109,11 +110,7 @@ async def test_page_results_separate_browser_identity_from_internal_tabs(
 ) -> None:
     browser = await browser_owner_fixture.create()
     browser_resource_id = browser["resource_id"]
-    perform = browser_owner_fixture.transport.perform
-    async def envelope(*args: object, **kwargs: object) -> dict[str, object]:
-        result = await perform(*args, **kwargs)
-        return {**result["browser"], **result}
-    browser_owner_fixture.transport.perform = envelope
+    browser_owner_fixture.transport.records[browser_resource_id]["recent_activity"] = ["large history" * 2000]
     result = json.loads(
         await factory(browser_tool_context).ainvoke(
             {"pageId": browser_resource_id, **payload}
@@ -124,6 +121,45 @@ async def test_page_results_separate_browser_identity_from_internal_tabs(
     assert result["pages"][0]["tabId"] == "page_internal"
     assert "page_id" not in result
     assert "active_page_id" not in result
+    assert "browser" not in result
+    assert "recent_activity" not in json.dumps(result)
+    assert "refs" not in result
+    assert len(json.dumps(result)) < 1024
+
+
+@pytest.mark.asyncio
+async def test_persistent_action_reports_only_its_selected_tab_modal(
+    browser_owner_fixture: BrowserOwnerFixture, browser_tool_context: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = await browser_owner_fixture.create()
+    browser_id = browser["resource_id"]
+    perform = browser_owner_fixture.transport.perform
+
+    async def selected_receipt(*args, **kwargs):
+        receipt = await perform(*args, **kwargs)
+        receipt["browser"].update(persistent=True, runtime_generation="generation_one")
+        receipt["page_observation"] = {
+            "page_id": "page_selected", "url": "https://selected.test", "title": "Selected",
+            "pending_dialog": {"type": "prompt", "message": "selected only" * 1000, "defaultValue": "value"},
+            "pending_file_chooser": False,
+        }
+        return receipt
+
+    monkeypatch.setattr(browser_owner_fixture.transport, "perform", selected_receipt)
+    raw = await create_click_element_tool(browser_tool_context).ainvoke({
+        "pageId": browser_id, "tabId": "page_selected", "runtimeGeneration": "generation_one", "selector": "#open",
+    })
+    result = json.loads(raw)
+    assert result["pageId"] == browser_id
+    assert result["activePageId"] == "page_internal"
+    assert result["tabId"] == "page_selected"
+    assert result["runtimeGeneration"] == "generation_one"
+    assert result["url"] == "https://selected.test"
+    assert result["pending_dialog"]["message"].endswith("[已截断]")
+    assert result["pending_dialog"]["defaultValue"] == "value"
+    assert "pages" not in result
+    assert len(raw) < 1024
 
 
 @pytest.mark.asyncio
@@ -138,7 +174,7 @@ async def test_retryable_timeout_remains_structured_and_owner_unknown_is_visible
 ) -> None:
     browser = await browser_owner_fixture.create()
     browser_owner_fixture.transport.failure = BrowserRequestError(method="POST", path=f"/{action}", status=408, payload={
-        "code": "browser_tool_timeout", "error": "动作超时", "retryable": True,
+        "code": "browser_tool_timeout", "error": "动作超时：" + "页面诊断" * 2000, "retryable": True,
         "recovery": "page_reset", "timeout_ms": 15000,
     })
     result = json.loads(await factory(browser_tool_context).ainvoke({"pageId": browser["resource_id"], **arguments}))
@@ -146,6 +182,10 @@ async def test_retryable_timeout_remains_structured_and_owner_unknown_is_visible
     assert result["retryable"] is True
     assert result["timeoutMs"] == 15000
     assert result["code"] == "browser_tool_timeout"
+    assert result["recovery"] == "page_reset"
+    assert result["error"].startswith("动作超时：")
+    assert result["error"].endswith("[已截断]")
+    assert len(result["error"].encode()) <= 2048
     assert (await browser_owner_fixture.owner.get_resource(browser["resource_id"]))["reconciliation_status"] == "unknown"
 
 
@@ -202,7 +242,8 @@ async def test_open_reuses_only_current_thread_and_explicit_workspace_promotes(
     assert result["reused"] is True
     assert result["retention_scope"] == "workspace"
     assert browser_owner_fixture.transport.creates == 2
-    assert [call[1] for call in browser_owner_fixture.transport.calls] == ["navigate", "read"]
+    assert "summary" not in result
+    assert [call[1] for call in browser_owner_fixture.transport.calls] == ["navigate"]
 
 
 @pytest.mark.asyncio

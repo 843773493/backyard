@@ -3710,8 +3710,24 @@ class SessionFileTreeSettingsDTO(_message.Message):
     effective_shortcuts: _containers.RepeatedCompositeFieldContainer[FileTreeShortcutDTO]
     def __init__(self, session_id: _Optional[str] = ..., session_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., workspace_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., default_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ..., effective_shortcuts: _Optional[_Iterable[_Union[FileTreeShortcutDTO, _Mapping]]] = ...) -> None: ...
 
+class SessionNameSuggestionRequest(_message.Message):
+    __slots__ = ("operation_id", "expected_revision")
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    operation_id: str
+    expected_revision: int
+    def __init__(self, operation_id: _Optional[str] = ..., expected_revision: _Optional[int] = ...) -> None: ...
+
+class SessionNameSuggestionDTO(_message.Message):
+    __slots__ = ("title", "task_id")
+    TITLE_FIELD_NUMBER: _ClassVar[int]
+    TASK_ID_FIELD_NUMBER: _ClassVar[int]
+    title: str
+    task_id: str
+    def __init__(self, title: _Optional[str] = ..., task_id: _Optional[str] = ...) -> None: ...
+
 class SessionForkRequest(_message.Message):
-    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id", "persistent_task_ids", "branch_context", "reset_fork_number")
+    __slots__ = ("mode", "anchor_mode", "source_uri", "idempotency_key", "source_view_id", "source_view_revision", "anchor_item_id", "target_container_uri", "creation_kind", "title", "relationship", "resources", "goal", "target_agent_id", "persistent_task_ids", "branch_context", "reset_fork_number", "naming_intent")
     MODE_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_MODE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_URI_FIELD_NUMBER: _ClassVar[int]
@@ -3729,6 +3745,7 @@ class SessionForkRequest(_message.Message):
     PERSISTENT_TASK_IDS_FIELD_NUMBER: _ClassVar[int]
     BRANCH_CONTEXT_FIELD_NUMBER: _ClassVar[int]
     RESET_FORK_NUMBER_FIELD_NUMBER: _ClassVar[int]
+    NAMING_INTENT_FIELD_NUMBER: _ClassVar[int]
     mode: str
     anchor_mode: str
     source_uri: str
@@ -3746,7 +3763,8 @@ class SessionForkRequest(_message.Message):
     persistent_task_ids: _containers.RepeatedScalarFieldContainer[str]
     branch_context: SessionForkBranchContext
     reset_fork_number: bool
-    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ..., persistent_task_ids: _Optional[_Iterable[str]] = ..., branch_context: _Optional[_Union[SessionForkBranchContext, _Mapping]] = ..., reset_fork_number: _Optional[bool] = ...) -> None: ...
+    naming_intent: str
+    def __init__(self, mode: _Optional[str] = ..., anchor_mode: _Optional[str] = ..., source_uri: _Optional[str] = ..., idempotency_key: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_item_id: _Optional[str] = ..., target_container_uri: _Optional[str] = ..., creation_kind: _Optional[str] = ..., title: _Optional[str] = ..., relationship: _Optional[str] = ..., resources: _Optional[_Iterable[_Union[SessionForkResourceChoice, _Mapping]]] = ..., goal: _Optional[_Union[SessionForkGoalSelection, _Mapping]] = ..., target_agent_id: _Optional[str] = ..., persistent_task_ids: _Optional[_Iterable[str]] = ..., branch_context: _Optional[_Union[SessionForkBranchContext, _Mapping]] = ..., reset_fork_number: _Optional[bool] = ..., naming_intent: _Optional[str] = ...) -> None: ...
 
 class SessionForkBranchContext(_message.Message):
     __slots__ = ("instructions",)
@@ -4957,7 +4975,7 @@ class ArchiveOperationDTO(_message.Message):
     def __init__(self, operation_id: _Optional[str] = ..., sequence: _Optional[int] = ..., state: _Optional[str] = ..., receipt_revision: _Optional[int] = ..., error_detail: _Optional[str] = ...) -> None: ...
 
 class ThreadSelectionDTO(_message.Message):
-    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision", "session_node_revision", "thread_catalog_revision", "session_archived_at", "archived_at", "session_archive_operation", "thread_archive_operation")
+    __slots__ = ("session_id", "thread_id", "agent_id", "model_plan_id", "revision", "session_node_revision", "thread_catalog_revision", "session_archived_at", "archived_at", "session_archive_operation", "thread_archive_operation", "display_title")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -4969,6 +4987,7 @@ class ThreadSelectionDTO(_message.Message):
     ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
     SESSION_ARCHIVE_OPERATION_FIELD_NUMBER: _ClassVar[int]
     THREAD_ARCHIVE_OPERATION_FIELD_NUMBER: _ClassVar[int]
+    DISPLAY_TITLE_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     thread_id: str
     agent_id: str
@@ -4980,7 +4999,8 @@ class ThreadSelectionDTO(_message.Message):
     archived_at: _timestamp_pb2.Timestamp
     session_archive_operation: ArchiveOperationDTO
     thread_archive_operation: ArchiveOperationDTO
-    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ..., session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., thread_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ...) -> None: ...
+    display_title: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., revision: _Optional[int] = ..., session_node_revision: _Optional[int] = ..., thread_catalog_revision: _Optional[int] = ..., session_archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., thread_archive_operation: _Optional[_Union[ArchiveOperationDTO, _Mapping]] = ..., display_title: _Optional[str] = ...) -> None: ...
 
 class ThreadArchiveRequest(_message.Message):
     __slots__ = ("archived", "expected_session_node_revision", "expected_thread_catalog_revision", "operation_id")
@@ -5945,7 +5965,7 @@ class ToolExecutionSummaryDTO(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_stream_id: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., tool_execution_id: _Optional[str] = ..., started_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., execution_completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., status: _Optional[str] = ..., outcome: _Optional[str] = ...) -> None: ...
 
 class TurnResponseItemDTO(_message.Message):
-    __slots__ = ("id", "kind", "projection", "status", "source", "text", "carrier_type", "tool_call_id", "tool_name", "arguments", "result", "truncated", "final", "outcome_unknown", "completion_reason", "partial", "context_kind", "context_source_id", "context_model_call_id", "context_before_item_id", "context_content_ref", "context_source_revision", "context_content_length", "context_availability", "context_anchor", "context_anchor_ordinal", "context_plan_ordinal", "context_cursor", "tool_execution", "tool_outcome", "content", "ui", "activity_timing", "started_at")
+    __slots__ = ("id", "kind", "projection", "status", "source", "text", "carrier_type", "tool_call_id", "tool_name", "arguments", "result", "truncated", "final", "outcome_unknown", "completion_reason", "partial", "context_kind", "context_source_id", "context_model_call_id", "context_before_item_id", "context_content_ref", "context_source_revision", "context_content_length", "context_availability", "context_anchor", "context_anchor_ordinal", "context_plan_ordinal", "context_cursor", "context_call_order", "tool_execution", "tool_outcome", "content", "ui", "activity_timing", "started_at")
     ID_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     PROJECTION_FIELD_NUMBER: _ClassVar[int]
@@ -5974,6 +5994,7 @@ class TurnResponseItemDTO(_message.Message):
     CONTEXT_ANCHOR_ORDINAL_FIELD_NUMBER: _ClassVar[int]
     CONTEXT_PLAN_ORDINAL_FIELD_NUMBER: _ClassVar[int]
     CONTEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    CONTEXT_CALL_ORDER_FIELD_NUMBER: _ClassVar[int]
     TOOL_EXECUTION_FIELD_NUMBER: _ClassVar[int]
     TOOL_OUTCOME_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
@@ -6008,13 +6029,14 @@ class TurnResponseItemDTO(_message.Message):
     context_anchor_ordinal: int
     context_plan_ordinal: int
     context_cursor: str
+    context_call_order: int
     tool_execution: ToolExecutionSummaryDTO
     tool_outcome: str
     content: _struct_pb2.Struct
     ui: _tool_ui_pb2.ToolUi
     activity_timing: _tool_ui_pb2.ActivityTiming
     started_at: _timestamp_pb2.Timestamp
-    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., projection: _Optional[str] = ..., status: _Optional[str] = ..., source: _Optional[_Union[TurnResponseSourceDTO, _Mapping]] = ..., text: _Optional[str] = ..., carrier_type: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., arguments: _Optional[str] = ..., result: _Optional[str] = ..., truncated: _Optional[bool] = ..., final: _Optional[bool] = ..., outcome_unknown: _Optional[bool] = ..., completion_reason: _Optional[str] = ..., partial: _Optional[bool] = ..., context_kind: _Optional[str] = ..., context_source_id: _Optional[str] = ..., context_model_call_id: _Optional[str] = ..., context_before_item_id: _Optional[str] = ..., context_content_ref: _Optional[_Union[ContextContentReferenceDTO, _Mapping]] = ..., context_source_revision: _Optional[str] = ..., context_content_length: _Optional[int] = ..., context_availability: _Optional[str] = ..., context_anchor: _Optional[str] = ..., context_anchor_ordinal: _Optional[int] = ..., context_plan_ordinal: _Optional[int] = ..., context_cursor: _Optional[str] = ..., tool_execution: _Optional[_Union[ToolExecutionSummaryDTO, _Mapping]] = ..., tool_outcome: _Optional[str] = ..., content: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., projection: _Optional[str] = ..., status: _Optional[str] = ..., source: _Optional[_Union[TurnResponseSourceDTO, _Mapping]] = ..., text: _Optional[str] = ..., carrier_type: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., arguments: _Optional[str] = ..., result: _Optional[str] = ..., truncated: _Optional[bool] = ..., final: _Optional[bool] = ..., outcome_unknown: _Optional[bool] = ..., completion_reason: _Optional[str] = ..., partial: _Optional[bool] = ..., context_kind: _Optional[str] = ..., context_source_id: _Optional[str] = ..., context_model_call_id: _Optional[str] = ..., context_before_item_id: _Optional[str] = ..., context_content_ref: _Optional[_Union[ContextContentReferenceDTO, _Mapping]] = ..., context_source_revision: _Optional[str] = ..., context_content_length: _Optional[int] = ..., context_availability: _Optional[str] = ..., context_anchor: _Optional[str] = ..., context_anchor_ordinal: _Optional[int] = ..., context_plan_ordinal: _Optional[int] = ..., context_cursor: _Optional[str] = ..., context_call_order: _Optional[int] = ..., tool_execution: _Optional[_Union[ToolExecutionSummaryDTO, _Mapping]] = ..., tool_outcome: _Optional[str] = ..., content: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class TurnMessageGroupSourceDTO(_message.Message):
     __slots__ = ("message_group_id", "ordinal", "size")
@@ -6341,6 +6363,18 @@ class WorkspaceFileReferencesDTO(_message.Message):
     URIS_FIELD_NUMBER: _ClassVar[int]
     uris: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, uris: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class WorkspaceFileRelocationRequest(_message.Message):
+    __slots__ = ("intent", "kind", "source_path", "name")
+    INTENT_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_PATH_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    intent: WorkspaceFileMutationIntentDTO
+    kind: str
+    source_path: str
+    name: str
+    def __init__(self, intent: _Optional[_Union[WorkspaceFileMutationIntentDTO, _Mapping]] = ..., kind: _Optional[str] = ..., source_path: _Optional[str] = ..., name: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileCopyRequest(_message.Message):
     __slots__ = ("source_path", "source_scope", "intent")

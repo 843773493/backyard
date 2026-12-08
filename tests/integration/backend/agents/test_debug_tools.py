@@ -53,6 +53,7 @@ from tests.support.node_debug_dependencies import (
 )
 from tests.support.ports import integration_ports_for_file
 
+TEST_SESSION_ID = "ses_e2e_debug"
 DEBUG_TARGET_NAMES = frozenset(
     {
         "start_debugging",
@@ -298,7 +299,7 @@ async def _wait_for_debug_state(
 def _debug_tools_by_name(
     service: NodeDebugService,
     *,
-    session_id: str = "ses_e2e_debug",
+    session_id: str = TEST_SESSION_ID,
 ) -> dict[str, object]:
     binding = ThreadRuntimeBinding(
         session_id=session_id,
@@ -443,17 +444,18 @@ async def test_node_inspector_tool_adapter_integration_session(
         assert "session_id" not in start_result["state"]
         assert "pid" not in start_result["state"]
         assert "call_frame_id" not in start_result["state"]["call_stack"][0]
-        assert "tool_call_id" not in start_result["state"]["actions"][-1]
-        assert "action_id" not in start_result["state"]["actions"][-1]
+        assert "actions" not in start_result["state"]
+        assert "debugger_binding" not in start_result["state"]
+        assert "variables" not in start_result["state"]["call_stack"][0]
         assert start_result["state"]["call_stack"][0]["path"] == (
             fixture_path.relative_to(workspace_root).as_posix()
         )
         assert start_result["state"]["call_stack"][0]["line"] == breakpoint_line
-        assert start_result["state"]["actions"][-1]["tool_name"] == ("start_debugging")
-        assert start_result["state"]["actions"][-1]["actor"] == "ai"
+        started = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert started.actions[-1].tool_name == "start_debugging"
+        assert started.actions[-1].actor == "ai"
         assert not any(
-            action["action"] == "start" and action["tool_name"] is None
-            for action in start_result["state"]["actions"]
+            action.action == "start" and action.tool_name is None for action in started.actions
         )
 
         names_result = _payload(
@@ -475,6 +477,17 @@ async def test_node_inspector_tool_adapter_integration_session(
         assert evaluation_result["ok"] is True
         assert evaluation_result["state"]["last_evaluation"]["value"] == "42"
 
+        evaluation_failure = _payload(await tools["evaluate_expression"].ainvoke(
+            {"expression": '(() => { throw new Error("debug-evaluation-failure") })()'},
+        ))
+        assert evaluation_failure["ok"] is False
+        assert evaluation_failure["error"]["code"] == "DEBUG_EVALUATION_FAILED"
+        assert evaluation_failure["state"]["status"] == "paused"
+        assert "debug-evaluation-failure" in evaluation_failure["state"]["last_evaluation"]["error"]
+        evaluated = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert evaluated.actions[-1].tool_name == "evaluate_expression"
+        assert evaluated.actions[-1].result == "error"
+
         step_result = _payload(await tools["step_over"].ainvoke({}))
         assert step_result["ok"] is True
         assert step_result["state"]["status"] == "paused"
@@ -493,7 +506,9 @@ async def test_node_inspector_tool_adapter_integration_session(
         listed_result = _payload(await tools["list_breakpoints"].ainvoke({}))
         assert listed_result["ok"] is True
         assert listed_result["state"]["breakpoints"][0]["condition"] is None
-        assert listed_result["state"]["actions"][-1]["tool_name"] == "list_breakpoints"
+        assert "actions" not in listed_result["state"]
+        listed = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert listed.actions[-1].tool_name == "list_breakpoints"
 
         restarted_from_start = _payload(
             await tools["start_debugging"].ainvoke(
@@ -563,6 +578,11 @@ async def test_node_inspector_tool_adapter_integration_isolation(
         assert virtual_root_configuration["ok"] is True
         assert virtual_root_configuration["state"]["script_path"] == fixture_path.name
         assert virtual_root_configuration["state"]["working_directory"] == ""
+        assert virtual_root_configuration["state"]["status"] == "idle"
+        assert virtual_root_configuration["created_configuration"] == {
+            "scope": "thread", "configuration_id": virtual_root_configuration["state"]["active_configuration_id"],
+            "name": "Agent 虚拟根路径",
+        }
 
         unsupported_test_result = _payload(
             await by_name["start_debugging"].ainvoke(
@@ -949,7 +969,7 @@ async def test_node_inspector_agent_results_enforce_least_privilege_and_redactio
             )
         )
         assert start_result["state"]["status"] == "paused"
-        assert start_result["state"]["call_stack"][0]["variables"] == []
+        assert "variables" not in start_result["state"]["call_stack"][0]
         assert "hunter2" not in json.dumps(start_result)
         assert "ghp_" not in json.dumps(start_result)
 

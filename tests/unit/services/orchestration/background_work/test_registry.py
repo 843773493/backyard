@@ -329,6 +329,28 @@ async def test_derived_freeze_factory_runs_once_inside_admission_and_skips_busy(
 
 
 @pytest.mark.asyncio
+async def test_busy_automatic_offer_is_not_queued_or_replayed(background_case):
+    _store, _session_id, _thread_id, _handler, registry_factory = background_case
+    registry = registry_factory(())
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def first():
+        entered.set()
+        await release.wait()
+        finished.set()
+
+    async def unaccepted():
+        pytest.fail("未受理的辅助任务不得补跑")
+
+    assert registry.offer_derived(first)
+    await asyncio.wait_for(entered.wait(), 5)
+    assert not registry.offer_derived(unaccepted)
+    release.set()
+    await asyncio.wait_for(finished.wait(), 5)
+    await registry.stop()
+
+
+@pytest.mark.asyncio
 async def test_failed_registration_releases_frozen_input_before_admission_reopens(background_case):
     _store, session_id, thread_id, _handler, registry_factory = background_case
     handler = DerivedHandler()

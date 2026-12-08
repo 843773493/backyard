@@ -7,6 +7,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_validator,
 )
 
 from app.schemas.internal_v2.session_navigation.operations import validate_operation_id
@@ -103,6 +104,21 @@ class WorkspaceFileCopyRequest(BaseModel):
     intent: WorkspaceFileMutationIntentDTO
     source_path: str = Field(min_length=1, max_length=4096)
     source_scope: WorkspaceFileScope = "workspace"
+
+
+class WorkspaceFileRelocationRequest(BaseModel):
+    intent: WorkspaceFileMutationIntentDTO
+    kind: Literal["delete", "move"]
+    source_path: WorkspaceFileURI
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def validate_name(self) -> WorkspaceFileRelocationRequest:
+        if (self.name is not None) != (self.kind == "move"):
+            raise ValueError("移动和重命名必须提供目标名称；删除不能提供")
+        if self.intent.created_by_operation_id is not None:
+            raise ValueError("只操作已存在的目录")
+        return self
 
 
 class WorkspaceFileWatchRequest(BaseModel):

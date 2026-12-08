@@ -9456,6 +9456,48 @@ export declare type SessionFileTreeSettingsDTO = Message<"boxteam.workspace.v2.S
 export declare const SessionFileTreeSettingsDTOSchema: GenMessage<SessionFileTreeSettingsDTO>;
 
 /**
+ * @generated from message boxteam.workspace.v2.SessionNameSuggestionRequest
+ */
+export declare type SessionNameSuggestionRequest = Message<"boxteam.workspace.v2.SessionNameSuggestionRequest"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: int64 expected_revision = 2;
+   */
+  expectedRevision: bigint;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.SessionNameSuggestionRequest.
+ * Use `create(SessionNameSuggestionRequestSchema)` to create a new message.
+ */
+export declare const SessionNameSuggestionRequestSchema: GenMessage<SessionNameSuggestionRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.SessionNameSuggestionDTO
+ */
+export declare type SessionNameSuggestionDTO = Message<"boxteam.workspace.v2.SessionNameSuggestionDTO"> & {
+  /**
+   * @generated from field: string title = 1;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string task_id = 2;
+   */
+  taskId: string;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.SessionNameSuggestionDTO.
+ * Use `create(SessionNameSuggestionDTOSchema)` to create a new message.
+ */
+export declare const SessionNameSuggestionDTOSchema: GenMessage<SessionNameSuggestionDTO>;
+
+/**
  * @generated from message boxteam.workspace.v2.SessionForkRequest
  */
 export declare type SessionForkRequest = Message<"boxteam.workspace.v2.SessionForkRequest"> & {
@@ -9557,6 +9599,11 @@ export declare type SessionForkRequest = Message<"boxteam.workspace.v2.SessionFo
    * @generated from field: optional bool reset_fork_number = 20;
    */
   resetForkNumber?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string naming_intent = 21;
+   */
+  namingIntent?: string | undefined;
 };
 
 /**
@@ -12800,6 +12847,11 @@ export declare type ThreadSelectionDTO = Message<"boxteam.workspace.v2.ThreadSel
    * @generated from field: boxteam.workspace.v2.ArchiveOperationDTO thread_archive_operation = 11;
    */
   threadArchiveOperation?: ArchiveOperationDTO | undefined;
+
+  /**
+   * @generated from field: optional string display_title = 12;
+   */
+  displayTitle?: string | undefined;
 };
 
 /**
@@ -15492,6 +15544,13 @@ export declare type TurnResponseItemDTO = Message<"boxteam.workspace.v2.TurnResp
   contextCursor?: string | undefined;
 
   /**
+   * 同一历史视图中的真实派发次序，用于同一展示边界内的来源标记排序。
+   *
+   * @generated from field: optional int64 context_call_order = 36;
+   */
+  contextCallOrder?: bigint | undefined;
+
+  /**
    * @generated from field: boxteam.workspace.v2.ToolExecutionSummaryDTO tool_execution = 29;
    */
   toolExecution?: ToolExecutionSummaryDTO | undefined;
@@ -16398,6 +16457,37 @@ export declare type WorkspaceFileReferencesDTO = Message<"boxteam.workspace.v2.W
  * Use `create(WorkspaceFileReferencesDTOSchema)` to create a new message.
  */
 export declare const WorkspaceFileReferencesDTOSchema: GenMessage<WorkspaceFileReferencesDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.WorkspaceFileRelocationRequest
+ */
+export declare type WorkspaceFileRelocationRequest = Message<"boxteam.workspace.v2.WorkspaceFileRelocationRequest"> & {
+  /**
+   * @generated from field: boxteam.workspace.v2.WorkspaceFileMutationIntentDTO intent = 1;
+   */
+  intent?: WorkspaceFileMutationIntentDTO | undefined;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string source_path = 3;
+   */
+  sourcePath: string;
+
+  /**
+   * @generated from field: optional string name = 4;
+   */
+  name?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.WorkspaceFileRelocationRequest.
+ * Use `create(WorkspaceFileRelocationRequestSchema)` to create a new message.
+ */
+export declare const WorkspaceFileRelocationRequestSchema: GenMessage<WorkspaceFileRelocationRequest>;
 
 /**
  * @generated from message boxteam.workspace.v2.WorkspaceFileCopyRequest

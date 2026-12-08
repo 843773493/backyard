@@ -27,12 +27,13 @@ TODO_TOOL_DESCRIPTION = (
 SKILLS_SYSTEM_PROMPT = """Available skills:
 {skills_list}
 
-When the user's request matches a skill, call `skill_load` with the skill name before acting. The name is resolved by the application; do not ask for or invent a file path. `snapshot` is the default: load or refresh the skill to the version frozen for this call and stop any existing tracking of that name. `tracked` loads or refreshes that version and enables later observed changes. Repeating the same version reuses its content but still applies the requested mode; no reload flag or unload step is needed. Use `untrack` only to stop tracking without removing already injected context. Follow the loaded instructions and do not infer omitted tool names or arguments."""
+Reuse an applicable Skill body already active in the current context; do not reload it just because a new turn starts. If a matching Skill is not active, call `skill_load(name="...")` before using it. A catalog entry, a file read, or an earlier receipt alone is not the active body.
+
+Call again only to deliberately refresh or change tracking. `snapshot` (default) selects the version frozen for this call and stops tracking, even for the same version. To refresh while keeping or enabling tracking, use `tracked`. `untrack` stops tracking without removing the active body."""
 
 FILESYSTEM_SYSTEM_PROMPT = (
     "Use the available filesystem tools according to their schemas. Read existing files before "
     "editing them, preserve the repository's conventions, and inspect large results in bounded chunks. "
-    "Do not grep or glob the .boxteam runtime directory; it contains session logs, streams, and traces. "
     "Prefer workspace-relative paths. `.` denotes the workspace root directory, not a file to read. "
     "Use `glob({})` to list the first directory level or supply a nonempty pattern for recursive discovery. "
     "Pass a specific file path such as `src/main.js` or a resource URI for a file to `read_file`. "
@@ -44,7 +45,7 @@ FILESYSTEM_SYSTEM_PROMPT = (
     "read_file, write_file, edit_file, and workspace source-debugging tools. Skill directory/file URIs support glob/read_file/grep "
     "without activation or tracking; only `skill_load` by name activates instructions. "
     "Session attachment/tool-output URIs permit exact-file reads; tool outputs also permit content search. "
-    "Never access their private directories or modify these artifacts. read_file uses a 1-indexed `line_offset`, "
+    "These domain URIs do not expose backing storage directories or write operations. read_file uses a 1-indexed `line_offset`, "
     "reports truncation, and has explicit byte/response/deadline budgets."
     "\n\nLink to files in your final response using Markdown, e.g. [report.pdf](<exports/report.pdf>). "
     "Use a workspace-relative path for the current workspace. When the user asks to download a file "
@@ -65,7 +66,7 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
         "Text uses 1-indexed line_offset and optional max_lines. "
         "Images, audio, video and PDFs return multimodal content without pagination; media must fit both byte budgets. "
         "Images return a bounded first-frame preview with EXIF orientation applied; the original file is preserved. "
-        "Skill reads do not activate instructions; use skill_load. Never read `.boxteam` paths directly. "
+        "Skill reads do not activate instructions; use skill_load. "
         "max_bytes includes skipped lines; increase it explicitly for later lines."
     ),
     "write_file": "Create a UTF-8 text file; an existing destination is rejected. Use a workspace-relative/native path or resource URI.",
@@ -83,7 +84,7 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
         "Defaults: literal, case-sensitive, files_with_matches, root-local ignore rules, 100 files. "
         "content returns bounded snippets and coordinates; count returns complete matching-line counts per file. "
         "Results are JSON with coverage, truncation_reason and optional cursor. Empty partial results do not prove no matches. "
-        "Reuse a reliable cursor with the same query; without one, narrow scope. Runtime private paths stay inaccessible."
+        "Reuse a reliable cursor with the same query; without one, narrow scope."
     ),
 }
 

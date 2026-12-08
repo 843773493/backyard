@@ -1,4 +1,4 @@
-"""通过真实分页列表入口验证普通成员与链接的私有边界。"""
+"""通过真实分页列表入口验证点号目录、链接与成员修订。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.core.exceptions import ForbiddenError
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_service import WorkspaceService
 
@@ -26,7 +25,7 @@ def workspace_service(tmp_path: Path, config_service: Mock):
     service.close()
 
 
-async def test_workspace_listing_filters_private_links_across_pages(
+async def test_workspace_listing_includes_dot_directory_and_links_across_pages(
     workspace_service: WorkspaceService, tmp_path: Path,
 ) -> None:
     for index in range(256):
@@ -38,38 +37,8 @@ async def test_workspace_listing_filters_private_links_across_pages(
     assert first.next_cursor is not None
     second = await workspace_service.list_files(limit=500, cursor=first.next_cursor)
     assert [item.name for item in (*first.items, *second.items)] == sorted(
-        [f"file-{index:03}.txt" for index in range(256)] + ["public-alias", "broken-alias"],
+        [f"file-{index:03}.txt" for index in range(256)] + [".boxteam", "private-alias", "public-alias", "broken-alias"],
     )
     assert {item.name: item.kind for item in (*first.items, *second.items)
-            if item.name.endswith("alias")} == {"public-alias": "symlink", "broken-alias": "symlink"}
+            if item.name.endswith("alias")} == {"private-alias": "symlink", "public-alias": "symlink", "broken-alias": "symlink"}
     assert first.directory_revision == second.directory_revision
-
-
-async def test_listing_rejects_private_root_retargeted_during_scan(
-    tmp_path: Path, config_service: Mock, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    old_store, new_store = tmp_path / "store-a", tmp_path / "store-b"
-    old_store.mkdir()
-    new_store.mkdir()
-    private = tmp_path / ".boxteam"
-    private.symlink_to(old_store, target_is_directory=True)
-    service = WorkspaceService(config_service=config_service, workspace_root=tmp_path)
-    (tmp_path / "public.txt").write_text("scan", encoding="utf-8")
-    original_node = service._entry_to_file_node
-    changed = False
-
-    def retarget(*args, **kwargs):
-        nonlocal changed
-        if not changed:
-            changed = True
-            private.unlink()
-            private.symlink_to(new_store, target_is_directory=True)
-        return original_node(*args, **kwargs)
-
-    monkeypatch.setattr(service, "_entry_to_file_node", retarget)
-    try:
-        with pytest.raises(ForbiddenError, match="私有.*边界.*改变"):
-            await service.list_files()
-        assert changed
-    finally:
-        service.close()

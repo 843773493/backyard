@@ -272,6 +272,19 @@ class SessionCatalogService(SessionCatalogReadService):
         _raise_for_rejected(receipt)
         raise RuntimeError("自动标题队列返回了未知终态")
 
+    async def enqueue_assisted_title(
+        self, session_id: str, *, operation_id: str, title: str, expected_revision: int,
+        expected_title: str, fork_creation_key: str | None,
+    ) -> None:
+        """结果已提交，恢复以相同身份重交目录操作，绝不等待目录执行。"""
+        command = AutoSessionTitleCommand(
+            client_operation_id=operation_id, base_catalog_revision=self._catalog_revision(),
+            expected_revision=expected_revision, target_node_id=session_id, name=title,
+            expected_title=expected_title, expected_title_source="auto" if fork_creation_key is not None else "default",
+            fork_creation_key=fork_creation_key,
+        )
+        await self.operations.enqueue_auto_session_title(command, self._scope())
+
     def _existing_child_folders(
         self,
         parent_node_id: str | None,

@@ -180,7 +180,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert (match["utf16_column"], match["utf16_end_column"], match["snippet_start_utf16_column"]) == (9, 9, 7)
             assert match["text"] == "t NEEDLE" and match["snippet_start_column"] == 6
             tree = await navigate(files_root, "list")
-            assert all(not node["uri"].endswith("/.boxteam") for node in tree["entries"])
+            assert any(node["uri"] == files_root + "/.boxteam" for node in tree["entries"])
             dot = next(node["uri"] for node in tree["entries"] if node["uri"].endswith("/.github"))
             dot_children = await navigate(dot, "list")
             assert (await navigate(dot_children["entries"][0]["uri"], "read"))["content"] == "点号目录可读\n"
@@ -295,10 +295,9 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                     if status == 400 else "workspace 未注册或不存在"
                 )
 
-            # 同一入口按URI拒绝目标错位、私有树、非法路径与领域对象目录猜测。
+            # 同一入口按URI拒绝目标错位、非法路径与领域对象目录猜测。
             for uri, operation, code in (
                 (files_root.replace(workspace_id, str(uuid4())), "list", "scope_mismatch"),
-                (files_root + "/.boxteam", "list", "capability_denied"),
                 (files_root, "read", "capability_denied"),
                 (agents_uri, "list", "capability_denied"),
                 (agents_uri + "/child", "read", "malformed_path"),
@@ -367,7 +366,8 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             private_alias = workspace / "private-alias"
             private_alias.symlink_to(workspace / ".boxteam", target_is_directory=True)
             response = await client.post(path, json={"uri": files_root + "/private-alias", "operation": "list"})
-            assert response.status_code == 403 and response.json()["detail"]["code"] == "capability_denied"
+            assert response.status_code == 200, response.text
+            assert any(node["uri"].endswith("/skills") for node in response.json()["data"]["entries"])
             private_alias.unlink()
             for base, uri in (
                 (workspace / "src", files_root + "/src/loop"),

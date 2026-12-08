@@ -3,6 +3,7 @@ import {
   createWorkspaceFileEntry,
   getWorkspaceFileOperations,
   pasteWorkspaceFileEntries,
+  relocateWorkspaceFileEntry,
   uploadWorkspaceFileEntries,
 } from "../../api/workspaceFilesystem";
 import { HttpRequestError } from "../../api/http";
@@ -58,6 +59,12 @@ async function sendWorkspaceFileIntent(port: number, record: StoredFileIntent,
       case "paste":
         return await pasteWorkspaceFileEntries(port, record.directoryPath,
           { source_paths: command.sourcePaths, intent: record.intent }, workspaceId);
+      case "delete":
+      case "move":
+        return await relocateWorkspaceFileEntry(port, record.directoryPath, {
+          kind: command.kind, source_path: command.sourcePath,
+          ...(command.kind === "move" ? { name: command.name } : {}), intent: record.intent,
+        }, workspaceId, signal);
       case "upload":
         return await uploadWorkspaceFileEntries(port, record.directoryPath,
           command.entries, record.intent, workspaceId);

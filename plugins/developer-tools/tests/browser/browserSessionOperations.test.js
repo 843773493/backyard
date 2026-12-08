@@ -1,5 +1,5 @@
 import { inspect } from "node:util";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { describe, expect, spyOn, test } from "bun:test";
 import { BrowserSession } from "../../src/browser/server/browserSession.js";
 import { BrowserPageDiagnostics } from "../../src/browser/server/diagnostics/pageDiagnostics.js";
@@ -91,6 +91,34 @@ function transitionSession(onCommand = () => undefined) {
 }
 
 describe("浏览器帧回调与关闭的生命周期", () => {
+  test("主文档推进后即使 CDP 没有重绘，也先发布新身份再交付画面", async () => {
+    const browser = session();
+    let url = "https://example.test/";
+    const page = Object.assign(new EventEmitter(), {
+      url: () => url, title: async () => "静态页", isClosed: () => false,
+      mainFrame: () => page,
+    });
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async method => method === "Page.captureScreenshot" ? { data: "c3RhdGlj" } : undefined,
+    });
+    browser.browser = {};
+    browser.context = { newCDPSession: async () => cdp };
+    browser.manager.schedulePersist = () => undefined;
+    await browser.registerPage(page, { pageId: "page_static" });
+    browser.clients.add({ frameDeliveryPaused: false });
+    const revisions = [];
+    browser.on("state", state => revisions.push(state.document_revision));
+    const received = once(browser, "frame", { signal: AbortSignal.timeout(1200) });
+    url += "#fragment";
+    page.emit("framenavigated", page);
+
+    const [frame] = await received;
+    expect(revisions.at(-1)).toBe(1);
+    expect(frame).toMatchObject({ pageId: "page_static", documentRevision: 1 });
+    expect(frame.jpeg.toString()).toBe("static");
+    expect(browser.snapshot().url).toBe(url);
+  });
+
   function pendingFrame() {
     const { browser } = liveSession();
     const entry = browser.pageEntries.get(browser.activePageId);

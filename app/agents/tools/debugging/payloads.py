@@ -9,6 +9,7 @@ from app.agents.tools.debug_redaction import (
     redact_free_text,
 )
 from app.schemas.internal_v2.node_debug import (
+    NodeDebugStackFrameDTO,
     NodeDebugStateDTO,
     NodeDebugWorkspaceStateDTO,
 )
@@ -25,6 +26,29 @@ _ENDING_DEBUG_TOOLS = frozenset(
 )
 # 结束类调试工具在进程进入 exited/failed 终态时仍需附失效断点清单。
 _FINAL_DEBUG_RUNTIME_STATUSES = frozenset({"exited", "failed"})
+_RUN_STATE_TOOLS = _ENDING_DEBUG_TOOLS | {"start_debugging", "pause_execution", "list_breakpoints"}
+_BREAKPOINT_STATE_TOOLS = {
+    "list_debug_configurations", "start_debugging", "restart_debugging",
+    "add_breakpoint", "add_logpoint", "remove_breakpoint", "clear_all_breakpoints", "list_breakpoints",
+}
+_MAX_TOOL_OUTPUT_LINES = 8
+_MAX_TOOL_OUTPUT_LINE = 512
+
+
+def _text_preview(text: str, limit: int = 1024) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _frame_payload(frame: NodeDebugStackFrameDTO) -> dict[str, object]:
+    return frame.model_dump(mode="json", include={"function_name", "url", "path", "line", "column"})
+
+
+def _is_program_output(line: str) -> bool:
+    return not line.startswith("Debugger listening on ws://") and line not in {
+        "Debugger attached.",
+        "Waiting for the debugger to disconnect...",
+        "For help, see: https://nodejs.org/en/docs/inspector",
+    }
 
 
 def _include_invalid_breakpoints(
@@ -45,116 +69,90 @@ def _json_result(payload: dict[str, object]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-def _state_payload(state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None) -> dict[str, object] | None:
+def _state_payload(
+    state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None, tool_name: str,
+    *, include_evaluation: bool = False,
+) -> dict[str, object] | None:
     if state is None:
         return None
-    payload = state.model_dump(mode="json")
-    # 这些字段只用于后端把协议请求路由到 Inspector；模型既不需要读取，
-    # 也不能把它们作为后续源码调试动作的输入。
-    payload.pop("session_id", None)
-    payload.pop("thread_id", None)
-    payload.pop("pid", None)
-    call_stack = payload.get("call_stack")
-    if isinstance(call_stack, list):
-        for frame in call_stack:
-            if isinstance(frame, dict):
-                frame.pop("call_frame_id", None)
-                # 变量值只能通过 get_variables_values 显式读取，避免任何控制类
-                # 工具的通用 state 快照绕过最小权限约束。
-                frame["variables"] = []
-    last_stopped_frame = payload.get("last_stopped_frame")
-    if isinstance(last_stopped_frame, dict):
-        last_stopped_frame.pop("call_frame_id", None)
-        last_stopped_frame["variables"] = []
-    breakpoints = payload.get("breakpoints")
-    if isinstance(breakpoints, list):
-        for breakpoint in breakpoints:
-            if isinstance(breakpoint, dict):
-                breakpoint.pop("breakpoint_id", None)
-    actions = payload.get("actions")
-    if isinstance(actions, list):
-        for action in actions:
-            if isinstance(action, dict):
-                action.pop("action_id", None)
-                action.pop("session_id", None)
-                action.pop("tool_call_id", None)
-    output = payload.get("output")
-    if isinstance(output, list):
-        payload["output"] = [
-            redact_free_text(item)[0] if isinstance(item, str) else item
-            for item in output
+    # 完整状态、动作审计和日志由调试 owner 保留；只投影当前动作需要的模型字段。
+    payload = state.model_dump(mode="json", include={
+        "status", "run_id", "active_configuration_id", "active_configuration_name",
+        "script_path", "working_directory", "launch_profile_name", "paused_reason",
+        "requires_restart", "source_changed_paths",
+    })
+    payload["scope"] = "thread" if isinstance(state, NodeDebugStateDTO) else "workspace"
+    payload["error_message"] = _text_preview(redact_free_text(state.error_message)[0]) if state.error_message else None
+    if tool_name == "list_debug_configurations":
+        payload["configurations"] = [
+            item.model_dump(mode="json", include={
+                "configuration_id", "name", "script_path", "launch_profile_name", "breakpoint_count",
+            })
+            for item in state.configurations
         ]
-    evaluation = payload.get("last_evaluation")
-    if isinstance(evaluation, dict):
-        expression = evaluation.get("expression")
-        if isinstance(expression, str):
-            for field_name in ("value", "description"):
-                value = evaluation.get(field_name)
-                if value is not None:
-                    evaluation[field_name] = redact_expression_value(
-                        expression,
-                        value,
-                    )[0]
-    evaluations = payload.get("evaluations")
-    if isinstance(evaluations, list):
-        for history_evaluation in evaluations:
-            if not isinstance(history_evaluation, dict):
-                continue
-            expression = history_evaluation.get("expression")
-            if not isinstance(expression, str):
-                continue
-            for field_name in ("value", "description"):
-                value = history_evaluation.get(field_name)
-                if value is not None:
-                    history_evaluation[field_name] = redact_expression_value(
-                        expression,
-                        value,
-                    )[0]
+    if tool_name in _BREAKPOINT_STATE_TOOLS:
+        payload["breakpoints"] = [
+            point.model_dump(mode="json", include={
+                "path", "line", "column", "enabled", "condition", "hit_condition", "log_message",
+                "verified", "actual_line", "original_line", "relocation_status", "relocation_message",
+            })
+            for point in state.breakpoints
+        ]
+    if tool_name in _RUN_STATE_TOOLS:
+        payload["call_stack"] = [_frame_payload(frame) for frame in state.call_stack[:8]]
+        if len(state.call_stack) > 8:
+            payload["call_stack_omitted"] = len(state.call_stack) - 8
+        if state.status in _FINAL_DEBUG_RUNTIME_STATUSES and state.last_stopped_frame is not None:
+            payload["last_stopped_frame"] = _frame_payload(state.last_stopped_frame)
+        output = [line for line in state.output if _is_program_output(line)]
+        if output:
+            lines = [redact_free_text(line)[0] for line in output[-_MAX_TOOL_OUTPUT_LINES:]]
+            payload["output"] = [_text_preview(line, _MAX_TOOL_OUTPUT_LINE) for line in lines]
+        if len(output) > _MAX_TOOL_OUTPUT_LINES:
+            payload["output_omitted"] = len(output) - _MAX_TOOL_OUTPUT_LINES
+    if include_evaluation and state.last_evaluation is not None:
+        evaluation = state.last_evaluation
+        result = {"expression": _text_preview(redact_free_text(evaluation.expression)[0])}
+        fields = {"error": evaluation.error} if evaluation.error is not None else {
+            "value": evaluation.value, "type": evaluation.type, "description": evaluation.description,
+        }
+        for key, value in fields.items():
+            if value is not None:
+                result[key] = _text_preview(redact_expression_value(evaluation.expression, value)[0])
+        payload["last_evaluation"] = result
     return payload
 
 
 def _invalid_breakpoint_payload(
-    state_payload: dict[str, object] | None,
+    state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None,
 ) -> list[dict[str, object]]:
-    if state_payload is None:
-        return []
-    breakpoints = state_payload.get("breakpoints")
-    if not isinstance(breakpoints, list):
-        return []
-    invalid: list[dict[str, object]] = []
-    for breakpoint in breakpoints:
-        if not isinstance(breakpoint, dict):
-            continue
-        status = breakpoint.get("relocation_status")
-        if status == "current":
-            continue
-        invalid.append(
-            {
-                "path": breakpoint.get("path"),
-                "line": breakpoint.get("line"),
-                "column": breakpoint.get("column"),
-                "original_line": breakpoint.get("original_line"),
-                "relocation_status": status,
-                "relocation_message": breakpoint.get("relocation_message"),
-            }
-        )
-    return invalid
+    return [
+        point.model_dump(mode="json", include={
+            "path", "line", "column", "original_line", "relocation_status", "relocation_message",
+        })
+        for point in (state.breakpoints if state is not None else [])
+        if point.relocation_status != "current"
+    ]
 
 
 def _success(
     message: str,
     state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None,
     *,
-    include_invalid_breakpoints: bool = False,
+    tool_name: str,
 ) -> str:
-    state_payload = _state_payload(state)
     payload: dict[str, object] = {
         "ok": True,
         "message": message,
-        "state": state_payload,
+        "state": _state_payload(state, tool_name, include_evaluation=tool_name == "evaluate_expression"),
     }
-    if include_invalid_breakpoints:
-        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state_payload)
+    if _include_invalid_breakpoints(tool_name, state):
+        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state)
+    if tool_name == "create_debug_configuration" and isinstance(state, NodeDebugStateDTO):
+        payload["created_configuration"] = {
+            "scope": "thread", "configuration_id": state.active_configuration_id,
+            "name": state.active_configuration_name,
+        }
     if contains_redaction(payload):
         payload["redaction_notice"] = REDACTION_NOTICE
     return _json_result(payload)
@@ -165,21 +163,20 @@ def _failure(
     message: str,
     state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None = None,
     *,
-    include_invalid_breakpoints: bool = False,
+    tool_name: str = "",
     error_details: dict[str, object] | None = None,
 ) -> str:
-    state_payload = _state_payload(state)
-    error_payload: dict[str, object] = {"code": code, "message": message}
+    error_payload: dict[str, object] = {"code": code, "message": _text_preview(redact_free_text(message)[0])}
     if error_details:
         # 结构化失败必须携带定位字段（如冲突字段、期望值），模型才能自我修正。
         error_payload.update(error_details)
     payload: dict[str, object] = {
         "ok": False,
         "error": error_payload,
-        "state": state_payload,
+        "state": _state_payload(state, tool_name, include_evaluation=code == "DEBUG_EVALUATION_FAILED"),
     }
-    if include_invalid_breakpoints:
-        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state_payload)
+    if _include_invalid_breakpoints(tool_name, state):
+        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state)
     if contains_redaction(payload):
         payload["redaction_notice"] = REDACTION_NOTICE
     return _json_result(payload)

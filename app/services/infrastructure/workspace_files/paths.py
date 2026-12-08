@@ -127,9 +127,10 @@ class GatewayNativeDirectoryClient:
 
 class WorkspaceFilePaths:
     def __init__(self, *, workspace: Path, workspace_id: str, bindings: NativeDirectoryBindings | None,
-                 attachments: AttachmentDirectoryPaths | None = None) -> None:
+                 attachments: AttachmentDirectoryPaths | None = None, allow_external: bool = True) -> None:
         self.workspace, self.workspace_id, self.bindings = workspace, workspace_id, bindings
         self.attachments = attachments
+        self.allow_external = allow_external
         self.workspace_uri = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root",))
 
     def file_metadata(self, reference: str) -> tuple[str, str]:
@@ -207,53 +208,9 @@ class WorkspaceFilePaths:
                                     tail_segments=(parsed.tail_segments[0], *parts),
                                     gateway_authority=parsed.gateway_authority)
 
-    def _private_path_filter(self, *, root_uri: str | None = None) -> tuple[Path, Callable[[Path, Path], bool]]:
-        if root_uri is not None and parse_resource_uri(root_uri).kind == "attachments":
-            root, _ = self.resolve(resource_uri.file_uri_root(root_uri), materialize=False)
-            attachment_scope = True
-        else:
-            root = Path(os.path.realpath(self.workspace / ".boxteam"))
-            attachment_scope = False
-        root_parts = tuple(map(os.path.normcase, root.parts))
-        root_depth = len(root_parts)
-
-        def is_private(target: Path, resolved: Path) -> bool:
-            # 按路径段比较归属，避免逐 child 构造整条祖先 Path 链。
-            target_parts = tuple(map(os.path.normcase, target.parts))
-            resolved_parts = tuple(map(os.path.normcase, resolved.parts))
-            if attachment_scope:
-                return (target_parts[:root_depth] != root_parts or resolved_parts[:root_depth] != root_parts
-                        or ".boxteam" in target_parts[root_depth:])
-            return (".boxteam" in (*target_parts, *resolved_parts)
-                    or resolved_parts[:root_depth] == root_parts)
-
-        return root, is_private
-
-    def is_private(self, target: Path, *, root_uri: str | None = None) -> bool:
-        """单路径及长期事件流即时取根，使用与目录扫描相同的私有边界规则。"""
-        _root, is_private = self._private_path_filter(root_uri=root_uri)
-        # 分类保留循环/断链节点；实际访问仍经 resolve/safe_join 明确失败。
-        return is_private(target, Path(os.path.realpath(target)))
-
-    @contextmanager
-    def private_path_filter(self, *, root_uri: str) -> Iterator[Callable[[Path, Path], bool]]:
-        """只在一次同步目录扫描内复用根，结束前重核，不跨请求缓存。"""
-        # URI、附件 catalog locator 和私有根不应为每个 child 重复解析。
-        # 调用者逐项解析 child 后交给同一判定；收尾重核根，拒绝扫描期间的边界改写。
-        root, is_private = self._private_path_filter(root_uri=root_uri)
-        yield is_private
-        current_root, _is_private = self._private_path_filter(root_uri=root_uri)
-        if current_root != root:
-            raise ForbiddenError("目录扫描期间私有存储边界发生改变，请重新读取")
-
-    def require_public_path(self, target: Path) -> None:
-        if self.is_private(target):
-            raise ForbiddenError("私有存储只允许由业务 owner 访问")
-
     def require_access(self, target: Path, *, root_uri: str, for_write: bool = False) -> None:
-        """原生私有路径不因附件可访问而放开；授权始终保留明确 URI 根。"""
+        """附件访问始终保留原 URI 根与原件或派生区操作能力。"""
         if parse_resource_uri(root_uri).kind != "attachments":
-            self.require_public_path(target)
             return
         root, _ = self.resolve(root_uri)
         if not target.is_relative_to(root):
@@ -271,8 +228,6 @@ class WorkspaceFilePaths:
             if parsed.kind == "attachments":
                 if self.attachments is None:
                     raise RuntimeError("文件 owner 尚未装配附件目录解析")
-                if any(os.path.normcase(part) == ".boxteam" for part in parsed.tail_segments[1:]):
-                    raise ForbiddenError("附件目录不公开嵌套的私有存储")
                 return self.attachments.resolve_directory_uri(parsed, for_write=for_write, materialize=materialize,
                                                               require_directory=require_directory), parsed.display_uri
             if parsed.kind != "files" or parsed.scope not in {"workspace", "gateway"}:
@@ -286,18 +241,15 @@ class WorkspaceFilePaths:
                     root = self.workspace
                 else:
                     root = self._bindings().resolve(parsed)
-                self.require_public_path(root.joinpath(*parsed.tail_segments[1:]))
                 if reject_symlink and native_io_path(root.joinpath(*parsed.tail_segments[1:])).is_symlink():
                     raise ValueError(f"不允许编辑符号链接: {parsed.display_uri}")
                 target = safe_join(root, *parsed.tail_segments[1:])
-                self.require_public_path(target)
                 return target, self.canonical_uri(parsed, root)
         if not value and not allow_empty:
             raise ValueError("文件路径不能为空")
         with file_access(None, "目标解析"):
             native = Path(value).expanduser()
             unresolved = native if native.is_absolute() else self.workspace / native
-            self.require_public_path(unresolved)
             if reject_symlink and native_io_path(unresolved).is_symlink():
                 raise ValueError("不允许通过文件预览编辑符号链接")
             if not native.is_absolute() and scope == "filesystem":
@@ -305,7 +257,7 @@ class WorkspaceFilePaths:
                     raise ValueError("原生目录入口必须是绝对路径或资源 URI")
                 target = Path(self.workspace.anchor)
             else:
-                target = resolve_native_file_path(self.workspace, value, allow_absolute_outside=allow_external)
+                target = resolve_native_file_path(self.workspace, value, allow_absolute_outside=allow_external and self.allow_external)
             return target, self.reference(target)
 
     def reference(self, target: Path, *, root_uri: str | None = None) -> str:
@@ -313,7 +265,6 @@ class WorkspaceFilePaths:
             self.require_access(target, root_uri=root_uri)
             root, _ = self.resolve(root_uri)
             return resource_uri.file_uri_child(root_uri, *target.relative_to(root).parts)
-        self.require_public_path(target)
         if target.is_relative_to(self.workspace):
             return resource_uri.file_uri_child(self.workspace_uri, *target.relative_to(self.workspace).parts)
         root = target if native_io_path(target).is_dir() else target.parent

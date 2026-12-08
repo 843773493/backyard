@@ -90,7 +90,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
   }, [apiPort, workspaceRequestTarget, commitCatalogMutation]);
 
   const renameSession = useCallback(
-    async (sessionId: string, title: string, workspaceId?: string | null) => {
+    async (sessionId: string, title: string, workspaceId?: string | null, expectedRevision?: number) => {
       const workspaceIdForRequest =
         workspaceId ?? currentSessionGatewayWorkspaceId;
       const statusOwner = {
@@ -115,7 +115,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
           workspaceIdForRequest,
           { kind: "rename_node", targetNodeId: node.node_id, name: normalizedTitle },
           breadcrumb.catalog_revision,
-          node.node_revision,
+          expectedRevision ?? node.node_revision,
         );
         const updatedSession = await apiGetSession(
           apiPort,

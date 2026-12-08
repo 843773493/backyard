@@ -463,6 +463,7 @@ class NavigationMutationExecutor:
                 record.target_node_id,
                 expected_revision=int(record.params["expected_revision"]),
                 expected_title=str(record.params["expected_title"]),
+                fork_creation_key=record.params.get("fork_creation_key"),
                 new_title=str(record.params["name"]),
                 connection=connection,
             )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
@@ -14,7 +15,36 @@ if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
 
 
+@dataclass(frozen=True, slots=True)
+class SessionNamingSettings:
+    mode: str
+    model_plan_id: str | None
+    instruction: str
+    input_scope: str
+
+
 class ConfigAgentsMixin:
+    @staticmethod
+    def _validate_session_naming(config: Mapping[str, Any], *, source: str | None) -> None:
+        llm = config.get("llm", {})
+        naming = llm.get("tasks", {}).get("session_naming", {})
+        field = f"source={source}, field=/llm/tasks/session_naming"
+        if len(naming.get("instruction", "").encode("utf-8")) > 2048:
+            raise ValueError(f"会话命名提示词超过 2048 字节: {field}/instruction")
+        if naming.get("mode", "off") != "off" and naming.get("model_plan_id") not in llm.get("model_plans", {}):
+            raise ValueError(f"会话命名必须选择在当前来源可用的模型方案: {field}/model_plan_id")
+
+    def get_session_naming_settings(self) -> SessionNamingSettings:
+        service = cast("ConfigService", self)
+        naming = service._require_snapshot().read_only["llm"].get("tasks", {}).get("session_naming", {})
+        defaults = service._load_schema()["$defs"]["sessionNaming"]["properties"]
+        return SessionNamingSettings(
+            mode=naming.get("mode", defaults["mode"]["default"]),
+            model_plan_id=naming.get("model_plan_id"),
+            instruction=naming.get("instruction", defaults["instruction"]["default"]),
+            input_scope=naming.get("input_scope", defaults["input_scope"]["default"]),
+        )
+
     def _validate_agent_definition_references(self, snapshot: ConfigSnapshot) -> None:
         service = cast("ConfigService", self)
         graph = snapshot.graph
@@ -27,6 +57,8 @@ class ConfigAgentsMixin:
             local = graph.local_settings(node).get("workspace", {})
             workspace = node.settings.get("workspace", {})
             source = graph.source_keys.get(node.origins.locate(("workspace",)).source_uri) if local else None
+            if local.get("llm", {}).get("tasks") is not None or local.get("llm", {}).get("model_plans") is not None:
+                self._validate_session_naming(workspace, source=source)
             for agent_id, agent in local.get("agents", {}).items():
                 plan_id = agent.get("model_plan_id")
                 if plan_id is not None and plan_id not in workspace.get("llm", {}).get("model_plans", {}):

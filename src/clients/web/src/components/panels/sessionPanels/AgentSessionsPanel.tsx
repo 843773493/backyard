@@ -59,6 +59,7 @@ interface AgentSessionsPanelProps {
   selectedSessionKey: string | null;
   onSelectSession: (sessionId: string) => void;
   onRenameSession: (sessionId: string, currentTitle: string, workspaceId: string) => void;
+  onSuggestSessionName?: (sessionId: string, currentTitle: string, workspaceId: string) => void;
   onDeleteSession: (sessionId: string, currentTitle: string, workspaceId: string) => void;
   onSetSessionParent: (
     workspaceId: string,
@@ -144,6 +145,7 @@ export default function AgentSessionsPanel({
   selectedSessionKey,
   onSelectSession,
   onRenameSession,
+  onSuggestSessionName,
   onDeleteSession,
   onSetSessionParent,
   onForkSessionContext,
@@ -501,6 +503,7 @@ export default function AgentSessionsPanel({
           onCloseSessionMenu={() => setContextMenu(null)}
           onCloseWorkspaceMenu={() => setWorkspaceContextMenu(null)}
           onRenameSession={onRenameSession}
+          onSuggestSessionName={onSuggestSessionName}
           onDeleteSession={onDeleteSession}
           onUnbindSession={(sessionId, workspaceId) => {
             void onSetSessionParent(workspaceId, sessionId, null).catch(

@@ -1,3 +1,6 @@
+import { useState } from "react";
+import WarmActionDialog from "../../overlays/WarmActionDialog";
+import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import type { FileTreeShortcut } from "../../../types/backend";
 import AnchoredOverlay from "../../overlays/AnchoredOverlay";
@@ -29,15 +32,15 @@ export default function WorkspaceFileTreeContextMenu({
   onFileOpenMenu,
 }: WorkspaceFileTreeContextMenuProps) {
   const contextMenu = menu.contextMenu;
-  if (!contextMenu) {
-    return null;
-  }
-  const isDefaultShortcut = defaultShortcutPaths.has(contextMenu.uri);
-  const targetShortcut = shortcuts.find(
-    (item) => item.path === contextMenu.uri,
-  );
-  return (
-    <AnchoredOverlay
+  const [change, setChange] = useState<{ kind: "delete" | "rename"; target: FileTreeContextMenuTarget } | null>(null);
+  const isDefaultShortcut = contextMenu !== null && defaultShortcutPaths.has(contextMenu.uri);
+  const targetShortcut = shortcuts.find((item) => item.path === contextMenu?.uri);
+  const root = contextMenu && resourceFileRootUri(contextMenu.uri);
+  const canChange = contextMenu && root?.includes("/resources/files/") && !isRootTarget(contextMenu)
+    && !contextMenu.shortcutSource && !contextMenu.createdByOperationId && (contextMenu.kind === "file" || contextMenu.kind === "directory")
+    && !contextMenu.uri.slice(root.length).split("/").some(part => decodeURIComponent(part).toLowerCase() === ".boxteam");
+  return <>
+    {contextMenu && <AnchoredOverlay
       open
       point={contextMenu}
       placement="bottom-start"
@@ -103,9 +106,23 @@ export default function WorkspaceFileTreeContextMenu({
           );
         }}>
           <span className="codicon codicon-clippy agent-sessions-menu-item-icon" aria-hidden="true" />
-          <span className="agent-sessions-menu-item-label">{t("fileTree.menu.paste")}</span>
+          <span className="agent-sessions-menu-item-label">{t(menu.copiedEntry?.cut ? "fileTree.relocation.pasteMove" : "fileTree.menu.paste")}</span>
           <span className="files-tree-context-keybinding">Ctrl+V</span>
         </button>
+        {canChange ? <>
+          <button type="button" role="menuitem" onClick={() =>
+            menu.runContextAction(t("fileTree.menu.copyFileFailed"), () => menu.copyEntryToClipboard(contextMenu, true))}>
+            <span className="codicon codicon-scissors agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t("fileTree.relocation.cut")}</span>
+          </button>
+          {(["rename", "delete"] as const).map(kind => <button key={kind} type="button" role="menuitem" onClick={() => {
+            menu.closeContextMenu();
+            setChange({ kind, target: contextMenu });
+          }}>
+            <span className={`codicon codicon-${kind === "delete" ? "trash" : "edit"} agent-sessions-menu-item-icon`} aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t(kind === "delete" ? "fileTree.relocation.delete" : "fileTree.relocation.rename")}</span>
+          </button>)}
+        </> : null}
         <div className="files-tree-context-separator" role="separator" />
         {contextMenu.shortcutSource ? (
           <div className="files-tree-context-shortcut-action">
@@ -208,6 +225,19 @@ export default function WorkspaceFileTreeContextMenu({
           <span className="agent-sessions-menu-item-label">{t("fileTree.menu.refreshRoot")}</span>
         </button>
       </div>
-    </AnchoredOverlay>
-  );
+    </AnchoredOverlay>}
+    {change && <WarmActionDialog
+      open
+      title={t(change.kind === "delete" ? "fileTree.relocation.delete" : "fileTree.relocation.rename")}
+      description={change.kind === "delete" ? t(change.target.kind === "directory"
+        ? "fileTree.relocation.confirmDeleteDirectory" : "fileTree.relocation.confirmDeleteFile", change.target.label) : undefined}
+      inputLabel={change.kind === "rename" ? t("fileTree.relocation.newName") : undefined}
+      initialValue={change.kind === "rename" ? change.target.label : ""}
+      inputMaxLength={255}
+      confirmText={t(change.kind === "delete" ? "fileTree.relocation.delete" : "fileTree.relocation.rename")}
+      danger={change.kind === "delete"}
+      onClose={() => setChange(null)}
+      onConfirm={name => menu.changeEntry(change.target, change.kind === "rename" ? name : undefined)}
+    />}
+  </>;
 }

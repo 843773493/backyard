@@ -80,7 +80,12 @@ def derived_case():
         state.handle.status = "cancelled"
         return state.handle
 
-    registry = SimpleNamespace(spawn_derived=spawn, get_handle=lambda *_: state.handle, recover_derived_thread=recover, cancel=cancel)
+    async def changes(*_args, **_kwargs):
+        yield None
+        await asyncio.Future()
+
+    registry = SimpleNamespace(spawn_derived=spawn, get_handle=lambda *_: state.handle,
+        recover_derived_thread=recover, cancel=cancel, changes=changes)
     handler = SimpleNamespace(kind=DerivedExecutionHandler.kind, version=DerivedExecutionHandler.version,
         read_input=lambda _: state.frozen, completed_result=lambda _: None)
     config = SimpleNamespace(freeze_model_plan=lambda agent_id, plan_id: {

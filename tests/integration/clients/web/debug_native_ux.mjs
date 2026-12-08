@@ -32,6 +32,14 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
     && new URL(response.url()).pathname === paths.configurations);
   await openDebug();
   await expect(pane.scope).toHaveAccessibleName(`调试工作区：${workspaceName}`);
+  await expect(sidebar.locator('.start-debug-action-item')).toHaveCount(0);
+  await expect(sidebar).not.toContainText(/launch\.json|Legacy launch file sentinel/);
+  await page.keyboard.press('F5');
+  await expect(picker.getByText('Thread 调试配置', { exact: true })).toBeVisible();
+  await expect(picker.getByText('工作区调试配置', { exact: true })).toBeVisible();
+  await expect(picker).not.toContainText('Legacy launch file sentinel');
+  await page.keyboard.press('Escape');
+  await expect(picker).not.toBeVisible();
   notes.welcome = await sidebar.innerText();
   await photograph('visible-entry');
   const firstList = await firstListResponse;

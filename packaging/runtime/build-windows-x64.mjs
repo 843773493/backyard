@@ -41,7 +41,9 @@ import {
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
-const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" }, cross: { type: "boolean" } } });
+const { values } = parseArgs({ args: process.argv.slice(2), options: {
+  "output-root": { type: "string" }, "standalone-stage": { type: "string" }, cross: { type: "boolean" },
+} });
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const downloadRoot = path.join(outputRoot, "downloads");
 const pythonDownloadRoot = path.resolve(
@@ -380,6 +382,7 @@ async function main() {
   ];
   const { standaloneArchive, installerArchive } = await buildWindowsDistribution({
     projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run,
+    standaloneStage: values["standalone-stage"],
   });
   const releaseAssets = [
     {

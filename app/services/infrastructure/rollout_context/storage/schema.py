@@ -28,7 +28,11 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.contract-files:schema_*.py",
     "boxteam.contract-files:migrations/*.sql",
     "boxteam.contract-files:migrations/execution/execution_queue_current.sql",
-] = 40
+    "boxteam.contract-files:migrations/views/bounded_view_text.sql",
+    "boxteam.contract-files:migrations/execution/first_human_text_index.sql",
+] = 41
+BOUNDED_VIEW_TEXT_SQL = load_sql(__package__, "migrations/views/bounded_view_text.sql")
+FIRST_HUMAN_TEXT_INDEX_SQL = load_sql(__package__, "migrations/execution/first_human_text_index.sql")
 CHECKPOINT_REWIND_SCHEMA_SQL = load_sql(__package__, "migrations/v37_sqlite_to_v38_sqlite.sql")
 TURNLESS_EXECUTION_INDEX_SQL = load_sql(__package__, "migrations/v38_sqlite_to_v39_sqlite.sql")
 COMPACTION_CANDIDATES_SCHEMA_SQL = load_sql(__package__, "migrations/context_sources/compaction_candidates.sql")
@@ -143,6 +147,8 @@ def initialize_rollout_schema(
         + CHECKPOINT_REWIND_SCHEMA_SQL
         + TURNLESS_EXECUTION_INDEX_SQL
         + load_sql(__package__, "migrations/execution/execution_queue_current.sql")
+        + FIRST_HUMAN_TEXT_INDEX_SQL
+        + BOUNDED_VIEW_TEXT_SQL
         + load_sql(__package__, "migrations/execution/execution_steers.sql")
         + load_sql(__package__, "migrations/execution/user_questions.sql")
         + EXECUTION_PAUSE_SCHEMA_SQL

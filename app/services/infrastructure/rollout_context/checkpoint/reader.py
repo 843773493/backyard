@@ -57,10 +57,12 @@ class RolloutContextReader:
                              turn_ids: list[str], execution_ids: list[str],
                              after: tuple[int, int] = (0, -1),
                              call_upper_bound: int | None = None,
-                             model_call_id: str | None = None, anchor: str | None = None) -> list[ContextNoticeMetadata]:
+                             model_call_id: str | None = None, anchor: str | None = None,
+                             through_model_call_id: str | None = None) -> list[ContextNoticeMetadata]:
         return context_notice_metadata(self._storage.storage._snapshot_connection(snapshot),
             self.context_view_id(chain), turn_ids=turn_ids, execution_ids=execution_ids,
-            after=after, call_upper_bound=call_upper_bound, model_call_id=model_call_id, anchor=anchor)
+            after=after, call_upper_bound=call_upper_bound, model_call_id=model_call_id, anchor=anchor,
+            through_model_call_id=through_model_call_id)
 
     @asynccontextmanager
     async def read_lease(

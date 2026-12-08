@@ -58,6 +58,7 @@ from app.schemas.internal_v2.session_navigation.copy_scope import WorkspaceCopyP
 from app.schemas.internal_v2.session_navigation.operations import NavigationSnapshotDTO
 from app.schemas.internal_v2.tool_test import ToolTestRunDTO, ToolTestUnconfirmedDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
+from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
 from app.schemas.internal_v2.user_question import UserQuestionSummaryDTO
 from app.schemas.internal_v2.workspace import WorkspaceFileChangeBatchDTO
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceChangesDTO
@@ -88,6 +89,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         McpConnectionOperationListResponseDTO,
         McpConnectionOperationResponseDTO,
         TraceEventDTO,
+        TranscriptContextNoticesDTO,
         TranscriptPositionDTO,
         TranscriptSettledDTO,
         NavigationSnapshotDTO,

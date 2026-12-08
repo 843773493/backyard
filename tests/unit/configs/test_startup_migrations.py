@@ -35,6 +35,7 @@ from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
+    SESSION_NAMING_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
     migrate_session_history,
@@ -292,8 +293,9 @@ def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
 
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
-    main()
-    with pytest.raises(RuntimeError, match="current=37, target=40"), storage.read_connection(session_id, thread_id):
+    with pytest.raises(ValueError, match="会话命名升级不支持 rollout v37"):
+        main()
+    with pytest.raises(RuntimeError, match="current=37, target=41"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists()
     assert index.read_bytes() == sqlite_before
@@ -345,6 +347,60 @@ def test_initialize_accepts_current_rollout_without_migration(
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert index.read_bytes() == before and startup_home.is_dir()
+
+
+def test_initialize_upgrades_supported_session_naming_history_and_retains_backups(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".boxteam/sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    bundle = seed_catalog_session_bundle(sessions, session_id)
+    thread_id = bundle.main_thread_id
+    storage = RolloutContextStore(sessions).storage
+    storage.initialize(session_id, thread_id=thread_id)
+    index = storage.index_path(session_id, thread_id=thread_id)
+    jsonl = index.with_name("rollout.jsonl")
+    control = index.parents[3] / "session-control.sqlite"
+    with closing(sqlite3.connect(control)) as connection, connection:
+        connection.execute("DROP TRIGGER thread_catalog_revision_title")
+        connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
+        connection.execute("PRAGMA user_version=27")
+    with closing(sqlite3.connect(index)) as connection, connection:
+        for trigger in ("context_block_text_insert", "context_view_text_insert",
+                        "context_view_text_update", "context_view_text_delete", "context_view_text_final"):
+            connection.execute(f"DROP TRIGGER {trigger}")
+        connection.execute("DROP TABLE context_view_text_bounds")
+        connection.execute("DROP TABLE context_block_text_bounds")
+        connection.execute("DROP VIEW context_text_members")
+        connection.execute("DROP INDEX execution_queue_first_human_text")
+        connection.execute("ALTER TABLE execution_queue DROP COLUMN human_text_admitted")
+        connection.execute("UPDATE database_meta SET schema_version=40")
+        connection.execute(
+            "UPDATE schema_migrations SET to_version=40, migration_name='rollout_sqlite_v40',migration_checksum=?",
+            (sha256(b"rollout_sqlite_v40").hexdigest(),),
+        )
+    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    before = {path: path.read_bytes() for path in (control, index, jsonl)}
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_naming"]["state"] == "migration_required"
+    journal = workspace / ".boxteam" / SESSION_NAMING_JOURNAL
+    assert not journal.exists() and not startup_home.exists()
+    assert {path: path.read_bytes() for path in before} == before
+
+    monkeypatch.setattr("sys.argv", arguments)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_naming"]["state"] == "completed"
+    completed = json.loads(journal.read_bytes())
+    assert {Path(entry["path"]): Path(entry["before"]).read_bytes()
+            for entry in completed["assets"]} == {control: before[control], index: before[index]}
+    with closing(SessionControlStore(control, read_only=True)) as opened, storage.read_connection(session_id, thread_id) as rollout:
+        assert opened.get_main_thread()["thread_id"] == thread_id
+        assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (41,)
+    assert jsonl.read_bytes() == before[jsonl]
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
 
 
 def test_explicit_request_budget_index_upgrade_preserves_original(
@@ -408,8 +464,9 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     old_version = 37 if interrupted_step == "replay_header_index" else 38
-    main()
-    with pytest.raises(RuntimeError, match=f"current={old_version}, target=40"), storage.read_connection(session_id, thread_id):
+    with pytest.raises(ValueError, match=f"会话命名升级不支持 rollout v{old_version}"):
+        main()
+    with pytest.raises(RuntimeError, match=f"current={old_version}, target=41"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
     assert not journal.exists() and not startup_home.exists() and index.read_bytes() == before
 

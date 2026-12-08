@@ -492,7 +492,7 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 
 ### Requirement: 导航形态与操作能力必须由资源 owner 公布
 
-资源根 MUST 公布 `resource_shape=directory|file|domain_object` 和允许的 operations。仅 directory 根或其真实目录子节点、且公布 child path 规则时可追加相对文件段；file 节点不可追加子路径，domain_object 按 owner 给出的引用、结构化 view 和领域操作访问。导航能力不等于写权限；固定修订文件和受 owner 管理的产物不可由通用写工具覆盖。根定位和读取必须校验实际 containment，越界 symlink 不得成为访问另一根的后门。 工作区 files 根也不得绕过业务 owner 导航或修改其私有存储（例如 .boxteam 下的会话、catalog、checkpoint 和运行状态）；这类路径按 owner 能力拒绝，不以禁止所有点号目录代替该边界。
+资源根 MUST 公布 `resource_shape=directory|file|domain_object` 和允许的 operations。仅 directory 根或其真实目录子节点、且公布 child path 规则时可追加相对文件段；file 节点不可追加子路径，domain_object 按 owner 给出的引用、结构化 view 和领域操作访问。导航能力不等于写权限；通过领域 URI 访问固定修订文件或受 owner 管理的产物时，通用写工具不得绕过该 URI 的能力。根定位和读取必须校验实际 containment，越界 symlink 不得成为访问另一根的后门。普通文件入口 MUST 以明确的目标、访问权限和实际文件系统边界判断能力，不因目录名为 `.boxteam` 增加过滤、只读或禁止操作的规则。
 
 技能包根为 `.../resources/skills/{name}`，name 仍是 catalog 的身份段；其后是文件路径段，可定位 SKILL.md、references、scripts 和其它真实多层文件。工作区文件树使用本 owner 登记的 files/root 根。附件目录使用本 owner 登记的 workspace attachments 根；原件为其 `original/content` child，预览和处理结果仍在同一根内。agent-spec 和 config 的现有逻辑地址是单文件引用；session/assembly 是领域对象，工具结果由原 owner 在 `session/{session_id}/tool-results/{result_id}` 模板下公布单文件引用。旧 `session/{session_id}/attachments/{attachment_id}` 模板仅保留封存历史解析，各身份段不是任意文件路径，不用于新上传；全部模板遵循统一 scope/authority 语法，不公开底层私有存储树。根名与 URI 模板由本 owner 固定登记，不运行动态插件注册。
 
@@ -506,12 +506,12 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 - **WHEN** 对 Session、assembly 或单文件节点追加猜测路径并尝试列目录/写入
 - **THEN** owner 按导航/操作能力明确拒绝，不推导 SQLite、checkpoint 或私有目录位置
 
-#### Scenario: 私有存储不能借原生根或别名绕过 owner
+#### Scenario: 点号目录沿用普通文件操作
 
-- **WHEN** 普通 files 入口通过相对路径、原生绝对路径、工作区 URI、Gateway 原生目录根或符号链接访问保留的 `.boxteam` 存储树
-- **THEN** 共用文件 owner 在内容读取或修改前明确拒绝，目录结果不公布私有树及其别名；其它点号目录不因名称以点号开头而被禁止
-- **AND** 递归复制、上传和目录下载同样不得携带或覆盖私有子树，目录下载在进入私有子树前拒绝；已受理操作的来源变成私有别名时，按原操作记录拒绝发布，不继续读取或复制该来源
-- **AND** skills、配置和 Session 产物等仍可通过各自 owner 公布的精确资源能力访问，files 边界不取代领域 owner 的访问合同
+- **WHEN** 用户或 Agent 通过普通文件入口访问名为 `.boxteam` 的目录及其文件
+- **THEN** 在同一目标机器使用相同的路径解析、列表、读取、编辑、搜索、观察及传输规则，不根据目录名调整能力；所有适用的权限与越界检查仍执行
+- **AND** 系统提示词的运行时信息标明 `.boxteam/` 是工作区数据目录；工具不附加专用提醒或路径规则
+- **AND** 通过 skills、配置、附件或 Session 等领域 URI 操作时，仍由相应 owner 公布和校验能力
 
 #### Scenario: 读取技能入口不激活
 

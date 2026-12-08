@@ -213,6 +213,7 @@ def compute_intent_preimage_hash(intent: NavigationQueueCommand) -> str:
             "expected_revision": intent.expected_revision,
             "expected_title": intent.expected_title,
             "expected_title_source": intent.expected_title_source,
+            **({"fork_creation_key": intent.fork_creation_key} if intent.fork_creation_key is not None else {}),
         }
     else:
         payload = {
@@ -248,6 +249,8 @@ def _params_json(intent: NavigationQueueCommand) -> str:
     if isinstance(intent, AutoSessionTitleCommand):
         params["expected_title"] = intent.expected_title
         params["expected_title_source"] = intent.expected_title_source
+        if intent.fork_creation_key is not None:
+            params["fork_creation_key"] = intent.fork_creation_key
     return json.dumps(
         params,
         ensure_ascii=False,

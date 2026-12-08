@@ -112,12 +112,17 @@ evaluate_expression
 
 ### Requirement: Debugging actions are scoped to the current Agent session
 
-系统 SHALL 将每个调试运行时绑定到当前 Agent session；同一 session 的后续控制、断点和检查工具 SHALL 只访问该 session 的调试运行时。工具不得根据 Agent 提供的端口、WebSocket 地址或 VS Code 会话 ID 跨 session 选择调试目标。
+调试运行 SHALL 由实际 Thread 或工作区方案 owner 持有。Agent 默认访问受信的当前 Thread，也可通过 `list_debug_runs` 和 `select_debug_run` 明确附加同一目标下允许发现的运行。工具不得根据端口、WebSocket 地址或 VS Code 会话 ID 选择调试目标。
 
 #### Scenario: Actions use the current session runtime
 
 - **WHEN** Agent 在已有调试会话中调用 `continue_execution`、单步、断点或检查工具
 - **THEN** 系统只控制当前 Agent session 对应的调试进程
+
+#### Scenario: Selected run finishes or is replaced
+
+- **WHEN** Agent 已选择一个调试运行，随后调用 `list_breakpoints`
+- **THEN** 只读取同一 run 及冻结绑定仍可核实的状态，包括保留的终态；运行已替换或不再授权时返回明确错误，不改投当前 Thread 或新实例。终态不能继续控制。
 
 #### Scenario: No active session
 
@@ -131,7 +136,7 @@ evaluate_expression
 
 ### Requirement: Execution controls report authoritative debug state
 
-系统 SHALL 支持 `stop_debugging`、`restart_debugging`、`continue_execution`、`pause_execution`、`step_over`、`step_into` 和 `step_out`。每个成功的控制动作 SHALL 返回后端确认后的完整调试状态，而不是只返回本地预期状态。
+系统 SHALL 支持 `stop_debugging`、`restart_debugging`、`continue_execution`、`pause_execution`、`step_over`、`step_into` 和 `step_out`。每个成功的控制动作 SHALL 返回后端确认的运行状态与动作所需的投影，而不是本地预期状态。`execution_lost` 或 `reconcile_required` 不代表已成功停止。
 
 调试状态至少 SHALL能表达：`idle`、`starting`、`running`、`paused`、`stopping`、`exited`和`failed`；`stopping`是尚未核实进程真正终止的状态，不能提前解除idle blocker。状态在适用时包含目标脚本、进程信息、暂停原因、调用栈、断点、输出、最近一次求值和动作记录。
 
@@ -148,7 +153,7 @@ evaluate_expression
 #### Scenario: Agent steps from a paused frame
 
 - **WHEN** 当前thread的调试进程暂停且Agent调用任一单步目标
-- **THEN** 系统执行对应单步动作，并返回新的暂停位置、调用栈和变量快照
+- **THEN** 系统执行对应单步动作，返回真实状态及可用的暂停位置和调用栈；变量值只由显式变量读取返回
 
 #### Scenario: Control is invalid for the current state
 
@@ -219,14 +224,14 @@ Node Inspector当前通过条件表达式实现不暂停logpoint，命中时写�
 
 ### Requirement: Tool results and failures are structured and auditable
 
-每个调试工具 SHALL 返回统一的成功或失败结果。成功结果 SHALL 包含 `ok: true`、可读 `message` 和最新调试状态；失败结果 SHALL 包含 `ok: false`、稳定错误 code 和详细 message。工具失败不得返回表示成功的默认状态。
+每个调试工具 SHALL 返回结构化的成功或失败结果。发现和选择返回 `runs` 或 `selected`；其它成功结果包含 `ok: true`、消息和动作所需的最新状态。失败 SHALL 包含 `ok: false` 和稳定错误 code；目标状态可核实时附真实状态。变量与其回执中的状态 SHALL 来自同一次暂停观察。表达式抛错 SHALL 返回 `DEBUG_EVALUATION_FAILED`，保留当前暂停状态及脱敏后的此次求值错误；未取得本次求值结果时不得回传上次结果。
 
 每个调试动作，包括Agent或Web/API发起的start、stop、continue、pause、step、断点变更、方案管理、变量读取和表达式求值，SHALL进入当前thread的动作时间线，并至少包含动作/目标名、`session_id`、`thread_id`、`actor_kind`、来源身份、时间和真实结果；Agent动作必须带原`tool_call_id`与sealed extension target binding，Web/API动作必须带受信principal/request_id，不伪造tool_call_id。history/Web可按受权thread查看，模型结果不得暴露可用于跨thread控制的内部句柄；变量、表达式和Logpoint输出沿用既有模型结果脱敏合同。
 
 #### Scenario: Successful tool result replaces stale state
 
 - **WHEN** 调试动作成功
-- **THEN** Agent 和 Web 消费到包含完整最新状态的结果，不能只收到局部字段补丁
+- **THEN** Agent 收到后端权威结果的按工具投影；通用回执不重复返回动作审计、求值历史、进程句柄或完整输出。工作台仍从调试 owner 获得完整状态、输出和动作历史。
 
 #### Scenario: Failed tool result is diagnosable
 
@@ -235,12 +240,12 @@ Node Inspector当前通过条件表达式实现不暂停logpoint，命中时写�
 
 ### Requirement: Debugging Skill is discoverable and the prompt flow is verifiable
 
-系统 SHALL 在 `resources/skills/debugging/SKILL.md` 提供与 20 个扩展目标工具同步的 `tool_name` + `arguments_schema` JSON 契约、通过 `invoke_extension_tool` 调用的方式、面向模型的状态决策流程、并发处理规则和安全边界。该流程 SHALL 指导模型优先读取权威状态、只在必要时追加工具调用，并明确 `invalid_breakpoints` 的出现时机及处理方式；不得要求模型机械重复查询或为取得控制权而重启。E2E 工作区 SHALL 从该产品资源复制 Skill 到 `/.boxteam/skills/debugging/SKILL.md`，不得维护一份会漂移的产品副本。
+Debug 插件 SHALL 发布 `plugins/developer-tools/skills/debugging/SKILL.md`，说明如何通过 `invoke_extension_tool` 只保存 Thread 方案、启动或附加运行，并保留状态决策、并发处理和安全边界。Skill 不重复嵌入工具参数 schema；需要精确参数时，模型按目标名称通过 `search_tools` 读取注册表定义。Skill SHALL 指导模型优先读取权威状态、只在必要时追加调用，并明确 `invalid_breakpoints` 的出现时机及处理方式；不得要求机械重复查询或为取得控制权而重启。E2E SHALL 从插件加载同一份产品 Skill，不维护副本。
 
 #### Scenario: Agent reads the debugging Skill before acting
 
 - **WHEN** 用户通过 session message 请求调试 JavaScript 源码
-- **THEN** 提示词驱动测试可以观察到 Agent 先读取 `/.boxteam/skills/debugging/SKILL.md`，再通过 `invoke_extension_tool` 调用 `add_breakpoint`、`start_debugging` 和其他调试目标工具
+- **THEN** 提示词驱动测试可以观察到 Agent 先调用 `skill_load(name="debugging")`，再通过 `invoke_extension_tool` 调用 `add_breakpoint`、`start_debugging` 和其他调试目标工具
 
 #### Scenario: Prompt-driven flow reaches a real Node debug session
 
@@ -259,7 +264,7 @@ Node Inspector当前通过条件表达式实现不暂停logpoint，命中时写�
 
 ### Requirement: Human and Agent share one debug session without ownership transfer
 
-系统 SHALL 允许人类通过 Web 控件和 Agent 通过调试工具并列操作当前 Agent session 绑定的同一个源码调试运行时。调试协议不得要求 `takeover`、`handoff` 或控制模式切换；任一方的继续、暂停、单步、断点和求值动作 SHALL 进入同一动作时间线，并返回动作完成后的完整权威状态。
+系统 SHALL 允许人类通过 Web 控件和 Agent 通过调试工具并列操作同一源码调试运行。调试协议不得要求 `takeover`、`handoff` 或控制模式切换；任一方的继续、暂停、单步、断点和求值动作 SHALL 进入该运行 owner 的动作时间线，客户端与 Agent 分别消费其权威状态及投影。
 
 Debugging Skill SHALL 明确说明：人类可能在 Agent 两次工具调用之间继续、暂停、单步、停止、修改断点、在终端输入或修改源码。Agent SHALL 把工具返回的最新 state 作为事实；发现状态已由人类推进时继续分析，不得尝试取得权限或重置已有调试会话。
 
@@ -284,7 +289,9 @@ Debugging Skill SHALL 明确说明：人类可能在 Agent 两次工具调用之
 
 ### Requirement: Conversation-driven debugging explains and mutates each stop
 
-系统 SHALL 支持用户仅给出自然语言目标后，由 Agent 从工作区源码中定位 JavaScript 入口和相关模块。Agent SHALL 先列举当前会话方案；没有适合该目标的方案时创建具名方案，在相关文件设置断点并启动。每次真实暂停后，Agent SHALL 根据最新顶层 frame 说明该处代码的作用，再按用户要求通过 `evaluate_expression` 修改暂停帧中的计数变量，然后才继续到下一断点。表达式求值只修改目标进程运行时，不得改写工作区源码。
+系统 SHALL 支持用户仅给出自然语言目标后，由 Agent 从工作区源码中定位 JavaScript 入口和相关模块。Agent SHALL 先列举当前 Thread 方案；没有匹配方案时，用 `create_debug_configuration` 保存具名的 BoxTeam 原生 Thread 方案，不写 `.vscode/launch.json` 或私有业务文件。仅保存配置时不得启动运行；已附加时须先明确解除附加再创建、激活或启动 Thread 方案。创建回执 SHALL 给出新配置的 Thread 归属、ID 和名称。
+
+执行调试时，Agent 按需设置断点并启动。每次真实暂停后，Agent SHALL 根据最新顶层 frame 说明该处代码的作用，再按用户要求通过 `evaluate_expression` 修改暂停帧中的计数变量，然后才继续到下一断点。此类计数变量操作不改写源码；一般表达式会在目标进程执行，可能有其它副作用，未知结果不得重放。
 
 Web 右侧侧边栏的源码预览在没有活动文件、方案或暂停位置时 SHALL 显示明确空状态；创建方案或断点后可以显示对应源码；每次暂停时 SHALL 以最新顶层 frame 为最高优先级切换文件和当前行；程序结束后 SHALL 保留最后调试上下文和退出状态，供用户复查和重新手动启动。
 
@@ -309,7 +316,7 @@ Web 右侧侧边栏的源码预览在没有活动文件、方案或暂停位置�
 
 活动调试进程加载源码后文件发生变化时，状态 SHALL 标记 `requires_restart` 和 `source_changed_paths`，并移除 Inspector 中相关的旧断点映射。源码变化不得阻止 `continue_execution`、`pause_execution`、`step_*` 或 `stop_debugging`；目标进程可以继续执行已经加载的代码。只有 Agent 显式重新设置断点后，该断点才恢复为 `current` 并允许安装。
 
-`start_debugging` 的成功结果以及导致调试状态变为 `exited` 或 `failed` 的最后一个成功控制工具结果 SHALL 顶层包含 `invalid_breakpoints` 数组，列出路径、原请求行号、状态和提醒信息；其他工具不额外返回该顶层字段，但其完整 `state.breakpoints` 仍保留失效状态。
+`start_debugging` 的成功结果以及导致调试状态变为 `exited` 或 `failed` 的最后一个成功控制工具结果 SHALL 顶层包含 `invalid_breakpoints` 数组，列出路径、原请求行号、状态和提醒信息；`list_breakpoints` 等断点查询通过 `state.breakpoints` 返回失效状态。
 
 #### Scenario: Lines are inserted before a breakpoint
 

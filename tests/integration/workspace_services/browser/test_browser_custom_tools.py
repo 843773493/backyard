@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -40,6 +41,7 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.main import workspace_http_exception_handler, workspace_routers
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.tool_output_store import ToolOutputStore
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
     developer_tools_gateway_for_workspace,
@@ -573,12 +575,14 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     page_id = str(opened["pageId"])
     assert page_id.startswith("browser_")
     assert "attach_url" not in opened
+    assert "summary" not in opened
 
     listed = _json_tool_result(await list_pages.ainvoke({}))
     listed_page = next(
         page for page in listed["pages"] if page["pageId"] == page_id
     )
-    assert listed_page["url"] == _browser_test_data_url()
+    assert listed_page["urlTruncated"] is True
+    assert listed_page["url"] == _browser_test_data_url()[:512] + "…[已截断]"
     assert listed_page["status"] == "running"
     assert "attach_url" not in listed_page
     assert "checkpoint" not in listed_page
@@ -586,6 +590,9 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     summary = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
     assert "BoxTeam Browser Tool Test" in str(summary["summary"])
     assert "Apply" in str(summary["summary"])
+    assert summary["title"] == "BoxTeam Browser Tool Test"
+    assert "browser" not in summary
+    assert "refs" not in summary
 
     await run_playwright_code.ainvoke(
         {
@@ -610,6 +617,8 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
         )
     )
     assert activated["activePageId"] == page_id
+    assert activated["title"] == "BoxTeam Browser Tool Test"
+    assert "summary" not in activated
     closed_popup = _json_tool_result(
         await navigate_page.ainvoke(
             {"pageId": page_id, "type": "close_tab", "tabId": popup_tab_id}
@@ -650,6 +659,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
         )
     )
     assert result_text["result"] == "Hello Box Browser"
+    assert "browser" not in result_text
 
     await hover_element.ainvoke({"pageId": page_id, "selector": "#hover-area"})
     hovered = _json_tool_result(
@@ -687,10 +697,13 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     pending_dialog = click_dialog_state.get("pending_dialog")
     assert isinstance(pending_dialog, dict)
     assert pending_dialog["message"] == "BOXTEAM_DIALOG_CLICK"
+    assert "browser" not in click_dialog_state
+    assert "pages" not in click_dialog_state
     dialog_click_result = _json_tool_result(
         await handle_dialog.ainvoke({"pageId": page_id, "acceptModal": True})
     )
     assert "BOXTEAM_DIALOG_CLICK" in str(dialog_click_result["summary"])
+    assert "state" not in dialog_click_result
 
     await run_playwright_code.ainvoke(
         {
@@ -752,16 +765,35 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     assert str(integration_workspace_root_path) not in missing_browser_body.decode("utf-8", "replace")
 
 
-    before_reload = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
-    stale_apply_ref = next(
-        str(item["ref"])
-        for item in before_reload["refs"]
-        if item.get("text") == "Apply"
+    # 真实页面同时包含大量正文和交互项；正文不能被元素列表挤出摘要。
+    large_raw = await run_playwright_code.ainvoke({"pageId": page_id, "code": (
+        "await page.evaluate(() => { for (let i = 0; i < 90; i++) { "
+        "const button = document.createElement('button');"
+        "button.textContent = ('Long label ' + i + ' ').repeat(30); document.body.append(button);"
+        "} }); return {text: '完整内容'.repeat(2000), tail: '完整结果结束'};"
+    )})
+    large = _json_tool_result(large_raw)
+    assert "result" not in large and "完整结果结束" not in large_raw
+    assert len(large_raw.encode()) < 4096
+    saved = ToolOutputStore(workspace_root=context.workspace_root).read(
+        session_id, large["full_result"]["read_path"], 50_000,
     )
+    assert len(saved.data) == large["full_result"]["byte_count"]
+    assert json.loads(saved.data) == {"text": "完整内容" * 2000, "tail": "完整结果结束"}
+
+    before_reload = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
+    summary_text = before_reload["summary"]
+    assert "仅列出部分元素" in summary_text
+    assert "正文已截断" in summary_text
+    assert "BoxTeam Browser Tool Test" in summary_text
+    assert len(summary_text) < 7000
+    apply_ref = re.search(r'\[ref=(r\d+_e\d+)\] <button[^>]*> "Apply"', summary_text)
+    assert apply_ref is not None
+    stale_apply_ref = apply_ref[1]
     reloaded = _json_tool_result(
         await navigate_page.ainvoke({"pageId": page_id, "type": "reload"})
     )
-    assert reloaded["browser_id"] == page_id
+    assert reloaded["pageId"] == page_id
     stale_started_at = time.monotonic()
     with pytest.raises(ToolException) as stale_error:
         await click_element.ainvoke({"pageId": page_id, "ref": stale_apply_ref})
@@ -2398,7 +2430,7 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
     )
     assert screenshot["mime_type"] == "image/png"
 
-    with pytest.raises(BrowserRequestError) as selector_info:
+    with pytest.raises(ToolException) as selector_info:
         await run_playwright_code.ainvoke(
             {
                 "pageId": page_id,
@@ -2406,8 +2438,11 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
                 "timeoutMs": 1000,
             }
         )
-    assert selector_info.value.status == 500
-    assert selector_info.value.code is None
+    cause = selector_info.value.__cause__
+    assert isinstance(cause, BrowserRequestError)
+    assert cause.status == 500
+    assert cause.operation_confirmed is True
+    assert cause.code is None
     assert "Timeout 750ms exceeded" in str(selector_info.value)
 
     recovered_keyboard = _json_tool_result(

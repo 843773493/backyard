@@ -319,6 +319,9 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     threads = await case.data("GET", f"/api/v1/sessions/{target_child}/child-threads", headers=target_headers)
     assert len(threads["items"]) == 1 and threads["items"][0]["thread_id"] != branch["thread_id"]
     target_thread = threads["items"][0]["thread_id"]
+    selection = await case.data("GET", f"/api/v1/sessions/{target_child}/threads/{target_thread}/selection",
+                                headers=target_headers)
+    assert threads["items"][0]["title"] == selection["display_title"] == "子 Thread"
     assert rows[child["session_id"]]["captured_at"] and breadcrumb["items"][-1]["archived_at"]
     active_matches = await case.data("GET", "/api/v1/session-catalog/search", headers=target_headers, params={"query": "子会话"})
     assert [item["node"]["node_id"] for item in active_matches["items"]] == [existing["session_id"]]

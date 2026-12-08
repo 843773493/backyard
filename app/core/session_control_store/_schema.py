@@ -78,6 +78,9 @@ class SchemaInitMixin:
             if current == 0:
                 for statement in THREAD_ARCHIVE_DDLS:
                     self._connection.execute(statement)
+                self._connection.execute(load_sql(
+                    "app.core.session_control_thread_catalog", "migrations/thread_catalog_revision_title.sql",
+                ))
             self._require_thread_catalog_graph_binding_columns()
             self._connection.execute(LIFECYCLE_FENCE_TABLE_DDL)
             self._connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)

@@ -294,124 +294,31 @@ async def test_deepagents_filesystem_tools_share_relative_path_contract(
 
 
 @pytest.mark.asyncio
-async def test_grep_rejects_boxteam_runtime_and_allows_root_search(
-    configure_filesystem_tools,
-    tmp_path: Path,
-) -> None:
-    middleware = FilesystemMiddleware(
-        backend=build_workspace_backend(tmp_path),
-        tool_token_limit_before_evict=None,
-    )
-    configure_filesystem_tools(middleware, workspace_root=tmp_path)
-    tool = next(item for item in middleware.tools if item.name == "grep")
-    runtime = cast(
-        "ToolRuntime[None, FilesystemState]",
-        SimpleNamespace(tool_call_id="call_bounded_grep_scope"),
-    )
-
-    runtime_result = await tool.coroutine(
-        pattern="screenshotPage",
-        path=".boxteam",
-        glob="**/*",
-        output_mode="content",
-        runtime=runtime,
-    )
-    root_result = await tool.coroutine(
-        pattern="screenshotPage",
-        path=".",
-        glob="**/*",
-        runtime=runtime,
-    )
-
-    assert runtime_result.status == "error"
-    assert root_result.status == "success"
-    assert json.loads(root_result.content)["coverage"] == "complete"
-    assert str(tmp_path) not in runtime_result.content
-    assert json.loads(runtime_result.content) == {
-        "owner": "resource_uri_resolver",
-        "code": "capability_denied",
-        "message": "原生文件目标越出固定目录能力",
-    }
-
-
-@pytest.mark.asyncio
-async def test_listing_tools_hide_and_reject_boxteam_runtime(
-    configure_filesystem_tools,
-    tmp_path: Path,
-) -> None:
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "main.py").write_text("main", encoding="utf-8")
-    (tmp_path / ".boxteam" / "sessions").mkdir(parents=True)
-    (tmp_path / ".boxteam" / "sessions" / "trace.jsonl").write_text(
-        "runtime", encoding="utf-8"
-    )
-    middleware = FilesystemMiddleware(
-        backend=build_workspace_backend(tmp_path),
-        tool_token_limit_before_evict=None,
-    )
+async def test_agent_tools_use_dot_directory_as_ordinary_files(configure_filesystem_tools, tmp_path: Path) -> None:
+    directory = tmp_path / ".boxteam" / "fixtures"
+    directory.mkdir(parents=True)
+    relative = ".boxteam/fixtures/example.txt"
+    middleware = FilesystemMiddleware(backend=build_workspace_backend(tmp_path), tool_token_limit_before_evict=None)
     configure_filesystem_tools(middleware, workspace_root=tmp_path)
     tools = {item.name: item for item in middleware.tools}
-    runtime = cast(
-        "ToolRuntime[None, FilesystemState]",
-        SimpleNamespace(tool_call_id="call_runtime_boundary"),
-    )
+    runtime = cast("ToolRuntime[None, FilesystemState]", SimpleNamespace(tool_call_id="call_dot_directory"))
 
-    listing = await tools["glob"].coroutine(path=".", runtime=runtime)
-    glob_result = await tools["glob"].coroutine(
-        pattern="**/*",
-        path=".",
-        runtime=runtime,
-    )
-    assert ".boxteam" not in listing.content
-    assert ".boxteam" not in glob_result.content
+    async def invoke(name, **kwargs):
+        result = await tools[name].coroutine(runtime=runtime, **kwargs)
+        assert isinstance(result, ToolMessage) and result.status == "success", result.content
+        return result.content
 
-    for tool_name, kwargs in (
-        ("glob", {"path": ".boxteam"}),
-        ("glob", {"pattern": "**/*", "path": ".boxteam"}),
-        ("read_file", {"path": ".boxteam/sessions/trace.jsonl"}),
-        (
-            "write_file",
-            {"file_path": ".boxteam/sessions/new.txt", "content": "blocked"},
-        ),
-        (
-            "edit_file",
-            {
-                "file_path": ".boxteam/sessions/trace.jsonl",
-                "old_string": "runtime",
-                "new_string": "changed",
-            },
-        ),
-    ):
-        result = await tools[tool_name].coroutine(runtime=runtime, **kwargs)
-        assert isinstance(result, ToolMessage)
-        assert result.status == "error"
-        assert json.loads(result.content)["code"] == "capability_denied"
-        assert str(tmp_path) not in result.content
-    assert (tmp_path / ".boxteam" / "sessions" / "trace.jsonl").read_text(encoding="utf-8") == "runtime"
-    assert not (tmp_path / ".boxteam" / "sessions" / "new.txt").exists()
-
-
-@pytest.mark.asyncio
-async def test_glob_rejects_runtime_pattern_before_backend_scan(configure_filesystem_tools, tmp_path: Path) -> None:
-    middleware = FilesystemMiddleware(
-        backend=build_workspace_backend(tmp_path),
-        tool_token_limit_before_evict=None,
-    )
-    configure_filesystem_tools(middleware, workspace_root=tmp_path)
-    tool = next(item for item in middleware.tools if item.name == "glob")
-    runtime = cast(
-        "ToolRuntime[None, FilesystemState]",
-        SimpleNamespace(tool_call_id="call_runtime_pattern"),
-    )
-
-    result = await tool.coroutine(
-        pattern="**/.boxteam/**/*",
-        path=".",
-        runtime=runtime,
-    )
-
-    assert result.status == "error"
-    assert "运行时目录" in result.content
+    await invoke("write_file", file_path=relative, content="original marker")
+    listing = json.loads(await invoke("glob", path="."))
+    assert any(entry["uri"].endswith("/.boxteam") for entry in listing["entries"])
+    glob = json.loads(await invoke("glob", pattern="**/.boxteam/**/*.txt", path="."))
+    assert [entry["uri"].split("/files/root/")[1] for entry in glob["entries"]] == [relative]
+    for root in (".", ".boxteam"):
+        grep = json.loads(await invoke("grep", pattern="original marker", path=root, glob="**/example.txt", output_mode="content"))
+        assert [item["uri"].split("/files/root/")[1] for item in grep["matches"]] == [relative]
+    await invoke("edit_file", file_path=relative, old_string="original marker", new_string="changed")
+    assert "changed" in await invoke("read_file", path=relative)
+    assert (directory / "example.txt").read_text(encoding="utf-8") == "changed"
 
 
 @pytest.fixture
@@ -474,34 +381,20 @@ async def test_logical_attachment_rejects_cross_session_writes_and_old_paths(att
     assert json.loads(peer_result.content)["code"] == "capability_denied"
     before = store.read("ses_019b781159d47374805bc4427d081a14", ref.file_id).data
 
-    for tool_name, kwargs in (
-        (
-            "read_file",
-            {
-                "path": (
-                    ".boxteam/sessions/ses_019b781159d47374805bc4427d081a14/"
-                    "attachments/abc.png"
-                )
-            },
-        ),
-        (
-            "glob",
-            {"path": ref.file_id},
-        ),
-        ("write_file", {"file_path": ref.file_id, "content": "spoofed"}),
-        ("read_file", {"path": "boxteam-session://ses_019b781159d47374805bc4427d081a14/attachments/abc.png"}),
-        ("edit_file", {"file_path": ref.file_id, "old_string": "attachment", "new_string": "spoofed"}),
+    for tool_name, kwargs, expected in (
+        ("read_file", {"path": ".boxteam/sessions/ses_019b781159d47374805bc4427d081a14/attachments/abc.png"},
+         "file_not_found"),
+        ("glob", {"path": ref.file_id}, "capability_denied"),
+        ("write_file", {"file_path": ref.file_id, "content": "spoofed"}, "capability_denied"),
+        ("read_file", {"path": "boxteam-session://ses_019b781159d47374805bc4427d081a14/attachments/abc.png"},
+         "unknown_scheme"),
+        ("edit_file", {"file_path": ref.file_id, "old_string": "attachment", "new_string": "spoofed"},
+         "capability_denied"),
     ):
         result = await tools[tool_name].coroutine(runtime=runtime, **kwargs)
         assert isinstance(result, ToolMessage)
         assert result.status == "error"
-        code = json.loads(result.content)["code"]
-        if str(kwargs.get("path", "")).startswith("boxteam-session://"):
-            assert code == "unknown_scheme"
-        elif tool_name in {"read_file", "glob"}:
-            assert code == "capability_denied"
-        else:
-            assert code == "capability_denied"
+        assert json.loads(result.content)["code"] == expected
     assert store.read("ses_019b781159d47374805bc4427d081a14", ref.file_id).data == before
     assert not (store._path_resolver.resolve_session_node("ses_019b781159d47374805bc4427d081a14") / "attachments").exists()
 
@@ -638,55 +531,21 @@ async def test_filesystem_tools_reject_escaping_paths(
 
 
 @pytest.mark.asyncio
-async def test_read_file_rejects_agent_visible_bundled_skill_path(
-    configure_filesystem_tools,
-    tmp_path: Path,
-) -> None:
-    middleware = FilesystemMiddleware(
-        backend=build_workspace_backend(tmp_path),
-        tool_token_limit_before_evict=None,
-    )
+@pytest.mark.parametrize("filename", ["SKILL.md", "README.md"])
+async def test_dot_path_does_not_implicitly_resolve_a_bundled_skill(configure_filesystem_tools, tmp_path: Path, filename: str):
+    path = ".boxteam/bundled-skills/debugging/" + filename
+    middleware = FilesystemMiddleware(backend=build_workspace_backend(tmp_path), tool_token_limit_before_evict=None)
     configure_filesystem_tools(middleware, workspace_root=tmp_path)
     tool = next(item for item in middleware.tools if item.name == "read_file")
-    runtime = cast(
-        "ToolRuntime[None, FilesystemState]",
-        SimpleNamespace(tool_call_id="call_bundled_skill"),
-    )
+    runtime = cast("ToolRuntime[None, FilesystemState]", SimpleNamespace(tool_call_id="call_bundled_skill_path"))
 
-    result = await tool.coroutine(
-        path=".boxteam/bundled-skills/debugging/SKILL.md",
-        runtime=runtime,
-    )
-
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert json.loads(result.content)["code"] == "capability_denied"
-
-
-@pytest.mark.asyncio
-async def test_read_file_rejects_non_definition_system_skill_paths(
-    configure_filesystem_tools,
-    tmp_path: Path,
-) -> None:
-    middleware = FilesystemMiddleware(
-        backend=build_workspace_backend(tmp_path),
-        tool_token_limit_before_evict=None,
-    )
-    configure_filesystem_tools(middleware, workspace_root=tmp_path)
-    tool = next(item for item in middleware.tools if item.name == "read_file")
-    runtime = cast(
-        "ToolRuntime[None, FilesystemState]",
-        SimpleNamespace(tool_call_id="call_system_skill_boundary"),
-    )
-
-    result = await tool.coroutine(
-        path=".boxteam/bundled-skills/debugging/README.md",
-        runtime=runtime,
-    )
-
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert json.loads(result.content)["code"] == "capability_denied"
+    missing = await tool.coroutine(path=path, runtime=runtime)
+    assert missing.status == "error" and json.loads(missing.content)["code"] == "file_not_found"
+    file = tmp_path / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("ordinary workspace file", encoding="utf-8")
+    found = await tool.coroutine(path=path, runtime=runtime)
+    assert found.status == "success" and "ordinary workspace file" in found.content
 
 
 @pytest.mark.asyncio

@@ -200,7 +200,7 @@ Gateway 导航的幂等唯一键 SHALL 为 `(owner_scope, actor, client_operatio
 
 文件树的影响面 MUST 用精确子树失效（丢弃该路径及其后代缓存并中止在途请求）表达，MUST NOT 以把全部已展开目录标记为过期再逐个重载的方式作为成功路径。文件变更事件流 MUST 接成权威增量修正通道，使外部变更（Agent、终端）驱动树增量更新，与本地乐观投影形成收敛闭环。
 
-当原tasks10.4b分支①成立时，文件owner MUST按design9.2.2a统一目录索引、持久operation与恢复worker，目录观察revision由当前工作区后端发布并经list/operation/SSE携带；MUST NOT借Session catalog revision或前端自证。真实文件系统保留文件事实，目录索引 MUST NOT隐式注册逐文件长期身份或上下文快照。目录分页绑定目录revision，外部变更按同owner观察发布。四个现有集合写入口create/paste/copy/upload MUST直接迁入同一202协议，不保留同步旁路；正文PUT的expected_revision合同保留，本批MUST NOT新增未实现的文件delete/rename/move端点或UI。
+当原tasks10.4b分支①成立时，文件owner MUST按design9.2.2a统一目录索引、持久operation与恢复worker，目录观察revision由当前工作区后端发布并经list/operation/SSE携带；MUST NOT借Session catalog revision或前端自证。真实文件系统保留文件事实，目录索引 MUST NOT隐式注册逐文件长期身份或上下文快照。目录分页绑定目录revision，外部变更按同owner观察发布。四个现有集合写入口create/paste/copy/upload MUST直接迁入同一202协议，不保留同步旁路；正文PUT的expected_revision合同保留。文件树的删除、重命名与移动同样沿现有文件 owner 的持久 operation，不增加同步旁路。
 
 文件operation MUST固定workspace/scope/root及规范path，以真实目标path及源/目标祖先链确定同目标冲突和因果依赖；未接受client_ref与accepted后的`created_by_operation_id + relative_child_path`不得冒充稳定文件ID。worker MUST执行时校验受影响目录版本与路径事实，外部冲突明确失败，不对无关目录做全局CAS。上传 MUST在202之前把全部payload及其路径/长度/hash清单durably保存到本工作区operation staging，恢复不得依赖HTTP UploadFile句柄或当前激活workspace。原local-token认证scope和稳定actor由现有认证owner提供，传输选项不得成为免认证合同。202丢失、同ID重试和异preimage冲突遵循既有意图协议。
 
@@ -1440,14 +1440,14 @@ ContextRequestPlan MUST先完成tool协议收敛：assistant同一group声明的
 
 用于历史标记的 canonical 提示和 request-only 文本贡献 SHALL 复用原不可变内容及封存 owner，保留来源版本、正文 hash／长度、实际 assembly 归属及可精确读回的引用；默认元数据不包含正文摘要。来源贡献 MUST 不因展示而变成 canonical Item。完整组装验证归封存边界；标记暖读只核历史 scope／view 及索引引用，正文读取只核目标及所读依赖，不恢复全部 assembly 或审计全部历史。仍被保留历史使用的正文 SHALL 沿既有 owner 维持引用，不新增保留策略或清理系统；来源配置更新、插件卸载和进程重启不得使其改为读取当前版本。有界请求日志 MUST 不成为冻结正文的唯一事实源。
 
-内部注入即使以 user/human role 或同一用户消息的片段承载，也 SHALL 保留能单独定位该冻结片段的结构化来源引用；展示角色不得使其丢失。打断提示 SHALL 保留产生事件／旧 execution 与后续实际消费请求的关系，展示锚点可在新用户消息之前，但不得改写上述归属或重排实际 Provider 输入。
+内部注入即使以 user/human role 或同一用户消息的片段承载，也 SHALL 保留能单独定位该冻结片段的结构化来源引用；展示角色不得使其丢失。打断提示 SHALL 保留产生事件／旧 execution 与后续实际消费请求的关系，展示锚点 MUST 遵守 `context-history-markers` 的封存选择与历史视图顺序，不得改写上述归属或重排实际 Provider 输入。
 
 #### Scenario: 内部用户角色注入与用户原文分别查看
 - **WHEN** 一次真实请求同时包含 U1 用户原文及隐藏的内部 user/human 注入片段
 - **THEN** 历史正常展示 U1，标记元数据指向独立可定位的冻结内部片段；接受查看只返回该片段，不以整条拼接用户输入冒充注入正文，也不由前端解析标签推导片段
 
 #### Scenario: 打断提示产生与消费分离
-- **WHEN** 旧 execution 产生 pending 打断提示，后续 U2 请求实际选入并派发
+- **WHEN** 旧 execution 产生 pending 打断提示，后续 U2 请求在 U2 原文之前实际选入该提示并派发
 - **THEN** 冻结引用保留该次打断来源及后续消费关系，历史与实时使用 U2 前的展示锚点，不将提示归为 U2 用户原文或伪造新的 Turn
 
 #### Scenario: 来源修改后的历史查看

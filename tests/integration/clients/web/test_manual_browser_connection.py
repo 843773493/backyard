@@ -264,6 +264,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         assert browser_result["final"]["focusedElement"] == "address-input"
         assert browser_result["final"]["submittedDuringInitialization"] is True
         assert browser_result["final"]["firstNavigationTitle"] == "Manual Ready"
+        assert browser_result["navigationFrameKept"] is True
         assert browser_result["final"]["delayedInitialSnapshot"] is True
         assert browser_result["final"]["delayedClientModule"] is True
         assert browser_result["final"]["clientModuleCacheControl"] == "no-store"

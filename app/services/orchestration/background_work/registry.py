@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import Context
 from datetime import UTC, datetime
@@ -66,6 +66,7 @@ class BackgroundTaskRegistry:
         self._derived_queue: deque[tuple[str, str]] = deque()
         self._derived_background: tuple[str, str] | None = None
         self._derived_admission = asyncio.Lock()
+        self._derived_offer: asyncio.Task[None] | None = None
         self._active_session_ids: set[str] | None = None
         self._stopping = False
         residency_tracker.add_blocker_source(self)
@@ -125,6 +126,20 @@ class BackgroundTaskRegistry:
             if self._active_session_ids is not None and handle.status in ACTIVE_BACKGROUND_TASK_STATUSES:
                 self._active_session_ids.add(session_id)
             return handle
+
+    def offer_derived(self, submit: Callable[[], Awaitable[None]]) -> bool:
+        """自动触发不等待受理；仅一个在途受理，不另排队。"""
+        if self._stopping or self._derived_offer is not None or self._derived_admission.locked() or len(self._derived_queue) >= 4:
+            return False
+
+        async def offer() -> None:
+            try:
+                await submit()
+            finally:
+                self._derived_offer = None
+
+        self._derived_offer = asyncio.create_task(offer(), name="derived-admission-offer")
+        return True
 
     async def spawn_derived(
         self, *, session_id: str, thread_id: str, agent_id: str, task_id: str,
@@ -507,6 +522,9 @@ class BackgroundTaskRegistry:
 
     async def stop(self) -> None:
         self._stopping = True
+        if self._derived_offer is not None:
+            self._derived_offer.cancel()
+            await asyncio.gather(self._derived_offer, return_exceptions=True)
         while self._derived_queue:
             handle = self.get_handle(*self._derived_queue.popleft())
             if handle is not None:

@@ -703,7 +703,6 @@ class WorkspaceFileResourceRegistry:
     async def _pump_watch_root(self, root: Path, recursive: bool, observation: FileSourceObservation) -> None:
         iterator: AsyncGenerator[WorkspaceFileChangeBatch, None] = self._watch_service.subscribe_roots(
             (root,),
-            include_internal_paths=True,
             recursive=recursive,
             change_filter=self._watch_filter,
         )

@@ -26,6 +26,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from app import main
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
+from app.agents import middleware_assembly
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
 from app.core import identifier, phase_observer
@@ -42,6 +43,10 @@ from app.core.trace_middleware import (
     set_current_gateway_id,
 )
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.itemized.epoch.source_protocol import (
+    SourceVersionRef,
+    parse_source_blocks,
+)
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
@@ -486,6 +491,67 @@ async def _send(case: RuntimeSourceCase | RestartRuntimeSourceCase, session_id: 
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
     return response.json()["data"]
+
+
+@pytest.mark.parametrize("source_case", [{"fallback_protocol": "responses"}], indirect=True)
+@pytest.mark.parametrize("legacy_tool_docs", [False, True], ids=["source-only", "with-toolset-change"])
+async def test_cold_continuation_replaces_retired_filesystem_rule_before_provider_fallback(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, legacy_tool_docs: bool,
+) -> None:
+    case = source_case
+    legacy_rule = "Do not grep or glob the .boxteam runtime directory; it contains session logs, streams, and traces."
+    current_prompt = middleware_assembly.FILESYSTEM_SYSTEM_PROMPT
+    session = await create_session(case.client, "文件规则版本恢复")
+    with monkeypatch.context() as old_release:
+        old_release.setattr(middleware_assembly, "FILESYSTEM_SYSTEM_PROMPT", legacy_rule + "\n" + current_prompt)
+        if legacy_tool_docs:
+            descriptions = middleware_assembly.FILESYSTEM_TOOL_DESCRIPTIONS
+            old_release.setitem(descriptions, "read_file", descriptions["read_file"] + " Never read `.boxteam` paths directly.")
+        first, = await case.plan(session, [{"content": "旧版执行结束"}])
+        await _job(case, (await _send(case, session, "建立旧版上下文"))["job_id"])
+
+    old_wire = case.request(first)
+    assert (".boxteam" in _wire_text(old_wire["tools"])) == legacy_tool_docs
+    old_messages = old_wire["messages"]
+    root, = (message for message in old_messages if message["role"] == "system")
+    original, = (block for block in parse_source_blocks(root["content"])
+                 if block.source_identity == "instruction:filesystem-rules")
+    assert legacy_rule in original.body
+    await case.container.agent_execution_service._residency_tracker.close(session_id=session)
+
+    primary, backup = await case.plan(session, [{"content": "新版执行结束"}], first_attempt_failure=503)
+    await _job(case, (await _send(case, session, "继续操作文件"))["job_id"])
+    primary_wire = case.request(primary)
+    primary_sources = [
+        (message["role"], block)
+        for message in primary_wire["messages"]
+        if message["role"] in {"system", "user"} and message["content"].startswith("<context_sources ")
+        for block in parse_source_blocks(message["content"])
+        if block.source_identity == original.source_identity
+    ]
+    role, update = primary_sources[-1]
+    assert update.representation == "full" and update.body == current_prompt
+    if legacy_tool_docs:
+        # 旧工具定义改变时，已有 ToolSet 重建应直接编译当前规则，而不是把禁令带进新 root。
+        assert primary_sources == [("system", update)]
+    else:
+        # 只有来源正文改变时，前缀不动，由具名版本替代旧规则。
+        assert primary_wire["messages"][0] == root
+        assert primary_sources == [("system", original), ("user", update)]
+        assert update.base_revision == original.revision
+        assert update.replaces == (SourceVersionRef(original.source_identity, original.revision),)
+    assert role == ("system" if legacy_tool_docs else "user")
+    backup_wire = case.request(backup)
+    backup_sources = [
+        (item["role"], source)
+        for item in backup_wire["input"] if item.get("role") in {"system", "user"}
+        for part in item["content"] if part["text"].startswith("<context_sources ")
+        for source in parse_source_blocks(part["text"])
+        if source.source_identity == original.source_identity
+    ]
+    assert backup_sources == primary_sources
+    for wire in (primary_wire, backup_wire):
+        assert ".boxteam" not in _wire_text(wire["tools"])
 
 
 @pytest.mark.asyncio

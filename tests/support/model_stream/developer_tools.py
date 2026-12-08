@@ -81,7 +81,9 @@ def scripted_model_replay(request: pytest.FixtureRequest) -> Iterator[ScriptedMo
         yield ScriptedModelState(replay.control, replay.config_path, replay.artifacts)
 
 
-def _plan_debug_calls(state: ScriptedModelState, session_id: str, thread_id: str, *, discover: bool = False) -> None:
+def _plan_debug_calls(
+    state: ScriptedModelState, session_id: str, thread_id: str, *, discover: bool = False, save_only: bool = False,
+) -> None:
     scripted_calls = (
         ("list_debug_configurations", {}, None),
         ("list_breakpoints", {}, None),
@@ -134,6 +136,12 @@ def _plan_debug_calls(state: ScriptedModelState, session_id: str, thread_id: str
         ("continue_execution", {}, None),
         ("list_breakpoints", {}, None),
     )
+    completion = "两个断点均已解释并完成 counter 加一，目标程序已正常退出。DEBUG_PROMPT_FLOW_OK"
+    if save_only:
+        scripted_calls = tuple(
+            call for call in scripted_calls if call[0] in {"list_debug_configurations", "create_debug_configuration"}
+        )
+        completion = "已保存当前 Thread 的调试配置，未启动程序。"
     if discover:
         scripted_calls = (("search_tools", {
             "tool_ids": list(dict.fromkeys(name for name, _arguments, _text in scripted_calls)),
@@ -150,7 +158,7 @@ def _plan_debug_calls(state: ScriptedModelState, session_id: str, thread_id: str
                               arguments=arguments if name == "search_tools" else {"tool_name": name, "arguments": arguments})
         else:
             call = None
-            text = "两个断点均已解释并完成 counter 加一，目标程序已正常退出。DEBUG_PROMPT_FLOW_OK"
+            text = completion
         delta: dict[str, object] = {"role": "assistant"}
         if text is not None:
             delta["content"] = text

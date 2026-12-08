@@ -137,6 +137,8 @@ export interface MessageStreamActiveState {
 }
 
 export interface MessageStreamState {
+  /** 活动流的可重建展示投影，不单独保存来源正文。 */
+  contextNotices?: TurnResponseItem[];
   sessionCacheKey: string;
   workspaceId: string | null;
   sessionId: string;

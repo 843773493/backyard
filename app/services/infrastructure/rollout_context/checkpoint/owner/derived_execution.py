@@ -9,7 +9,11 @@ from datetime import datetime
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import FrozenSummaryResult, summary_output_text
-from app.domain.itemized.derived_execution import DerivedUsage, FrozenDerivedInput
+from app.domain.itemized.derived_execution import (
+    BoundedDerivedText,
+    DerivedUsage,
+    FrozenDerivedInput,
+)
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import DerivedExecutionReference
@@ -87,16 +91,24 @@ class DerivedExecutionOwnerMixin:
         initial_sources: tuple[ContextContribution, ...] = (),
         gateway_id: str | None = None,
         initial_tool_set: ToolSetSnapshot | None = None,
+        bounded_text: BoundedDerivedText | None = None,
     ) -> DetailRef:
         """同键只冻结一次；后续父 append、默认值及当前时间不改写已受理输入。"""
         retention_id = f"derived-input:{plan_id}"
-        if item_ids is None:
+        if item_ids is None and bounded_text is None:
             self._storage.storage.initialize_empty_source(session_id, thread_id, checkpoint_ns)
         with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as read:
             existing = read.connection.execute(
                 "SELECT reference_id FROM retention_refs WHERE retention_id=?", (retention_id,),
             ).fetchone()
-            if existing is None:
+            if existing is None and bounded_text is not None:
+                source_view_id = bounded_text.view_id
+                source_assembly_id, summary, refs = None, None, ()
+                if read.connection.execute(
+                    "SELECT 1 FROM context_views WHERE view_id=?", (source_view_id,),
+                ).fetchone() is None:
+                    raise ValueError("有界派生来源视图不可用")
+            elif existing is None:
                 source_view_id = self._storage.checkpoints.active_view_id(read)
                 source_assembly_id = self._storage.assemblies._latest_context_assembly_id_connection(
                     read.connection, session_id, thread_id, checkpoint_ns=checkpoint_ns,
@@ -143,6 +155,7 @@ class DerivedExecutionOwnerMixin:
             summary_result_ref=None if summary is None else summary.result_ref,
             gateway_id=gateway_id,
             initial_tool_set=initial_tool_set if source_assembly_id is None else None,
+            bounded_text=bounded_text,
         )
         prepared = self._detail_store.prepare(
             session_id=session_id, thread_id=thread_id, assembly_id=retention_id,

@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
+import stat
 import time
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from threading import RLock
 
-from app.core.atomic_fs import native_io_path
+from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, mark_public_failure, report_failure
 from app.core.path_utils import is_resource_uri_input, safe_join
@@ -40,9 +42,13 @@ from app.services.infrastructure.workspace_files.filesystem import (
     FileEffectUnverifiedError,
     captured_source,
     cleanup_steps,
+    prepare_stage_root,
     publish_step,
     stage_step,
     verify_published,
+)
+from app.services.infrastructure.workspace_files.mutation_lock import (
+    workspace_file_mutation_lock,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_files.receiving import (
@@ -63,7 +69,12 @@ from app.services.infrastructure.workspace_files.store import (
 logger = logging.getLogger(__name__)
 DirectoryObservation = tuple[WorkspaceDirectoryKeyDTO, str, str, bool]
 DirectoryChange = tuple[WorkspaceDirectoryKeyDTO, int, bool]
+_RELOCATIONS = {"move", "delete"}
 _STAGE_NAME = re.compile(r"\.boxteam-file-(op_[0-9a-f]{32})-(\d{1,5})")
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
 
 
 class WorkspaceFileOperations:
@@ -198,10 +209,12 @@ class WorkspaceFileOperations:
 
     def directory_key(self, path: str, scope: str) -> tuple[WorkspaceDirectoryKeyDTO, Path]:
         target, display = self._resolve(path, scope=scope, allow_empty=True)
+        return self.directory_key_for_uri(display), target
+
+    def directory_key_for_uri(self, display: str) -> WorkspaceDirectoryKeyDTO:
         root = file_uri_root(display)
         scope = "workspace" if parse_resource_uri(display).scope == "workspace" else "filesystem"
-        key = WorkspaceDirectoryKeyDTO(workspace_id=self.workspace_id, scope=scope, root=root, path=display)
-        return key, target
+        return WorkspaceDirectoryKeyDTO(workspace_id=self.workspace_id, scope=scope, root=root, path=display)
 
     def _incoming_path(self, record: FileOperationRecord) -> Path | None:
         name = record.payload["incoming"]
@@ -273,6 +286,8 @@ class WorkspaceFileOperations:
         if intent.created_by_operation_id is None:
             return self.directory_key(directory_path, scope)
         creator = self.store.get(intent.created_by_operation_id, actor)
+        if creator.receipt.kind in _RELOCATIONS:
+            raise ValueError("删除或移动结果不能作为目录创建证明")
         outputs = [entry for entry in creator.payload["entries"] if entry["kind"] == "directory"]
         if not outputs:
             raise ValueError("created_by_operation_id 必须指向原目录输出")
@@ -330,16 +345,26 @@ class WorkspaceFileOperations:
                 error = NotADirectoryError(f"目标路径不是目录: {key.path or '.'}")
                 raise mark_public_failure(error, str(error))
         entries = []
+        relocation = None
         preconditions = {}
         if native_io_path(target).is_dir():
             observation = self.observe_directories([(key, target)])[0]
-            preconditions[target] = {"key": key.model_dump(), "path": key.path,
+            preconditions[key.path] = {"key": key.model_dump(), "path": key.path,
                                      "revision": intent.expected_directory_revision or observation.directory_revision}
         if kind == "create":
             name = self._validate_name(data["name"])
             if data["kind"] not in ("file", "directory"):
                 raise ValueError(f"不支持的文件条目类型: {data['kind']}")
             entries.append({"relative_path": name, "kind": data["kind"], "source": None, "source_proof": None})
+        elif kind in _RELOCATIONS:
+            relocation = self._prepare_relocation(kind, key, target, data)
+            parent_key, parent = self.directory_key(relocation["parent"], key.scope)
+            if parent_key != key:
+                version = self.observe_directories([(parent_key, parent)])[0]
+                # 同一原生目录的不同 URI 仍各使用声明的目录键。
+                preconditions[parent_key.path] = {"key": parent_key.model_dump(), "path": parent_key.path, "revision": version.directory_revision}
+            entries.append({"relative_path": relocation["name"], "kind": relocation["kind"],
+                            "source": {"uri": relocation["uri"]}, "source_proof": None})
         elif kind in ("copy", "paste"):
             raw_paths = [data["source_path"]] if kind == "copy" else data["source_paths"]
             source_scope = data["source_scope"] if kind == "copy" else "workspace"
@@ -381,20 +406,20 @@ class WorkspaceFileOperations:
                 entries.append({"relative_path": relative, "kind": entry_kind,
                                 "source": {"upload": relative}, "source_proof": None})
                 parent = (target / relative).parent
-                if parent not in preconditions and native_io_path(parent).is_dir():
-                    parent_uri = file_uri_child(key.path, *parent.relative_to(target).parts)
+                parent_uri = file_uri_child(key.path, *parent.relative_to(target).parts)
+                if parent_uri not in preconditions and native_io_path(parent).is_dir():
                     parent_key, _ = self.directory_key(parent_uri, key.scope)
                     version = self.observe_directories([(parent_key, parent)])[0]
-                    preconditions[parent] = {"key": parent_key.model_dump(), "path": parent_key.path, "revision": version.directory_revision}
+                    preconditions[parent_uri] = {"key": parent_key.model_dump(), "path": parent_key.path, "revision": version.directory_revision}
         destinations = set()
         for entry in entries:
-            destination = safe_join(target, entry["relative_path"])
+            destination = target / entry["relative_path"] if relocation is not None else safe_join(target, entry["relative_path"])
             manifest = entry["source_proof"]["manifest"] if entry["source_proof"] is not None else {}
             self._validate_destination(destination, manifest, root_uri=key.path)
             if destination in destinations:
                 error = FileExistsError(f"多个来源具有相同名称: {destination.name}")
                 raise mark_public_failure(error, str(error))
-            if native_io_path(destination).exists() or native_io_path(destination).is_symlink():
+            if kind != "delete" and (native_io_path(destination).exists() or native_io_path(destination).is_symlink()):
                 error = FileExistsError(f"目标已存在: {file_uri_child(key.path, *Path(entry['relative_path']).parts)}")
                 raise mark_public_failure(error, str(error))
             destinations.add(destination)
@@ -404,9 +429,54 @@ class WorkspaceFileOperations:
                    "incoming": None if incoming is None else incoming.name}
         if kind == "create":
             payload["created_path"] = file_uri_child(key.path, entries[0]["relative_path"])
+        if relocation is not None:
+            payload["relocation"] = relocation
         if "transfer" in data:
             payload["transfer"] = data["transfer"]
         return payload
+
+    def _prepare_relocation(self, kind: str, key: WorkspaceDirectoryKeyDTO, target: Path, data: dict) -> dict:
+        source, uri = self.paths.resolve(data["source_path"], allow_empty=False, reject_symlink=True, for_write=True)
+        parsed = parse_resource_uri(uri)
+        if (parsed.kind != "files" or len(parsed.tail_segments) == 1 or parse_resource_uri(key.root).kind != "files"
+                or self.workspace.is_relative_to(source) or self.is_staging_change(source) or self.is_staging_change(target)):
+            raise ForbiddenError("只能操作普通文件条目，不能操作根、附件或操作暂存")
+        parent_uri = file_uri_child(file_uri_root(uri), *parsed.tail_segments[1:-1])
+        if kind == "delete" and parent_uri != key.path:
+            raise ValueError("删除必须绑定源条目的原父目录")
+        if target.is_relative_to(source):
+            raise ValueError("不能移动文件夹到自身或其子目录")
+        proof = self._relocation_source(source)
+        return {"uri": uri, "parent": parent_uri, "proof": proof,
+                "name": self._validate_name(data["name"]) if kind == "move" else source.name,
+                "kind": "directory" if stat.S_ISDIR(proof[2]) else "file"}
+
+    def _relocation_source(self, source: Path) -> list[int]:
+        # 移动原 inode，不读取文件正文；遍历仅用于检查实际操作暂存与挂载边界。
+        info = native_io_path(source).lstat()
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            raise ValueError("只支持移动或删除普通文件和目录")
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT or native_io_path(source).is_mount():
+            raise ForbiddenError("不能删除或移动挂载点或重解析点")
+        if stat.S_ISDIR(info.st_mode):
+            physical = native_io_path(source)
+            for directory, dirs, files in os.walk(physical, followlinks=False, onerror=_raise_walk_error):
+                logical = source / Path(directory).relative_to(physical)
+                for name in dirs:
+                    child = native_io_path(logical / name)
+                    member = child.lstat()
+                    if (member.st_dev != info.st_dev
+                            or getattr(member, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                            or child.is_mount()):
+                        raise ForbiddenError("不能移动或删除包含挂载点或重解析点的目录")
+                if any(_STAGE_NAME.fullmatch(name) and self.is_staging_change(logical / name)
+                       for name in (*dirs, *files)):
+                    raise ForbiddenError("不能移动或删除包含操作暂存的目录")
+        return self._relocation_identity(info)
+
+    @staticmethod
+    def _relocation_identity(info: os.stat_result) -> list[int]:
+        return [info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
     def _check_preconditions(self, record: FileOperationRecord) -> None:
         payload = record.payload
@@ -441,6 +511,8 @@ class WorkspaceFileOperations:
             observed = self.observe_directories([(directory_key, self.paths.native(expectation["path"]))])[0]
             if not observed.exists or observed.directory_revision != expected:
                 raise WorkspaceFileOperationConflictError(f"文件目录 revision 冲突: {directory_key.path}, expected={expected}, actual={observed.directory_revision}")
+        if record.receipt.kind in _RELOCATIONS:
+            return
         for entry in payload["entries"]:
             target = self.paths.native(file_uri_child(payload["target"], *Path(entry["relative_path"]).parts), for_write=True)
             if native_io_path(target).exists() or native_io_path(target).is_symlink():
@@ -453,6 +525,26 @@ class WorkspaceFileOperations:
         key = WorkspaceDirectoryKeyDTO.model_validate(record.payload["directory_key"])
         root = self.paths.native(record.payload["target"])
         paths = {root}
+        relocation = record.payload.get("relocation")
+        if relocation is not None:
+            parents = {key.path, relocation["parent"]}
+            uris = set(parents)
+            if relocation["kind"] == "directory":
+                uris.add(relocation["uri"])
+                if record.receipt.kind == "move":
+                    uris.add(file_uri_child(key.path, relocation["name"]))
+            observations, snapshots = [], []
+            for uri in sorted(uris):
+                parent = uri if uri in parents else (relocation["parent"] if uri == relocation["uri"] else key.path)
+                directory_key, path = self.directory_key(parent, key.scope)
+                if uri != parent:
+                    path /= parse_resource_uri(uri).tail_segments[-1]
+                    directory_key = directory_key.model_copy(update={"path": uri})
+                observation, snapshot = self._observe(directory_key, path, uri in parents)
+                observations.append(observation)
+                if snapshot is not None:
+                    snapshots.append((directory_key, snapshot))
+            return observations, snapshots
         for entry in record.payload["entries"]:
             target = root / entry["relative_path"]
             paths.add(target.parent)
@@ -510,6 +602,9 @@ class WorkspaceFileOperations:
             self._cleanup(original)
             return
         record = self.store.claim(original)
+        if record.receipt.kind in _RELOCATIONS:
+            self._execute_relocation(record)
+            return
         steps = record.steps
         adopting = record.receipt.kind == "upload" and "transfer" in record.payload
         try:
@@ -594,6 +689,61 @@ class WorkspaceFileOperations:
         # terminal 和目录版本已提交。清理失败会停止 worker，重启时只回收原暂存。
         self._cleanup(self.store.get(record.operation_id, record.actor))
 
+    def _execute_relocation(self, record: FileOperationRecord) -> None:
+        relocation = record.payload["relocation"]
+        entry, = record.payload["entries"]
+        steps = record.steps
+        if not steps:
+            steps.append({"relative_path": entry["relative_path"], "state": "preparing"})
+            self.store.save_steps(record, steps)
+        step, = steps
+        source_uri = relocation["uri"]
+        deleting = record.receipt.kind == "delete"
+
+        def has_original(path: Path) -> bool:
+            try:
+                info = native_io_path(path).lstat()
+            except FileNotFoundError:
+                return False
+            return [info.st_dev, info.st_ino, info.st_mode] == relocation["proof"][:3]
+
+        source_parent = self.paths.native(relocation["parent"], for_write=True)
+        source = source_parent / parse_resource_uri(source_uri).tail_segments[-1]
+        try:
+            target_parent = self.paths.native(record.payload["target"], for_write=True)
+            target = self._stage_root(record, 0) / "entry" if deleting else target_parent / relocation["name"]
+            if step["state"] == "preparing" or (step["state"] == "publishing" and has_original(source)):
+                self._check_preconditions(record)
+                if self._relocation_source(source) != relocation["proof"]:
+                    raise WorkspaceFileOperationConflictError(f"源条目已变化: {source_uri}")
+                with workspace_file_mutation_lock(self.workspace), self.observation_lock:
+                    if self._relocation_identity(native_io_path(source).lstat()) != relocation["proof"]:
+                        raise WorkspaceFileOperationConflictError(f"源条目已变化: {source_uri}")
+                    if deleting:
+                        prepare_stage_root(target.parent, operation_id=record.operation_id, request_hash=record.payload["request_hash"])
+                    step["state"] = "publishing"
+                    self.store.save_steps(record, steps)
+                    publish_step(source, target, entry["kind"])
+            if not has_original(target):
+                raise FileEffectUnverifiedError(f"无法核实原条目的移动结果: {source_uri}")
+            if source.parent != target.parent:
+                fsync_directory(source.parent)
+            step["state"] = "published"
+            self.store.save_steps(record, steps)
+            self._settle(record, state="committed", effect="complete", items=self._result_items(record, steps))
+        except (OSError, ValueError, ForbiddenError, WorkspaceFileOperationConflictError, FileEffectUnverifiedError) as error:
+            if step["state"] == "published" or (step["state"] == "publishing" and
+                    (isinstance(error, FileEffectUnverifiedError) or not has_original(source))):
+                self._settle(record, state="running", effect="unverified", items=self._result_items(record, steps, unverified=True),
+                             error_code="reconcile_required", error_detail=self._error_detail(record, error))
+                raise FileEffectUnverifiedError(f"文件变更效果无法核实: {source_uri}") from error
+            conflict = isinstance(error, (FileExistsError, WorkspaceFileOperationConflictError))
+            step.update(state="conflict" if conflict else "preparing", error=self._error_detail(record, error))
+            self.store.save_steps(record, steps)
+            self._settle(record, state="rejected", effect="none", items=self._result_items(record, steps),
+                         error_code="file_operation_conflict" if conflict else "file_operation_failed", error_detail=step["error"])
+        self._cleanup(self.store.get(record.operation_id, record.actor))
+
     def _settle(self, record: FileOperationRecord, **result):
         if result["state"] == "committed" and any(item["state"] != "published" for item in result["items"]):
             result.update(state="rejected", effect="partial", error_code="transfer_items_remaining")
@@ -632,8 +782,9 @@ class WorkspaceFileOperations:
         return canonical_json({"workspace_id": self.workspace_id, "operation_id": operation_id})
 
     def _cleanup(self, record: FileOperationRecord) -> None:
-        cleanup_steps([{**step, "stage_root": str(self._stage_root(record, index))} for index, step in enumerate(record.steps)],
-                      operation_id=record.operation_id, request_hash=record.payload["request_hash"])
+        if record.receipt.kind != "move":
+            cleanup_steps([{**step, "stage_root": str(self._stage_root(record, index))} for index, step in enumerate(record.steps)],
+                          operation_id=record.operation_id, request_hash=record.payload["request_hash"])
         if (root := self._incoming_path(record)) is not None:
             remove_private_reception(root, self.upload_owner_marker(record.operation_id))
         self.store.complete_cleanup(record)

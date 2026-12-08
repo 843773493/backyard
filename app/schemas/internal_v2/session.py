@@ -127,6 +127,18 @@ class SessionForkBranchContext(BaseModel):
     )
 
 
+class SessionNameSuggestionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+class SessionNameSuggestionDTO(BaseModel):
+    title: str
+    task_id: str
+
+
 class SessionForkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -147,9 +159,12 @@ class SessionForkRequest(BaseModel):
     target_agent_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     persistent_task_ids: list[str] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
     branch_context: SessionForkBranchContext | None = Field(default=None, exclude_if=lambda value: value is None)
+    naming_intent: Literal["after_publish"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_fork_point(self) -> Self:
+        if self.naming_intent is not None and (self.mode != "view_prefix_fork" or self.title is not None):
+            raise ValueError("Fork 自动命名要求未指定名称的显式前缀 Fork")
         if self.mode == "view_prefix_fork" and self.anchor_item_id is None:
             raise ValueError("view_prefix_fork 必须提供点击 item")
         if self.mode != "view_prefix_fork" and (self.source_view_id is None or self.source_view_revision is None):
@@ -224,6 +239,7 @@ class ThreadSelectionDTO(BaseModel):
     agent_id: str
     model_plan_id: ModelPlanId
     revision: int
+    display_title: str | None = None
     session_node_revision: int | None = None
     thread_catalog_revision: int | None = None
     session_archived_at: datetime | None = None

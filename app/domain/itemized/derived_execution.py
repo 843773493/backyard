@@ -5,6 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.identifier import validate_gateway_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -22,6 +25,42 @@ class DerivedUsage:
     job_id: str
     started_at: datetime
     tokens: int
+
+
+class DerivedTextField(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=64)
+    item_id: str = Field(min_length=1, max_length=256)
+    text: str = Field(min_length=1, max_length=3072)
+
+
+class BoundedDerivedText(BaseModel):
+    """原历史 owner 已经取出的正文；引用仅用于标明来源，不授权再次读正文。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    view_id: str = Field(min_length=1)
+    last_included_ordinal: int = Field(ge=0)
+    fields: Annotated[tuple[DerivedTextField, ...], Field(min_length=1, max_length=3)]
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> BoundedDerivedText:
+        if (len({field.name for field in self.fields}) != len(self.fields)
+                or sum(len(field.text.encode("utf-8")) for field in self.fields) > 7168):
+            raise ValueError("派生文本字段重复或正文超出限额")
+        return self
+
+
+class NamingAdoption(BaseModel):
+    """自动标题原目标的 CAS 凭据；不保存正文或模板。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    expected_revision: int = Field(ge=1)
+    expected_title: str
+    creation_key: str | None = None
+    target_kind: Literal["session", "child_thread"] = "session"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +83,7 @@ class FrozenDerivedInput:
     summary_result_ref: DetailRef | None = None
     gateway_id: str | None = None
     initial_tool_set: ToolSetSnapshot | None = None
+    bounded_text: BoundedDerivedText | None = None
 
     def __post_init__(self) -> None:
         for name in ("task_id", "plan_id", "session_id", "thread_id", "source_view_id", "instruction"):
@@ -79,6 +119,11 @@ class FrozenDerivedInput:
             raise ValueError("派生来源已有 seal 时不得重新冻结工具 schema")
         if self.initial_tool_set is not None and set(self.initial_tool_set.tool_names) - set(self.allowed_tool_ids):
             raise ValueError("派生初始可见工具必须属于首次允许列表")
+        if self.bounded_text is not None and (
+            self.bounded_text.view_id != self.source_view_id or self.refs or self.initial_sources
+            or self.initial_tool_set is not None or self.allowed_tool_ids
+        ):
+            raise ValueError("有界文本不能与历史来源或工具混合")
         object.__setattr__(self, "model_plan", copy_json_value(dict(self.model_plan)))
 
     def to_dict(self) -> dict[str, object]:
@@ -93,6 +138,7 @@ class FrozenDerivedInput:
             "initial_sources": [source.to_dict() for source in self.initial_sources],
             "summary_result_ref": None if self.summary_result_ref is None else self.summary_result_ref.to_dict(),
             "gateway_id": self.gateway_id,
+            **({"bounded_text": self.bounded_text.model_dump(mode="json")} if self.bounded_text is not None else {}),
             "initial_tool_set": None if self.initial_tool_set is None else {
                 "selection_revision": self.initial_tool_set.selection_revision,
                 "tools": [next(tool for tool in self.initial_tool_set.tools
@@ -106,14 +152,15 @@ class FrozenDerivedInput:
         fields = {"format_version", "task_id", "plan_id", "session_id", "thread_id", "checkpoint_ns",
                   "source_view_id", "source_assembly_id", "refs", "instruction", "allowed_tool_ids",
                   "deadline", "max_model_calls", "submission_hash", "model_plan", "initial_sources", "summary_result_ref", "gateway_id", "initial_tool_set"}
-        if not isinstance(value, Mapping) or set(value) != fields or type(value["format_version"]) is not int or value["format_version"] != 2:
+        if not isinstance(value, Mapping) or set(value) - {"bounded_text"} != fields or type(value["format_version"]) is not int or value["format_version"] != 2:
             raise ValueError("派生冻结输入格式不受支持")
         if any(not isinstance(value[name], list) for name in ("refs", "allowed_tool_ids", "initial_sources")):
             raise TypeError("派生冻结输入的引用和允许工具必须是 array")
         if not isinstance(value["deadline"], str):
             raise TypeError("派生冻结输入的期限必须是 ISO 时间字符串")
         return cls(**{key: item for key, item in value.items()
-                      if key not in {"format_version", "refs", "allowed_tool_ids", "deadline", "initial_sources", "summary_result_ref", "initial_tool_set"}},
+                      if key not in {"format_version", "refs", "allowed_tool_ids", "deadline", "initial_sources", "summary_result_ref", "initial_tool_set", "bounded_text"}},
+                   bounded_text=BoundedDerivedText.model_validate(value["bounded_text"]) if "bounded_text" in value else None,
                    initial_tool_set=None if value["initial_tool_set"] is None else ToolSetSnapshot(**value["initial_tool_set"]),
                    refs=tuple(parse_context_ref(ref) for ref in value["refs"]),
                    initial_sources=tuple(parse_contribution(source, sealed=False) for source in value["initial_sources"]),

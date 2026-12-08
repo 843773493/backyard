@@ -11,6 +11,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessageChunk
 
+from app.core.phase_observer import observe_phase
 from app.domain.itemized.identity.model_source import ModelSource
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
@@ -63,6 +64,7 @@ class MessageStreamBlockAssemblyMixin:
         # 登记的 model_call_id 更新 outcome，覆盖原始异常并把消息流留在 open。
         registered_execution_id: str | None = None
         if self._model_call_registrar is not None:
+            await observe_phase(model_call_id, "model.before_dispatch")
             registered_execution_id = await self._model_call_registrar(
                 model_call_id,
                 next_attempt,

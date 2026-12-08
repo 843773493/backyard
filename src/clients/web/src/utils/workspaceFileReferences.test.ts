@@ -7,7 +7,6 @@ import {
   plainWorkspaceFileReferences,
   remarkWorkspaceFileReferences,
   resourceFileRootUri,
-  shouldResolveWorkspaceFileReference,
 } from "./workspaceFileReferences";
 
 test("文件与附件目录的已校验 URI 保留 scope、authority 和独立根", () => {
@@ -90,13 +89,10 @@ for (const target of ["src/main.py", "AGENTS.md", "./README.md#L3"]) {
   }
 }
 
-for (const target of [".boxteam", ".boxteam/skills/debugging/SKILL.md", "/.boxteam/skills/debugging/SKILL.md"]) {
-  if (shouldResolveWorkspaceFileReference(target)) {
-    throw new Error(`Agent 虚拟路径不应请求工作区文件接口: ${target}`);
+for (const target of [".boxteam/skills/debugging/SKILL.md", "/.boxteam/skills/debugging/SKILL.md"]) {
+  if (!isLikelyWorkspaceFileReference(target)) {
+    throw new Error(`合法的点号目录或文件名应可解析: ${target}`);
   }
-}
-if (!shouldResolveWorkspaceFileReference("src/.boxteam-helper.ts")) {
-  throw new Error("普通工作区路径不应被 Agent 虚拟路径规则误伤");
 }
 
 const plain = plainWorkspaceFileReferences(

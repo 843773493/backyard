@@ -19,6 +19,8 @@ export type FileIntentCommand =
   | { kind: "create"; name: string; entryKind: "file" | "directory" }
   | { kind: "copy"; sourcePath: string; sourceScope: "workspace" | "filesystem" }
   | { kind: "paste"; sourcePaths: string[] }
+  | { kind: "delete"; sourcePath: string }
+  | { kind: "move"; sourcePath: string; name: string }
   | { kind: "upload"; entries: WorkspaceUploadEntry[] };
 
 export interface StoredFileIntent {
@@ -118,7 +120,7 @@ function overlappingPath(a: string, b: string): boolean {
 
 function sources(command: FileIntentCommand): string[] {
   if (command.kind === "paste") return command.sourcePaths;
-  if (command.kind === "copy") return [command.sourcePath];
+  if (command.kind === "copy" || command.kind === "delete" || command.kind === "move") return [command.sourcePath];
   return [];
 }
 

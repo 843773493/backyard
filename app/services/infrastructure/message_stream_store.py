@@ -51,6 +51,7 @@ from app.schemas.internal_v2.message_stream import (
     TranscriptPositionDTO,
     TranscriptSettledDTO,
 )
+from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,27 @@ class _ThreadObservation:
     listeners: set[asyncio.Event] = field(default_factory=set)
     generation: int = 0
     history_read: asyncio.Task[TranscriptHistoryVersionDTO | None] | None = None
+
+    # 活动观察者共用定点投影；不是事件账本，完整重放仍从原历史按流帧读取。
+    notice_reads: OrderedDict[tuple[str, int, str], asyncio.Task[TranscriptContextNoticesDTO | None]] = field(default_factory=OrderedDict)
+
+    async def read_notices(
+        self, event: dict[str, Any],
+        read: Callable[[dict[str, Any]], Awaitable[TranscriptContextNoticesDTO | None]],
+    ) -> TranscriptContextNoticesDTO | None:
+        key = (str(event["turn_stream_id"]), int(event["event_seq"]), str(event["type"]))
+        task = self.notice_reads.get(key)
+        if task is None:
+            task = asyncio.create_task(read(event))
+            def finish(finished: asyncio.Task[TranscriptContextNoticesDTO | None]) -> None:
+                if (finished.cancelled() or finished.exception() is not None) and self.notice_reads.get(key) is finished:
+                    del self.notice_reads[key]
+
+            task.add_done_callback(finish)
+            self.notice_reads[key] = task
+            if len(self.notice_reads) > 4:
+                self.notice_reads.popitem(last=False)
+        return await asyncio.shield(task)
 
     async def read_version(
         self, read: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
@@ -2042,6 +2064,7 @@ class MessageStreamStore:
             self._settled_threads.pop(key, None)
         if observation := self._thread_observers.get(key):
             observation.generation += 1
+            observation.notice_reads.clear()
             for observer in observation.listeners:
                 observer.set()
 
@@ -2058,7 +2081,8 @@ class MessageStreamStore:
     async def thread_records(
         self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
         read_history_version: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
-    ) -> AsyncIterator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO]:
+        read_context_notices: Callable[[dict[str, Any]], Awaitable[TranscriptContextNoticesDTO | None]] | None = None,
+    ) -> AsyncIterator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO | TranscriptContextNoticesDTO]:
         """交付 Thread 历史位置、所选正文流和调度收敛。"""
         key = (session_id, thread_id)
         changed = asyncio.Event()
@@ -2066,6 +2090,12 @@ class MessageStreamStore:
         observation.listeners.add(changed)
         previous_position: TranscriptPositionDTO | None = None
         previous_settled: TranscriptSettledDTO | None = None
+
+        async def frame_notices(event: dict[str, Any]) -> TranscriptContextNoticesDTO | None:
+            if read_context_notices is None or event["type"] not in {"model.started", "stream.snapshot"}:
+                return None
+            return await observation.read_notices(event, read_context_notices)
+
         try:
             while True:
                 changed.clear()
@@ -2098,10 +2128,14 @@ class MessageStreamStore:
                     )) as records:
                         async for event in records:
                             after_seq = int(event["event_seq"])
+                            if notices := await frame_notices(event):
+                                yield notices
                             yield event
                 except MessageStreamSubscriptionOverflowError:
                     snapshot, _ = await self._recovery_snapshot(current)
                     after_seq = int(snapshot["event_seq"])
+                    if notices := await frame_notices(snapshot):
+                        yield notices
                     yield snapshot
         finally:
             observation.listeners.remove(changed)

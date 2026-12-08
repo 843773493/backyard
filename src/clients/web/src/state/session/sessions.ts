@@ -163,6 +163,7 @@ export function mergeThreadSelection(current: ThreadSelectionDTO | null, incomin
     session_archived_at: newerSession ? incoming.session_archived_at : current.session_archived_at,
     thread_catalog_revision: newerThread ? incoming.thread_catalog_revision : current.thread_catalog_revision,
     archived_at: newerThread ? incoming.archived_at : current.archived_at,
+    display_title: newerThread ? incoming.display_title : current.display_title,
     session_archive_operation: newerSessionOperation ? incoming.session_archive_operation : current.session_archive_operation,
     thread_archive_operation: newerThreadOperation ? incoming.thread_archive_operation : current.thread_archive_operation,
   };

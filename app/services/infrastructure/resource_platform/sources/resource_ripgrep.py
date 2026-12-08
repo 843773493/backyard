@@ -167,7 +167,7 @@ class Ripgrep:
                      "--no-ignore-global", "--no-ignore-exclude", "--no-require-git"]
         if ignore_mode != "respect":
             arguments.append("--no-ignore")
-        # 与原 **/pattern 一致；关闭 ignore 也不能恢复硬性私有／分区排除。
+        # 与原 **/pattern 一致；关闭 ignore 也不能恢复显式分区排除。
         # rg 的正向 -g 会覆盖 ignore 否定；respect 模式只原生剪枝排除项，
         # 正向模式交同一 owner 准入，避免恢复用户明确忽略的文件。
         # 正向规则是 OR；任一分支不能等价下推时，整组交给原 owner，不能丢掉该分支。

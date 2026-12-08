@@ -55,7 +55,10 @@ try {
   const selectSession = async () => {
     // 等原生编辑区恢复完成，避免启动页切换活动编辑器时撤销文件验收的打开意图。
     await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
-    await page.locator(`button[data-session-id="${fixture.session_id}"]`).dblclick();
+    const sessionButton = page.locator(`button[data-session-id="${fixture.session_id}"]`);
+    // 进入会话只需单击；双击另外触发固定，产生两次打开意图。
+    if (fixture.relocations) await sessionButton.click();
+    else await sessionButton.dblclick();
     await expect(thread).toBeVisible();
     const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
@@ -88,7 +91,68 @@ try {
     await expect.poll(async () => (await editor.locator(".view-line").allTextContents())
       .join("\n").replaceAll("\u00a0", " ").trimEnd()).toBe(content.trimEnd());
   };
-  if (fixture.references) {
+  if (fixture.relocations) {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const { root, from, renamed, folder, moved } = fixture.relocations;
+    const row = uri => thread.getByTitle(uri, { exact: true });
+    const menu = label => page.getByRole("menuitem", { name: label, exact: true });
+    const dialog = page.getByRole("dialog");
+    const rootButton = thread.locator(".files-tree-root button.root").first();
+    if (await rootButton.getAttribute("aria-expanded") !== "true") await rootButton.click();
+    await (await revealTreeRow(row(from))).click({ button: "right" });
+    await menu("重命名").click();
+    await dialog.getByRole("textbox", { name: "新名称" }).fill("重命名.txt");
+    await dialog.getByRole("button", { name: "重命名", exact: true }).click();
+    await expect(row(from)).toHaveCount(0);
+    await (await revealTreeRow(row(renamed))).click({ button: "right" });
+    await menu("剪切（移动）").click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(renamed.slice("boxteam://".length));
+    const destination = await revealTreeRow(row(folder));
+    await destination.click();
+    await destination.click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^粘贴（移动）/ }).click();
+    await expect(row(renamed)).toHaveCount(0);
+    await (await revealTreeRow(row(moved))).click({ button: "right" });
+    await menu("删除").click();
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(row(moved)).toBeVisible();
+    await row(moved).click({ button: "right" });
+    await menu("删除").click();
+    await expect(dialog).toContainText("此操作不可撤销");
+    await dialog.getByRole("button", { name: "删除", exact: true }).click();
+    await expect(row(moved)).toHaveCount(0);
+    await Promise.all(pending);
+    const operations = exchanges.filter(item => new URL(item.url).pathname.endsWith("/files/relocations"));
+    assert.equal(operations.length, 3, "取消不提交操作");
+    assert.deepEqual(operations.map(item => [item.status, item.body.data.kind]), [[202, "move"], [202, "move"], [202, "delete"]]);
+    assert.ok(operations.every(item => new URL(item.url).searchParams.get("path").startsWith(root)));
+    assert.deepEqual(pageErrors, []);
+    await writeFile(output, JSON.stringify({ operations, page_errors: pageErrors }, null, 2) + "\n");
+  } else if (fixture.references) {
+    const { uri: dotFile, content: dotText, edited: dotEdited } = fixture.dot_file;
+    const cache = dotFile.slice(0, dotFile.lastIndexOf("/"));
+    const storage = cache.slice(0, cache.lastIndexOf("/"));
+    const workspaceRoot = thread.locator(".files-tree-root button.root").first();
+    if (await workspaceRoot.getAttribute("aria-expanded") !== "true") await workspaceRoot.click();
+    for (const uri of [storage, cache, dotFile]) {
+      await (await revealTreeRow(thread.getByTitle(uri, { exact: true }))).click();
+    }
+    const preview = await filePreviewEditor(page, thread, dotFile);
+    await expect.poll(() => readFilePreviewText(preview)).toBe(dotText);
+    await expect(thread.getByRole("button", { name: "编辑文件", exact: true })).toBeVisible();
+    await thread.getByRole("button", { name: "在右侧原生编辑器打开", exact: true }).click();
+    const native = page.locator('.monaco-editor[data-uri^="boxteam-file:"]:visible');
+    await expect.poll(() => readFilePreviewText(native)).toBe(dotText);
+    await pasteEditorText(page, native, dotEdited);
+    const saved = page.waitForResponse(response => response.request().method() === "PUT"
+      && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
+    await page.keyboard.press("ControlOrMeta+s");
+    const response = await saved;
+    assert.equal(response.status(), 200, await response.text());
+    assert.equal((await response.json()).data.content, dotEdited);
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeEditorsAndGroup"));
+    await expect(native).toHaveCount(0);
+    await thread.getByRole("button", { name: "关闭文件预览", exact: true }).click();
     const opened = [];
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const copyUri = async (link, uri) => {

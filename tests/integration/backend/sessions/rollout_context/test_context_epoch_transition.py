@@ -1377,7 +1377,16 @@ async def test_actual_compaction_candidate_defers_epoch_and_rebuilds_frozen_sour
     before_assemblies = case.saver.list_context_assemblies(
         case.owner.session_id, case.owner.thread_id,
     )
-    await case.compact("source-epoch-compaction", compaction_summary_model)
+    history = case.saver._storage.storage
+    session_id, thread_id = case.owner.session_id, case.owner.thread_id
+    frozen, _ = await case.prepare_compaction("source-epoch-compaction", compaction_summary_model)
+    old_cut = history.published_fork_text_cut(session_id, thread_id)
+    before_naming = history.read_bounded_view_text(session_id, thread_id, recent_context=True, cut=old_cut)
+    assert before_naming is not None and "summary" not in {field.name for field in before_naming.fields}
+    case.adopt_compaction(frozen)
+    after_naming = history.read_bounded_view_text(session_id, thread_id, recent_context=True)
+    assert after_naming is not None and "summary" in {field.name for field in after_naming.fields}
+    assert history.read_bounded_view_text(session_id, thread_id, recent_context=True, cut=old_cut) == before_naming
     (pending,) = case.pending_rows()
     assert pending[2:] == ("compaction", "pending", None)
     after_assemblies = case.saver.list_context_assemblies(

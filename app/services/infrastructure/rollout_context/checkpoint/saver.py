@@ -26,6 +26,7 @@ from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ProvenanceEdge
 from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
+    TranscriptContextNoticesDTO,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
     TurnSummaryDTO,
@@ -405,6 +406,15 @@ class RolloutCheckpointSaver(
 
     def transcript_history_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
         return self._history_reader.transcript_version(session_id, thread_id)
+
+    def transcript_context_notices(
+        self, session_id: str, thread_id: str, *, execution_id: str,
+        turn_id: str, turn_stream_id: str, event_seq: int, model_call_id: str, recovery: bool,
+    ) -> TranscriptContextNoticesDTO | None:
+        return self._history_reader.transcript_context_notices(
+            session_id, thread_id, execution_id=execution_id, turn_id=turn_id, turn_stream_id=turn_stream_id,
+            event_seq=event_seq, model_call_id=model_call_id, recovery=recovery,
+        )
 
     def mark_turn_terminal_status(
         self,

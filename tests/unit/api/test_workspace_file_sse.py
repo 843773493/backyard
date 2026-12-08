@@ -42,12 +42,15 @@ class _Source:
 
     def __init__(self, batches: list[WorkspaceFileChangeBatch]) -> None:
         self._batches = list(batches)
+        self.release = asyncio.Event()
+        self.release.set()
         self.closed = False
 
     def __aiter__(self) -> _Source:
         return self
 
     async def __anext__(self) -> WorkspaceFileChangeBatch:
+        await self.release.wait()
         if self._batches:
             return self._batches.pop(0)
         await asyncio.Event().wait()
@@ -71,7 +74,6 @@ class _WatchService:
         self,
         roots: tuple[Path, ...],
         *,
-        include_internal_paths: bool = False,
         ready: asyncio.Event,
     ) -> _Source:
         ready.set()
@@ -167,9 +169,11 @@ async def test_workspace_file_sse_error_frame_closes_source(
 ) -> None:
     """监听错误产出 error 帧后收尾，并额外关闭源订阅。"""
     source = _Source([WorkspaceFileChangeBatch(error="监听失败")])
+    source.release.clear()
     stream, _ = await _open_stream(monkeypatch, source, workspace_service)
 
     assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
+    source.release.set()
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
     assert json.loads(frame)["event"] == "error"

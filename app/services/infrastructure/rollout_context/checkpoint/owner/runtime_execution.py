@@ -254,8 +254,8 @@ class RuntimeExecutionOwnerMixin:
         return self._storage.executions.reorder_execution_queue(session_id, thread_id, message_ids=message_ids, expected_revision=expected_revision)
 
     def start_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
-                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> None:
-        self._storage.executions.start_execution_queue(
+                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> tuple[str, int, str] | None:
+        return self._storage.executions.start_execution_queue(
             session_id, thread_id, job_id=job_id, claim_owner=claim_owner,
             claim_generation=claim_generation,
             completed_execution_id=completed_execution_id,

@@ -46,6 +46,7 @@ export interface WorkspaceClipboardEntry {
   uri: string;
   label: string;
   workspaceId: string | null;
+  cut?: boolean;
 }
 
 /** 右键目标归属目录：目录自身即目标，文件/软链接取其父目录。 */
@@ -92,7 +93,8 @@ export interface WorkspaceFileTreeContextMenuApi {
   dropFiles: (treePath: string, files: readonly File[]) => void;
   createEntry: (target: FileTreeContextMenuTarget, kind: "file" | "directory") => Promise<void>;
   pasteEntries: (target: FileTreeContextMenuTarget, clipboardText?: string) => Promise<void>;
-  copyEntryToClipboard: (target: FileTreeContextMenuTarget) => Promise<void>;
+  copyEntryToClipboard: (target: FileTreeContextMenuTarget, cut?: boolean) => Promise<void>;
+  changeEntry: (target: FileTreeContextMenuTarget, name?: string) => Promise<void>;
   copyPathToClipboard: (target: FileTreeContextMenuTarget) => Promise<void>;
   downloadEntry: (target: FileTreeContextMenuTarget) => Promise<void>;
   revealEntry: (target: FileTreeContextMenuTarget) => Promise<void>;
@@ -198,6 +200,15 @@ export function useWorkspaceFileTreeContextMenu({
     );
     try {
       const source = sourcePaths.length === 1 ? sourcePaths[0] : null;
+      if (source && copiedEntry?.cut && source === copiedEntry.uri) {
+        if (copiedEntry.workspaceId !== workspaceId) throw new Error(t("fileTree.paste.crossWorkspaceUnsupported"));
+        if (target.createdByOperationId) throw new Error(t("fileTree.relocation.existingDestination"));
+        const sourcePath = copiedEntry.location.path;
+        if (parentFileTreePath(sourcePath) === directoryPath) return;
+        await operations.submit(directoryPath, { kind: "move", sourcePath, name: copiedEntry.label });
+        setCopiedEntry(current => current === copiedEntry ? null : current);
+        return;
+      }
       const sourceOwner = source && serverFileSourceOwner(source);
       if (source && sourceOwner && sourceOwner !== workspaceId) {
         await operations.submit(directoryPath, { kind: "serverTransfer", source }, target.createdByOperationId);
@@ -237,7 +248,14 @@ export function useWorkspaceFileTreeContextMenu({
     }
   };
 
-  const copyEntryToClipboard = async (target: FileTreeContextMenuTarget) => {
+  const changeEntry = async (target: FileTreeContextMenuTarget, name?: string) => {
+    if (name === target.label) return;
+    await operations.submit(parentFileTreePath(target.treePath), name === undefined
+      ? { kind: "delete", sourcePath: target.uri }
+      : { kind: "move", sourcePath: target.uri, name });
+  };
+
+  const copyEntryToClipboard = async (target: FileTreeContextMenuTarget, cut = false) => {
     const uri = workspaceId && target.uri.startsWith("boxteam://workspace/")
       && target.uri.includes("/resources/files/root/")
       ? `boxteam://${workspaceOwnerFromKey(workspaceId).gatewayId}/${target.uri.slice("boxteam://".length)}`
@@ -247,9 +265,10 @@ export function useWorkspaceFileTreeContextMenu({
       uri,
       label: target.label,
       workspaceId,
+      cut,
     });
     await copyTextToClipboard(uri);
-    onStatusChange(t("fileTree.status.fileCopied", uri));
+    onStatusChange(t(cut ? "fileTree.relocation.cutReady" : "fileTree.status.fileCopied", cut ? target.label : uri));
   };
 
   const copyPathToClipboard = async (target: FileTreeContextMenuTarget) => {
@@ -457,6 +476,7 @@ export function useWorkspaceFileTreeContextMenu({
     createEntry,
     pasteEntries,
     copyEntryToClipboard,
+    changeEntry,
     copyPathToClipboard,
     downloadEntry,
     revealEntry,

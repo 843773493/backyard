@@ -149,6 +149,32 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
                 registry.close()
 
 
+@pytest.mark.parametrize(("method", "suffix"), [
+    ("GET", ""), ("GET", "/content"), ("HEAD", "/raw"), ("GET", "/raw"), ("POST", "/references"),
+])
+async def test_workspace_file_browse_respects_federated_read_revocation(target_proxy: Proxy, method, suffix):
+    state = target_proxy
+    state.policy.publish({"rules": [{"capability": "read", "effect": "deny"}]})
+    credential = state.credentials.get("rgw_0")
+    response = await state.client.request(method, f"/api/v1/workspace/files{suffix}",
+        params={"path": ".boxteam"}, headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
+            "X-BoxTeam-Gateway-Id": state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID})
+    assert response.status_code == 403, response.text
+    assert state.requests == []
+
+
+async def test_workspace_file_save_respects_federated_write_revocation(target_proxy: Proxy):
+    state = target_proxy
+    state.policy.publish({"rules": [{"capability": "file_write", "effect": "deny"}]})
+    credential = state.credentials.get("rgw_0")
+    response = await state.client.put("/api/v1/workspace/files/content", params={"path": ".boxteam/note.txt"},
+        json={"content": "blocked", "expected_revision": "0" * 64},
+        headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
+                 "X-BoxTeam-Gateway-Id": state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID})
+    assert response.status_code == 403, response.text
+    assert state.requests == []
+
+
 @pytest.mark.parametrize("index", [None, 0, 1])
 async def test_canonical_workspace_route_uses_target_gateway_without_merging_equal_uuid(target_proxy: Proxy, index: int | None) -> None:
     state = target_proxy

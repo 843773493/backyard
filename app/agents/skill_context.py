@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware
@@ -39,6 +39,10 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     PublishedContextSourceRevision,
 )
+
+
+def _format_skills_list(entries: Iterable[tuple[str, str]]) -> str:
+    return "\n".join(f"- **{name}**: {description}" for name, description in entries) or "(No skills available yet.)"
 
 
 class WorkspaceSkillsState(AgentState):
@@ -115,20 +119,6 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
                     raise RuntimeError("tracked-source-unavailable: 原来源不在冻结 Skill facets: " + descriptor.source_id)
                 frozen.append(PublishedContextSourceRevision(descriptor.source_id, binding.activation_revision, binding.body))
         return tuple(frozen)
-
-    def _format_skills_list(self, skills: list[dict[str, Any]]) -> str:
-        if not skills:
-            return "(No skills available yet.)"
-
-        lines: list[str] = []
-        for skill in skills:
-            name = skill.get("name")
-            description = skill.get("description")
-            if not isinstance(name, str) or not isinstance(description, str):
-                raise TypeError("Skill metadata 必须包含 name/description")
-            lines.append(f"- **{name}**: {description}")
-            lines.append("  -> 匹配后调用 `skill_load(name=\"...\")` 激活正文")
-        return "\n".join(lines)
 
     def _register_catalog_sources(self) -> None:
         if self._context_source_manager is None:
@@ -226,9 +216,7 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
         ):
             return
         content = self.system_prompt_template.format(
-            skills_list=self._format_skills_list([
-                entry.metadata_view() for entry in self._catalog.entries
-            ]),
+            skills_list=_format_skills_list((entry.name, entry.description) for entry in self._catalog.entries),
         )
         _register_skill_catalog_prompt(
             self._context_source_manager, content=content, catalog_revision=self._catalog.catalog_revision,
@@ -342,10 +330,7 @@ def install_frozen_skill_catalog(
         descriptor.source_id == "instruction:skill-catalog" for descriptor in manager.descriptors()
     )):
         return
-    lines = "\n".join(
-        f'- **{binding.name}**: {binding.description}\n  -> 匹配后调用 `skill_load(name="...")` 激活正文'
-        for binding in snapshot.entries.values()
-    ) or "(No skills available yet.)"
+    lines = _format_skills_list((binding.name, binding.description) for binding in snapshot.entries.values())
     _register_skill_catalog_prompt(
         manager, content=SKILLS_SYSTEM_PROMPT.format(skills_list=lines), catalog_revision=snapshot.catalog_revision,
     )

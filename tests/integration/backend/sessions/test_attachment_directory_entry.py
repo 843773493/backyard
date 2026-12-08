@@ -22,7 +22,6 @@ from google.protobuf.json_format import ParseDict
 from PIL import Image
 
 from app.container import AppContainer
-from app.core.exceptions import ForbiddenError
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import (
     file_uri_child,
@@ -66,6 +65,9 @@ from app.services.infrastructure.attachment_blob_catalog.locator import (
 )
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
 )
 from app.services.infrastructure.workspace_files.text_publication import (
     WorkspaceFileConflictError,
@@ -550,24 +552,23 @@ async def test_directory_file_operations_copy_both_directions_and_reject_origina
     assert container.attachment_blob_store.read(session.session_id, ref.file_id).data == "原件 Ω\n".encode()
 
 
-async def test_directory_file_access_does_not_open_native_private_paths_or_follow_aliases(directory_file_case) -> None:
+async def test_directory_file_access_keeps_attachment_uri_rules_without_filtering_dot_directories(directory_file_case) -> None:
     container, _, ref = directory_file_case
     service = container.workspace_service
     root = parse_resource_uri(ref.directory_uri).display_uri
     native = service.file_paths.native(root)
     files_root = service.file_paths.workspace_uri
     for target in (str(native), file_uri_child(files_root, *native.relative_to(container.workspace_root).parts)):
-        with pytest.raises(ForbiddenError):
-            await service.list_files(path=target)
-    with pytest.raises(PermissionError):
+        assert {item.name for item in (await service.list_files(path=target)).items} >= {"original", "derived"}
+    with pytest.raises(ResourceUriResolveError, match="附件原件和预览只读") as rejected:
         container.text_mutations.execute(CreateText(target=file_uri_child(root, "preview", "bad.txt"), content="x"))
+    assert rejected.value.reason_code == "capability_denied"
     derived = file_uri_child(root, "derived")
     private = native / "derived/.boxteam"
     private.mkdir()
     (private / "secret.txt").write_text("private")
-    assert not (await service.list_files(path=derived)).items
-    with pytest.raises(ForbiddenError):
-        await service.get_file_content(path=file_uri_child(derived, ".boxteam", "secret.txt"))
+    assert [item.name for item in (await service.list_files(path=derived)).items] == [".boxteam"]
+    assert (await service.get_file_content(path=file_uri_child(derived, ".boxteam", "secret.txt"))).content == "private"
     outside = container.workspace_root / "outside.txt"
     outside.write_text("outside")
     (native / "derived/link.txt").symlink_to(outside)

@@ -239,7 +239,7 @@ export function chatTranscriptItems(
     previousTurnOrdinal = currentTurnOrdinal;
     previousRootOrdinal = rootOrdinal;
   }
-  const orderedHistory: Array<{ item: ChatTranscriptItem; ordinal: number }> =
+  const orderedHistory: Array<{ item: ChatTranscriptItem; ordinal: number; callOrder?: number }> =
     turnsByOrdinal.map(({ item, rootOrdinal }) => ({ item, ordinal: rootOrdinal! }));
   const displayItemIds = new Set<string>();
   const displayItemSequences = new Set<number>();
@@ -256,7 +256,8 @@ export function chatTranscriptItems(
     for (const event of responseItemsToTimelineItems(execution.response_items)) {
       if (event.kind !== "context_event") continue;
       orderedHistory.push({ item: { kind: "context_event", key: event.id, notices: event.notices },
-        ordinal: logicalItemOrdinal(event.position.context_anchor_ordinal, "context_notice.anchor_ordinal") });
+        ordinal: logicalItemOrdinal(event.position.context_anchor_ordinal, "context_notice.anchor_ordinal"),
+        callOrder: event.position.context_call_order });
     }
     for (const displayPart of execution.display_items) {
       if (!displayPart.item_id || !Number.isSafeInteger(displayPart.item_sequence)
@@ -316,7 +317,8 @@ export function chatTranscriptItems(
   }
   const positionAtBoundary = (item: ChatTranscriptItem) => item.kind === "execution_header" ? 0 : item.kind === "context_event" ? 1 : 2;
   orderedHistory.sort((left, right) => left.ordinal - right.ordinal
-    || positionAtBoundary(left.item) - positionAtBoundary(right.item));
+    || positionAtBoundary(left.item) - positionAtBoundary(right.item)
+    || (left.callOrder ?? 0) - (right.callOrder ?? 0));
   const segments: ChatTranscriptItem[] = [];
   const shownExecutions = new Set<string>();
   for (const {item} of orderedHistory) {

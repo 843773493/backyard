@@ -46,17 +46,13 @@ export function useSessionJobTurnLoader({
     ? state.turnTimelinesBySession.get(sessionCacheKey) : undefined;
   const needsActiveTurn = Boolean(activeTurnId && timeline?.phase === "ready"
     && timeline.scopeKey === sessionCacheKey && !timeline.turnsById[activeTurnId]);
-  // model.started 在派发登记提交后发布；快照也携带当前调用，不等待首个输出。
-  const activeModelCallId = [...(state.messageStreamsByTurnStream?.values() ?? [])]
-    .find(stream => stream.sessionCacheKey === sessionCacheKey && stream.turnId === activeTurnId
-      && stream.threadId === timeline?.threadId)?.currentModelCallId;
-  const activeReadIdentity = activeTurnId && (needsActiveTurn || activeModelCallId)
-    ? `active-turn:${activeTurnId}:${activeModelCallId ?? "root"}` : null;
+  // 模型调用的标记由原正文订阅交付；这里只补读尚未出现的根消息与附件身份。
+  const readTurnId = needsActiveTurn ? activeTurnId : undefined;
   useEffect(() => {
-    if (!activeReadIdentity || !activeTurnId) return;
+    if (!readTurnId) return;
     let cancelled = false;
     // 读取根消息的正式附件引用，不让上传前的临时 ID 留在活动回合；不刷新整段历史。
-    void loadTurnDetails([activeTurnId], activeReadIdentity, false, ["metadata", "user"])
+    void loadTurnDetails([readTurnId], `active-turn:${readTurnId}:root`, false, ["metadata", "user"])
       .catch((error: unknown) => {
         if (cancelled) return;
         setState((previous) => ({
@@ -65,7 +61,7 @@ export function useSessionJobTurnLoader({
         }));
       });
     return () => { cancelled = true; };
-  }, [activeTurnId, activeReadIdentity, loadTurnDetails, sessionCacheKey, setState]);
+  }, [readTurnId, loadTurnDetails, sessionCacheKey, setState]);
   return useCallback(
     async (jobId: string) => {
       if (!sessionCacheKey) return;

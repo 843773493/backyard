@@ -89,6 +89,12 @@ from app.core.session_control_store.migrations.v26_sqlite_to_v27_sqlite import (
     # boxteam.source:_WORKSPACE_COPY_SOURCE
     upgrade_control_v26,
 )
+from app.core.session_control_store.migrations.v27_sqlite_to_v28_sqlite import (
+    # boxteam.migrations:session.control.sqlite:27:28
+    # boxteam.plan:session-naming
+    # boxteam.source:_SESSION_NAMING_SOURCE
+    upgrade_control_v27,
+)
 from app.core.session_control_thread_catalog.thread_catalog import (
     read_fence_row,
     read_published_child_thread_locator,
@@ -145,6 +151,13 @@ from app.services.infrastructure.rollout_context.storage.migrations.v38_sqlite_t
     # boxteam.source:_TURNLESS_EXECUTION_INDEX_SOURCE
     upgrade_rollout_v38,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v40_sqlite_to_v41_sqlite import (
+    # boxteam.migrations:rollout.schema:40:41
+    # boxteam.plan:session-naming
+    # boxteam.source:_SESSION_NAMING_SOURCE
+    upgrade_rollout_v40,
+    validate_rollout_v40,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_FORMAT_VERSION,
     ROLLOUT_SCHEMA_VERSION,
@@ -185,6 +198,9 @@ _REPLAY_HEADER_INDEX_SOURCE = "a878cacd7ff092c4af182f7b81b9ec6673cfe23b"
 REPLAY_HEADER_INDEX_JOURNAL = ".session-replay-header-index-migration.json"
 _TURNLESS_EXECUTION_INDEX_SOURCE = "461d43d9fa2a2cd50308e84c1afc04d203e98faf"
 TURNLESS_EXECUTION_INDEX_JOURNAL = ".session-turnless-execution-index-migration.json"
+
+_SESSION_NAMING_SOURCE = "3626846bf8caa858521ef31a11377c2ac6985169"
+SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
 
 
 @dataclass(frozen=True)
@@ -400,8 +416,32 @@ def _rollout_index_version(source: sqlite3.Connection, path: Path, session_id: s
     return int(owner[2])
 
 
-def _registered_rollout_indexes(workspace: Path) -> Iterator[tuple[str, str, Path]]:
-    """只定位 catalog 登记的已发布 Thread，含已归档会话和 Thread。"""
+def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
+    """只转换已交付 0.0.58 的 control v27 和 rollout v40；不接管旧隔离记录。"""
+    databases = []
+    for session_id, main, control in _registered_session_controls(workspace):
+        with closing(_readonly(control)) as source:
+            version = source.execute("PRAGMA user_version").fetchone()[0]
+            if version not in {27, 28}:
+                raise UnsupportedHistorySchemaError(f"会话命名升级不支持控制库 v{version}，保留原件: {control}")
+            if version == 27:
+                databases.append((control, upgrade_control_v27))
+            paths = _registered_session_rollouts(source, control, main)
+        for thread_id, path in paths:
+            jsonl = path.with_name("rollout.jsonl")
+            with closing(_readonly(path)) as source:
+                version = _rollout_index_version(source, path, session_id, thread_id)
+                if version == 41:
+                    continue
+                if version != 40:
+                    raise UnsupportedHistorySchemaError(f"会话命名升级不支持 rollout v{version}，保留原件: {path}")
+                validate_rollout_v40(source, jsonl)
+                databases.append((path, partial(upgrade_rollout_v40, jsonl=jsonl)))
+    return SessionHistoryPlan(workspace, tuple(databases), (), _SESSION_NAMING_SOURCE) if databases else None
+
+
+def _registered_session_controls(workspace: Path) -> Iterator[tuple[str, str, Path]]:
+    """仅枚举 catalog 已发布会话（含归档），不扫描隔离目录或恢复中制品。"""
     box = workspace / ".boxteam"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
@@ -422,28 +462,42 @@ def _registered_rollout_indexes(workspace: Path) -> Iterator[tuple[str, str, Pat
         control = node / "session-control.sqlite"
         if owner != workspace_id or not control.is_file() or control.resolve() != control:
             raise ValueError(f"会话控制库与登记来源不符，保留原件: {control}")
+        yield session_id, main, control
+
+
+def _registered_rollout_indexes(workspace: Path) -> Iterator[tuple[str, str, Path]]:
+    """只定位已发布 Thread，含已归档会话和 Thread。"""
+    for session_id, main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as threads:
             version = threads.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {25, SessionControlStore.SCHEMA_VERSION}:
+            if version not in {25, 27, SessionControlStore.SCHEMA_VERSION}:
                 raise ValueError(f"Rollout 索引预检不支持控制库 v{version}，保留原件: {control}")
-            threads.row_factory = sqlite3.Row
-            rows = threads.execute("SELECT thread_id,kind FROM thread_catalog ORDER BY thread_id").fetchall()
-            if [row["thread_id"] for row in rows if row["kind"] == "main"] != [main]:
-                raise ValueError(f"控制库与 catalog 主 Thread 不一致，保留原件: {session_id}")
-            locators = {main: f"threads/{main}"}
-            for row in rows:
-                if row["kind"] == "child":
-                    thread_id = row["thread_id"]
-                    locators[thread_id] = read_published_child_thread_locator(threads, thread_id)
-        for thread_id, thread_locator in locators.items():
-            path = node / thread_locator / "rollout/index.sqlite"
-            jsonl = path.with_name("rollout.jsonl")
-            if not path.exists() and not jsonl.exists():
-                continue  # 从未执行过的 Thread 尚未初始化 rollout。
-            if (not path.is_file() or not jsonl.is_file()
-                    or path.resolve() != path or jsonl.resolve() != jsonl):
-                raise ValueError(f"rollout 与登记来源不符，保留原件: {path}")
+            paths = _registered_session_rollouts(threads, control, main)
+        for thread_id, path in paths:
             yield session_id, thread_id, path
+
+
+def _registered_session_rollouts(
+    threads: sqlite3.Connection, control: Path, main: str,
+) -> tuple[tuple[str, Path], ...]:
+    threads.row_factory = sqlite3.Row
+    rows = threads.execute("SELECT thread_id,kind FROM thread_catalog ORDER BY thread_id").fetchall()
+    if [row["thread_id"] for row in rows if row["kind"] == "main"] != [main]:
+        raise ValueError(f"控制库与 catalog 主 Thread 不一致，保留原件: {control}")
+    paths = []
+    for row in rows:
+        thread_id = row["thread_id"]
+        locator = (f"threads/{main}" if thread_id == main
+                   else read_published_child_thread_locator(threads, thread_id))
+        path = control.parent / locator / "rollout/index.sqlite"
+        jsonl = path.with_name("rollout.jsonl")
+        if not path.exists() and not jsonl.exists():
+            continue  # 从未执行过的 Thread 尚未初始化 rollout。
+        if (not path.is_file() or not jsonl.is_file()
+                or path.resolve() != path or jsonl.resolve() != jsonl):
+            raise ValueError(f"rollout 与登记来源不符，保留原件: {path}")
+        paths.append((thread_id, path))
+    return tuple(paths)
 
 
 def preview_session_history(workspace: Path) -> SessionHistoryPlan | None:
@@ -575,6 +629,7 @@ def _prepare(plan: SessionHistoryPlan) -> SessionHistoryJournal:
     fsync_directory(backup_root)
     fsync_directory(backup_root.parent)
     format_notice = {
+        _SESSION_NAMING_SOURCE: "备份 control v27 与 rollout v40，仅增加命名字段和派生索引；不改 canonical JSONL。",
         _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
         _THREAD_COLLABORATION_SOURCE: "保留原通信 ID、载荷摘要、租约和回执；不改写消息正文。",
         _WORKSPACE_COPY_SOURCE: "保留目录、创建意图、冻结缓存路由及线程身份；不改写消息正文。",
@@ -672,7 +727,7 @@ def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
-    workspace_copy: bool = False,
+    workspace_copy: bool = False, session_naming: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -707,6 +762,9 @@ def migrate_session_history(
     if turnless_execution_index:
         journal_name = TURNLESS_EXECUTION_INDEX_JOURNAL
         plan_builder = preview_turnless_execution_index
+    if session_naming:
+        journal_name = SESSION_NAMING_JOURNAL
+        plan_builder = preview_session_naming
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
@@ -755,10 +813,13 @@ if __name__ == "__main__":
     source.add_argument("--request-budget-index", action="store_true", help="显式补建 v37 输入用量索引并保留原库")
     source.add_argument("--replay-header-index", action="store_true", help="核对或恢复启动使用的 v37→v38 Replay header 索引升级")
     source.add_argument("--turnless-execution-index", action="store_true", help="核对或恢复启动使用的 v38→v39 无 Turn Item 执行索引升级")
+    source.add_argument("--session-naming", action="store_true", help="预检或恢复 0.0.58 会话命名存储升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.turnless_execution_index:
+        if args.session_naming:
+            plan = preview_session_naming(workspace)
+        elif args.turnless_execution_index:
             plan = preview_turnless_execution_index(workspace)
         elif args.replay_header_index:
             plan = preview_replay_header_index(workspace)
@@ -790,5 +851,5 @@ if __name__ == "__main__":
                                          archive=args.archive, fork_indexes=args.fork_indexes,
                                          request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index,
                                          turnless_execution_index=args.turnless_execution_index,
-                                         workspace_copy=args.workspace_copy)
+                                         workspace_copy=args.workspace_copy, session_naming=args.session_naming)
     print(json.dumps(result, ensure_ascii=False))

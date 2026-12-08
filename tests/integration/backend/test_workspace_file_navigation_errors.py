@@ -775,3 +775,56 @@ async def test_real_listing_cannot_publish_a_reference_damaged_after_constructio
     (case.artifacts / f"file-reference-publication-{kind}.json").write_text(json.dumps({
         "failed": body, "restored": restored.json(), "files_and_store_unchanged": True,
     }, ensure_ascii=False, indent=2) + "\n")
+
+
+async def test_file_relocation_route_preserves_inode_and_publishes_both_directories(file_case):
+    case = file_case
+    folder = case.directory / "original"
+    destination = case.directory / "target"
+    folder.mkdir()
+    destination.mkdir()
+    (folder / "content.txt").write_text("original", encoding="utf-8")
+    root_uri = case.listing["path"]
+    original_uri = root_uri + "/original"
+    moved_uri = root_uri + "/target/renamed"
+    source_inode = folder.stat().st_ino
+
+    async def change(kind, source, directory, name=None):
+        listing = (await case.client.get("/api/v1/workspace/files", params={"path": directory})).json()["data"]
+        operation_id = "op_" + uuid4().hex
+        query = {"path": directory}
+        body = {"kind": kind, "source_path": source, "name": name, "intent": {
+            "directory_key": listing["directory_key"], "client_operation_id": operation_id, "client_sequence": 1,
+            "expected_directory_revision": listing["directory_revision"],
+        }}
+        route = "/api/v1/workspace/files/relocations"
+        accepted = await case.client.post(route, params=query, json=body)
+        assert accepted.status_code == 202, accepted.text
+        async with asyncio.timeout(5):
+            while True:
+                receipt = await case.client.get("/api/v1/workspace/files/operations",
+                    params={"operation_id": operation_id, "expected_workspace_id": case.service.workspace_id})
+                assert receipt.status_code == 200, receipt.text
+                result = receipt.json()["data"]["operations"][0]
+                if result["state"] not in {"queued", "running"}:
+                    break
+                await asyncio.sleep(0.01)
+        assert result["state"] == "committed", result
+        replay = await case.client.post(route, params=query, json=body)
+        assert replay.status_code == 202, replay.text
+        assert replay.json()["data"] == result
+        return result
+
+    moved = await change("move", original_uri, root_uri + "/target", "renamed")
+    assert moved["items"][0]["path"] == moved_uri
+    assert {(value["directory_key"]["path"], value["exists"]) for value in moved["directories"]} == {
+        (root_uri, True), (root_uri + "/target", True), (original_uri, False), (moved_uri, True),
+    }
+    assert not folder.exists()
+    renamed = destination / "renamed"
+    assert renamed.stat().st_ino == source_inode
+    assert (renamed / "content.txt").read_text(encoding="utf-8") == "original"
+    deleted = await change("delete", moved_uri, root_uri + "/target")
+    assert deleted["items"][0]["path"] == moved_uri
+    assert not renamed.exists()
+    assert deleted["snapshots"][0]["items"] == []

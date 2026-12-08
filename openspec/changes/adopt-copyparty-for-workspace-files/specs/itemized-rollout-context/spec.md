@@ -10,7 +10,7 @@ Gateway 导航的幂等唯一键 SHALL 为 `(owner_scope, actor, client_operatio
 
 文件树的影响面 MUST 用精确子树失效（丢弃该路径及其后代缓存并中止在途请求）表达，MUST NOT 以把全部已展开目录标记为过期再逐个重载的方式作为成功路径。文件变更事件流 MUST 接成权威增量修正通道，使外部变更（Agent、终端）驱动树增量更新，与本地乐观投影形成收敛闭环。
 
-当原tasks10.4b分支①成立时，文件owner MUST按design9.2.2a统一目录索引、持久operation与恢复worker，目录观察revision由当前工作区后端发布并经目录列表、操作结果及共享实时事件携带；MUST NOT借Session catalog revision或前端自证。真实文件系统保留文件事实，目录索引 MUST NOT隐式注册逐文件长期身份或上下文快照。目录分页绑定目录revision，外部变更按同owner观察发布。create/paste/copy MUST 共用原 202 意图协议；普通上传沿同一文件 owner 的记录、依赖和发布合同，接收阶段及完成 payload 的核实按 `workspace-file-transfer` 执行，切换后退役原 multipart 接收路径。正文 PUT 的 expected_revision 合同保留；本批不新增通用文件 delete/rename/move 端点或 UI。
+当原tasks10.4b分支①成立时，文件owner MUST按design9.2.2a统一目录索引、持久operation与恢复worker，目录观察revision由当前工作区后端发布并经目录列表、操作结果及共享实时事件携带；MUST NOT借Session catalog revision或前端自证。真实文件系统保留文件事实，目录索引 MUST NOT隐式注册逐文件长期身份或上下文快照。目录分页绑定目录revision，外部变更按同owner观察发布。create/paste/copy MUST 共用原 202 意图协议；普通上传沿同一文件 owner 的记录、依赖和发布合同，接收阶段及完成 payload 的核实按 `workspace-file-transfer` 执行，切换后退役原 multipart 接收路径。正文 PUT 的 expected_revision 合同保留；文件管理的删除、重命名和移动沿原持久 operation 与目录 revision；传输不另建这些操作的执行链。
 
 沿用 202 的文件 operation MUST 固定workspace/scope/root及规范path，以真实目标path及源/目标祖先链确定同目标冲突和因果依赖；未接受client_ref与accepted后的`created_by_operation_id + relative_child_path`不得冒充稳定文件ID。worker MUST执行时校验受影响目录版本与路径事实，外部冲突明确失败，不对无关目录做全局CAS。旧上传已受理操作按原 202 语义使用其已保存的完整 payload 与清单。新普通上传先返回有限接收回执，只有完整内容经核实且具备持久恢复证明才进入发布队列，恢复用原操作和暂存证据。原local-token认证scope和稳定actor由现有认证owner提供，传输选项不得成为免认证合同。202丢失、同ID重试和异preimage冲突遵循既有意图协议。
 

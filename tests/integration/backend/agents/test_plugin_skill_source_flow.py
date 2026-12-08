@@ -345,6 +345,12 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             await _completed(client, workspace_id, await _send(client, workspace_id, session_id))
             old_receipt = plugin_model.skill_receipt(old_calls[1])
             assert old_receipt["tracked"] is True and old_receipt["display_uri"] == old_entry["display_uri"]
+            cold_request = plugin_model.request_text(old_calls[0])
+            assert cold_request.count("Available skills:") == 1
+            assert "Plugin source description" in cold_request
+            assert "匹配后调用" not in cold_request
+            assert "do not reload it just because a new turn starts" in cold_request
+            assert BODIES["1.0.0"].strip() not in cold_request
             assert BODIES["1.0.0"].strip() in plugin_model.request_text(old_calls[1])
 
             # 安装新包仅增加库存，不改变原绑定及追踪来源。
@@ -355,8 +361,10 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             assert await _published(client, gateway_id, workspace_id, "1.0.0") == first
             retained = plugin_model.plan(session_id, thread_id, load=False)
             await _completed(client, workspace_id, await _send(client, workspace_id, session_id))
-            assert BODIES["1.0.0"].strip() in plugin_model.request_text(retained[0])
-            assert BODIES["2.0.0"].strip() not in plugin_model.request_text(retained[0])
+            warm_request = plugin_model.request_text(retained[0])
+            # 不再发起 Skill 调用也能沿封存前缀复用已生效正文；不追加第二份。
+            assert warm_request.count(BODIES["1.0.0"].strip()) == 1
+            assert BODIES["2.0.0"].strip() not in warm_request
 
             await _bind(client, gateway_id, workspace_id, "2.0.0")
             second = await _published(client, gateway_id, workspace_id, "2.0.0")

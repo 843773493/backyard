@@ -67,7 +67,6 @@ class JobExecutionService:
                     if title_message is not None:
                         await self._session_title_service.maybe_auto_title_before_first_message(
                             session_id=job.session_id,
-                            job_id=job.job_id,
                             user_message=title_message,
                         )
                 except Exception as error:  # noqa: BLE001 - 标题诊断失败不取代原执行。

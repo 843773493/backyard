@@ -1,7 +1,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { accessSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createPublicKey } from "node:crypto";
 import { assertReleaseSource } from "../source-policy.mjs";
 import { COMPONENT_PROTOCOL, componentOrigin } from "../../../packages/launcher/src/configuration/component-manifest.mjs";
@@ -12,6 +12,7 @@ export function packageProduct(product, args = process.argv.slice(2)) {
     platform: { type: "string" },
     "project-root": { type: "string" },
     "output-root": { type: "string" },
+    "reuse-components-from": { type: "string" },
     development: { type: "boolean" },
     "windows-channel-url": { type: "string" },
     "windows-channel-name": { type: "string" },
@@ -32,7 +33,7 @@ ${description}
   --project-root <目录> 源码 checkout 根目录，默认 BOXTEAM_PROJECT_ROOT 或当前目录
   --output-root <目录>  全部构建与验收产物根；默认 out/packaging/${product === "runtime" ? "<目标>" : "electron"}
   --development        根/实验 checkout 定向验证；产物不能作为正式发布物
-  --windows-channel-url <目录 URL>   Windows 桌面更新渠道来源（需要同时提供以下两项）
+${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面：复用可信的上次构建 component-release 目录\n" : ""}  --windows-channel-url <目录 URL>   Windows 桌面更新渠道来源（需要同时提供以下两项）
   --windows-channel-name <名称>      Windows 桌面更新渠道名称
   --windows-channel-public-key <文件> Windows 桌面更新渠道 Ed25519 公钥
   -h, --help           只显示帮助，不检查 Git 或创建产物
@@ -44,9 +45,15 @@ ${description}
   const target = values.platform ?? host;
   if (!supported.includes(target)) throw new Error(`不支持的 ${product} 打包目标：${target}；支持 ${supported.join(" / ")}`);
   if (target !== host) throw new Error(`仅支持本机构建：目标=${target} 本机=${host}；不支持交叉构建`);
+  const reuse = values["reuse-components-from"];
+  if (reuse !== undefined && (!reuse || product !== "desktop" || target !== "windows-x64")) {
+    throw new Error("--reuse-components-from 仅用于 Windows 桌面打包，必须指定以前构建的组件目录");
+  }
   const projectRoot = path.resolve(values["project-root"] ?? process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
   const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out/packaging", product === "runtime" ? target : "electron"));
   const source = assertReleaseSource(projectRoot, { development: values.development === true });
+  const reuseFrom = reuse ? path.resolve(reuse) : null;
+  if (reuseFrom) accessSync(path.join(reuseFrom, "manifest.unsigned.json"));
   let windowsTrust = "";
   const origin = values["windows-channel-url"];
   const channel = values["windows-channel-name"];
@@ -64,8 +71,8 @@ ${description}
   console.log(`[release-source] ${JSON.stringify(source)}`);
   console.log(`[package:${product}] platform=${target} output=${outputRoot}`);
 
-  function run(script, output) {
-    const result = spawnSync(process.execPath, [path.join(projectRoot, script), "--output-root", output], {
+  function run(script, output, stageArgs = []) {
+    const result = spawnSync(process.execPath, [path.join(projectRoot, script), "--output-root", output, ...stageArgs], {
       cwd: projectRoot,
       env: { ...process.env, BOXTEAM_PROJECT_ROOT: projectRoot, BOXTEAM_RELEASE_COMMIT: source.commit,
         BOXTEAM_RELEASE_DATE: source.date,
@@ -75,17 +82,30 @@ ${description}
     if (result.error) throw result.error;
     if (result.status !== 0 || result.signal) throw new Error(`${script} 失败: exit=${String(result.status)} signal=${String(result.signal)}`);
   }
-  if (product === "desktop") rmSync(path.join(outputRoot, "release.json"), { force: true });
-  if (product === "runtime" || target === "windows-x64") {
-    const runtimeOutput = product === "runtime" ? outputRoot : path.join(outputRoot, "runtime");
+  if (product === "runtime") {
     const builder = target === "windows-x64" ? target : "posix";
-    run(`packaging/runtime/build-${builder}.mjs`, runtimeOutput);
-    // 后续阶段只消费最终归档，及时回收 Windows 打包中间目录。
-    if (target === "windows-x64") rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
-    if (product === "runtime") run(`packaging/runtime/verification/verify-${builder}.mjs`, runtimeOutput);
+    run(`packaging/runtime/build-${builder}.mjs`, outputRoot);
+    if (target === "windows-x64") rmSync(path.join(outputRoot, "stage"), { recursive: true, force: true });
+    run(`packaging/runtime/verification/verify-${builder}.mjs`, outputRoot);
+    return;
   }
-  if (product === "desktop") {
+  rmSync(path.join(outputRoot, "release.json"), { force: true });
+  // 后台与桌面安装器共用一个短物理路径，避免 NSIS 递归读取超过 MAX_PATH。
+  const stage = target === "windows-x64"
+    ? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"))
+    : null;
+  const stageArgs = stage ? ["--standalone-stage", stage] : [];
+  try {
+    if (stage) {
+      const runtimeOutput = path.join(outputRoot, "runtime");
+      run("packaging/runtime/build-windows-x64.mjs", runtimeOutput, stageArgs);
+      rmSync(path.join(runtimeOutput, "stage"), { recursive: true, force: true });
+    }
     run("packaging/electron/build.mjs", outputRoot);
-    run("packaging/electron/package.mjs", outputRoot);
+    run("packaging/electron/package.mjs", outputRoot, [
+      ...stageArgs, ...(reuseFrom ? ["--reuse-components-from", reuseFrom] : []),
+    ]);
+  } finally {
+    if (stage) rmSync(stage, { recursive: true, force: true });
   }
 }

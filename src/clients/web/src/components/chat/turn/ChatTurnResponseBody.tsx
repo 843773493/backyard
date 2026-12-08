@@ -35,14 +35,8 @@ export default function ChatTurnResponseBody({
   const running = isLiveConversationView(conversation)
     && (conversation.status === "running" || conversation.status === "queued");
   const summaryOnly = conversation.turnItemsView === "summary";
-  const hasPersistedResponse = (conversation.responseItems?.length ?? 0) > 0
-    || (conversation.assistantMessages?.length ?? 0) > 0;
-  const hasUnifiedParts = !running && hasPersistedResponse;
-  // 实时回答只来自 message.v1；旧 Trace 仍可在事件/请求视图查看，
-  // 但不能在聊天主线作为静默兼容回退，避免两套语义互相覆盖。
-  const parts = hasUnifiedParts || Boolean(conversation.messageStream)
-    ? responseItemsForConversation(conversation)
-    : [];
+  // 权威历史可以先于首个流式正文返回派发标记；不等流开启，也不从 Trace 凑消息。
+  const parts = responseItemsForConversation(conversation);
   const hasSessionInterrupted = parts.some((item) =>
     item.kind === "trace" && item.eventType === "session_interrupted"
   );

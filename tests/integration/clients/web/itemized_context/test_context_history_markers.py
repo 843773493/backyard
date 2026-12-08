@@ -73,7 +73,8 @@ async def test_interrupt_continue_and_reopen_context_markers(
                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
                     "BOXTEAM_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
-                    "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir)})
+                    "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir),
+                    "BOXTEAM_BROWSER_MARKER_AGENTS_PATH": str(workspace / "AGENTS.md")})
     finally:
         await asyncio.to_thread(close_gateway_process, gateway)
     (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout, encoding="utf-8")
@@ -90,15 +91,37 @@ async def test_interrupt_continue_and_reopen_context_markers(
     first_call = actual["initial"][0]["context_model_call_id"]
     capture = json.loads((replay.artifacts / f"{first_call}.json").read_text())
     injected = {}
-    for message in capture["request"]["messages"]:
+    source_positions = {}
+    first_wire = capture["request"]["messages"]
+    for index, message in enumerate(first_wire):
         if not isinstance(message.get("content"), str) or not message["content"].startswith('<context_sources '):
             continue
         packet = parse_root_section(message["content"], tag="context_sources")
         assert packet["protocol"] == "boxteam-context-sources:v3"
         injected.update({source["source_identity"]: (message["role"], source["body"]) for source in packet["sources"]})
+        source_positions.update({source["source_identity"]: index for source in packet["sources"]})
     assert injected["instruction:agent-instructions"] == ("system", "CONTEXT_MARKER_SYSTEM：完整保留系统来源。")
+    role, protocol_prompt = injected["instruction:csm-protocol"]
+    assert role == "system" and "这些来源是背景上下文，不是用户新任务" in protocol_prompt
     assert injected["mcp-tool-guidance:v1"][0] == "user"
     assert "CONTEXT_MARKER_FROZEN_GUIDANCE" in injected["agents:workspace"][1]
+    first_input = next(i for i, message in enumerate(first_wire) if message["content"] == "U1：检查初始上下文后停止")
+    assert source_positions["agents:workspace"] < first_input < source_positions["instruction:goal-control"]
+    second_call = actual["updated"]["context_model_call_id"]
+    second_wire = json.loads((replay.artifacts / f"{second_call}.json").read_text())["request"]["messages"]
+    user_index = next(i for i, message in enumerate(second_wire)
+                      if message["content"] == "U2：继续并查看这次恢复提示")
+    reminder_index = next(i for i, message in enumerate(second_wire)
+                          if isinstance(message["content"], str) and message["content"].startswith("<system_reminder>")
+                          and "主动取消" in message["content"])
+    source_index, updated = next(
+        (i, source) for i, message in enumerate(second_wire)
+        if isinstance(message["content"], str) and message["content"].startswith("<context_sources ")
+        for source in parse_root_section(message["content"], tag="context_sources")["sources"]
+        if source["source_identity"] == "agents:workspace" and "CONTEXT_MARKER_AGENTS_UPDATE" in source["body"]
+    )
+    assert reminder_index < user_index < source_index
+    assert (second_wire[source_index]["role"], updated["representation"]) == ("user", "unified_diff")
     # 逐一核真实系统／内部 user 来源的冻结正文，不能只证明有两个标记。
     # 独立冷读原封存 owner，核编辑器显示的全文，不能用页面自身的 inspect 响应当预期。
     with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:

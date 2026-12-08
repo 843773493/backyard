@@ -35,33 +35,36 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   const parsed = ts.createSourceFile("distribution.mjs",
     readFileSync(new URL("./distribution.mjs", import.meta.url), "utf8"),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const names = ["stageStandalonePackage", "writeStandaloneLauncherScripts"];
+  const names = ["buildWindowsDistribution", "stageStandalonePackage", "writeStandaloneLauncherScripts"];
   const declarations = parsed.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
   expect(declarations).toHaveLength(names.length);
   const commands = [];
   const packageStageRoot = path.join(workspace, "short-stage");
+  mkdirSync(packageStageRoot);
   const context = vm.createContext({
     ...fs, ...versions, path, createZipArchive, extractZipArchive,
     projectRoot: workspace,
     runtimePackageRoot, launcherPackageRoot,
     standaloneStageRoot: path.join(workspace, "stage"), standaloneRoot: path.join(workspace, "releases"),
     buildWindowsLauncher: () => executable,
-    mkdtempSync() { mkdirSync(packageStageRoot); return packageStageRoot; },
+    buildWindowsInstaller: () => "fixture-installer",
     run(command, args, { cwd }) {
       commands.push([command, Array.from(args)]);
       mkdirSync(path.join(cwd, "node_modules/@lickle/lock-win32-x64-msvc"), { recursive: true });
     },
   });
-  vm.runInContext(declarations.map(node => node.getText(parsed)).join("\n"), context);
-  const staged = await context.stageStandalonePackage({ projectRoot: workspace, runtimePackageRoot, launcherPackageRoot,
-    standaloneRoot: path.join(workspace, "releases"), stageRoot: path.join(workspace, "stage"), run: context.run });
+  vm.runInContext(declarations.map(node => node.getText(parsed).replace(/^export /, "")).join("\n"), context);
+  const staged = await context.buildWindowsDistribution({ projectRoot: workspace, runtimePackageRoot, launcherPackageRoot,
+    standaloneRoot: path.join(workspace, "releases"), stageRoot: path.join(workspace, "stage"),
+    standaloneStage: packageStageRoot, run: context.run });
   const archive = staged.standaloneArchive;
   expect(archive).toBe(path.join(workspace, `releases/boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}.zip`));
-  expect(staged.packageStageRoot).toBe(packageStageRoot);
   expect(commands).toEqual([["bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"]]]);
   const extracted = path.join(workspace, "extracted");
   await extractZipArchive(archive, { dir: extracted });
   const root = path.join(extracted, `boxteam-runtime-windows-x64-${versions.BOXTEAM_VERSION}`);
+  expect(readFileSync(path.join(packageStageRoot, path.basename(root), "runtime/node/node.exe"), "utf8"))
+    .toBe(readFileSync(path.join(root, "runtime/node/node.exe"), "utf8"));
   expect(readFileSync(path.join(root, "runtime/node/node.exe"), "utf8")).toBe("fixture-node-bytes");
   expect(readFileSync(path.join(root, "runtime/node/LICENSE"), "utf8")).toBe("fixture-node-license");
   expect(readFileSync(path.join(root, "launcher/node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"), "utf8")).toBe("fixture-vcruntime");

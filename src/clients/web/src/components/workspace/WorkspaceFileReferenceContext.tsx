@@ -59,11 +59,6 @@ type WorkspaceFilePathLookup =
 
 const MAX_FILE_TREE_DIRECTORIES = 256;
 
-function isProtectedWorkspaceMetadataPath(path: string): boolean {
-  const normalizedPath = path.replace(/\\/g, "/").replace(/^\.\//, "");
-  return normalizedPath === ".boxteam" || normalizedPath.startsWith(".boxteam/");
-}
-
 async function findUniqueWorkspaceFilePath(
   apiPort: number,
   workspaceId: string | null,
@@ -105,9 +100,6 @@ async function findUniqueWorkspaceFilePath(
       }
       for (const node of listing.items as WorkspaceFileNode[]) {
         const relativePath = [directory.relativePath, node.name].filter(Boolean).join("/");
-        if (isProtectedWorkspaceMetadataPath(relativePath)) {
-          continue;
-        }
         if (node.kind === "directory") {
           if (directory.depth < 12) {
             directories.push({ path: node.path, depth: directory.depth + 1, relativePath });

@@ -64,7 +64,7 @@ async def watch_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
     monkeypatch.setattr(watch_module.FileWatchRuntime, "watch", watch)
     service = WorkspaceFileWatchService(workspace_root=root)
     queue: asyncio.Queue[WorkspaceFileChangeBatch] = asyncio.Queue()
-    await service._acquire((root,), queue, include_internal_paths=False)
+    await service._acquire((root,), queue)
     try:
         yield WatchCase(service, (root,), native, queue)
     finally:
@@ -130,7 +130,7 @@ async def test_new_subscription_waits_for_last_subscriber_cleanup(watch_case: Wa
     try:
         await asyncio.wait_for(native.cleaning.wait(), 2)
         replacement = asyncio.create_task(service._acquire(
-            watch_case.roots, replacement_queue, include_internal_paths=False,
+            watch_case.roots, replacement_queue,
         ))
         await _turns()
         assert not replacement.done() and native.starts == 1
@@ -150,7 +150,7 @@ async def test_shutdown_rejects_new_subscriptions_and_ready_waits(watch_case: Wa
     try:
         await asyncio.wait_for(native.cleaning.wait(), 2)
         with pytest.raises(RuntimeError, match="文件监听服务.*停止.*订阅"):
-            await service._acquire(watch_case.roots, asyncio.Queue(), include_internal_paths=False)
+            await service._acquire(watch_case.roots, asyncio.Queue())
         with pytest.raises(RuntimeError, match="文件监听服务.*停止.*订阅"):
             await service.wait_until_ready(watch_case.roots)
         assert native.starts == 1
@@ -158,7 +158,7 @@ async def test_shutdown_rejects_new_subscriptions_and_ready_waits(watch_case: Wa
         native.release.set()
         await close
     with pytest.raises(RuntimeError, match="文件监听服务.*停止.*订阅"):
-        await service._acquire(watch_case.roots, asyncio.Queue(), include_internal_paths=False)
+        await service._acquire(watch_case.roots, asyncio.Queue())
 
 
 async def test_cancelling_subscription_before_ready_releases_its_registered_watcher(watch_case: WatchCase) -> None:
@@ -178,7 +178,7 @@ async def test_cancelling_subscription_before_ready_releases_its_registered_watc
         with pytest.raises(asyncio.CancelledError, match="取消未就绪订阅"):
             await pending
         assert set(service._watchers) == {service._watcher_key(watch_case.roots[0], True, None)}
-        assert service._watchers[next(iter(service._watchers))].subscribers == {watch_case.queue: False}
+        assert service._watchers[next(iter(service._watchers))].subscribers == {watch_case.queue}
         assert not native.interrupted
     finally:
         native.release.set()
@@ -194,7 +194,7 @@ async def test_other_root_can_subscribe_while_original_root_is_cleaning(watch_ca
     close = asyncio.create_task(service._release(watch_case.roots, watch_case.queue))
     try:
         await asyncio.wait_for(native.cleaning.wait(), 2)
-        await asyncio.wait_for(service._acquire((root,), asyncio.Queue(), include_internal_paths=False), 2)
+        await asyncio.wait_for(service._acquire((root,), asyncio.Queue()), 2)
         assert native.starts == 2 and not close.done()
         assert not native.finished.is_set()
     finally:
@@ -217,7 +217,7 @@ async def test_stop_keeps_original_cleanup_failures_visible_on_retry(
     watch_case.native.failures.update(failures)
     watch_case.native.release.set()
     queue: asyncio.Queue[WorkspaceFileChangeBatch] = asyncio.Queue()
-    await service._acquire(roots, queue, include_internal_paths=False)
+    await service._acquire(roots, queue)
     starts = watch_case.native.starts
     for _ in range(2):
         with pytest.raises((RuntimeError, BaseExceptionGroup)) as caught:

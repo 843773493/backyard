@@ -150,6 +150,7 @@ class ChildThreadRow:
 
     thread_id: str
     created_at: str
+    title: str | None = None
 
 
 def read_published_child_thread_locator(connection: sqlite3.Connection, thread_id: str) -> str:
@@ -222,6 +223,7 @@ class ThreadCatalogMixin:
             "model_plan_id",
             "selection_revision",
             "archived_at",
+            "display_title",
         }
         present = columns & expected
         if present != expected:
@@ -563,7 +565,7 @@ class ThreadCatalogMixin:
     def thread_archive_state(self, thread_id: str) -> sqlite3.Row:
         self._ensure_open()
         row = self._connection.execute(
-            "SELECT kind, archived_at, EXISTS ("
+            "SELECT kind, archived_at, display_title, EXISTS ("
             "SELECT 1 FROM thread_archive_operations AS operation "
             "WHERE operation.thread_id = target.thread_id AND operation.state = 'running'"
             ") AS pending FROM thread_catalog AS target WHERE target.thread_id = ?",
@@ -663,7 +665,7 @@ class ThreadCatalogMixin:
         """精确内部枚举默认包含归档，普通发现显式收窄。"""
         self._ensure_open()
         rows = self._connection.execute(
-            "SELECT thread_id, created_at FROM thread_catalog "
+            "SELECT thread_id, created_at, display_title FROM thread_catalog "
             "WHERE kind = 'child' AND (? OR archived_at IS NULL) ORDER BY created_at, thread_id",
             (include_archived,),
         ).fetchall()
@@ -671,6 +673,25 @@ class ThreadCatalogMixin:
             ChildThreadRow(
                 thread_id=str(row["thread_id"]),
                 created_at=str(row["created_at"]),
+                title=row["display_title"],
             )
             for row in rows
         )
+
+    def apply_auto_child_title(self, thread_id: str, *, creation_key: str,
+                               expected_title: str, title: str) -> None:
+        """由原 Session 准入保护父生命周期；普通 child 名称只由本事务写入。"""
+        with self._write_transaction(notify=False):
+            updated = self._connection.execute(
+                "UPDATE thread_catalog SET display_title=? WHERE thread_id=? AND kind='child' "
+                "AND archived_at IS NULL AND display_title=? AND display_title IS NOT ? "
+                "AND EXISTS (SELECT 1 FROM thread_creation_records creation WHERE creation.child_thread_id=thread_catalog.thread_id "
+                "AND creation.thread_creation_idempotency_key=? AND creation.state='published' AND creation.purpose='fork' "
+                "AND json_extract(creation.request_intent_json,'$.request.naming_intent')='after_publish') "
+                "AND NOT EXISTS (SELECT 1 FROM thread_archive_operations operation "
+                "WHERE operation.thread_id=thread_catalog.thread_id AND operation.archived=1 "
+                "AND operation.state IN ('running','committed'))",
+                (title, thread_id, expected_title, title, creation_key),
+            ).rowcount
+        if updated:
+            self.notify_thread_directory_change(self.database_path)

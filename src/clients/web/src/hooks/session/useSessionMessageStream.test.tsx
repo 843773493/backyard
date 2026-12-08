@@ -319,6 +319,55 @@ describe("useSessionMessageStream 有界重连", () => {
     expect(observe.signal.aborted).toBe(true);
   });
 
+  test("虚线帧单独到达不推进续点，断线后随正文重放一次并拒绝旧 epoch", async () => {
+    const port = 49_758, sessionId = "ses_marker_resume", turnId = "turn_marker_resume";
+    const threadId = "thr_00000000400070008000000000000002";
+    const streamName = "marker_resume", streamId = `strm_${streamName}`;
+    installGatewayTestWindow(port);
+    const opened = streamEvent(streamName, sessionId, turnId, 1, "stream.opened", { status: "open" });
+    const started = streamEvent(streamName, sessionId, turnId, 2, "model.started", { model_call_id: "call_resume", attempt: 1 });
+    const next = streamEvent(streamName, sessionId, turnId, 3, "model.started", { model_call_id: "call_next", attempt: 2 });
+    const position = JSON.stringify({ type: "event", event: "transcript.history_version", id: null, data: {
+      projection_epoch: 2, history_view_revision: 8, active_turn_stream_id: streamId,
+    } }) + "\n";
+    const marker = (seq: number, epoch: number, id: string) => JSON.stringify({
+      type: "event", event: "transcript.context_notices", id: null, data: {
+        turn_stream_id: streamId, turn_id: turnId, event_seq: seq, projection_epoch: epoch,
+        items: [{ id, projection: "summary", kind: "context_notice", source: { message_sequence: 1 },
+          context_anchor: "before_user_message", context_content_ref: { kind: "item", item_id: id } }],
+      },
+    }) + "\n";
+    const prefix = marker(2, 2, "reminder");
+    const requests: Array<string | null> = [];
+    installGatewayFetch(({ url }) => {
+      requests.push(new URL(url).searchParams.get("after_seq"));
+      if (requests.length === 1) {
+        return new Response(position + eventBlock(opened) + prefix, {
+          headers: { "content-type": "application/x-ndjson" },
+        });
+      }
+      return eventStreamResponse([position, prefix, eventBlock(started), prefix, eventBlock(started),
+        marker(3, 1, "hidden-after-rewind"), eventBlock(next)]);
+    });
+    const updates: MessageStreamState[] = [];
+    const errors: string[] = [];
+    const stop = observeTranscript(port, { sessionId, threadId, workspaceId: WORKSPACE_KEY }, {
+      update: state => updates.push(state),
+      failure: error => errors.push(error),
+    });
+    try {
+      const until = Date.now() + 4_000;
+      while (updates.at(-1)?.lastEventSeq !== 3 && !errors.length && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(errors).toEqual([]);
+      expect(requests).toEqual([null, "1"]);
+      expect(updates.filter(update => update.lastEventSeq === 1).every(update => !update.contextNotices)).toBe(true);
+      expect(updates.filter(update => update.lastEventSeq === 2)).toHaveLength(1);
+      expect(updates.at(-1)).toMatchObject({ lastEventSeq: 3, contextNotices: [{ id: "reminder" }] });
+    } finally { stop(); }
+  });
+
   test("同步探测卸载不发订阅，存活挂载在微任务中立即订阅", async () => {
     installGatewayTestWindow(49_760);
     const { Harness } = streamHarness({
@@ -348,14 +397,16 @@ describe("useSessionMessageStream 有界重连", () => {
     installGatewayTestWindow(49_760);
     const sessionId = "ses_reload_status";
     const threadId = "thr_00000000400070008000000000000002";
-    const sessionCacheKey = sessionScopeKey(WORKSPACE_KEY, sessionId);
+    const sessionCacheKey = JSON.stringify([WORKSPACE_KEY, sessionId, threadId]);
     const mirror = createAppStateMirror(minimalState());
     mirror.current().sessionsByWorkspace.set(WORKSPACE_KEY, [
       { session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>,
     ]);
     const signals: AbortSignal[] = [];
     spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
-      signals.push(options!.signal!);
+      signals.push(options.signal);
+      options.onEvent(streamEvent("strm_shared_scope", sessionId, "turn_shared_scope", 1, "stream.opened", {}));
+      options.onEvent(streamEvent("strm_shared_scope", sessionId, "turn_shared_scope", 2, "model.started", { model_call_id: "call_shared_scope" }));
       await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
     });
     function Harness({ reloadNonce }: { reloadNonce: number }) {
@@ -365,10 +416,12 @@ describe("useSessionMessageStream 有界重连", () => {
       return null;
     }
     let renderer!: ReactTestRenderer;
-    const releaseTab = observeTranscript(49_760, { sessionId, threadId, sessionCacheKey, workspaceId: WORKSPACE_KEY }, { newOutput: () => {} });
+    const releaseTab = observeTranscript(49_760, { sessionId, threadId, workspaceId: WORKSPACE_KEY }, { newOutput: () => {} });
     try {
       await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
       expect(signals).toHaveLength(1);
+      expect(streamOf(mirror)?.sessionCacheKey).toBe(sessionCacheKey);
+      expect(streamOf(mirror)?.currentModelCallId).toBe("call_shared_scope");
       await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
       expect(signals).toHaveLength(2);
       expect(signals[0]!.aborted).toBe(true);

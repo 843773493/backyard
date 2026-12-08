@@ -8,6 +8,7 @@ import toolStyles from '../../../../web/src/components/settings/agentTools.css?t
 import { Action, toAction } from '../../../upstream/src/vs/base/common/actions.js';
 import { Codicon } from '../../../upstream/src/vs/base/common/codicons.js';
 import { generateUuid } from '../../../upstream/src/vs/base/common/uuid.js';
+import { equals } from '../../../upstream/src/vs/base/common/objects.js';
 import { ThemeIcon } from '../../../upstream/src/vs/base/common/themables.js';
 import { ToolBar } from '../../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
 import { IContextMenuService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
@@ -28,7 +29,7 @@ import { ThreadPane } from '../../sessions/threadPane.js';
 import { ReactSurface } from '../../react/surface.js';
 import { createManagementTargetLifecycle } from '../../workspace/managementTarget.js';
 import type { ModelReference } from '../../../../web/src/types/backend.js';
-import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sourcePlanChoices } from './modelPlans.js';
+import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sessionNamingPath, sourcePlanChoices } from './modelPlans.js';
 import { AgentSettings, agentDraftPath, sourceAgentEntries } from './agents.js';
 import type { OpenSettingDropdown } from './settingDropdown.js';
 import { parse } from '../../../upstream/src/vs/base/common/json.js';
@@ -195,6 +196,7 @@ export class ConfigurationEntityView extends Disposable {
         dirty={this.source.model.isDirty()} selectedId={this.selectedId}
         onSelect={id => { this.selectedId = id; this.render(); }}
         onEdit={(id, field, value) => this.run(() => this.source.editPath([...modelPlansPath, id, field], value))}
+        onEditNaming={(field, value) => this.run(() => this.source.editPath([...sessionNamingPath, field], value))}
         onChoose={this.showSettingDropdown}
         onRemove={id => this.run(() => this.removePlan(id))}
         onMore={(id, anchor) => this.run(() => this.showPlanActions(id, anchor))}
@@ -431,7 +433,9 @@ export class ConfigurationEntityView extends Disposable {
         this.actionWidget.hide();
         this.run(() => {
           if (!this.visible || !anchor.isConnected) return;
-          if (document !== this.source.document || version !== this.source.model.textEditorModel!.getVersionId()) {
+          // 初次加载与状态同步可能替换等价 DTO，只有真实草稿或继承数据变化才使选择过期。
+          if (version !== this.source.model.textEditorModel!.getVersionId()
+              || !equals(document.source_inherited, this.source.document.source_inherited)) {
             throw new Error(t('configuration.entities.definitionChanged', item.label));
           }
           onSelect(item);

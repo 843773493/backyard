@@ -56,6 +56,7 @@ from app.schemas.internal_v2.workspace import (
     WorkspaceFilePasteRequest,
     WorkspaceFileReferencesDTO,
     WorkspaceFileReferencesRequest,
+    WorkspaceFileRelocationRequest,
     WorkspaceFileRevealDTO,
     WorkspaceFileRootsDTO,
     WorkspaceFileScope,
@@ -68,6 +69,7 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileListDTO,
     WorkspaceFileOperationReceiptDTO,
     WorkspaceFileOperationStatusDTO,
+    WorkspaceFileURI,
 )
 from app.services.business.session_navigation.operations_service import (
     local_navigation_scope,
@@ -582,6 +584,26 @@ async def copy_workspace_file_entry(
             source_scope=payload.source_scope,
             intent=payload.intent,
             actor=_file_operation_actor(workspace_service),
+        )
+    except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/files/relocations", response_model=APIResponse[WorkspaceFileOperationReceiptDTO],
+             status_code=202, summary="移动、重命名或删除普通文件条目")
+async def relocate_workspace_file_entry(
+    payload: WorkspaceFileRelocationRequest,
+    path: Annotated[WorkspaceFileURI, Query()],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    scope: WorkspaceFileScope = "workspace",
+):
+    try:
+        result = await workspace_service.file_operations.enqueue(
+            kind=payload.kind, directory_path=path, scope=scope, intent=payload.intent,
+            actor=_file_operation_actor(workspace_service), data={"source_path": payload.source_path, "name": payload.name},
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
         raise file_operation_http_error(error) from error

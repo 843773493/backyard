@@ -21,6 +21,8 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDraftRequest,
     NodeDebugConfigurationDTO,
     NodeDebugConfigurationUpdateRequest,
+    NodeDebugStackFrameDTO,
+    NodeDebugVariableDTO,
 )
 from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
 from app.services.infrastructure.node_debug.session import session_store
@@ -283,6 +285,39 @@ async def test_selected_workspace_run_must_not_follow_a_replacement_or_another_g
         assert selected is not None and selected.run_id == first.run_id
         with pytest.raises(RuntimeError, match="授权已撤销"):
             await service.read_selected_debug_state(caller, "foreign-gateway")
+
+        first.call_stack = [NodeDebugStackFrameDTO(
+            call_frame_id="first-frame", function_name="main", url="node:main", line=1, column=1,
+            variables=[NodeDebugVariableDTO(name="counter", value="1")],
+        )]
+        with pytest.raises(ValueError, match="找不到指定变量"):
+            await service.read_selected_debug_variables(
+                caller, binding.gateway_id, scope="local", variable_names=["missing"],
+                tool_name="get_variables_values", tool_call_id="missing-variable",
+                extension_catalog_binding=None,
+            )
+        assert first.actions[-1].tool_call_id == "missing-variable"
+        assert first.actions[-1].result == "error"
+        variables, paused = await service.read_selected_debug_variables(
+            caller, binding.gateway_id, scope="local", variable_names=["counter"],
+            tool_name="get_variables_values", tool_call_id="known-variable",
+            extension_catalog_binding=None,
+        )
+        assert paused.status == "paused" and paused.run_id == first.run_id
+        assert [item.value for item in variables] == ["1"]
+        assert first.actions[-1].tool_call_id == "known-variable"
+        assert first.actions[-1].result == "success"
+
+        first.status = "exited"
+        first.target_exited = True
+        finished = await service.read_selected_debug_state(caller, binding.gateway_id)
+        assert finished.status == "exited"
+        assert finished.run_id == first.run_id
+        with pytest.raises(RuntimeError, match="不能再控制"):
+            await service.act_on_selected_debug_run(
+                caller, binding.gateway_id, "clear_all",
+                tool_name="clear_all_breakpoints", tool_call_id="terminal-control",
+            )
 
         second = new_run()
         service._runtimes[first.owner] = second

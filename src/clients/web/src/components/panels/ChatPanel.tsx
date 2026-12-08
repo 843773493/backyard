@@ -1,4 +1,4 @@
-import { TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
+import { TranscriptInsertionContext, TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
 import { InternalExecutionActivity } from "../chat/turn/TurnActivitySummary";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { LoadAroundTurn, LoadDirectionalTurnPage, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
@@ -272,8 +272,7 @@ export default function ChatPanel({
   const {
     bindScroller,
     firstItemIndex,
-    followOutput,
-    viewportAnchored,
+    captureContextInsertion,
     handleTranscriptClickCapture,
     handleAtBottomChange,
     handleStartReached,
@@ -397,7 +396,7 @@ export default function ChatPanel({
           <div className="chat-stream-blank" aria-hidden="true" />
         )
       ) : (
-      <Virtuoso
+      <TranscriptInsertionContext.Provider value={captureContextInsertion}><Virtuoso
         key={scopeKey}
         ref={streamRef}
         scrollerRef={bindScroller}
@@ -408,14 +407,12 @@ export default function ChatPanel({
         initialTopMostItemIndex={transcriptItems.length - 1}
         computeItemKey={computeChatPanelItemKey}
         startReached={handleStartReached}
-        // 尺寸变化分支只判断 prop 是否为 false，不调用跟随回调。
-        followOutput={viewportAnchored ? false : followOutput}
         atBottomStateChange={handleAtBottomChange}
         itemsRendered={itemsRendered}
         totalListHeightChanged={handleListHeightChanged}
         components={CHAT_PANEL_VIRTUOSO_COMPONENTS}
         itemContent={renderChatPanelItem}
-      />
+      /></TranscriptInsertionContext.Provider>
       )}
       </section>
       {showJumpToLatest ? (

@@ -27,17 +27,22 @@ function runEntry(probe, { product, platform = process.platform, arch = "x64", a
   const callsPath = path.join(probe.artifacts, "calls.json");
   const driver = path.join(probe.artifacts, "driver.mjs");
   writeFileSync(driver, `import childProcess from 'node:child_process';
+import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const original = childProcess.spawnSync;
 const calls = [];
 const workspace = ${JSON.stringify(probe.workspace)};
+const mkdtemp = fs.mkdtempSync;
+fs.mkdtempSync = (prefix) => mkdtemp(path.join(workspace, path.basename(prefix)));
 childProcess.spawnSync = (command, args, options) => {
   if (args[0]?.startsWith(path.join(workspace, 'packaging'))) {
     const script = path.relative(workspace, args[0]).replaceAll('\\\\', '/');
+    const standalone = args.indexOf('--standalone-stage');
     calls.push({ script, command, args, cwd: options.cwd, root: options.env.BOXTEAM_PROJECT_ROOT,
       commit: options.env.BOXTEAM_RELEASE_COMMIT, date: options.env.BOXTEAM_RELEASE_DATE,
+      standaloneStagePresent: standalone !== -1 && existsSync(args[standalone + 1]),
       staleRelease: existsSync(path.join(${JSON.stringify(output)}, 'release.json')),
       stagePresent: existsSync(path.join(args[2], script.startsWith('packaging/electron/') ? 'runtime/stage' : 'stage')) });
     writeFileSync(${JSON.stringify(callsPath)}, JSON.stringify(calls));
@@ -74,7 +79,16 @@ for (const [product, platform, stages] of [
   ["desktop", "linux", ["electron/build.mjs", "electron/package.mjs"]],
 ]) test(`真实${product}入口/${platform}共用源码与输出根并按顺序执行`, () => {
   const probe = fixture(`${product}-${platform}`);
-  const { result, output, calls } = runEntry(probe, { product, platform, args: ["--development", "--platform", platform === "win32" ? "windows-x64" : "linux-x64"] });
+  const shared = product === "desktop" && platform === "win32";
+  const reuse = path.join(probe.workspace, "previous output", "component-release");
+  if (shared) {
+    mkdirSync(reuse, { recursive: true });
+    writeFileSync(path.join(reuse, "manifest.unsigned.json"), "{}");
+  }
+  const { result, output, calls } = runEntry(probe, { product, platform, args: [
+    "--development", "--platform", platform === "win32" ? "windows-x64" : "linux-x64",
+    ...(shared ? ["--reuse-components-from", path.relative(probe.workspace, reuse)] : []),
+  ] });
   expect(result.status).toBe(0);
   const identity = spawnSync("git", ["show", "-s", "--format=%H%n%cI", "HEAD"], {
     cwd: probe.workspace, encoding: "utf8", timeout: 5_000,
@@ -82,15 +96,23 @@ for (const [product, platform, stages] of [
   expect(identity.status).toBe(0);
   const [commit, date] = identity.stdout.trim().split(/\r?\n/);
   expect(calls.map(call => call.script)).toEqual(stages.map(stage => `packaging/${stage}`));
+  const standaloneStage = shared ? calls[0].args[4] : null;
   for (const call of calls) {
     expect(call.command).toBe(realpathSync(Bun.which("node")));
     expect(call.cwd).toBe(probe.workspace);
     expect(call.root).toBe(probe.workspace);
     expect([call.commit, call.date]).toEqual([commit, date]);
-    expect(call.args.slice(1)).toEqual(["--output-root", product === "desktop" && call.script.startsWith("packaging/runtime/") ? path.join(output, "runtime") : output]);
+    const sharedStageArgs = shared && !call.script.endsWith("electron/build.mjs") ? ["--standalone-stage", standaloneStage] : [];
+    const reuseArgs = shared && call.script.endsWith("electron/package.mjs") ? ["--reuse-components-from", reuse] : [];
+    expect(call.args.slice(1)).toEqual([
+      "--output-root", shared && call.script.startsWith("packaging/runtime/") ? path.join(output, "runtime") : output,
+      ...sharedStageArgs, ...reuseArgs,
+    ]);
+    expect(call.standaloneStagePresent).toBe(sharedStageArgs.length > 0);
     expect(call.staleRelease).toBe(false);
     if (platform === "win32" && !call.script.includes("build-windows")) expect(call.stagePresent).toBe(false);
   }
+  if (standaloneStage) expect(existsSync(standaloneStage)).toBe(false);
 });
 
 test("Windows 后台构建失败后不组装桌面也不保留旧成功清单", () => {
@@ -105,6 +127,8 @@ test("Windows 后台构建失败后不组装桌面也不保留旧成功清单", 
   expect(calls.at(-1).script).toBe(failure);
   expect(calls.some(call => call.script.startsWith("packaging/electron/"))).toBe(false);
   expect(existsSync(path.join(output, "release.json"))).toBe(false);
+  expect(calls[0].standaloneStagePresent).toBe(true);
+  expect(existsSync(calls[0].args[4])).toBe(false);
 });
 
 for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git来源、不创建产物`, () => {
@@ -113,6 +137,7 @@ for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git
   expect(result.status).toBe(0);
   expect(result.stdout).toContain(`bun run package:${product}`);
   expect(result.stdout).toContain("--platform");
+  expect(result.stdout.includes("--reuse-components-from")).toBe(product === "desktop");
   expect(result.stdout).toContain("不支持交叉构建");
   expect(result.stdout).not.toContain("[release-source]");
   expect(calls).toEqual([]);
@@ -120,7 +145,7 @@ for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git
 });
 
 test("目标与未知参数在来源检查和写产物前拒绝", () => {
-  for (const args of [["--platform", "windows-x64"], ["--platform", "unknown"], ["--cross"], ["--output-root"]]) {
+  for (const args of [["--platform", "windows-x64"], ["--platform", "unknown"], ["--cross"], ["--output-root"], ["--reuse-components-from", "previous"]]) {
     const probe = fixture(`invalid-${randomUUID()}`);
     const { result, output, calls } = runEntry(probe, { product: "runtime", platform: "linux", args });
     expect(result.status).not.toBe(0);

@@ -1,6 +1,8 @@
 """协调 rollout-backed 会话历史与活动 Job 状态。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_read import SessionThreadReaderProtocol
 from app.core.exceptions import NotFoundError
@@ -12,6 +14,7 @@ from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     SessionTurnBootstrapDTO,
+    TranscriptContextNoticesDTO,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
     TurnJobSummaryDTO,
@@ -63,6 +66,30 @@ class SessionTurnHistoryService:
     async def transcript_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
         async with self._session_service.session_read_admission(session_id):
             return await run_sync_shielded(self._checkpointer.transcript_history_version, session_id, thread_id)
+
+    async def transcript_context_notices(
+        self, session_id: str, thread_id: str, event: Mapping[str, object],
+    ) -> TranscriptContextNoticesDTO | None:
+        recovery = event["type"] == "stream.snapshot"
+        payload = event["payload"]
+        model_call_id = payload.get("current_model_call_id") if recovery and isinstance(payload, Mapping) else event.get("model_call_id")
+        if model_call_id is None:
+            return None
+        execution_id = event.get("execution_id")
+        if execution_id is None and recovery and isinstance(payload, Mapping):
+            execution_id = payload.get("execution_id")
+        turn_id, turn_stream_id, event_seq = event["turn_id"], event["turn_stream_id"], event["event_seq"]
+        if execution_id is None:
+            return None
+        if not (isinstance(model_call_id, str) and isinstance(execution_id, str) and
+                isinstance(turn_id, str) and isinstance(turn_stream_id, str) and isinstance(event_seq, int)):
+            raise TypeError("派发标记缺少权威模型调用或流坐标")
+        async with self._session_service.session_read_admission(session_id):
+            return await run_sync_shielded(
+                self._checkpointer.transcript_context_notices,
+                session_id, thread_id, execution_id=execution_id, turn_id=turn_id, turn_stream_id=turn_stream_id,
+                event_seq=event_seq, model_call_id=model_call_id, recovery=recovery,
+            )
 
     async def bootstrap(
         self,

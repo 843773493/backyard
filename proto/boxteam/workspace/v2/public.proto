@@ -2163,6 +2163,16 @@ message SessionFileTreeSettingsDTO {
   repeated FileTreeShortcutDTO effective_shortcuts = 5;
 }
 
+message SessionNameSuggestionRequest {
+  string operation_id = 1;
+  int64 expected_revision = 2;
+}
+
+message SessionNameSuggestionDTO {
+  string title = 1;
+  string task_id = 2;
+}
+
 message SessionForkRequest {
   optional string mode = 1;
   reserved 2, 4, 5;
@@ -2190,6 +2200,7 @@ message SessionForkRequest {
   // 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。
   optional SessionForkBranchContext branch_context = 19;
   optional bool reset_fork_number = 20;
+  optional string naming_intent = 21;
 }
 
 message SessionForkBranchContext {
@@ -2947,6 +2958,7 @@ message ThreadSelectionDTO {
   google.protobuf.Timestamp archived_at = 9;
   ArchiveOperationDTO session_archive_operation = 10;
   ArchiveOperationDTO thread_archive_operation = 11;
+  optional string display_title = 12;
 }
 
 message ThreadArchiveRequest {
@@ -3573,6 +3585,8 @@ message TurnResponseItemDTO {
   optional int64 context_anchor_ordinal = 26;
   optional int64 context_plan_ordinal = 27;
   optional string context_cursor = 28;
+  // 同一历史视图中的真实派发次序，用于同一展示边界内的来源标记排序。
+  optional int64 context_call_order = 36;
   ToolExecutionSummaryDTO tool_execution = 29;
   // 原回执的结果 marker；与声明完成和执行起止分开，缺失不表示成功。
   optional string tool_outcome = 30;
@@ -3794,6 +3808,13 @@ message WorkspaceFileReferencesRequest {
 
 message WorkspaceFileReferencesDTO {
   repeated string uris = 1;
+}
+
+message WorkspaceFileRelocationRequest {
+  WorkspaceFileMutationIntentDTO intent = 1;
+  string kind = 2;
+  string source_path = 3;
+  optional string name = 4;
 }
 
 message WorkspaceFileCopyRequest {

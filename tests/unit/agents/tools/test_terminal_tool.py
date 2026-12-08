@@ -32,7 +32,7 @@ from app.agents.tools.terminal import (
     create_write_stdin_tool,
 )
 from app.agents.tools.terminal_command import _build_terminal_input
-from app.agents.tools.terminal_contract import tool_output
+from app.agents.tools.terminal_contract import tool_output, truncate_output
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.resource_uri import resource_display_uri
 from app.core.session_thread_context import session_thread_owner_scope
@@ -133,23 +133,26 @@ def test_posix_wrapper_quotes_working_directory() -> None:
 def test_terminal_output_marks_port_conflict_as_retryable_environment_issue() -> None:
     result = tool_output(
         terminal_id="terminal_port_conflict",
+        terminal={"status": "completed"},
         wall_time_seconds=0.1,
         output="OSError: [Errno 98] Address already in use",
         max_output_tokens=None,
         exit_code=1,
-        running=False,
-        environment_issue={
-            "code": "port_in_use",
-            "retryable": True,
-            "message": "命令尝试绑定已占用端口；请先复用现有服务，或选择明确空闲端口。",
-            "recovery": "reuse_existing_service_or_choose_free_port",
-        },
     )
 
     assert result["exit_code"] == 1
     assert result["status"] == "error"
     assert result["environment_issue"]["code"] == "port_in_use"
     assert result["environment_issue"]["retryable"] is True
+
+
+def test_explicit_terminal_output_budget_can_preserve_full_output() -> None:
+    output = "起始\n" + ("终端输出🙂\n" * 800) + "末尾"
+    preview, approximate_tokens = truncate_output(output, None)
+    assert len(preview.encode()) <= 8_000 < len(output.encode())
+    assert preview.startswith("起始") and preview.endswith("末尾")
+    assert "仅显示首尾" in preview
+    assert truncate_output(output, approximate_tokens) == (output, approximate_tokens)
 
 
 class _FakeTerminalClient:
@@ -369,7 +372,7 @@ async def test_exec_command_creates_independent_terminals_and_applies_options(te
     assert first["chunk_id"] != second["chunk_id"]
     assert first["chunk_id"] != first["terminal_id"]
     assert first["original_token_count"] > 2
-    assert len(first["output"]) < len("alpha beta gamma delta epsilon")
+    assert first["output"] == "alpha be"
     assert client.created_cwds[first["terminal_id"]] == str(
         workspace_root / "parry_arena"
     )
@@ -552,6 +555,7 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
     first = await exec_tool.ainvoke({"cmd": "long task", "yield_time_ms": 1})
+    assert first["status"] == "running"
     terminal_id = first["session_id"]
     terminal = client.terminals[terminal_id]
     done_marker = terminal["last_command_done_marker"]
@@ -567,8 +571,67 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_
 
     assert completed["output"] == "between calls"
     assert completed["exit_code"] == 0
+    assert completed["status"] == "success"
     assert "session_id" not in completed
     assert client.terminals[terminal_id]["status"] == "deleted"
+
+
+@pytest.mark.asyncio
+async def test_exec_command_returns_failure_when_pty_exits_without_command_result(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = terminal_env.client
+    client.complete_commands = False
+    original_read = client.read_terminal
+
+    async def exit_then_read(terminal_id: str) -> dict[str, Any]:
+        client.terminals[terminal_id].update(status="exited", last_command_status="exited", release_reason="pty_exit")
+        client.pending_output[terminal_id] += "shell disconnected"
+        return await original_read(terminal_id)
+
+    monkeypatch.setattr(client, "read_terminal", exit_then_read)
+    execute = create_exec_command_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    result = await execute.ainvoke({"cmd": "long task", "yield_time_ms": 1})
+
+    assert result["status"] == "error"
+    assert result["terminal_status"] == "exited"
+    assert result["release_reason"] == "pty_exit"
+    assert "未取得命令退出码" in result["error"]
+    assert "shell disconnected" in result["output"]
+    assert "session_id" not in result and "exit_code" not in result
+    assert not client.terminals[result["terminal_id"]].get("model_backgrounded")
+
+
+@pytest.mark.asyncio
+async def test_write_stdin_reads_interactive_output_then_preserves_unread_exit_diagnostics(
+    terminal_env: TerminalEnvironment,
+) -> None:
+    client = terminal_env.client
+    terminal = await terminal_env.owner.create_terminal(
+        session_id=SESSION_A, thread_id=SOURCE_THREAD_ID, retention_scope="thread",
+        title="interactive", holder_id="request:terminal-setup", operation_id="terminal-setup",
+    )
+    rid = str(terminal["terminal_id"])
+    write = create_write_stdin_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    client.pending_output[rid] = "previous output\n"
+    interactive = await write.ainvoke({"session_id": rid, "chars": "hello\r", "yield_time_ms": 1})
+    assert interactive["output"] == "previous output\nhello"
+    assert interactive["status"] == "interactive"
+    assert interactive["session_id"] == rid
+    assert "exit_code" not in interactive
+
+    client.terminals[rid].update(status="exited", release_reason="pty_exit")
+    client.pending_output[rid] = "final shell diagnostics"
+    exited = await write.ainvoke({"session_id": rid})
+    assert exited["status"] == "error"
+    assert exited["terminal_status"] == "exited"
+    assert exited["output"] == "final shell diagnostics"
+    assert "session_id" not in exited and "exit_code" not in exited
+    assert len(client.writes) == 1
 
 
 def test_write_stdin_schema_uses_trained_session_id_parameter(terminal_env: TerminalEnvironment) -> None:
@@ -650,13 +713,28 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(terminal_env
         assert result.status == "success"
         return json.loads(result.content)
 
+    client = terminal_env.client
+    rid = str(owned["terminal_id"])
+    long_command = "printf " + "x" * 30_000
+    client.terminals[rid].update(last_command=long_command, last_command_status="running")
+    mark = "__BOXTEAM_CMD_DONE_abc__"
+    client.terminals[rid]["last_command_done_marker"] = mark
+    client.pending_output[rid] = f"last line\n{mark}:0\n"
     listed = await call("list_terminal_sessions", {})
-    killed = await call("kill_terminal", {"session_id": owned["terminal_id"]})
+    killed = await call("kill_terminal", {"session_id": rid})
     assert [item["session_id"] for item in listed["sessions"]] == [
         owned["terminal_id"]
     ]
     assert killed["status"] == "terminated"
     assert killed["release_reason"] == "model_requested"
+    assert killed["output"] == "last line"
+    assert listed["sessions"][0]["command"] == long_command[:319] + "…"
+    assert client.terminals[rid]["last_command"] == long_command
+    client.terminals[rid].update(status="exited", release_reason=None)
+    already_exited = await call("kill_terminal", {"session_id": rid})
+    assert already_exited["status"] == "exited"
+    assert already_exited["release_reason"] is None
+    assert already_exited["output"] == ""
 
 
 @pytest.mark.asyncio

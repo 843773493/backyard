@@ -1,7 +1,7 @@
 """Node Debug 状态读取入口链路。
 
 承载 get_state/get_variables 两条只读入口：冷读取时按持久 claim 核实旧实例、
-对账 source、并组装脱敏快照。由 NodeDebugService 继承（宿主必须提供
+对账 source、并组装权威快照。由 NodeDebugService 继承（宿主必须提供
 _runtimes、_session_state、_configuration_registry、_claim_runtime、
 _admit_mutation、_reconcile_run_sources 与快照装配），
 不反向依赖顶层 service.py。
@@ -136,13 +136,14 @@ class NodeDebugStateReadMixin:
         thread_id: str | None = None,
         variable_names: list[str] | None = None,
         scope: str = "all",
-    ) -> list[NodeDebugVariableDTO]:
+    ) -> tuple[list[NodeDebugVariableDTO], NodeDebugStateDTO]:
         async with self._admit_mutation(session_id, thread_id) as owner, self._owner_lock(owner):
             state = await self._get_state_admitted(*owner)
-        return self.variables_from_snapshot(state, scope=scope, variable_names=variable_names)
+            variables = self._variables_from_snapshot(state, scope=scope, variable_names=variable_names)
+        return variables, state
 
     @staticmethod
-    def variables_from_snapshot(
+    def _variables_from_snapshot(
         state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO,
         *, scope: str, variable_names: list[str] | None = None,
     ) -> list[NodeDebugVariableDTO]:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
@@ -23,6 +23,8 @@ BackgroundTaskDescriptorFactory = Callable[
 
 @runtime_checkable
 class BackgroundTaskRegistryProtocol(Protocol):
+    def offer_derived(self, submit: Callable[[], Awaitable[None]]) -> bool: ...
+
     async def spawn(
         self, *, session_id: str, thread_id: str, agent_id: str, task_id: str,
         descriptor: BackgroundTaskDescriptor,

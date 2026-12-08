@@ -13,6 +13,7 @@ import type { ChatTranscriptItem } from "../transcriptItems";
 import { nodeKey, nodeAttributes, itemPresentationNode, activityGroupNode, responseNodeMembers, contextNode, processHeading, type ProcessRef, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
 import { useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
 import MarkdownContent from "../MarkdownContent";
+import ContextNotice from "../ContextNotice";
 import ToolRow from "../ToolRow";
 import { errorMessage } from "../../../utils/errorMessage";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
@@ -352,7 +353,20 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
   const settled = Boolean(liveFailure) || TERMINAL_TURN_STATUSES.has(turnStatus)
     && (!succeeded || conversation.displayMode === "history");
   const activityItems = activityItemsForConversation(conversation);
-  return <ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
+  const root = conversation.rootLogicalItemOrdinal;
+  // 紧跟原始用户输入的独立标记不属于思考折叠。只按 owner 给出的边界取前缀，
+  // 不能用「本页看不到更早过程」或「恰好是首个标记」把中途来源提升到此处。
+  let openingCount = 0;
+  const opening = [];
+  if (root != null) {
+    for (const group of groups) {
+      if (group.kind !== "response" || group.item.kind !== "context_event"
+        || group.item.position.context_anchor_ordinal !== root + 1) break;
+      openingCount++;
+      opening.push(<ContextNotice key={group.id} notices={group.item.notices} taskTrigger={conversation.taskTrigger} />);
+    }
+  }
+  return <>{opening}<ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
     activityItems={activityItems}
     itemRunning={conversation.messageStream?.connectionStatus === "connected"
       && conversation.messageStream.streamStatus === "open"
@@ -360,7 +374,7 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
     itemStatus={conversation.messageStream?.connectionStatus !== "connected" ? t("chat.activity.connectionUnconfirmed")
       : conversation.messageStream.streamStatus === "interrupting" ? t("chat.activity.stopping")
       : conversation.messageStream.recovery ? t("chat.activity.connectionUnconfirmed") : undefined}
-    groups={groups} stats={conversation.activityStats} startedAt={conversation.turnStartedAt}
+    groups={openingCount ? groups.slice(openingCount) : groups} stats={conversation.activityStats} startedAt={conversation.turnStartedAt}
     sourceLabel={conversation.taskTrigger ? t(`chat.turn.source.${conversation.taskTrigger}`) : undefined}
     status={liveFailure ? { title: t("chat.status.turnFailed"), icon: "codicon-error", kind: "turn-failed" }
       : historicalBoundaryStatus(conversation)} systemNotice={systemNotice} usage={usage}
@@ -370,5 +384,5 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
       sessionId={conversation.sessionId} media={supplementalMedia} onForkItem={onForkItem}
       waitingForTools={activityItems.some(item => item.kind === "tool")} />}
     binding={conversation.sourceViewId && conversation.sourceViewRevision !== undefined ? { sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision } : undefined}
-    loadDetails={onLoadTurnDetails} showRawDetails={showRawDetails} onForkItem={onForkItem} />;
+    loadDetails={onLoadTurnDetails} showRawDetails={showRawDetails} onForkItem={onForkItem} /></>;
 }

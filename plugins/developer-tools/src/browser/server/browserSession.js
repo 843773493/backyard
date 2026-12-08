@@ -1270,20 +1270,27 @@ export class BrowserSession extends EventEmitter {
       if (entry.htmlPreview && !frame.url().startsWith(`${entry.htmlPreview.origin}/`)) {
         void this.clearHtmlPreview(entry).catch(error => logger.error("工作区 HTML 预览退出失败", error));
       }
-      entry.documentRevision += 1;
+      const documentRevision = ++entry.documentRevision;
       entry.lastFrame = null;
       entry.refSelectors.clear();
       if (this.persistent && this.isWebPage(page)) this.noteNativePageChange(entry, "page_navigation");
       if (this.persistent) void this.refreshPageStreams().catch(error => logger.error("更新标签页画面源失败", error));
-      if (this.persistent && this.activePageId !== pageId) {
-        void this.syncAndEmitState({ entry, persist: false }).catch(error => logger.error("读取标签页变化失败", error));
-      }
-      if (this.activePageId === pageId) {
+      const active = this.activePageId === pageId;
+      if (active) {
         this.lastFrame = null;
-        this.documentRevision = entry.documentRevision;
+        this.documentRevision = documentRevision;
         this.record.document_revision = this.documentRevision;
-        void this.syncAndEmitState({ persist: false }).then(() => this.manager.schedulePersist());
       }
+      if (!active && !this.persistent) return;
+      const navigation = this.syncAndEmitState({ entry, persist: false }).then(async () => {
+        if (active) this.manager.schedulePersist();
+        // 同文档跳转可能完全不重绘；只有当前文档尚无画面时才主动捕获。
+        if (entry.documentRevision === documentRevision && !entry.lastFrame) {
+          await this.captureCurrentPageFrame(entry);
+        }
+      });
+      void this.operationQueue.track(navigation).catch(error =>
+        logger.error("发布浏览器导航状态或画面失败", { browser_id: this.id, page_id: pageId }, error));
     });
     page.on("request", (request) => {
       this.noteNetworkActivity();
@@ -2007,11 +2014,7 @@ export class BrowserSession extends EventEmitter {
     if (activeEntry) {
       activeEntry.navigationError = null;
     }
-    const state = await this.syncAndEmitState({ entry });
-    if (activeEntry) {
-      await this.captureCurrentPageFrame(activeEntry);
-    }
-    return state;
+    return await this.syncAndEmitState({ entry });
   }
 
   async clearHtmlPreview(entry) {
@@ -2484,14 +2487,16 @@ export class BrowserSession extends EventEmitter {
   }
 
   async captureCurrentPageFrame(entry, client = null) {
-    if (!entry || !this.hasFrameConsumers(entry) || entry.page.isClosed()
+    if (!entry || entry.retiring || this.pageEntries.get(entry.pageId) !== entry
+      || !this.hasFrameConsumers(entry) || entry.page.isClosed()
       || (!this.persistent && entry.pageId !== this.activePageId)) {
       return;
     }
     const documentRevision = entry.documentRevision;
     const frameViewport = this.persistent ? await this.nativeFrameViewport(entry) : this.frameViewport();
     const screenshot = await this.captureFrameScreenshot(entry, this.streamSettings().quality, frameViewport);
-    if ((this.persistent ? this.pageEntries.get(entry.pageId) !== entry : entry.pageId !== this.activePageId)
+    if (entry.retiring || this.pageEntries.get(entry.pageId) !== entry
+      || (!this.persistent && entry.pageId !== this.activePageId)
       || entry.documentRevision !== documentRevision) return;
     const frame = {
       frameId: ++this.frameSequence,

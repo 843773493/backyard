@@ -35,12 +35,14 @@ from configs.maintenance.session_history import (
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
+    SESSION_NAMING_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
     preview_session_archive,
+    preview_session_naming,
     preview_workspace_copy,
 )
 from configs.maintenance.workspace_identity_commit import (
@@ -140,11 +142,12 @@ def prepare_startup_migrations(
     history_journals = {
         "thread_collaboration": THREAD_COLLABORATION_JOURNAL,
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
+        "session_naming": SESSION_NAMING_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
         "replay_header_index": REPLAY_HEADER_INDEX_JOURNAL,
         "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
     }
-    workspace_copy_upgrades: list[Path] = []
+    current_history_upgrades: dict[str, list[Path]] = {"workspace_copy": [], "session_naming": []}
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
     workspace_sql_upgrades: list[dict[str, object]] = []
@@ -164,6 +167,11 @@ def prepare_startup_migrations(
                 archive_upgrade or state not in {None, "completed"}
                 or index_states["thread_collaboration"] not in {None, "completed"}
                 or preview_workspace_copy(root) is not None
+            )
+            naming_upgrade = index_states["session_naming"] in {None, "completed"} and (
+                copy_upgrade or index_states["workspace_copy"] not in {None, "completed"}
+                or (all(value in {None, "completed"} for value in index_states.values())
+                    and preview_session_naming(root) is not None)
             )
         except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
             # 显式预检仍报告拒绝；已开始的转换也不能跳过冻结计划。
@@ -185,10 +193,10 @@ def prepare_startup_migrations(
         for key, index_state in index_states.items():
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
-            elif key == "workspace_copy" and copy_upgrade:
+            elif (key == "workspace_copy" and copy_upgrade) or (key == "session_naming" and naming_upgrade):
                 if index_state == "completed":
-                    raise ValueError(f"已完成工作区复制升级的会话目录又变回旧版，须核对原备份: {root}")
-                workspace_copy_upgrades.append(root)
+                    raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
+                current_history_upgrades[key].append(root)
     roots = compatible_roots
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))
     if preview and recovering:
@@ -303,12 +311,13 @@ def prepare_startup_migrations(
             "migrations": session_reports,
         }
     if not preview:
-        for root in workspace_copy_upgrades:
-            report = migrate_session_history(root, workspace_copy=True)
-            if report is not None:
-                index_reports["workspace_copy"].append(report)
+        for key, eligible_roots in current_history_upgrades.items():
+            for root in eligible_roots:
+                report = migrate_session_history(root, **{key: True})
+                if report is not None:
+                    index_reports[key].append(report)
     for key, migrations in index_reports.items():
-        planned = workspace_copy_upgrades if key == "workspace_copy" else []
+        planned = current_history_upgrades.get(key, [])
         if (preview and planned) or migrations:
             reports[key] = {
                 "state": "migration_required" if preview else "completed",

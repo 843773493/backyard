@@ -27,17 +27,17 @@ describe("ChatTurn 历史的三层过程", () => {
     const value = conversation("done");
     const itemId = "item-steer";
     value.supplementalInputs = [{ message_id: "steer", supplement_item_id: itemId, content: "补充😀原文", metadata: {}, attachments: [],
-      created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 3,
+      created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 4,
       steer: { operation_id: "op", item_id: itemId, message_id: "steer", session_id: value.sessionId,
         thread_id: "thread", execution_id: "execution", job_id: "job", turn_id: value.turnId!,
         status: "applied", revision: 2, created_at: "2026-11-29T00:00:00Z", after_model_call_id: "before", model_call_id: "after" } }];
-    const old = reasoning("old", 4), next = reasoning("next", 5);
+    const old = reasoning("old", 2), next = reasoning("next", 6);
     const notice: TurnResponseItem = { id: "context-after", kind: "context_notice", projection: "summary",
       source: { message_sequence: 0, turn_id: value.turnId! }, context_kind: "checkpoint_reminder",
-      context_model_call_id: "after", context_anchor: "before_model_call", context_anchor_ordinal: 2,
+      context_model_call_id: "after", context_anchor: "before_model_call", context_anchor_ordinal: 5,
       context_content_ref: { kind: "item", item_id: "notice-item" } };
     const earlierText: TurnResponseItem = { ...old, id: "earlier-text", kind: "final_text", final: true,
-      text: "此前正文", source: { ...old.source, item_id: "earlier-text", model_call_id: "before" } };
+      text: "此前正文", source: { ...old.source, item_id: "earlier-text", model_call_id: "before", logical_item_ordinal: 3 } };
     value.responseItems = [
       { ...old, source: { ...old.source, model_call_id: "before", activity_group_item_id: old.id } },
       earlierText,

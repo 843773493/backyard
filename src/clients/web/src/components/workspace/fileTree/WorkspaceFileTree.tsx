@@ -1079,6 +1079,7 @@ export default function WorkspaceFileTree({
         }}
       />
       <WorkspaceFileTreeContextMenu
+        key={workspaceId ?? undefined}
         menu={menu}
         shortcuts={shortcuts}
         defaultShortcutPaths={defaultShortcutPaths}

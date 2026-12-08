@@ -23,7 +23,11 @@ from app.domain.background_work import (
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
 )
-from app.domain.itemized.derived_execution import DerivedUsage
+from app.domain.itemized.derived_execution import (
+    BoundedDerivedText,
+    DerivedUsage,
+    NamingAdoption,
+)
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.derived_execution import (
     DerivedDispatchReferenceDTO,
@@ -80,15 +84,49 @@ class DerivedExecutionService:
         await self._registry.recover_derived_thread(session_id, thread_id)
         return await self._snapshot(await self._read_handle(session_id, thread_id, task_id))
 
+    @staticmethod
+    def _submission_identity(session_id: str, idempotency_key: str) -> str:
+        return sha256_jcs({"session_id": session_id, "idempotency_key": idempotency_key}).rsplit(":", 1)[1]
+
+    async def find_naming_suggestion(
+        self, session_id: str, thread_id: str, idempotency_key: str, *, revision: int,
+    ) -> DerivedExecutionDTO | None:
+        """内部业务重入已受理记录，避免随历史或配置变化重新取材。"""
+        task_id = f"derived-{self._submission_identity(session_id, idempotency_key)}"
+        async with self._store.admission(session_id):
+            handle = self._registry.get_handle(session_id, task_id)
+            if handle is None:
+                return None
+            self._check_scope(handle, thread_id)
+            if handle.descriptor.payload.get("naming_suggestion_revision") != revision:
+                raise DerivedExecutionConflictError("命名操作已绑定另一会话版本")
+        return await self._snapshot(handle)
+
     async def submit(
         self, request: DerivedExecutionSubmitRequest, *, evaluation: AutomationEvaluationOwner | None = None,
+        bounded_text: BoundedDerivedText | None = None,
+        naming_adoption: NamingAdoption | None = None,
+        naming_suggestion_revision: int | None = None,
     ) -> DerivedExecutionDTO:
-        submission_hash = sha256_jcs(request.model_dump(mode="json", exclude={"foreground"}))
+        submission = request.model_dump(mode="json", exclude={"foreground"})
+        if bounded_text is not None:
+            if evaluation is not None or request.source is not None or request.allowed_tool_ids or request.model_plan_id is None:
+                raise ValueError("有界派生需要显式模型方案，不能混用历史来源、工具或自动化判断")
+            submission["bounded_text"] = bounded_text.model_dump(mode="json")
+        if naming_adoption is not None:
+            if bounded_text is None:
+                raise ValueError("标题采用只接受内部有界文本派生")
+            submission["naming_adoption"] = naming_adoption.model_dump(mode="json")
+        if naming_suggestion_revision is not None:
+            if bounded_text is None or naming_adoption is not None:
+                raise ValueError("命名建议只观察内部有界派生，不自动采用")
+            submission["naming_suggestion_revision"] = naming_suggestion_revision
+        submission_hash = sha256_jcs(submission)
         seconds = request.timeout_seconds
         if evaluation is not None:
             seconds = min(seconds, self._config.get_agent_run_timeout_seconds())
         deadline = datetime.now(UTC) + timedelta(seconds=seconds)
-        identity = sha256_jcs({"session_id": request.session_id, "idempotency_key": request.idempotency_key}).rsplit(":", 1)[1]
+        identity = self._submission_identity(request.session_id, request.idempotency_key)
         if evaluation is not None:
             identity = self._evaluation_key(request.session_id, evaluation)
         task_id, plan_id = f"derived-{identity}", f"derived-plan-{identity}"
@@ -100,7 +138,7 @@ class DerivedExecutionService:
                 current_plan_id = None
                 parent_plan = None
             else:
-                parent_plan = None if evaluation is not None else get_current_model_plan()
+                parent_plan = None if evaluation is not None or bounded_text is not None else get_current_model_plan()
                 if parent_plan is not None:
                     agent_id = get_current_agent_id()
                     if agent_id is None:
@@ -145,7 +183,7 @@ class DerivedExecutionService:
                         model_plan = {**parent_plan, **{key: model_plan[key] for key in (
                             "models", "model_plan_id", "model_plan_name", "config_revision",
                         )}}
-                initial_sources = freeze_initial_derived_sources(
+                initial_sources = () if bounded_text is not None else freeze_initial_derived_sources(
                     agent_id=agent_id, runtime_config=model_plan,
                     config_revision=model_plan["config_revision"],
                     provider_candidates=tuple((model["provider_id"], model["model_id"]) for model in model_plan["models"]),
@@ -160,12 +198,17 @@ class DerivedExecutionService:
                     initial_sources=initial_sources,
                     gateway_id=gateway_id,
                     initial_tool_set=initial_tool_set,
+                    bounded_text=bounded_text,
                 )
                 frozen = await run_sync_shielded(self._saver.read_derived_input, request.session_id, request.thread_id, ref)
                 payload = {"input_ref": cast(JsonValue, ref.to_dict()), "checkpoint_ns": frozen.checkpoint_ns,
                            "deadline": frozen.deadline.isoformat()}
                 if evaluation is not None:
                     payload["evaluation_owner"] = evaluation.model_dump(mode="json")
+                if naming_adoption is not None:
+                    payload["naming_adoption"] = naming_adoption.model_dump(mode="json")
+                if naming_suggestion_revision is not None:
+                    payload["naming_suggestion_revision"] = naming_suggestion_revision
                 descriptor = BackgroundTaskDescriptor(kind=self._handler.kind, version=self._handler.version, payload=payload)
             try:
                 yield descriptor

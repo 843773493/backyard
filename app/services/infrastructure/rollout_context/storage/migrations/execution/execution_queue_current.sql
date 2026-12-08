@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS execution_queue (
     queue_position INTEGER NOT NULL DEFAULT 0,
     priority INTEGER NOT NULL DEFAULT 0 CHECK(priority IN (0,1)),
     dispatch_order INTEGER,
+    human_text_admitted INTEGER CHECK(human_text_admitted IS NULL OR human_text_admitted=1),
     notice_selection_json TEXT,
     idle_eligible INTEGER NOT NULL CHECK(idle_eligible IN (0,1)),
     composer_operation_id TEXT,
@@ -67,7 +68,6 @@ BEGIN
 END;
 CREATE INDEX execution_queue_scheduling ON execution_queue(checkpoint_ns,priority,queue_position) WHERE phase='queued';
 CREATE INDEX execution_queue_dispatch_order ON execution_queue(dispatch_order);
-
 -- 未领取输入的冻结内容；顺序、方式和结算仍只属于 execution_queue。
 CREATE TABLE composer_input_payloads (
     received_commit_id INTEGER PRIMARY KEY REFERENCES execution_queue(composer_received_commit_id),

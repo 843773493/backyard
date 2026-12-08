@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import Mock
 
 import pytest
 
 from app.services.business.session_navigation.service import (
     AutoSessionTitleMutationResult,
+)
+from app.services.infrastructure.config_service.config_agents import (
+    SessionNamingSettings,
 )
 from app.services.orchestration.job_execution_service import session_title_message
 from app.services.orchestration.session_title_service import SessionTitleService
@@ -76,28 +80,6 @@ class _FakeSessionCatalogService:
         return AutoSessionTitleMutationResult("applied", self.session)
 
 
-class _FakeBus:
-    def __init__(self) -> None:
-        self.events: list[dict[str, object]] = []
-
-    async def publish(
-        self,
-        job_id: str,
-        event_type: str,
-        payload: dict[str, object],
-        step_id: str | None = None,
-        agent_id: str | None = None,
-    ):
-        self.events.append(
-            {
-                "job_id": job_id,
-                "event_type": event_type,
-                "payload": payload,
-                "agent_id": agent_id,
-            }
-        )
-
-
 @pytest.fixture
 def fake_session_service() -> _FakeSessionService:
     return _FakeSessionService("新会话")
@@ -111,20 +93,16 @@ def fake_session_catalog_service(
 
 
 @pytest.fixture
-def fake_job_event_bus() -> _FakeBus:
-    return _FakeBus()
-
-
-@pytest.fixture
 def session_title_service(
     fake_session_service: _FakeSessionService,
     fake_session_catalog_service: _FakeSessionCatalogService,
-    fake_job_event_bus: _FakeBus,
 ) -> SessionTitleService:
+    config = Mock()
+    config.get_session_naming_settings.return_value = SessionNamingSettings("off", None, "", "latest_user_message")
     return SessionTitleService(
         session_service=fake_session_service,  # type: ignore[arg-type]
         session_catalog_service=fake_session_catalog_service,  # type: ignore[arg-type]
-        job_event_bus=fake_job_event_bus,
+        config=config, history=Mock(), registry=Mock(), background_store=Mock(), derived=Mock(),
     )
 
 
@@ -132,12 +110,10 @@ def session_title_service(
 async def test_auto_title_updates_default_session_title_from_first_message(
     fake_session_service: _FakeSessionService,
     fake_session_catalog_service: _FakeSessionCatalogService,
-    fake_job_event_bus: _FakeBus,
     session_title_service: SessionTitleService,
 ) -> None:
     title_mutation = await session_title_service.maybe_auto_title_before_first_message(
         session_id="ses_title_test",
-        job_id="job_title_test",
         user_message="one two three four five six seven eight nine ten",
     )
 
@@ -153,14 +129,6 @@ async def test_auto_title_updates_default_session_title_from_first_message(
             "title": "one two three four five six seven eight",
         }
     ]
-    assert any(
-        event["event_type"] == "status_change"
-        and event["payload"].get("reason") == "session_auto_title_updated"
-        for event in fake_job_event_bus.events
-    )
-    assert not any(
-        event["event_type"] == "llm_request" for event in fake_job_event_bus.events
-    )
 
 
 @pytest.mark.asyncio
@@ -172,7 +140,6 @@ async def test_auto_title_supports_chinese_first_message(
 
     title_mutation = await session_title_service.maybe_auto_title_before_first_message(
         session_id="ses_title_test",
-        job_id="job_title_test",
         user_message="请只回复：自动命名测试完成",
     )
 
@@ -191,7 +158,6 @@ async def test_auto_title_does_not_overwrite_custom_session_title(
 
     title_mutation = await session_title_service.maybe_auto_title_before_first_message(
         session_id="ses_title_test",
-        job_id="job_title_test",
         user_message="hello",
     )
 
@@ -210,7 +176,6 @@ async def test_auto_title_does_not_overwrite_user_title_that_matches_default_tex
 
     title_mutation = await session_title_service.maybe_auto_title_before_first_message(
         session_id="ses_title_test",
-        job_id="job_title_test",
         user_message="hello",
     )
 

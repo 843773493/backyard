@@ -1,6 +1,4 @@
-import { isTransientNetworkError } from "../../api/http";
 import { cloneMaps } from "../../state/appStateMaps";
-import { hasSessionOwner } from "../../state/session/sessions";
 import { updateAttachmentSummariesFromTraces } from "../../state/attachments";
 import {
   appendTraceEventsToPendingConversations,
@@ -9,7 +7,6 @@ import {
 import {
   appendReceivedEvents,
   buildTraceEvent,
-  tracePayloadString,
   rawTracePayload,
 } from "../../state/traceEvents";
 import {
@@ -17,11 +14,7 @@ import {
   fileChangesFromTraceEvents,
 } from "../../state/workspaceFileTreeEvents";
 import type { JobDispatchSnapshot, SessionStreamEvent, TraceEvent } from "../../types/backend";
-import {
-  refreshSessionMetadata,
-} from "./sessionRefresh";
 import type { SetAppState } from "../contentViewLoaderTypes";
-import { errorMessage } from "../../utils/errorMessage";
 
 export interface SessionStreamBatchContext {
   apiPort: number;
@@ -48,7 +41,7 @@ function shareCompletedTraceText(event: TraceEvent, retained: readonly TraceEven
 function updateCurrentSessionFromEvents(
   events: readonly SessionStreamEvent[],
   context: SessionStreamBatchContext,
-): ReturnType<typeof buildTraceEvent>[] {
+): void {
   const traceEvents = events.map(buildTraceEvent);
   dispatchWorkspaceFileChanges(
     context.workspaceId,
@@ -102,21 +95,6 @@ function updateCurrentSessionFromEvents(
     }
     return next;
   });
-  return traceEvents;
-}
-
-function setRefreshError(
-  context: SessionStreamBatchContext,
-  prefix: string,
-  error: unknown,
-): void {
-  const message = isTransientNetworkError(error)
-    ? "本地服务连接暂时变化，已保留当前状态并自动重试"
-    : errorMessage(error);
-  context.setState((latest) => context.signal?.aborted || !hasSessionOwner(latest, context.sessionId, context.workspaceId) ? latest : ({
-    ...latest,
-    status: `${prefix}: ${message}`,
-  }));
 }
 
 export function flushSessionStreamEventBatch(
@@ -126,24 +104,5 @@ export function flushSessionStreamEventBatch(
   if (events.length === 0) {
     return;
   }
-  const traceEvents = updateCurrentSessionFromEvents(events, context);
-  const titleEventIndex = events.findIndex(
-    (event, index) =>
-      event.type === "status_change"
-      && tracePayloadString(traceEvents[index], "reason")
-        === "session_auto_title_updated",
-  );
-  if (titleEventIndex !== -1) {
-    void refreshSessionMetadata(
-      context.apiPort,
-      context.sessionId,
-      context.workspaceId,
-      context.sessionCacheKey,
-      context.setState,
-      true,
-      context.signal,
-    ).catch((error: unknown) => {
-      setRefreshError(context, "刷新会话标题失败", error);
-    });
-  }
+  updateCurrentSessionFromEvents(events, context);
 }

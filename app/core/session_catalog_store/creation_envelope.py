@@ -37,7 +37,9 @@ def validate_session_metadata_keys(session_metadata: dict[str, object], *, model
     expected = (_METADATA_CALLER_KEYS - {"current_model_plan_id"}) | {model_field}
     keys = set(session_metadata)
     missing = sorted(expected - keys)
-    unexpected = sorted(keys - expected)
+    unexpected = sorted(keys - expected - {"first_message_naming"})
+    if "first_message_naming" in keys and session_metadata["first_message_naming"] is not True:
+        raise ValueError("first_message_naming 只标记实际可用的普通创建机会")
     if missing or unexpected:
         raise ValueError(
             "session_metadata 字段集非法（剥离 manifest 字段闭集）: "
@@ -63,6 +65,8 @@ def validate_creation_purpose_metadata(
         )
     else:
         raise ValueError(f"session creation purpose 非法: {purpose!r}")
+    if "first_message_naming" in session_metadata:
+        valid = valid and purpose == "normal" and session_metadata["delegation"] is None and session_metadata["generation_origin"] is None
     if not valid:
         raise ValueError(
             "session creation purpose 与 session_metadata 不匹配: "

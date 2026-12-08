@@ -79,7 +79,13 @@ async def main():
         raise AssertionError("非清理边界不应触达此探针")
     with patch.object(owner.store, "accept", acceptance), patch.object(owner, "_check_preconditions", preconditions), patch.object(operations, "publish_step", publication), patch.object(owner, "_settle", terminal):
         if boundary == "terminal_before_cleanup": owner._cleanup = cleanup
-        await deliver_upload(service, directory_path="target", intent=intent, entries=[("a.txt", b"a"), ("b.txt", b"b")])
+        if len(sys.argv) == 5:
+            action = sys.argv[4]
+            source = owner.paths.workspace_uri + "/target/source.txt"
+            await owner.enqueue(kind=action, directory_path="target", scope="workspace", intent=intent,
+                                actor="local", data={"source_path": source, "name": "moved.txt" if action == "move" else None})
+        else:
+            await deliver_upload(service, directory_path="target", intent=intent, entries=[("a.txt", b"a"), ("b.txt", b"b")])
         await asyncio.sleep(10)
     raise AssertionError("崩溃探针没有命中")
 asyncio.run(main())
@@ -210,3 +216,36 @@ async def test_file_database_upgrade_preserves_original_transfer(recovery_case, 
             (receipt.operation_id, "receiving", receipt.queue_seq),
         ]
         assert connection.execute("SELECT count(*) FROM events").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("action", ["delete", "move"])
+async def test_relocation_restart_reconciles_original_inode_without_touching_replacement(recovery_case, action):
+    context, workspace, config = recovery_case
+    source = workspace / "target/source.txt"
+    source.write_bytes(b"original")
+    original_inode = source.stat().st_ino
+    operation_id = "op_" + uuid4().hex
+    child = await asyncio.to_thread(subprocess.run,
+        [sys.executable, "-c", PROBE, str(workspace), "after_effect", operation_id, action],
+        cwd=Path.cwd(), capture_output=True, timeout=25, check=False)
+    (context.artifacts_dir / f"relocation-{action}.log").write_bytes(child.stdout + child.stderr)
+    assert child.returncode == 86, child.stderr.decode(errors="replace")
+    assert not source.exists()
+    source.write_bytes(b"new file at same name")
+
+    service = WorkspaceService(config_service=config, workspace_root=workspace)
+    await service.start()
+    try:
+        owner = service.file_operations
+        receipt = owner.status([operation_id], actor="local").operations[0]
+        assert (receipt.kind, receipt.state, receipt.effect) == (action, "committed", "complete")
+        assert source.read_bytes() == b"new file at same name"
+        if action == "move":
+            moved = workspace / "target/moved.txt"
+            assert moved.read_bytes() == b"original"
+            assert moved.stat().st_ino == original_inode
+        assert not list(source.parent.glob(".boxteam-file-*"))
+        assert not owner.store.cleanup_pending()
+    finally:
+        await service.stop()
+        service.close()

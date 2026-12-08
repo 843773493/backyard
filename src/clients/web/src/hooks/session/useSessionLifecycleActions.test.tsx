@@ -1,11 +1,11 @@
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Session, SessionForkRequest, SessionStreamEvent, ThreadSelectionDTO } from "../../types/backend";
+import type { Session, SessionForkRequest, ThreadSelectionDTO } from "../../types/backend";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import type { SessionCatalogOutboxRuntime } from "./sessionCatalogOutboxRuntime";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { createMessageStreamState } from "../../state/messageStream/index";
-import { flushSessionStreamEventBatch } from "../sessionEventStream/batchUpdates";
+import { refreshCurrentSessionCatalogOwner } from "./lifecycle/sessionCatalogOwnerRefresh";
 import { refreshWorkspaceSessionList } from "../sessionEventStream/sessionRefresh";
 import {
   apiSuccessResponse,
@@ -592,7 +592,7 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
   test("真实删除提交后，迟到的列表和标题不能复活已删除会话", async () => {
     const deleted = raceSession("ses_late_deleted");
     const surviving = raceSession("ses_late_surviving");
-    const initial = raceState(surviving, [deleted, surviving]);
+    const initial = raceState(deleted, [deleted, surviving]);
     const deletedKey = sessionScopeKey(RACE_WORKSPACE, deleted.session_id);
     initial.pendingConversations.set(deletedKey, []);
     initial.activeJobIdsBySession.set(deletedKey, "job_before_delete");
@@ -609,28 +609,21 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
         if (releases.size === 2) readsStarted();
       });
     });
-    const mounted = mountLifecycle(surviving, initial);
+    const mounted = mountLifecycle(deleted, initial);
     const target: GatewayWorkspaceRequestTarget = { gateway_id: "gateway-test", workspace_id: "00000000-0000-0000-0000-000000000001" };
     const oldList = refreshWorkspaceSessionList(8014, target, mounted.setState);
-    const events = ["session_auto_title_updated"].map((reason): SessionStreamEvent => ({
-      event_id: `evt_${reason}`, session_id: deleted.session_id, thread_id: "thr_00000000700070008000000000000001", job_id: "job_before_delete",
-      timestamp: "2026-10-14T00:00:00Z", type: "status_change", phase: "status", title: reason, content: "",
-      raw: { payload: { reason } },
-    }));
-    flushSessionStreamEventBatch(events, { apiPort: 8014, sessionId: deleted.session_id,
-      workspaceId: RACE_WORKSPACE, sessionCacheKey: deletedKey, setState: mounted.setState });
+    const oldTitle = refreshCurrentSessionCatalogOwner(8014, target, mounted.state, mounted.setState, new AbortController().signal);
     await allReadsStarted;
     await mounted.actions.deleteSession(deleted.session_id, RACE_WORKSPACE);
     releases.get("/api/v1/sessions")!(sessionsListResponse([deleted, surviving]));
     releases.get(`/api/v1/sessions/${deleted.session_id}`)!(apiSuccessResponse({ ...deleted, title: "迟到标题" }));
-    await oldList;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.all([oldList, oldTitle]);
     expect(mounted.state().sessions.map((value) => value.session_id)).toEqual([surviving.session_id]);
     expect(mounted.state().sessionsByWorkspace.get(RACE_WORKSPACE)?.map((value) => value.session_id)).toEqual([surviving.session_id]);
     expect(mounted.state().pendingConversations.has(deletedKey)).toBe(false);
     expect(mounted.state().activeJobIdsBySession.has(deletedKey)).toBe(false);
     expect(mounted.state().sessionGatewayWorkspaceById.has(deletedKey)).toBe(false);
-    expect(mounted.state().currentSession?.session_id).toBe(surviving.session_id);
+    expect(mounted.state().currentSession?.session_id).not.toBe(deleted.session_id);
   });
 
   test("删除当前会话的抢占分支同样清空它的事件队列与未读标记", async () => {

@@ -201,13 +201,13 @@ export async function readBrowserSummary(page, refSelectors, documentRevision = 
         return newline < 0 ? whitespace : `\n${whitespace.slice(newline + 1)}`;
       })
       .replace(/\n{3,}/g, "\n\n")
-      .trim()
-      .slice(0, 6000);
+      .trim();
     return {
       title: document.title || "",
       url: location.href,
       documentRevision: revision,
-      text: bodyText,
+      text: bodyText.slice(0, 4000).toWellFormed(),
+      textTruncated: bodyText.length > 4000,
       refs,
     };
   }, {
@@ -221,21 +221,30 @@ export async function readBrowserSummary(page, refSelectors, documentRevision = 
     refSelectors.set(item.ref, { selector: item.selector, documentRevision });
   }
 
-  const elementLines = result.refs.map((item) => {
-    const role = item.role ? ` role=${item.role}` : "";
-    const type = item.type ? ` type=${item.type}` : "";
+  // ref 索引仍保留原有集合。摘要按整条元素行限量，保证正文不会被前置元素挤掉。
+  const elementLines = [];
+  let elementChars = 0;
+  for (const item of result.refs) {
+    const role = item.role ? ` role=${item.role.slice(0, 32)}` : "";
+    const type = item.type ? ` type=${item.type.slice(0, 32)}` : "";
     const text = item.text ? ` "${item.text}"` : "";
-    return `- [ref=${item.ref}] <${item.tag}${role}${type}>${text}`;
-  });
+    const line = `- [ref=${item.ref}] <${item.tag}${role}${type}>${text}`.toWellFormed();
+    if (elementChars + line.length + 1 > 2600) break;
+    elementLines.push(line);
+    elementChars += line.length + 1;
+  }
+  if (elementLines.length < result.refs.length || result.refs.length === MAX_SUMMARY_ELEMENTS) {
+    elementLines.push("- （仅列出部分元素；其余请按目标使用 selector）");
+  }
   const summary = [
-    `页面标题: ${result.title || "(无标题)"}`,
-    `URL: ${result.url}`,
+    `页面标题: ${result.title.slice(0, 160).toWellFormed() || "(无标题)"}`,
     "",
     "可交互元素:",
     ...(elementLines.length > 0 ? elementLines : ["- (无)"]),
     "",
     "页面文本:",
     result.text || "(无可见文本)",
+    ...(result.textTruncated ? ["（正文已截断，请按需查找目标区域）"] : []),
   ].join("\n");
   return {
     summary,

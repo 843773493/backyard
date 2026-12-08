@@ -1002,3 +1002,28 @@ async def test_stop_rejects_request_still_waiting_for_acceptance_lock(file_case)
         if case.owner._accept_lock.locked():
             case.owner._accept_lock.release()
         await asyncio.gather(request, *([] if closing is None else [closing]), return_exceptions=True)
+
+
+async def test_relocation_accepts_dot_directory_without_overwriting_existing_destination(file_case):
+    case = file_case
+    source = case.workspace / "target" / "source"
+    source.mkdir()
+    dot_dir = source / ".boxteam"
+    dot_dir.mkdir()
+    other = case.workspace / "other"
+    command = await intent(case, "other")
+    uri = case.owner.paths.workspace_uri + "/target/source"
+    (other / "destination").write_text("keep", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        await case.owner.enqueue(kind="move", directory_path="other", scope="workspace",
+                                 intent=command, actor="local", data={"source_path": uri, "name": "destination"})
+    assert source.is_dir()
+    assert (other / "destination").read_text(encoding="utf-8") == "keep"
+
+    (other / "destination").unlink()
+    receipt = await case.owner.enqueue(kind="move", directory_path="other", scope="workspace",
+                                       intent=await intent(case, "other"), actor="local",
+                                       data={"source_path": uri, "name": "destination"})
+    assert (await terminal(case, receipt)).state == "committed"
+    assert not source.exists()
+    assert (other / "destination" / ".boxteam").is_dir()

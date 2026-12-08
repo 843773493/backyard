@@ -9,5 +9,6 @@ CREATE TABLE IF NOT EXISTS thread_catalog (
     capability_profile_hash TEXT,
     agent_id TEXT NOT NULL CHECK (length(agent_id) > 0),
     model_plan_id TEXT NOT NULL CHECK (length(model_plan_id) > 0),
-    selection_revision INTEGER NOT NULL DEFAULT 1 CHECK (selection_revision >= 1)
+    selection_revision INTEGER NOT NULL DEFAULT 1 CHECK (selection_revision >= 1),
+    display_title TEXT CHECK (display_title IS NULL OR (kind='child' AND length(display_title)>0))
 )

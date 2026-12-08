@@ -252,7 +252,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       if (notice) notifications.info(notice);
       if (selectionIntent.current !== intent) return;
       const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, { gatewayId: result.target_gateway_id, workspaceId: result.session.workspace_id });
-      const editorOptions: ThreadEditorOptions = { pinned: true, boxteamSession: result.session };
+      const editorOptions: ThreadEditorOptions = { pinned: true };
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
         sessionId: result.session.session_id, threadId: result.thread_id,
         title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }), editorOptions);
@@ -261,7 +261,8 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   const copySession = useSessionInformationClipboard(0);
   const copyWorkspace = useWorkspaceInformationClipboard(state.gatewayWorkspaces);
   useEffect(() => {
-    bindSessionActions({ rename: actions.openRenameDialog, delete: actions.removeSession,
+    bindSessionActions({ rename: (id, title, key, assertAccess) => actions.openRenameDialog(id, title, key, assertAccess), delete: actions.removeSession,
+      suggestName: (id, title, key, assertAccess) => actions.openRenameDialog(id, title, key, assertAccess, true),
       fork: (id, _title, key, assertAccess, source) => actions.forkSession(key, id, source, { assertAccess }) });
     return () => bindSessionActions();
   }, [bindSessionActions, actions.openRenameDialog, actions.removeSession, actions.forkSession]);
@@ -274,7 +275,9 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       currentSessionWorkspaceId={state.currentSessionWorkspaceId}
       selectedSessionKey={selectedSessionKey}
       onSelectSession={id => { if (state.activeGatewayWorkspaceId) void openSession(state.activeGatewayWorkspaceId, id).catch(cause => reportError(String(cause))); }}
-      onRenameSession={(...args) => runSessionAction('rename', ...args)} onDeleteSession={(...args) => runSessionAction('delete', ...args)} onSetSessionParent={actions.changeSessionParent}
+      onRenameSession={(...args) => runSessionAction('rename', ...args)}
+      onSuggestSessionName={(...args) => runSessionAction('suggestName', ...args)}
+      onDeleteSession={(...args) => runSessionAction('delete', ...args)} onSetSessionParent={actions.changeSessionParent}
       onForkSessionContext={(workspaceKey, sessionId) => commands.executeCommand(sessionActionCommands.fork, { owner: workspaceOwnerFromKey(workspaceKey), sessionId })}
       onArchiveSession={(key, sessionId) => runtime.setSessionArchived(key, sessionId, true)}
       onOpenArchivedSessions={openArchive}
@@ -331,8 +334,9 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     {migrationSource ? <WorkspaceMigrationDialog key={migrationSourceKey} apiPort={0} source={migrationSource}
       workspaces={state.gatewayWorkspaces} onClose={() => setMigrationSource(null)}
       onReveal={(target, nodeId, revision) => { void revealFolder(target, nodeId, revision).catch(cause => reportError(String(cause))); }} /> : null}
-    <SessionNameDialog open={actions.nameDialog !== null} title={t('navigation.sessions.rename')} label={t('navigation.sessions.name')} initialValue={actions.nameDialog?.initialTitle ?? ''}
-      confirmText={t('navigation.save')} submitting={actions.nameDialogSubmitting} error={actions.nameDialogError} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
+    <SessionNameDialog key={actions.nameDialog ? JSON.stringify([actions.nameDialog.workspaceId, actions.nameDialog.sessionId]) : undefined} open={actions.nameDialog !== null} title={t('navigation.sessions.rename')} label={t('navigation.sessions.name')} initialValue={actions.nameDialog?.initialTitle ?? ''}
+      confirmText={t('navigation.save')} submitting={actions.nameDialogSubmitting} error={actions.nameDialogError}
+      suggest={actions.nameDialog?.suggest} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
     <SessionContextForkDialog state={actions.forkDialog} workspaces={state.gatewayWorkspaces} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
     {channelTarget ? <ChannelBindingDialog key={JSON.stringify(channelTarget)} target={channelTarget} onClose={() => setChannelTarget(null)} /> : null}
     {diagnostic ? <ModalDialog className="workspace-dialog" aria-label={diagnostic.title}

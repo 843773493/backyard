@@ -356,6 +356,15 @@ class RolloutSchemaIntrospectionMixin:
             "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='composer_input_payloads')",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少 Composer 队列接收结构")
+        if schema_version >= 41 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('execution_queue') WHERE name='human_text_admitted' "
+            "AND (SELECT COUNT(*) FROM sqlite_schema WHERE name IN "
+            "('execution_queue_first_human_text','context_text_members','context_block_text_bounds',"
+            "'context_view_text_bounds','context_view_text_seek','context_block_text_insert',"
+            "'context_view_text_insert','context_view_text_update','context_view_text_delete',"
+            "'context_view_text_final'))=10",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少会话命名查询结构")
         validate_schema_journal(connection, schema_version)
 
     @staticmethod

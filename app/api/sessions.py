@@ -30,6 +30,7 @@ from app.api.deps import (
     get_session_service,
     get_session_skill_untrack_service,
     get_session_stop_service,
+    get_session_title_service,
     get_team_service,
     get_thread_residency_tracker,
     get_trace_event_store,
@@ -86,6 +87,8 @@ from app.schemas.internal_v2.session import (
     SessionInformationSnapshotDTO,
     SessionInterruptResultDTO,
     SessionMainThreadDTO,
+    SessionNameSuggestionDTO,
+    SessionNameSuggestionRequest,
     SessionSkillUntrackRequest,
     SessionSkillUntrackResultDTO,
     ThreadArchiveRequest,
@@ -131,6 +134,10 @@ from app.schemas.internal_v2.workspace import (
 )
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceChangesDTO
 from app.services.business.context_compaction_service import ContextCompactionService
+from app.services.business.derived_execution_service import (
+    DerivedExecutionBusyError,
+    DerivedExecutionConflictError,
+)
 from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_goal_service import SessionGoalService
@@ -175,9 +182,29 @@ from app.services.orchestration.persistent_tasks.goal_control import (
 )
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.session_stop import SessionStopService
+from app.services.orchestration.session_title_service import SessionTitleService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+
+@router.post("/{session_id}/name-suggestion", response_model=APIResponse[SessionNameSuggestionDTO])
+async def suggest_session_name(
+    session_id: CanonicalSessionId,
+    payload: SessionNameSuggestionRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionTitleService, Depends(get_session_title_service)],
+):
+    try:
+        result = await service.suggest(session_id, operation_id=payload.operation_id, expected_revision=payload.expected_revision)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except DerivedExecutionBusyError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
+    except (ClientStateConflictError, SessionDeletionPendingError, DerivedExecutionConflictError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
 
 
 def _not_found_or_invalid_input_http_error(error: Exception) -> HTTPException:

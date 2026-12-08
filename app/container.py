@@ -443,6 +443,7 @@ class AppContainer:
     compaction_policy_catalog_service: CompactionPolicyCatalogService
     summarization_compactor: AgentSummarizationCompactor
     derived_execution_service: DerivedExecutionService
+    session_title_service: SessionTitleService
     session_service: SessionService
     session_orchestrator: SessionMessageOrchestrator
     session_communication_service: SessionCommunicationService
@@ -858,6 +859,7 @@ def _build_app_container(
         saver=checkpointer, config=config_service, trace_sink=trace_event_store,
         workspace_id=workspace_id, workspace_root=resolved_workspace_root, session_catalog=session_catalog,
         authorize_evaluation=persistent_task_store.authorize_evaluation,
+        adopt_title=lambda *args: session_title_service.adopt_result(*args),
         activation=ResourceActivationCoordinator(
             registry=ResourceRegistry(), saver=checkpointer, body_store=resource_activation_body,
         ),
@@ -961,6 +963,7 @@ def _build_app_container(
         browser_resource_owner=browser_resource_owner,
         transport=workspace_session_context_transport,
         persistent_tasks=lambda: persistent_task_service,
+        offer_published_name=lambda *args: session_title_service.fork_published(*args),
     )
     user_question_service = UserQuestionService(sessions=session_service, store=checkpointer.user_questions, events=job_event_bus.event_channel_service)
     dependency_provider = _AgentRuntimeDependencyProvider(
@@ -1054,7 +1057,8 @@ def _build_app_container(
     session_title_service = SessionTitleService(
         session_service=session_service,
         session_catalog_service=session_catalog_service,
-        job_event_bus=job_event_bus,
+        config=config_service, history=checkpointer._storage.storage, registry=background_task_registry,
+        background_store=background_work_store, derived=derived_execution_service,
     )
     job_executor = JobExecutionService(
         agent_execution_service=agent_execution_service,
@@ -1065,6 +1069,7 @@ def _build_app_container(
     execution_queue_service = ExecutionQueueService(
         sessions_dir=resolved_sessions_root, owner=checkpointer,
         input_reader=message_service.accepted_job_message,
+        first_user_input=session_title_service.first_admitted,
     )
     job_service = JobService(
         job_event_bus=job_event_bus,
@@ -1336,6 +1341,7 @@ def _build_app_container(
         compaction_policy_catalog_service=compaction_policy_catalog_service,
         summarization_compactor=summarization_compactor,
         derived_execution_service=derived_execution_service,
+        session_title_service=session_title_service,
         terminal_resource_owner=terminal_resource_owner,
         terminal_manager_client=terminal_manager_client,
         browser_resource_owner=browser_resource_owner,

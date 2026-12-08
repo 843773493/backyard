@@ -65,16 +65,16 @@ const internalExecution: InternalExecutionHistory = {
 };
 
 describe("standalone internal execution display", () => {
-  test("输出前后的上下文补页仍是同一节点，并按真实输出位置插入", () => {
+  test("输出前后的上下文补页补齐身份，但不越过中间的消息", () => {
     const placeholder: TurnResponseItem = {
       kind: "context_notice", id: "notice-before-output", projection: "summary",
       source: { message_sequence: 0, execution_id: internalExecution.execution_id },
       context_model_call_id: "model-call", context_anchor: "before_model_call",
-      context_anchor_ordinal: 2, context_plan_ordinal: 1,
+      context_anchor_ordinal: 2, context_plan_ordinal: 1, context_call_order: 8,
     };
     const positioned: TurnResponseItem = {
       ...placeholder, id: "notice-later-page", context_plan_ordinal: 129,
-      context_before_item_id: "answer", context_anchor_ordinal: 10,
+      context_before_item_id: "answer",
     };
     const answer: TurnResponseItem = {
       kind: "text", id: "answer", projection: "detail", text: "输出",
@@ -90,10 +90,17 @@ describe("standalone internal execution display", () => {
     for (const notices of [[placeholder, positioned], [positioned, placeholder]]) {
       const items = chatTranscriptItems([turn("other-turn", 1, 5, 5, 5)], [{ ...internalExecution,
         display_items: [], response_items: [...notices, answer] }], true);
-      expect(items.map(item => item.kind)).toEqual(["turn", "context_event", "execution_response"]);
-      expect(items[1].key).toBe(initial!.key);
-      expect(items[1].kind === "context_event" && items[1].notices).toHaveLength(2);
+      expect(items.map(item => item.kind)).toEqual(["context_event", "turn", "execution_response"]);
+      expect(items[0].key).toBe(initial!.key);
+      expect(items[0].kind === "context_event" && items[0].notices).toHaveLength(2);
     }
+    const later: InternalExecutionHistory = { ...internalExecution, execution_id: "execution-later",
+      display_items: [], response_items: [{ ...placeholder, id: "later-notice", context_call_order: 9,
+        context_model_call_id: "later-call", source: { ...placeholder.source, execution_id: "execution-later" } }] };
+    const earlier = { ...internalExecution, display_items: [], response_items: [placeholder] };
+    const markers = chatTranscriptItems([], [later, earlier]);
+    expect(markers.map(item => item.kind === "context_event" && item.notices[0].id))
+      .toEqual([placeholder.id, "later-notice"]);
   });
 
   test("没有 internal display 时也按 root membership 排列逆序到达的 Turn", () => {

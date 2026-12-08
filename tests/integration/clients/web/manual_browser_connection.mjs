@@ -247,7 +247,7 @@ try {
       body:has(button:hover)::after{content:"";position:fixed;inset:10px auto auto 10px;width:30px;height:30px;background:#f0c000}
       footer{margin-top:64px;padding-top:18px;border-top:1px solid #adc5bb}
     </style>
-    <header>浏览器工作台 · 验收页面</header>
+    <header onclick="history.replaceState(null, '', '#without-repaint')">浏览器工作台 · 验收页面</header>
     <article>
       <small>WORKSPACE BROWSER</small><h1>远端网页可直接操作</h1>
       <p>这是由目标工作区 Browser 实际渲染的网页。下面的输入框与按钮用于验证会话内输入和悬停反馈。</p>
@@ -337,12 +337,19 @@ try {
   };
   await expect(overlay).toBeHidden({ timeout: 20_000 });
   const picture = attachedPage.locator("#screen-canvas");
-  await expect.poll(() => picture.evaluate(element => {
+  const hasGreenFrame = () => picture.evaluate(element => {
     const [red, green, blue] = element.getContext("2d").getImageData(20, 20, 1, 1).data;
     return red < 55 && green > 55 && green < 100 && blue < 85;
-  })).toBe(true);
+  });
+  await expect.poll(hasGreenFrame).toBe(true);
   result.initialAttachMs = performance.now() - initialAttachStart;
   trafficPhase = "active";
+  // 只改 URL，不改像素：新文档版本不应依赖 Chromium 再产生一次重绘。
+  await picture.click({ position: { x: 20, y: 20 } });
+  await expect(address).toHaveValue(/#without-repaint$/);
+  await expect(overlay).toBeHidden();
+  await expect.poll(hasGreenFrame).toBe(true);
+  result.navigationFrameKept = true;
   await expect(resourceSwitch).toBeVisible();
   const stage = await attachedPage.locator("#screen-stage").boundingBox();
   const frame = await iframe.boundingBox();

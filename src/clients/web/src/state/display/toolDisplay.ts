@@ -1,4 +1,4 @@
-import { t } from "../../../../shared/core/i18n/index.js";
+import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import type { TimelineItem } from "../timeline/timelineTypes";
 import { isRecord } from "../../utils/jsonDisplay";
 import { truncateDisplayText } from "../../utils/displayText";
@@ -189,7 +189,7 @@ export function isRoutineInternalToolItem(item: AggregatedToolItem): boolean {
   return ROUTINE_INTERNAL_TOOL_NAMES.has(item.toolName);
 }
 
-interface ToolDetails { input: string; result: string }
+interface ToolDetails { input: string; result: string; rawResult?: boolean }
 
 function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
   const names = skillNames(item);
@@ -205,6 +205,7 @@ function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
 }
 
 export interface ToolRowDisplay {
+  toolLabel?: string;
   previewText: string;
   detailsContent: ToolDetails | null;
   download?: WorkspaceFileDownloadTarget;
@@ -214,6 +215,36 @@ export function deriveToolRowDisplay(
   item: AggregatedToolItem,
   includeExpandedContent: boolean,
 ): ToolRowDisplay {
+  const invocationInput = item.toolName === "invoke_extension_tool" ? toolInputRecord(item) : null;
+  if (item.toolName === "list_debug_configurations" ||
+      invocationInput?.tool_name === "list_debug_configurations") {
+    const result = toolResultRecord(item);
+    const state = isRecord(result.state) ? result.state : {};
+    const status = state.status;
+    const statusKey = status === "execution_lost" || status === "reconcile_required"
+      ? "reconcile"
+      : ["idle", "starting", "running", "paused", "stopping", "exited", "failed"].find(value => value === status);
+    const summary = [
+      Array.isArray(state.configurations) ? t("debug.config.count", formatNumber(state.configurations.length)) : "",
+      typeof state.active_configuration_name === "string" ? state.active_configuration_name : "",
+      statusKey ? t(`debug.status.${statusKey}`) : "",
+    ].filter(Boolean).join(" · ");
+    return {
+      toolLabel: t("chat.tool.listDebugConfigurations"),
+      previewText: item.outcomeUnknown ? t("chat.tool.unconfirmed")
+        : item.declared ? t("chat.tool.executionUnavailable")
+        : item.failed || result.ok === false ? compactInline(
+          fieldText(parseJsonRecord(result.error) ?? {}, "message") || fieldText(result, "error")
+            || (!Object.keys(result).length ? item.resultText : ""),
+          80,
+        ) : result.ok === true ? summary : "",
+      detailsContent: includeExpandedContent ? {
+        input: item.inputText ? t("chat.tool.inputBody", item.inputText) : "",
+        result: item.resultText,
+        rawResult: true,
+      } : null,
+    };
+  }
   if (item.outcomeUnknown) {
     return {
       previewText: t("chat.tool.unconfirmed"),
@@ -252,7 +283,7 @@ export function deriveToolRowDisplay(
     };
   }
 
-  const inputRecord = toolInputRecord(item);
+  const inputRecord = invocationInput ?? toolInputRecord(item);
   const path = fieldText(inputRecord, "file_path") || fieldText(inputRecord, "path");
   const names = skillNames(item);
   const prefix = names.length > 0

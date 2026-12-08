@@ -50,7 +50,7 @@ export const threadAttention = {
         stop?.(); stop = undefined;
       } else {
         stop ??= observeTranscript(0, {
-          workspaceId, sessionId: owner.sessionId, threadId: owner.threadId, sessionCacheKey: sessionKey,
+          workspaceId, sessionId: owner.sessionId, threadId: owner.threadId,
         }, {
           newOutput: () => {
             if (!isFocused() && !unread.has(key)) pending.add(key);

@@ -13,45 +13,46 @@ import TooltipButton from "../overlays/TooltipButton";
 
 type ToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
-function toolStatus(item: ToolItem): {
+function toolStatus(item: ToolItem, toolLabel?: string): {
   icon: string;
   label: string;
   className: string;
 } {
+  const name = toolLabel ?? item.toolName;
   if (item.active) {
     return {
       icon: "codicon-loading codicon-modifier-spin",
-      label: t("chat.tool.running", item.toolName),
+      label: t("chat.tool.running", name),
       className: "is-active",
     };
   }
   if (item.incomplete) {
     return {
       icon: "codicon-debug-stop",
-      label: t("chat.tool.incomplete", item.toolName),
+      label: t("chat.tool.incomplete", name),
       className: "is-incomplete",
     };
   }
   if (item.outcomeUnknown) {
     return {
       icon: "codicon-warning",
-      label: t("chat.tool.unknown", item.toolName),
+      label: t("chat.tool.unknown", name),
       className: "is-unknown",
     };
   }
   if (item.failed) {
     return {
       icon: "codicon-error",
-      label: t("chat.tool.failed", item.toolName),
+      label: t("chat.tool.failed", name),
       className: "is-failed",
     };
   }
   if (item.declared) {
-    return { icon: "codicon-tools", label: t("chat.tool.declared", item.toolName), className: "is-declared" };
+    return { icon: "codicon-tools", label: t("chat.tool.declared", name), className: "is-declared" };
   }
   return {
     icon: "codicon-check",
-    label: t("chat.tool.completed", item.toolName),
+    label: toolLabel ?? t("chat.tool.completed", name),
     className: "is-complete",
   };
 }
@@ -84,7 +85,6 @@ function ToolRow({
   const [error, setError] = React.useState<string | null>(null);
   React.useEffect(() => { if (containsTarget) { setError(null); setOpen(true); } }, [navigationTarget, containsTarget, setOpen]);
   const fileReferences = useWorkspaceFileReferenceContext();
-  const status = toolStatus(item);
   const hasMaterializedDetails = Boolean(
     locatedItemId
     || locatedToolId
@@ -100,7 +100,8 @@ function ToolRow({
     : item.responseSources?.some(part => part.projection === "summary");
   const canLoadDetails = Boolean(item.toolCallId && onLoadDetails && hasSummary);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
-  const { previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
+  const { toolLabel, previewText, detailsContent, download } = deriveToolRowDisplay(item, open);
+  const status = toolStatus(item, toolLabel);
   const downloadLabel = download ? t("chat.file.download", download.name) : "";
   React.useEffect(() => {
     if (!open || loading || error || !canLoadDetails || !onLoadDetails || locatedItemId) return;
@@ -116,11 +117,12 @@ function ToolRow({
   return (
     <section ref={element => { focus.root.current = element; locateRef(element); }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
       <div className="chat-tool-actions">
-        <button ref={focus.header}
+        <TooltipButton ref={focus.header}
           type="button"
           className="chat-tool-summary" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
           aria-expanded={open}
           aria-busy={loading}
+          tooltip={toolLabel && hasDetails && !open ? t("chat.tool.viewRawResult") : undefined}
           disabled={!hasDetails}
           onClick={() => void handleClick()}
         >
@@ -133,7 +135,7 @@ function ToolRow({
               aria-hidden="true"
             />
           ) : null}
-        </button>
+        </TooltipButton>
         {download && fileReferences ? <TooltipButton type="button" className="chat-file-reference chat-tool-download"
           tooltip={downloadLabel} aria-label={downloadLabel}
           disabled={downloading} aria-busy={downloading} onClick={async () => {
@@ -165,7 +167,10 @@ function ToolRow({
           </div> : null}
           {detailsContent && (resultSource || detailsContent.result) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}
             data-transcript-pending={resultSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
-            <MarkdownContent value={detailsContent.result} />
+            {detailsContent.rawResult
+              ? detailsContent.result && <pre className="chat-tool-result-raw" role="region"
+                aria-label={t("chat.tool.rawResult")} tabIndex={0}>{detailsContent.result}</pre>
+              : <MarkdownContent value={detailsContent.result} />}
           </div> : null}
           {showRawDetails ? (
             <details className="chat-tool-raw">

@@ -657,8 +657,9 @@ class RolloutExecutionQueueMixin:
     def start_execution_queue(
         self, session_id: str, thread_id: str, *, job_id: str, claim_owner: str,
         claim_generation: int, checkpoint_ns: str = "", completed_execution_id: str | None = None,
-    ) -> None:
+    ) -> tuple[str, int, str] | None:
         """保留 claim 到任务/终态结算；旧 owner 的迟到启动必须失败。"""
+        first_input = None
         with (
             self._storage._lock(thread_id, checkpoint_ns, session_id=session_id),
             self._storage._connect(thread_id, checkpoint_ns, session_id=session_id) as connection,
@@ -695,9 +696,31 @@ class RolloutExecutionQueueMixin:
                     (started_at, started[1], started[0]),
                 )
                 connection.execute("UPDATE database_meta SET history_view_revision=history_view_revision+1 WHERE singleton_id=1")
+                connection.execute(
+                    "UPDATE execution_queue SET human_text_admitted=1 WHERE checkpoint_ns=? AND job_id=? AND EXISTS ("
+                    "SELECT 1 FROM turn_records turn JOIN item_projections p ON p.item_id=turn.root_input_item_id "
+                    "WHERE turn.initial_execution_id=? AND turn.accepted_ingress_id IS NOT NULL "
+                    "AND p.semantic_kind='user_input' AND p.content_length>0)",
+                    (checkpoint_ns, job_id, started[0]),
+                )
+                first = connection.execute(
+                    "SELECT job_id FROM execution_queue WHERE checkpoint_ns=? AND human_text_admitted=1 "
+                    "ORDER BY dispatch_order LIMIT 1", (checkpoint_ns,),
+                ).fetchone()
+                if first == (job_id,):
+                    view_id = self._storage._active_context_view_id(connection, checkpoint_ns)
+                    row = connection.execute(
+                        "SELECT member.logical_item_ordinal,turn.root_input_item_id FROM turn_records turn "
+                        "CROSS JOIN context_membership_items member ON member.item_id=turn.root_input_item_id "
+                        "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
+                        "WHERE turn.turn_id=?", (view_id, started[1]),
+                    ).fetchone()
+                    if row is not None:
+                        first_input = (view_id, *row)
             self._storage._commit_connection(connection)
         if started is not None and started[1] is not None:
             self._storage.notify_thread_task_changed(session_id, thread_id)
+        return first_input
 
     def import_execution_queue(self, session_id: str, thread_id: str,
                                inputs: tuple[tuple[str, ExecutionQueueInput], ...]) -> None:

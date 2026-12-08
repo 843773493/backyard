@@ -1,7 +1,6 @@
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import { getSession } from "../../api/session/sessions";
 import { sessionScopeKey } from "../../state/session/sessionScope";
-import { hasSessionOwner, mergeSessionListPage, replaceSessionMetadata } from "../../state/session/sessions";
+import { mergeSessionListPage } from "../../state/session/sessions";
 import type { AppState } from "../../types/frontend";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import {
@@ -19,37 +18,6 @@ function sessionListsMatch(
     return candidate !== undefined
       && session.session_id === candidate.session_id
       && session.updated_at === candidate.updated_at;
-  });
-}
-
-export async function refreshSessionMetadata(
-  apiPort: number,
-  sessionId: string,
-  workspaceId: string | null,
-  sessionCacheKey: string,
-  setState: SetAppState,
-  announceAutoTitle: boolean = true,
-  signal?: AbortSignal,
-): Promise<void> {
-  const updatedSession = await getSession(apiPort, sessionId, workspaceId, { signal });
-  setState((previous) => {
-    if (signal?.aborted || !hasSessionOwner(previous, sessionId, workspaceId)) return previous;
-    if (workspaceId && previous.currentSessionWorkspaceId !== workspaceId) {
-      return previous;
-    }
-    const next = replaceSessionMetadata(previous, updatedSession, workspaceId);
-    if (next === previous) return previous;
-    next.currentSessionWorkspaceId = workspaceId ?? next.currentSessionWorkspaceId;
-    if (
-      announceAutoTitle
-      && previous.currentSession?.session_id === updatedSession.session_id
-    ) {
-      next.status = `已自动命名会话: ${updatedSession.title}`;
-    }
-    if (workspaceId) {
-      next.sessionGatewayWorkspaceById.set(sessionCacheKey, workspaceId);
-    }
-    return next;
   });
 }
 

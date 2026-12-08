@@ -34,7 +34,7 @@ class _ToolRegistration:
 
 _TOOL_REGISTRATIONS: dict[str, _ToolRegistration] = {
     "list_debug_configurations": _ToolRegistration(
-        description="首次进入调试时调用：返回会话方案、活动方案、断点和最新状态；不要为了取得控制权而重复启动。",
+        description="列出当前 Thread 的 BoxTeam 原生调试方案、活动方案和断点，不查询已附加的工作区运行。",
         input_model=_NoArgumentInput,
         action_name="list_debug_configurations",
     ),
@@ -49,23 +49,27 @@ _TOOL_REGISTRATIONS: dict[str, _ToolRegistration] = {
         action_name="select_debug_run",
     ),
     "create_debug_configuration": _ToolRegistration(
-        description="仅在没有匹配方案时创建并激活具名目标程序调试方案；运行中不能直接切换。",
+        description=(
+            "保存并激活当前 Thread 的 BoxTeam 原生调试配置，不启动程序，不写 .vscode/launch.json。"
+            "已有匹配方案时复用；已附加时先显式解除附加。"
+        ),
         input_model=CreateDebugConfigurationInput,
         action_name="create_debug_configuration",
     ),
     "activate_debug_configuration": _ToolRegistration(
-        description="在没有运行中目标时激活另一套会话调试方案；不会取得或交接控制权。",
+        description="在未附加且 Thread 无活动运行时激活另一套 Thread 调试方案，不启动程序。",
         input_model=DebugConfigurationIdInput,
         action_name="activate_debug_configuration",
     ),
     "delete_debug_configuration": _ToolRegistration(
-        description="删除当前会话中未运行且不再需要的目标程序调试方案。",
+        description="删除当前 Thread 中不再需要的调试方案，不修改工作区方案。",
         input_model=DebugConfigurationIdInput,
         action_name="delete_debug_configuration",
     ),
     "start_debugging": _ToolRegistration(
         description=(
-            "启动目标 JavaScript；已有活动方案时以方案保存的入口、参数、profile 和断点为准。"
+            "启动当前 Thread 的 JavaScript 调试；只想保存配置请用 create_debug_configuration。"
+            "已附加时须先显式解除附加；已有方案时以其保存的入口、参数、profile 和断点为准。"
             "返回后先检查 state.status；启动结果还会列出 invalid_breakpoints，但失效断点不会阻止其他代码运行。"
         ),
         input_model=StartDebuggingInput,
@@ -102,7 +106,7 @@ _TOOL_REGISTRATIONS: dict[str, _ToolRegistration] = {
         action_name="pause_execution",
     ),
     "restart_debugging": _ToolRegistration(
-        description="按当前活动方案重新启动目标程序；不会自动恢复或重定位失效断点，需显式重新设置。",
+        description="按 Thread 活动方案重启目标程序，不支持重启已附加的运行；失效断点需显式重新设置。",
         input_model=_NoArgumentInput,
         action_name="restart_debugging",
     ),
@@ -127,7 +131,10 @@ _TOOL_REGISTRATIONS: dict[str, _ToolRegistration] = {
         action_name="clear_all_breakpoints",
     ),
     "list_breakpoints": _ToolRegistration(
-        description="列出当前调试 session 的权威断点状态；重点查看 relocation_status，不要只看 verified。",
+        description=(
+            "查看断点及运行状态，重点查看 relocation_status。"
+            "已附加时只读取原选中运行（包括仍保留的终态），不切换目标。"
+        ),
         input_model=_NoArgumentInput,
         action_name="list_breakpoints",
     ),
@@ -142,7 +149,7 @@ _TOOL_REGISTRATIONS: dict[str, _ToolRegistration] = {
         action_name="get_variables_values",
     ),
     "evaluate_expression": _ToolRegistration(
-        description="仅在 state.status=paused 时在当前源码上下文求值；可能有副作用，结果进入审计和调试控制台。",
+        description="仅在暂停帧求值；可能有副作用。表达式抛错返回 DEBUG_EVALUATION_FAILED，不要自动重试。",
         input_model=EvaluateExpressionInput,
         action_name="evaluate_expression",
     ),

@@ -323,19 +323,20 @@ class ThreadCreationPublishMixin:
                     raise RuntimeError("fork child 完成证明与精确发布 owner 不一致")
             if row["purpose"] == "fork" and row["admission_intent"] is not None:
                 raise RuntimeError("idle fork child 不得有初始 execution intent")
-            import_details = json.loads(row["request_intent_json"]) if row["purpose"] == "workspace_copy" else {}
+            intent = json.loads(row["request_intent_json"]) if row["request_intent_json"] is not None else {}
             connection.execute(
                 "INSERT INTO thread_catalog (thread_id, kind, created_at, "
                 "graph_id, graph_revision, graph_schema_hash, "
-                "capability_profile_hash, agent_id, model_plan_id, archived_at) "
-                "VALUES (?, 'child', ?, ?, ?, ?, ?, ?, ?, ?)",
+                "capability_profile_hash, agent_id, model_plan_id, archived_at, display_title) "
+                "VALUES (?, 'child', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     child_thread_id,
                     child_created_at_text,
                     *graph_binding.as_tuple(),
                     row["initial_agent_id"],
                     row["initial_model_plan_id"],
-                    import_details.get("archived_at"),
+                    intent.get("archived_at") if row["purpose"] == "workspace_copy" else None,
+                    intent.get("display_title") if row["purpose"] in {"fork", "workspace_copy"} else None,
                 ),
             )
             connection.execute(

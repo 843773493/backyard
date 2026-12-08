@@ -17,6 +17,7 @@ from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     ContextNoticeAnchorDTO,
     ContextNoticeBatchDTO,
+    TranscriptContextNoticesDTO,
     TurnDetailDTO,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
@@ -104,6 +105,25 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 )
         except RolloutNotMaterializedError:
             return TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+
+    def transcript_context_notices(
+        self, session_id: str, thread_id: str, *, execution_id: str,
+        turn_id: str, turn_stream_id: str, event_seq: int, model_call_id: str, recovery: bool,
+    ) -> TranscriptContextNoticesDTO | None:
+        """按已派发的模型调用投影元数据；快照仅回补同执行截至该调用的标记。"""
+        indexed = self._snapshots.read(session_id, thread_id)
+        if indexed is None:
+            return None
+        with indexed.snapshot as snapshot:
+            groups = read_notice_parts(
+                self._context_reader, snapshot, indexed.chain, turn_ids=[], execution_ids=[execution_id],
+                model_call_id=None if recovery else model_call_id, through_model_call_id=model_call_id,
+            )
+            items = groups.get(turn_id)
+            return TranscriptContextNoticesDTO(
+                turn_id=turn_id, turn_stream_id=turn_stream_id, event_seq=event_seq,
+                projection_epoch=indexed.projection_epoch, items=items,
+            ) if items else None
 
     def search_messages(
         self, session_id: str, thread_id: str, request: TurnMessageSearchRequest,

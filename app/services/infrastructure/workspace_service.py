@@ -208,7 +208,7 @@ class WorkspaceService:
 
         def snapshot():
             with self.file_paths.access(path):
-                target_path, display_path = self.file_paths.resolve(path, scope=scope, allow_empty=True)
+                target_path, display_path = self.file_paths.resolve(path, scope=scope)
                 physical = native_io_path(target_path)
                 if not physical.exists():
                     error = FileNotFoundError(f"文件树路径不存在: {display_path or '.'}")
@@ -216,7 +216,7 @@ class WorkspaceService:
                 if not physical.is_dir():
                     error = NotADirectoryError(f"文件树路径不是目录: {display_path or '.'}")
                     raise mark_public_failure(error, str(error))
-                key, _ = owner.directory_key(display_path, scope)
+                key = owner.directory_key_for_uri(display_path)
                 with owner.observation_lock:
                     items, next_key, signature = self._scan_directory(
                         target_path, display_path, scope, resolved_limit, cursor_key,
@@ -270,22 +270,18 @@ class WorkspaceService:
             nonlocal fingerprint, count
             for entry in directory_entries:
                 child = target_path / entry.name
-                if (self._file_operations is not None and self._file_operations.is_staging_change(child)) or is_private(
-                    child, Path(os.path.realpath(child))
-                    if os.name == "nt" or entry.is_symlink() else resolved_directory / entry.name,
-                ):
+                if self._file_operations is not None and self._file_operations.is_staging_change(child):
                     continue
                 node = self._entry_to_file_node(entry, display_path, scope=scope)
-                fingerprint ^= int(digest({field: node[field] for field in ("name", "kind", "size", "modified_at")}), 16)
+                # 目录版本反映成员变化，不因已列出的文件（包括观察账本）更新正文而推进。
+                fingerprint ^= int(digest((node["name"], node["kind"])), 16)
                 count += 1
                 if cursor_key is None or entry_key(node) > cursor_key:
                     yield node
         with (file_access(display_path, "目录扫描"),
-              self.file_paths.private_path_filter(root_uri=display_path) as is_private,
               os.scandir(native_io_path(target_path)) as directory_entries):
-            # 普通 POSIX 成员只拼接本次已解析的父目录；链接及 Windows reparse point 仍完整解析。
             resolved_directory = Path(os.path.realpath(target_path))
-            # 分页 revision 仍消费全部公开成员；响应模型只为当前页构造。
+            # 分页 revision 消费当前文件树的全部可见成员；响应模型只为当前页构造。
             entries = (sorted(observed_entries(directory_entries), key=entry_key) if limit is None
                        else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=entry_key))
             if Path(os.path.realpath(target_path)) != resolved_directory:

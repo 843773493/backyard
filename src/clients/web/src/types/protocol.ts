@@ -127,7 +127,7 @@ export type SessionForkResourceChoice = {
   action: "reuse_reference" | "omit";
 };
 export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
-  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title" | "persistent_task_ids"
+  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title" | "persistent_task_ids" | "naming_intent"
 > & {
   mode: SessionForkMode;
   anchor_mode: "inclusive" | "before";
@@ -138,6 +138,7 @@ export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
   anchor_item_id: string | null;
   title?: string | null;
   persistent_task_ids?: string[];
+  naming_intent?: "after_publish";
 };
 export type SessionForkOrigin = WorkspaceProtocol.SessionForkOriginDTO;
 export type SessionForkSourcePoint = Omit<WorkspaceProtocol.SessionForkSourcePointDTO,

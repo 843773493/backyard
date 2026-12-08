@@ -202,6 +202,7 @@ async def test_unregistered_source_is_rejected_before_body_consumption(
 def test_workspace_skills_prompt_keeps_custom_tools_out_of_skill_list(
     tmp_path,
     monkeypatch,
+    source_seal_case,
 ):
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
     monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
@@ -225,16 +226,17 @@ def test_workspace_skills_prompt_keeps_custom_tools_out_of_skill_list(
             watch_service=WorkspaceFileWatchService(workspace_root=tmp_path),
         ),
     )
-    middleware = WorkspaceSkillsMiddleware(catalog=catalog)
-
-    skill_list = middleware._format_skills_list(
-        [entry.metadata_view() for entry in catalog.entries]
-    )
-
-    assert "test-tool-2" in skill_list
-    assert "/.boxteam/skills/test-tool-2/SKILL.md" not in skill_list
-    assert 'skill_load(name="...")' in skill_list
-    assert "test_tool_2" not in skill_list
+    manager = source_seal_case.manager()
+    middleware = WorkspaceSkillsMiddleware(catalog=catalog, context_source_manager=manager)
+    middleware.before_agent({}, None, {})
+    source, = [
+        item for item in manager.prepare_sources().sources
+        if item.descriptor.source_id == "instruction:skill-catalog"
+    ]
+    assert "- **test-tool-2**: Test skill for custom validation." in source.content
+    assert "/.boxteam/skills/test-tool-2/SKILL.md" not in source.content
+    assert "匹配后调用" not in source.content
+    assert "test_tool_2" not in source.content
     # allowed_tools 已按 4.2 从 Skill context contract 移除。
     assert all(
         "allowed_tools" not in view

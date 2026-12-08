@@ -1,8 +1,9 @@
 import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
+import { constants } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { c as createTar } from "tar";
-import { inspectComponent, sha256File } from "../../packages/launcher/src/configuration/component-files.mjs";
+import { inspectComponent, sha256File, verifyComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import {
   COMPONENT_PROTOCOL, componentObject, componentTargets, manifestObject, readComponentManifest, readSignedObject, sha256,
 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
@@ -57,8 +58,14 @@ async function placeFixed(destination, expected, stage) {
   }
 }
 
-export async function buildComponentRelease({ root, output, target, version, commit }) {
+export async function buildComponentRelease({ root, output, target, version, commit, reuseFrom }) {
   const manifest = { protocol: COMPONENT_PROTOCOL, target, ...componentTargets[target], version, commit, components: [] };
+  // 只读取显式指定的可信本机构建产物，不另存缓存清单或继承旧版发行身份。
+  let previous;
+  if (reuseFrom) {
+    const candidate = JSON.parse(await readFile(path.join(reuseFrom, "manifest.unsigned.json"), "utf8"));
+    previous = readComponentManifest(candidate, target, candidate.version);
+  }
   await mkdir(output, { recursive: true });
   const layout = await componentLayout(root, target);
   for (const id of ["application", "python", "python-dependencies", "node", "chromium", "workbench",
@@ -67,6 +74,25 @@ export async function buildComponentRelease({ root, output, target, version, com
   }
   for (const [id, paths] of layout) {
     const { digest, bytes, stats } = await inspectComponent(root, paths, target);
+    const reusable = previous?.components.find((component) =>
+      component.id === id && component.content_sha256 === digest && component.content_bytes === bytes &&
+      component.paths.length === paths.length && component.paths.every((entry, index) => entry === paths[index]));
+    if (reusable) {
+      // 清单校验已检查 layout 版本与归档地址；还要核实实际保留下来的压缩字节。
+      const source = path.resolve(reuseFrom, reusable.archive);
+      const destination = path.resolve(output, reusable.archive);
+      if (source === destination) {
+        await verifyComponentArchive(source, reusable);
+      } else {
+        await placeFixed(destination, reusable.archive_sha256, async (file) => {
+          await copyFile(source, file, constants.COPYFILE_FICLONE);
+          await verifyComponentArchive(file, reusable);
+        });
+      }
+      console.log(`[component-archive] 复用 ${id} (${reusable.archive_bytes} bytes)`);
+      manifest.components.push(reusable);
+      continue;
+    }
     const temporary = path.join(output, `${id}.${randomUUID()}.part`);
     try {
       await createTar({

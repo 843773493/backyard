@@ -132,10 +132,14 @@ async def test_inspect_frozen_contribution_from_real_dispatched_request(
                  if part["kind"] == "context_notice"]
         assert parts
         assert all(part["context_model_call_id"] == snapshot.model_call_id for part in parts)
-        assert all(part["context_anchor"] == "before_user_message" for part in parts)
         turn = history.json()["data"]["items"][0]
-        assert all(part["context_anchor_ordinal"] == turn["root_logical_item_ordinal"] for part in parts)
         marker = next(part for part in parts if part["context_source_id"] == "agents:workspace")
+        goal = next(part for part in parts if part["context_source_id"] == "instruction:goal-control")
+        assert marker["context_anchor"] == "before_user_message"
+        assert marker["context_anchor_ordinal"] == turn["root_logical_item_ordinal"]
+        assert goal["context_anchor"] == "before_model_call"
+        assert goal["context_anchor_ordinal"] == turn["root_logical_item_ordinal"] + 1
+        assert goal["context_call_order"] == marker["context_call_order"]
         assert marker["source"]["item_id"] is None
         assert marker["text"] == ""
         selected = next(entry for entry in snapshot.selection
@@ -173,6 +177,66 @@ async def test_inspect_frozen_contribution_from_real_dispatched_request(
         ):
             rejected = await notice_client.post(base + "/items/inspect", json=payload)
             assert rejected.status_code == 422, rejected.text
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new-file", "edited-file"])
+async def test_agents_change_marker_follows_the_user_whose_request_consumed_it(
+    recording_runtime_case: RuntimeCase, notice_client: httpx.AsyncClient, existing: bool,
+) -> None:
+    case = recording_runtime_case
+    container = case.runner.container
+    guidance = case.runner.workspace / "AGENTS.md"
+    if existing:
+        guidance.write_text("# AGENTS\n\nCAUSAL_AGENTS_BASE\n", encoding="utf-8")
+    else:
+        guidance.unlink(missing_ok=True)
+    session_id, thread_id = await _session(case.runner)
+    base = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
+
+    async def send(content: str):
+        response = await notice_client.post(base + "/messages", json=with_message_run_operation_id({
+            "message": {"content": content}, "run": {},
+        }))
+        assert response.status_code == 200, response.text
+        result = response.json()["data"]
+        job = container.job_service._jobs[result["job_id"]]
+        await asyncio.wait_for(asyncio.shield(job.task), 20)
+        assert job.status.value == "completed", job.error_message
+        return result["turn_id"]
+
+    with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
+        await send("先建立旧上下文")
+        guidance.write_text("# AGENTS\n\nCAUSAL_AGENTS_UPDATED\n", encoding="utf-8")
+        user_text = "本轮使用新的工作区指引"
+        changed_turn = await send(user_text)
+        snapshot = case.model_dispatches[-1].snapshot
+        wire = snapshot.request_hash_preimage["messages"]
+        user_index = next(index for index, message in enumerate(wire) if message["content"] == user_text)
+        source_index, block = next(
+            (index, block) for index, message in enumerate(wire)
+            if isinstance(message["content"], str) and message["content"].startswith("<context_sources ")
+            for block in parse_root_section(message["content"], tag="context_sources")["sources"]
+            if block["source_identity"] == "agents:workspace" and "CAUSAL_AGENTS_UPDATED" in block["body"]
+        )
+        assert user_index < source_index and wire[source_index]["role"] == "user"
+        assert block["operation"] == ("update" if existing else "activate")
+        assert block["representation"] == ("unified_diff" if existing else "full")
+
+        # 确认后续同版本请求不会复制旧标记；冷历史仍锚定首次消费的那一轮。
+        await send("继续沿用同一版本")
+        response = await notice_client.post(base + "/history", json={"direction": "tail"})
+        assert response.status_code == 200, response.text
+        turns = response.json()["data"]["items"]
+        consuming = next(turn for turn in turns if turn["turn_id"] == changed_turn)
+        matching = [(turn["turn_id"], part) for turn in turns for part in turn["response_items"]
+                    if part["context_source_id"] == "agents:workspace"
+                    and part["context_source_revision"] == block["revision"]]
+        assert len(matching) == 1 and matching[0][0] == changed_turn
+        marker = matching[0][1]
+        assert marker["context_model_call_id"] == snapshot.model_call_id
+        assert marker["context_anchor"] == "before_model_call"
+        assert marker["context_anchor_ordinal"] == consuming["root_logical_item_ordinal"] + 1
+        assert marker["context_call_order"] > 0
 
 
 async def test_pending_reminders_are_displayed_once_at_the_consuming_request(

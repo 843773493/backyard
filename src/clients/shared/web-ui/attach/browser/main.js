@@ -1217,7 +1217,7 @@ async function attach() {
       return;
     }
     if (message.type === "commandResult") {
-      applyState(message.state);
+      // 命令回执可能晚于新文档的状态和画面，不能用回执快照清除当前画面。
       if (!debugPanel.hidden) {
         window.setTimeout(requestDebugSnapshot, 120);
       }

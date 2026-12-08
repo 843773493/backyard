@@ -36,6 +36,7 @@ def context_notice_metadata(
     execution_ids: list[str], limit: int = 128,
     after: tuple[int, int] = (0, -1), call_upper_bound: int | None = None,
     model_call_id: str | None = None, anchor: str | None = None,
+    through_model_call_id: str | None = None,
 ) -> list[ContextNoticeMetadata]:
     if not turn_ids and not execution_ids:
         return []
@@ -45,6 +46,7 @@ def context_notice_metadata(
         "view_id": view_id, "limit": limit + 1,
         "after_call": after[0], "after_plan": after[1], "call_upper_bound": call_upper_bound,
         "model_call_id": model_call_id, "anchor": anchor,
+        "through_model_call_id": through_model_call_id or model_call_id,
     }
     parameters.update({f"turn_{index}": value for index, value in enumerate(turn_ids)})
     parameters.update({f"execution_{index}": value for index, value in enumerate(execution_ids)})
@@ -77,11 +79,15 @@ def _notice_query(scope: str) -> str:
     # contribution 的 binding manifest 是封存元数据，不读取 snapshot_json/DAG。
     # overlay 通过 selection.contribution_id 唯一绑定 backing，不另行枚举来源。
     # 对 context_view_items 使用相关定点子查询；LEFT JOIN 会让 SQLite 物化整个历史 view。
+    # 同轮首派发可同时选择用户前和用户后的来源；以 seal selection 顺序比较真实根输入。
+    # 后置标记留在冻结的输入末端；输出到达只补充身份，不反过来移动边界。
     # 只有本页仍有标记的请求才查输入、输出锚点。
     return """
     WITH bounds AS (
-        SELECT COALESCE(:call_upper_bound, (SELECT MAX(rowid) FROM model_calls
-            WHERE dispatch_state IN ('dispatched','completed','failed'))) AS upper_bound
+        SELECT COALESCE(:call_upper_bound, CASE WHEN :through_model_call_id IS NULL THEN
+            (SELECT MAX(rowid) FROM model_calls WHERE dispatch_state IN ('dispatched','completed','failed'))
+            ELSE (SELECT rowid FROM model_calls WHERE model_call_id=:through_model_call_id
+                  AND dispatch_state IN ('dispatched','completed','failed')) END) AS upper_bound
     ), page_calls AS MATERIALIZED (
         SELECT call.rowid AS call_order, call.model_call_id, call.assembly_id,
             bounds.upper_bound AS call_upper_bound,
@@ -186,6 +192,10 @@ def _notice_query(scope: str) -> str:
     )
     , anchors AS MATERIALIZED (
         SELECT call.model_call_id, root.root_input_item_id,
+            (SELECT input.plan_ordinal FROM context_assembly_selections input
+             WHERE input.assembly_id=call.assembly_id AND input.ref_type='canonical_item'
+               AND input.ref_id=root.root_input_item_id AND input.ref_thread_id=call.thread_id
+               AND input.included=1) AS root_plan_ordinal,
             (SELECT member.logical_item_ordinal FROM context_view_items member
              WHERE member.view_id=:view_id AND member.item_id=root.root_input_item_id) AS root_ordinal,
             (SELECT member.visible FROM context_view_items member
@@ -209,27 +219,28 @@ def _notice_query(scope: str) -> str:
         FROM (SELECT DISTINCT model_call_id FROM changes) changed
         JOIN page_calls call ON call.model_call_id=changed.model_call_id
         LEFT JOIN context_view_turns root ON root.view_id=:view_id AND root.turn_id=call.turn_id
+    ), positioned AS (
+        SELECT candidate.*, anchor.root_input_item_id, anchor.root_ordinal, anchor.output_id,
+            anchor.input_end, anchor.root_visible=1 AND anchor.first_in_turn
+                AND candidate.plan_ordinal<=anchor.root_plan_ordinal AS leads_user
+        FROM changes candidate JOIN anchors anchor ON anchor.model_call_id=candidate.model_call_id
     )
     SELECT candidate.item_id,candidate.item_sequence,
         (SELECT member.logical_item_ordinal FROM context_view_items member
          WHERE member.view_id=:view_id AND member.item_id=candidate.item_id),
         candidate.created_at,candidate.source_id,candidate.kind,
         candidate.model_call_id,candidate.turn_id,candidate.execution_id,
-        CASE WHEN anchor.root_visible=1 AND anchor.first_in_turn
-             THEN anchor.root_input_item_id ELSE anchor.output_id END,
+        CASE WHEN candidate.leads_user THEN candidate.root_input_item_id ELSE candidate.output_id END,
         candidate.assembly_id,candidate.contribution_id,candidate.session_id,candidate.thread_id,
         candidate.source_revision,candidate.content_length,candidate.availability,
-        CASE WHEN anchor.root_visible=1 AND anchor.first_in_turn
-             THEN 'before_user_message' ELSE 'before_model_call' END AS notice_anchor,
-        CASE WHEN anchor.root_visible=1 AND anchor.first_in_turn
-             THEN anchor.root_ordinal ELSE COALESCE(
-               (SELECT output.logical_item_ordinal FROM context_view_items output
-                WHERE output.view_id=:view_id AND output.item_id=anchor.output_id),anchor.input_end,
+        CASE WHEN candidate.leads_user THEN 'before_user_message' ELSE 'before_model_call' END AS notice_anchor,
+        CASE WHEN candidate.leads_user THEN candidate.root_ordinal ELSE COALESCE(
+               candidate.input_end, candidate.root_ordinal+1,
                (SELECT MIN(position.logical_item_ordinal) FROM item_catalog carrier
                 CROSS JOIN context_view_items position WHERE carrier.execution_id=candidate.execution_id
                   AND position.item_id=carrier.item_id AND position.view_id=:view_id AND position.visible=1)) END,
         candidate.plan_ordinal,candidate.call_order,candidate.call_upper_bound
-    FROM changes candidate JOIN anchors anchor ON anchor.model_call_id=candidate.model_call_id
+    FROM positioned candidate
     WHERE (:anchor IS NULL OR notice_anchor=:anchor)
     ORDER BY candidate.call_order,candidate.plan_ordinal LIMIT :limit
     """

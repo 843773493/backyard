@@ -7,6 +7,11 @@ import { disclosureKey } from "../../state/timeline/transcriptNodes";
 /** Workbench 编辑器的可见性；只控制本地阅读 UI 的后台开销。 */
 export const TranscriptVisibilityContext = React.createContext(true);
 
+/** 虚线插入前交由当前编辑器记录位置，DOM 提交后同步恢复。 */
+export const TranscriptInsertionContext = React.createContext<
+  ((row: HTMLElement) => (() => void) | undefined) | null
+>(null);
+
 export interface TranscriptView {
   disclosures: DisclosureOverrides;
   setDisclosure: (key: string, value: boolean, defaultValue: boolean) => void;

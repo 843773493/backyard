@@ -5,6 +5,7 @@ import React from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import type { TurnResponseItem } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
+import { TranscriptInsertionContext } from "./TranscriptViewContext";
 import { ContextNoticeContinuationContext } from "./itemContextMenu";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
@@ -48,12 +49,37 @@ function noticePresentation(notice: TurnResponseItem, taskTrigger: ConversationV
   return named(t("chat.contextNotice.runtimeNotice"));
 }
 
-export function TurnLeadingContext({ parts, taskTrigger }: {
-  parts?: readonly TurnResponseItem[];
+interface LeadingContextProps {
+  groups: ReturnType<typeof contextNoticeGroups>;
   taskTrigger?: ConversationView["taskTrigger"];
+  rowRef?: React.RefObject<HTMLElement | null>;
+}
+
+class LeadingContextCommit extends React.Component<LeadingContextProps, Record<string, never>, (() => void) | null> {
+  static contextType = TranscriptInsertionContext;
+  declare context: React.ContextType<typeof TranscriptInsertionContext>;
+
+  getSnapshotBeforeUpdate(previous: LeadingContextProps) {
+    const { rowRef, groups } = this.props;
+    if (!rowRef?.current || !groups.some(group => !previous.groups.some(old => old.id === group.id))) return null;
+    return this.context?.(rowRef.current) ?? null;
+  }
+
+  componentDidUpdate(_previous: LeadingContextProps, _state: unknown, restore: (() => void) | null) {
+    restore?.();
+  }
+
+  render() {
+    const { groups, taskTrigger } = this.props;
+    return groups.map(group => <ContextNotice key={group.id} notices={group.notices} taskTrigger={taskTrigger} />);
+  }
+}
+
+export function TurnLeadingContext({ parts, taskTrigger, rowRef }: Omit<LeadingContextProps, "groups"> & {
+  parts?: readonly TurnResponseItem[];
 }): React.ReactNode {
-  return contextNoticeGroups(parts ?? [], "before_user_message")
-    .map(group => <ContextNotice key={group.id} notices={group.notices} taskTrigger={taskTrigger} />);
+  return <LeadingContextCommit taskTrigger={taskTrigger} rowRef={rowRef}
+    groups={contextNoticeGroups(parts ?? [], "before_user_message")} />;
 }
 
 /** 悬停、菜单及展开仅消费元数据；只有明确复制／查看动作读取冻结正文。 */

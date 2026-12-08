@@ -465,14 +465,21 @@ async def _proxy_workspace_request(
             require_federation_capability(request, auth, "read")
     capture_route = segments[:3] == ["workspace", "files", "browser-captures"]
     file_observation = segments == ["workspace", "files", "events"] or (capture_route and request.method == "GET")
+    file_browse = segments[:2] == ["workspace", "files"] and (
+        (request.method in {"GET", "HEAD"} and segments[2:] in ([], ["content"], ["raw"]))
+        or (request.method == "POST" and segments[2:] == ["references"])
+    )
     file_receipt = segments == ["workspace", "files", "operations"]
     file_mutation = (
-        segments[:2] == ["workspace", "files"] and segments[2:] in (["entries"], ["copy"], ["paste"])
+        segments[:2] == ["workspace", "files"] and (
+            segments[2:] in (["entries"], ["copy"], ["paste"], ["relocations"])
+            or request.method == "PUT" and segments[2:] == ["content"]
+        )
         or capture_route and request.method == "DELETE"
     )
     if auth is not None and (file_observation or file_receipt or file_mutation):
         require_federation_capability(request, auth, "file_write" if file_mutation else "read")
-    if file_download and auth is not None:
+    if (file_download or file_browse) and auth is not None:
         require_federation_capability(request, auth, "read")
     attachment_source = file_transfer and segments[3:] == ["attachments", "from-file"]
     attachment_result = file_transfer and "x-boxteam-attachment-result-key" in request.headers

@@ -519,7 +519,9 @@ class SessionService:
         selected.session_node_revision = node.node_revision
         selected.thread_catalog_revision = control.get_thread_catalog_revision()
         selected.session_archived_at = datetime.fromisoformat(node.archived_at) if node.archived_at else None
-        archived_at = control.thread_archive_state(thread_id)["archived_at"]
+        thread = control.thread_archive_state(thread_id)
+        selected.display_title = thread["display_title"]
+        archived_at = thread["archived_at"]
         selected.archived_at = datetime.fromisoformat(archived_at) if archived_at else None
         session_operation = self._path_resolver.catalog_store.session_archive_operation(node.node_id)
         if session_operation is not None:
@@ -832,9 +834,7 @@ class SessionService:
                         member["subagent_type"] if member is not None else None
                     ),
                     title=(
-                        member["title"] if member is not None else
-                        json.loads(fork.request_intent_json)["display_title"]
-                        if fork is not None and fork.request_intent_json is not None else None
+                        member["title"] if member is not None else thread.title
                     ),
                     collaboration_state=(member["state"] if member is not None else None),
                     admission_state=(intent.state if intent is not None else None),
@@ -933,6 +933,7 @@ class SessionService:
                 session.model_dump(mode="json", exclude={"operation_id"})
                 if key is not None else None
             ),
+            first_message_naming=True,
         )
 
     async def prepare_context_fork(
@@ -1053,6 +1054,7 @@ class SessionService:
         parent_node_id: str | None = None,
         idempotency_key: str | None = None,
         request_intent: dict[str, object] | None = None,
+        first_message_naming: bool = False,
     ) -> SessionCreatedDTO:
         idempotency_key = idempotency_key or f"session-{create_uuid_hex()}"
         async with self._creation_operations.lock_for(idempotency_key):
@@ -1074,6 +1076,7 @@ class SessionService:
                     idempotency_key=idempotency_key, title=title, title_source=title_source,
                     agent_id=agent_id, parent_session_id=parent_session_id, generation_origin=generation_origin,
                     parent_node_id=parent_node_id, request_intent=request_intent,
+                    first_message_naming=first_message_naming,
                 )
             try:
                 result = await self._creation_service.publish_prepared(record)
@@ -1110,6 +1113,7 @@ class SessionService:
         purpose: SessionCreationPurpose = "normal",
         request_intent: dict[str, object] | None = None,
         fork_delivery_request_id: str | None = None,
+        first_message_naming: bool = False,
     ) -> SessionCreationRecord:
         if self._config_service is None:
             raise RuntimeError("SessionService 未绑定 ConfigService")
@@ -1170,6 +1174,7 @@ class SessionService:
                 "current_agent_id": resolved_agent_id,
                 "current_model_plan_id": model_plan_id,
                 "context_source_session_id": context_source_session_id,
+                **({"first_message_naming": True} if first_message_naming else {}),
             },
         )
 

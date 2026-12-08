@@ -164,26 +164,6 @@ def _path_error(
     )
 
 
-def _runtime_path_error(tool_name: str, relative_path: str) -> ValueError:
-    return ValueError(
-        f"{tool_name} 禁止访问工作区运行时目录: {relative_path!r}。"
-        " .boxteam 由系统管理，不能用于普通源码搜索或读写；"
-        "Skill 文件应通过已公布的资源 URI 读取；激活使用 skill_load。"
-    )
-
-
-def _validate_model_path(
-    tool_name: str,
-    relative_path: str,
-) -> str:
-    parts = PurePosixPath(relative_path).parts
-    if not parts or parts[0] != ".boxteam":
-        return relative_path
-    raise _runtime_path_error(tool_name, relative_path)
-
-
-
-
 def _read_navigation_message(
     result: ResourceNavigationResultDTO, runtime: ToolRuntime[None, FilesystemState], max_response_bytes: int,
 ) -> ToolMessage:
@@ -235,8 +215,6 @@ def _validate_glob_pattern(pattern: str) -> None:
     normalized = pattern.replace("\\", "/")
     if ".." in PurePosixPath(normalized).parts:
         raise ValueError("glob 模式不能包含越界路径段")
-    if ".boxteam" in PurePosixPath(normalized).parts or ".boxteam/" in normalized:
-        raise _runtime_path_error("glob", pattern)
 
 
 def configure_workspace_filesystem_tools(
@@ -333,7 +311,6 @@ def configure_workspace_filesystem_tools(
     def authorize_write(uri: str) -> None:
         parsed = parse_resource_uri(uri)
         relative = "/".join(parsed.tail_segments[1:])
-        _validate_model_path("write_file", relative)
         if _check_fs_permission(middleware._permissions, "write", "/" + relative) == "deny":
             raise ResourceUriResolveError("capability_denied", "文件目标被当前工具写入规则拒绝")
 

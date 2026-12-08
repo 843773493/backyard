@@ -3,7 +3,6 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createZipArchive } from '../archives/zip.mjs';
 
 const outputRoot = path.resolve('out/tests/packaging/electron/package');
 const runId = randomUUID();
@@ -16,6 +15,7 @@ function fixture(scenario, platform = process.platform, installerFailure = false
   const artifacts = path.join(outputRoot, 'artifacts', runId, scenario);
   const output = path.join(workspace, '发布 with spaces %&');
   const bundle = path.join(output, 'bundles', 'BoxTeam 中文.app');
+  const standaloneStage = path.join(workspace, 'standalone-stage');
   mkdirSync(artifacts, { recursive: true });
   const json = (relative, value) => {
     const file = path.join(workspace, relative);
@@ -43,9 +43,9 @@ mock.module('@electron/packager', () => ({ packager: async (options) => {
   if (options.icon !== ${JSON.stringify(icon)}) throw new Error('没有使用本平台品牌图标');
   return [${JSON.stringify(bundle)}];
 } }));
-await import(${JSON.stringify(new URL('../archives/zip.mjs', import.meta.url).href)});
 Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
-process.argv = [process.execPath, ${JSON.stringify(entry)}, '--project-root', ${JSON.stringify(workspace)}, '--output-root', ${JSON.stringify(output)}];
+process.argv = [process.execPath, ${JSON.stringify(entry)}, '--project-root', ${JSON.stringify(workspace)}, '--output-root', ${JSON.stringify(output)},
+  ...${JSON.stringify(platform === 'win32' ? ['--standalone-stage', standaloneStage] : [])}];
 await import(${JSON.stringify(entry)});
 `);
   function run(label, command, environment = process.env) {
@@ -60,7 +60,7 @@ await import(${JSON.stringify(entry)});
     expect(result.signal).toBeNull();
     return result;
   }
-  return { workspace, artifacts, output, bundle, run,
+  return { workspace, artifacts, output, bundle, standaloneStage, run,
     package() { return run('package', [process.execPath, driver], { ...process.env, PATH: '', ...(nsis ? { BOXTEAM_NSIS_BIN: nsis } : {}) }); },
   };
 }
@@ -125,14 +125,13 @@ test('bundle 缺失时归档失败，不能生成摘要或成功清单', () => {
   expect(() => readFileSync(`${archive}.sha256`)).toThrow();
 });
 
-test.skipIf(!nsis)('Windows 安装器合并本机 runtime，构建失败则不发布成功清单', async () => {
+test.skipIf(!nsis)('Windows 安装器直接使用源 runtime 目录，构建失败则不发布成功清单', () => {
   for (const failure of [false, true]) {
     const probe = fixture(`windows-installer-${failure}`, 'win32', failure);
     mkdirSync(probe.bundle, { recursive: true });
     writeFileSync(path.join(probe.bundle, 'boxteam.exe'), 'MZ application fixture');
     if (failure) writeFileSync(path.join(probe.output, 'release.json'), '{"version":"stale"}');
-    const runtimeOutput = path.join(probe.output, 'runtime');
-    const runtimePackage = path.join(runtimeOutput, 'boxteam-runtime-windows-x64-1.2.3');
+    const runtimePackage = path.join(probe.standaloneStage, 'boxteam-runtime-windows-x64-1.2.3');
     mkdirSync(path.join(runtimePackage, 'runtime'), { recursive: true });
     const installerIcon = path.join(runtimePackage, 'runtime/application/resources/branding/icon.ico');
     mkdirSync(path.dirname(installerIcon), { recursive: true });
@@ -140,9 +139,6 @@ test.skipIf(!nsis)('Windows 安装器合并本机 runtime，构建失败则不�
 
     writeFileSync(path.join(runtimePackage, 'BoxTeam.exe'), 'MZ launcher fixture');
     writeFileSync(path.join(runtimePackage, 'runtime/runtime-manifest.json'), JSON.stringify({ version: '1.2.3' }));
-    const archive = path.join(runtimeOutput, 'standalone.zip');
-    await createZipArchive(runtimePackage, archive);
-    writeFileSync(path.join(runtimeOutput, 'build-result.json'), JSON.stringify({ version: '1.2.3', standalone_assets: [{ path: archive }] }));
     const result = probe.package();
     if (failure) {
       expect(result.status).not.toBe(0);
@@ -157,6 +153,7 @@ test.skipIf(!nsis)('Windows 安装器合并本机 runtime，构建失败则不�
     expect(path.basename(installer)).toBe(`boxteam-desktop-windows-${process.arch}-1.2.3-setup.exe`);
     expect(sha256).toBe(createHash('sha256').update(readFileSync(installer)).digest('hex'));
     expect(readFileSync(`${installer}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(installer)}\n`);
+    expect(readFileSync(path.join(runtimePackage, 'runtime/desktop/boxteam.exe'), 'utf8')).toBe('MZ application fixture');
   }
 });
 

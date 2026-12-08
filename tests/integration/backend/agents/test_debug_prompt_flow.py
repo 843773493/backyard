@@ -13,6 +13,7 @@ import pytest
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.core.path_utils import get_session_path_resolver
 from app.core.workspace_identity import read_workspace_id
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
     NodeDebugSessionManifestDTO,
@@ -151,6 +152,68 @@ async def test_corrupt_debug_storage_http_errors_keep_owner_without_native_locat
 
 
 @pytest.mark.asyncio
+async def test_save_boxteam_debug_configuration_without_starting(
+    scripted_client: httpx.AsyncClient,
+    integration_workspace_root_path: str,
+    scripted_model_replay: ScriptedModelState,
+) -> None:
+    workspace_root = Path(integration_workspace_root_path)
+    entry = workspace_root / "save-config-only.mjs"
+    entry.write_text("console.log('not run by the save-only test');\n", encoding="utf-8")
+    state = scripted_model_replay
+    state.fixture_path = entry.name
+    state.working_directory = "."
+    created = await scripted_client.post("/api/v1/sessions", json={"title": "只保存调试配置"})
+    assert created.status_code == 200, created.text
+    session_id = created.json()["data"]["session_id"]
+    thread_id = await _session_main_thread_id(scripted_client, session_id)
+    _plan_debug_calls(state, session_id, thread_id, save_only=True)
+    state.control.release(state.call_ids[1], "model.response_ready")
+    submitted = await scripted_client.post(
+        f"/api/v1/sessions/{session_id}/messages",
+        json=with_message_run_operation_id({
+            "message": {"content": f"给 {entry.name} 保存一个 BoxTeam 调试配置，不要运行。"},
+            "run": {"mode": "single_agent", "agent_id": "default"},
+        }),
+    )
+    assert submitted.status_code == 200, submitted.text
+    job = await wait_for_job_done(scripted_client, submitted.json()["data"]["job_id"], max_attempts=120)
+    assert job["status"] in {"completed", "succeeded"}, job
+    skill_source, = [
+        source for message in state.requests[1]["messages"]
+        if isinstance(content := message.get("content"), str) and content.startswith("<context_sources ")
+        for source in parse_source_blocks(content)
+        if source.source_kind == "skill" and source.name == "debugging"
+    ]
+    skill_message = skill_source.body
+    assert isinstance(skill_message, str)
+    assert "只保存调试配置" in skill_message
+    assert "不要调用 `start_debugging`" in skill_message
+    assert '"tool_name":"create_debug_configuration"' in skill_message
+    assert "`search_tools(" in skill_message and "`input_schema`" in skill_message
+    assert '"arguments_schema"' not in skill_message
+    assert ".boxteam" not in skill_message
+
+    traces = await scripted_client.get(f"/api/v1/sessions/{session_id}/traces")
+    assert traces.status_code == 200, traces.text
+    calls = [get_trace_payload(trace) for trace in traces.json()["data"]["items"] if trace["type"] == "tool_call_end"]
+    assert [call.get("tool_name") for call in calls] == [
+        "skill_load", "list_debug_configurations", "create_debug_configuration",
+    ]
+    receipt = json.loads(str(calls[-1]["result"]))
+    assert receipt["ok"] is True and receipt["created_configuration"]["scope"] == "thread"
+    debug_state = await _wait_for_debug_status(
+        scripted_client, session_id=session_id, thread_id=thread_id, expected="idle",
+    )
+    assert debug_state["thread_id"] == thread_id
+    assert debug_state["active_configuration_id"] == receipt["created_configuration"]["configuration_id"]
+    assert debug_state["script_path"] == entry.name
+    assert debug_state["run_id"] is None and debug_state["pid"] is None
+    assert debug_state["breakpoints"] == []
+    assert not (workspace_root / ".vscode" / "launch.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_prompt_drives_agent_debug_tools_through_real_backend(
     scripted_client: httpx.AsyncClient,
     integration_workspace_root_path: str,
@@ -183,9 +246,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
     assert "先看状态再行动" in skill_text
     assert "invalid_breakpoints" in skill_text
     assert "不需要先交接控制权" in skill_text
-    assert "先用 `read_file` 读取 `.boxteam/bundled-skills/debugging/SKILL.md`" not in skill_text
-    assert "普通 `read_file` 可读取 Skill 包文件" in skill_text
-    assert "读取不会激活或追踪来源，不能代替 `skill_load`" in skill_text
+    assert ".boxteam" not in skill_text
 
     create_response = await scripted_client.post(
         "/api/v1/sessions",
@@ -222,6 +283,9 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         skill_content = json.dumps(skill_request, ensure_ascii=False)
         assert "# 源码调试工具" in skill_content
         assert "invoke_extension_tool" in skill_content
+        assert "只保存调试配置" in skill_content
+        assert "BoxTeam 原生 Thread 调试配置" in skill_content
+        assert "不以 `.vscode/launch.json` 代替" in skill_content
     finally:
         state.control.release(state.call_ids[1], "model.response_ready")
     job = await wait_for_job_done(scripted_client, job_id, max_attempts=120)
@@ -346,6 +410,11 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         ):
             assert private_field not in serialized, (name, private_field)
     start_state = decoded_results["start_debugging"]["state"]
+    created = decoded_results["create_debug_configuration"]["created_configuration"]
+    assert created == {
+        "scope": "thread", "name": "计数流程调试", "configuration_id": start_state["active_configuration_id"],
+    }
+    assert not (workspace_root / ".vscode" / "launch.json").exists()
     assert start_state["status"] == "paused", start_state
     assert start_state["call_stack"], start_state
     evaluation_state = decoded_results["evaluate_expression"]["state"]

@@ -87,17 +87,13 @@ def _adopt_verified_file(source: str | Path, target: str | Path) -> None:
         shutil.copy2(source, target)
 
 
-def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
-               source: Path | None, kind: str, adoption_manifest: dict | None = None) -> tuple[Path, dict]:
+def prepare_stage_root(stage_root: Path, *, operation_id: str, request_hash: str) -> Path:
     stage_root = native_io_path(stage_root)
-    source = native_io_path(source) if source is not None else None
     marker = {"operation_id": operation_id, "request_hash": request_hash}
     if stage_root.exists():
         marker_path = stage_root / "owner.json"
         if not marker_path.is_file() or marker_path.read_text(encoding="utf-8") != canonical_json(marker):
             raise FileEffectUnverifiedError(f"原 staging 缺少精确 owner 证明: {stage_root}")
-        # 只有本 operation 已登记、尚未发布的 staging 可以重建。
-        shutil.rmtree(stage_root / "entry", ignore_errors=False) if (stage_root / "entry").is_dir() else (stage_root / "entry").unlink(missing_ok=True)
     else:
         stage_root.mkdir()
         with (stage_root / "owner.json").open("x", encoding="utf-8") as output:
@@ -106,7 +102,19 @@ def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
             os.fsync(output.fileno())
         fsync_directory(stage_root)
         fsync_directory(stage_root.parent)
-    entry = stage_root / "entry"
+    return stage_root / "entry"
+
+
+def stage_step(*, stage_root: Path, operation_id: str, request_hash: str,
+               source: Path | None, kind: str, adoption_manifest: dict | None = None) -> tuple[Path, dict]:
+    entry = prepare_stage_root(stage_root, operation_id=operation_id, request_hash=request_hash)
+    stage_root = entry.parent
+    source = native_io_path(source) if source is not None else None
+    # 只有本 operation 已登记、尚未发布的 staging 可以重建。
+    if entry.is_dir():
+        shutil.rmtree(entry)
+    else:
+        entry.unlink(missing_ok=True)
     if source is None:
         if kind == "directory":
             entry.mkdir()

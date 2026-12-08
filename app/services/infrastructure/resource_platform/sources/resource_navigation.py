@@ -12,7 +12,6 @@ import os
 import stat
 import time
 from collections.abc import Callable, Iterator
-from contextlib import nullcontext
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -346,14 +345,8 @@ class ResourceNavigation:
             from app.services.infrastructure.resource_platform.sources.resource_file_query import (
                 execute_query,
             )
-            private_paths = (self._file_paths.private_path_filter(root_uri=parsed.display_uri)
-                             if parsed.kind in {"files", "attachments"} else nullcontext(None))
-            try:
-                with private_paths as is_private:
-                    result = execute_query(self, parsed, node, request, deadline, gateway_id=gateway_id, root=root, path=path,
-                        is_private=is_private, excluded=excluded, subtrees=subtrees)
-            except ForbiddenError as error:
-                raise ResourceUriResolveError("capability_denied", "私有存储只允许由业务 owner 访问") from error
+            result = execute_query(self, parsed, node, request, deadline, gateway_id=gateway_id, root=root, path=path,
+                excluded=excluded, subtrees=subtrees)
             return self._response(result, request, deadline)
         # 输出页预算不改变查询身份；扫描、读取、匹配选项及原文件观察仍绑定续点。
         binding = hashlib.sha256(json.dumps(
@@ -368,38 +361,30 @@ class ResourceNavigation:
         response_bytes = self._size(ResourceNavigationResultDTO(
             node=node, truncated=True, next_cursor=cursor_reserve, truncation_reason="response_byte_limit",
         ))
-        private_paths = (self._file_paths.private_path_filter(root_uri=parsed.display_uri)
-                         if parsed.kind in {"files", "attachments"} else nullcontext(None))
-        try:
-            # 作用域由当前同步请求持有；即使小页提前返回，也在返回前重核根。
-            # _walk 仍按需分类，不能为一页少量结果预先 realpath 整个目录。
-            with private_paths as is_private:
-                for child_node, position in self._search_items(root, children, parsed, node, request, deadline, excluded, subtrees, resume, is_private):
-                    if node.canonical_uri is not None:
-                        # 扫描的子段直接来自真实目录项；只复用本次根的规范拼写，不逐文件重查。
-                        child_node = child_node.model_copy(update={
-                            "canonical_uri": node.canonical_uri + child_node.uri[len(node.uri):],
-                        })
-                    entry_bytes = 0 if child_node.uri in seen else len(child_node.model_dump_json().encode()) + 1
-                    reason = "entry_limit" if len(entries) == request.limit else (
-                        "response_byte_limit" if response_bytes + entry_bytes > request.max_response_bytes else None
-                    )
-                    if reason is not None:
-                        if not entries:
-                            raise ResourceFileOperationError("output_limit_exceeded", "响应预算不足以容纳一个文件节点及续页凭据", reason="response_byte_limit")
-                        # 续点指向首条未交付项；页预算不能推进越过该命中。
-                        cursor = self._encode_cursor(binding, position)
-                        result = ResourceNavigationResultDTO(node=node, entries=tuple(entries),
-                            truncated=True, next_cursor=cursor, truncation_reason=reason)
-                        break
-                    if child_node.uri not in seen:
-                        entries.append(child_node)
-                        seen.add(child_node.uri)
-                    response_bytes += entry_bytes
-                else:
-                    result = ResourceNavigationResultDTO(node=node, entries=tuple(entries))
-        except ForbiddenError as error:
-            raise ResourceUriResolveError("capability_denied", "私有存储只允许由业务 owner 访问") from error
+        for child_node, position in self._search_items(root, children, parsed, node, request, deadline, excluded, subtrees, resume):
+            if node.canonical_uri is not None:
+                # 扫描的子段直接来自真实目录项；只复用本次根的规范拼写，不逐文件重查。
+                child_node = child_node.model_copy(update={
+                    "canonical_uri": node.canonical_uri + child_node.uri[len(node.uri):],
+                })
+            entry_bytes = 0 if child_node.uri in seen else len(child_node.model_dump_json().encode()) + 1
+            reason = "entry_limit" if len(entries) == request.limit else (
+                "response_byte_limit" if response_bytes + entry_bytes > request.max_response_bytes else None
+            )
+            if reason is not None:
+                if not entries:
+                    raise ResourceFileOperationError("output_limit_exceeded", "响应预算不足以容纳一个文件节点及续页凭据", reason="response_byte_limit")
+                # 续点指向首条未交付项；页预算不能推进越过该命中。
+                cursor = self._encode_cursor(binding, position)
+                result = ResourceNavigationResultDTO(node=node, entries=tuple(entries),
+                    truncated=True, next_cursor=cursor, truncation_reason=reason)
+                break
+            if child_node.uri not in seen:
+                entries.append(child_node)
+                seen.add(child_node.uri)
+            response_bytes += entry_bytes
+        else:
+            result = ResourceNavigationResultDTO(node=node, entries=tuple(entries))
         return self._response(result, request, deadline)
 
     def _navigate_owned_file(
@@ -473,10 +458,9 @@ class ResourceNavigation:
         self, root: Path, children: tuple[str, ...], parsed: ParsedResourceUri,
         node: ResourceNavigationNodeDTO, request: ResourceNavigationRequest, deadline: float,
         excluded: frozenset[FileEntryIdentity], subtrees: frozenset[FileEntryIdentity], resume: SearchPosition,
-        is_private: Callable[[Path, Path], bool] | None,
     ) -> Iterator[tuple[ResourceNavigationNodeDTO, SearchPosition]]:
-        path = self._contained(root, children, parsed, is_private)
-        candidates = self._walk(root, children, parsed, request, deadline, subtrees, is_private) if node.resource_shape == "directory" else iter(((parsed, path, FileObservation(self._stat(path)), _entry_identity(root.joinpath(*children), path)),))
+        path = self._contained(root, children, parsed)
+        candidates = self._walk(root, children, parsed, request, deadline, subtrees) if node.resource_shape == "directory" else iter(((parsed, path, FileObservation(self._stat(path)), _entry_identity(root.joinpath(*children), path)),))
         root_stat = path.stat()
         prefix = hashlib.sha256(str((root_stat.st_dev, root_stat.st_ino, root_stat.st_mtime_ns)).encode())
         prefix_checked = not resume.prefix
@@ -587,7 +571,6 @@ class ResourceNavigation:
     def _walk(
         self, root: Path, children: tuple[str, ...], parsed: ParsedResourceUri,
         request: ResourceNavigationRequest, deadline: float, subtrees: frozenset[FileEntryIdentity],
-        is_private: Callable[[Path, Path], bool] | None,
     ) -> Iterator[tuple[ParsedResourceUri, Path, FileObservation, FileEntryIdentity]]:
         pending: list[tuple[tuple[str, ...], IgnoreScope | None]] = [(children, None)]
         visited: set[Path] = set()
@@ -600,7 +583,7 @@ class ResourceNavigation:
             if not candidate.exists() and not candidate.is_symlink():
                 return None
             check_navigation_deadline(deadline)
-            file = self._contained(root, parts, parsed, is_private)
+            file = self._contained(root, parts, parsed)
             before = self._stat(file)
             if not stat.S_ISREG(before[2]):
                 raise ResourceFileOperationError("execution_failed", "ignore 规则不是普通文件", reason="invalid_ignore_file")
@@ -616,7 +599,7 @@ class ResourceNavigation:
         while pending:
             check_navigation_deadline(deadline)
             relative, scope = pending.pop()
-            directory = self._contained(root, relative, parsed, is_private)
+            directory = self._contained(root, relative, parsed)
             if directory in visited:
                 continue
             visited.add(directory)
@@ -661,13 +644,10 @@ class ResourceNavigation:
                 child_path = Path(os.path.realpath(child.path)) if linked else child_entry
                 if subtrees and _entry_identity(entry_path, child_path) in subtrees:
                     continue
-                # 私有筛选与后续归属判定消费同一次实际路径解析。
-                if is_private is not None and is_private(child_entry, child_path):
-                    continue
                 if scope is not None and scope.excludes(child_parts, child.is_dir()):
                     continue
                 if linked:
-                    child_path = self._contained(root, child_parts, parsed, is_private)
+                    child_path = self._contained(root, child_parts, parsed)
                 metadata = self._stat(child)
                 if not (stat.S_ISDIR(metadata[2]) or stat.S_ISREG(metadata[2])):
                     raise ResourceUriResolveError("capability_denied", "资源只公布普通文件与目录")
@@ -722,7 +702,7 @@ class ResourceNavigation:
             try:
                 root, _uri = self._file_paths.resolve(root_uri)
             except ForbiddenError as error:
-                raise ResourceUriResolveError("capability_denied", "私有存储只允许由业务 owner 访问") from error
+                raise ResourceUriResolveError("capability_denied", str(error)) from error
             return root, parsed.tail_segments[1:]
         if parsed.kind == "agent-spec" and parsed.scope == "workspace" and self._workspace_root is not None:
             return self._workspace_root, ("AGENTS.md",)
@@ -756,8 +736,7 @@ class ResourceNavigation:
             raise ResourceUriResolveError("capability_denied", "Skill 固定根越出 owner 边界")
         return collection
 
-    def _contained(self, root: Path, children: tuple[str, ...], parsed: ParsedResourceUri,
-                   is_private: Callable[[Path, Path], bool] | None = None) -> Path:
+    def _contained(self, root: Path, children: tuple[str, ...], parsed: ParsedResourceUri) -> Path:
         resolved_root = _resolve_path(root)
         if resolved_root != root:
             raise ResourceUriResolveError("capability_denied", "固定资源根已被符号链接替换")
@@ -765,16 +744,10 @@ class ResourceNavigation:
         if not path.is_relative_to(resolved_root):
             raise ResourceUriResolveError("capability_denied", "文件节点越出已公布根")
         try:
-            if parsed.kind == "files":
-                target = resolved_root.joinpath(*children)
-                if is_private is None:
-                    self._file_paths.require_public_path(target)
-                elif is_private(target, path):
-                    raise ForbiddenError("私有存储只允许由业务 owner 访问")
-            elif parsed.kind == "attachments":
+            if parsed.kind == "attachments":
                 self._file_paths.require_access(resolved_root.joinpath(*children), root_uri=file_uri_root(parsed.display_uri))
         except ForbiddenError as error:
-            raise ResourceUriResolveError("capability_denied", "私有存储只允许由业务 owner 访问") from error
+            raise ResourceUriResolveError("capability_denied", str(error)) from error
         for depth in range(1, len(children)):
             ancestor = resolved_root.joinpath(*children[:depth])
             if ancestor.exists() and not ancestor.is_dir():

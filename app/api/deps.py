@@ -83,6 +83,7 @@ from app.services.orchestration.execution_step.approval import ToolApprovalServi
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from app.services.orchestration.session_stop import SessionStopService
+from app.services.orchestration.session_title_service import SessionTitleService
 from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
 )
@@ -111,6 +112,7 @@ class _AppContainerProtocol(Protocol):
     persistent_task_runtime: PersistentTaskRuntime
     persistent_task_service: PersistentTaskService
     session_stop_service: SessionStopService
+    session_title_service: SessionTitleService
     session_skill_untrack_service: SessionSkillUntrackService
     session_context_fork_service: SessionContextForkService
     session_turn_replay_service: SessionTurnReplayService
@@ -382,6 +384,10 @@ def get_session_resource_service(request: Request) -> SessionResourceService:
 
 def get_session_service(request: Request) -> SessionService:
     return _require_service(request, "session_service", SessionService, "SessionService 尚未在应用启动阶段初始化")
+
+
+def get_session_title_service(request: Request) -> SessionTitleService:
+    return _require_service(request, "session_title_service", SessionTitleService, "SessionTitleService 尚未在应用启动阶段初始化")
 
 
 def get_session_context_fork_service(request: Request) -> SessionContextForkService:

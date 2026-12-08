@@ -82,7 +82,7 @@ history/restore 在消费 selection 前必须校验每个 ToolSetRef 的 `tool_s
 
 系统 SHALL 以完整 Turn 作为默认加载和分页单位。Turn 必须由 `TurnRecord.root_input_item_id` 表示它已接受的任务输入起点；真实任务根、显式 steer 的独立非 root 输入、工具活动和最终状态 MUST 保持在同一个 Turn 中。历史顺序使用当前 context view 的 `logical_turn_ordinal`，不使用会跨 branch/view 保持不变的全局 `turn_ordinal` 重排；root lookup 必须沿 view fork lineage 解析到同一个 TurnRecord。`pending_next_turn` runtime notice、request-only prompt、缓存保持型 source delta 和其它仅上下文输入不得创建 Turn、占用 root 或把一个 Turn 拆成独立分页项；overlay 正文只通过按需的 assembly/provenance 详情查看；默认历史允许返回不含正文的上下文存在性标记，标记关联实际请求边界且不占用 Turn、用户输入或活动计数。
 
-存在性标记的展示锚点 SHALL 与任务根分离：首次派发的 System Prompt／初始内部用户角色注入标记位于 transcript 起点、第一个实际使用它的 Turn 根之前；打断提醒实际被后续请求使用后的标记位于后续实际使用它的新任务输入之前。标记属于原历史页的 metadata，不创建更早的伪 Turn，不因提醒产生于旧 execution 就归回旧轮次，也不只挂在 assistant response 内部。实时与纯历史加载遵守同一锚点；未派发使用的 pending 提醒不冒充已使用上下文。
+存在性标记是原历史页的 metadata，展示锚点不占用真实任务根；其因果位置 MUST 遵守 `context-history-markers` 的封存选择和历史视图顺序。请求在任务根前选入的初始来源或打断提醒才显示在该根之前，根之后选入的来源不得前移，首个请求也不例外。历史分页、实时投影、折叠和输出提交不得改变标记相对于原消息的位置。不创建伪 Turn，不因提醒产生于旧 execution 就归回旧轮次；未派发使用的 pending 提醒不冒充已用上下文。
 
 完整 Turn 分页指保留真实 Turn 分组边界，不要求重新展示选定 view 已隐藏的成员。某 Turn 仍有可见 canonical 成员时，root 可仅保留为 hidden backing identity/排序坐标，summary/detail 只返回选中可见正文；不得因 root hidden 遗漏保留的回答，也不得为了分页把 root 加回可见历史或模型输入。普通完整 view 的原读取行为保持不变；具体分组和坐标规则复用 `session-turn-history`，不增加第二条 reader。
 
@@ -100,7 +100,7 @@ history/restore 在消费 selection 前必须校验每个 ToolSetRef 的 `tool_s
 
 #### Scenario: pending runtime notice 位于新 Turn 之前
 
-- **WHEN** 被中断 execution 产生 pending runtime notice，随后用户提交普通输入
+- **WHEN** 被中断 execution 产生 pending runtime notice，随后真实派发在新用户输入之前选用了它
 - **THEN** 历史以新用户输入的 `root_input_item_id` 开始新 Turn；notice 通过 ambient/assembly relation 参与请求，不成为用户消息或 Turn root；实际派发使用后，默认 metadata 返回位于新用户消息上方的轻量标记，右键才读取对应冻结正文
 
 #### Scenario: 缓存保持型 source delta 不污染历史分页

@@ -23,9 +23,6 @@ from app.schemas.internal_v2.text_mutation import (
     TextMutationRequest,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
-    ResourceUriResolveError,
-)
 from app.services.infrastructure.workspace_files.gateway_text_mutation import (
     GatewayTextMutation,
 )
@@ -41,23 +38,20 @@ SOURCE = "gateway_0123456789abcdef0123456789abcdef"
 TARGET = "gateway_123456789abcdef0123456789abcdef0"
 
 
-def test_create_edit_and_patch_share_private_storage_rejection(transfer_case):
+def test_create_edit_and_patch_use_ordinary_dot_directory(transfer_case):
     case = transfer_case
     private = case.source / ".boxteam/private-original.txt"
     private.write_text("before\n", encoding="utf-8")
     requests = [
-        CreateText(target=".boxteam/forbidden.txt", content="after"),
-        EditText(target=".boxteam/private-original.txt", old_string="before", new_string="after"),
-        PatchText(target=".", input="*** Begin Patch\n*** Update File: .boxteam/private-original.txt\n@@\n-before\n+after\n*** End Patch",
+        CreateText(target=".boxteam/created.txt", content="created"),
+        EditText(target=".boxteam/private-original.txt", old_string="before", new_string="edited"),
+        PatchText(target=".", input="*** Begin Patch\n*** Update File: .boxteam/private-original.txt\n@@\n-edited\n+patched\n*** End Patch",
                   explanation=""),
     ]
     for request in requests:
-        with pytest.raises(ResourceUriResolveError) as failure:
-            case.owner.execute(request)
-        assert failure.value.reason_code == "capability_denied"
-    assert private.read_text(encoding="utf-8") == "before\n"
-    assert not (case.source / ".boxteam/forbidden.txt").exists()
-    assert not list((case.source / ".boxteam/cache/text_mutations").glob("*.json"))
+        assert case.owner.execute(request)["status"] == "success"
+    assert private.read_text(encoding="utf-8") == "patched\n"
+    assert (case.source / ".boxteam/created.txt").read_text(encoding="utf-8") == "created"
 
 
 @dataclass

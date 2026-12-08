@@ -18,22 +18,21 @@ def attempt_root(tmp_path: Path) -> Path:
     return tmp_path / ".boxteam" / "tool_tests" / "apply_patch" / "provider" / "case" / "workspace"
 
 
-def test_attempt_directory_filter_keeps_relative_private_and_symlink_boundaries(tmp_path, attempt_root):
+def test_attempt_resolves_dot_directory_but_rejects_outside_paths(tmp_path, attempt_root):
     paths = ToolTestFilePaths(workspace_root=tmp_path, attempt_root=attempt_root)
-    public = attempt_root / "public.txt"
-    public.write_text("scan", encoding="utf-8")
+    target = attempt_root / ".boxteam" / "state.txt"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("attempt")
     outside = tmp_path / "outside.txt"
-    outside.write_text("outside", encoding="utf-8")
+    outside.write_text("outside")
     alias = attempt_root / "alias.txt"
-    alias.symlink_to(public)
-    with paths.private_path_filter(root_uri=paths.workspace_uri) as is_private:
-        assert not is_private(public, public.resolve()) and not is_private(alias, alias.resolve())
-        assert is_private(attempt_root / ".boxteam", (attempt_root / ".boxteam").resolve()) and is_private(outside, outside.resolve())
-        alias.unlink()
-        alias.symlink_to(outside)
-        # 根可复用，但每次分类必须观察节点当前的实际路径。
-        assert is_private(alias, alias.resolve())
-    assert paths.is_private(alias, root_uri=paths.workspace_uri)
+    alias.symlink_to(target)
+    assert paths.resolve(".boxteam/state.txt")[0] == paths.resolve("alias.txt")[0] == target
+    alias.unlink()
+    alias.symlink_to(outside)
+    for value in (str(outside), "alias.txt", paths.workspace_uri + "/alias.txt"):
+        with pytest.raises(ForbiddenError):
+            paths.resolve(value)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
@@ -56,14 +55,12 @@ async def test_real_patch_in_private_attempt_uses_same_file_owner(
     assert receipt["files"][0]["path"] == root_uri + "/target.txt"
     assert receipt["files"][0]["state"] == "published"
     assert case.evaluate(attempt_root=attempt_root, tool_result=result).passed
-    # 普通入口仍无法读取同一个私有 attempt，内部授权不扩散到文件树。
     ordinary = WorkspaceFilePaths(workspace=tmp_path, workspace_id=workspace_id, bindings=None)
-    with pytest.raises(ForbiddenError):
-        ordinary.resolve(str(attempt_root / "target.txt"))
+    assert ordinary.resolve(str(attempt_root / "target.txt"))[0] == attempt_root / "target.txt"
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("boundary", ["parent", "sibling", "private", "symlink"])
+@pytest.mark.parametrize("boundary", ["parent", "sibling", "symlink"])
 async def test_real_patch_rejects_targets_outside_attempt_capability(
     tmp_path: Path, attempt_root: Path, asynchronous: bool, boundary: str,
 ) -> None:
@@ -72,12 +69,9 @@ async def test_real_patch_rejects_targets_outside_attempt_capability(
     outside = attempt_root.parent / "sibling"
     outside.mkdir()
     (outside / "target.txt").write_text("alpha\nbeta\n", encoding="utf-8")
-    private = attempt_root / ".boxteam" / "target.txt"
-    private.write_text("alpha\nbeta\n", encoding="utf-8")
     target, name = {
         "parent": (str(attempt_root.parent), "sibling/target.txt"),
         "sibling": (str(outside), "target.txt"),
-        "private": (".", ".boxteam/target.txt"),
         "symlink": (".", "alias/target.txt"),
     }[boundary]
     if boundary == "symlink":
@@ -98,7 +92,7 @@ async def test_real_patch_rejects_targets_outside_attempt_capability(
     assert {path: path.read_bytes() for path in before} == before
 
 
-@pytest.mark.parametrize("boundary", ["store", "outside", "alias", "nested_private"])
+@pytest.mark.parametrize("boundary", ["store", "outside", "alias"])
 def test_attempt_root_must_be_owned_without_alias(
     tmp_path: Path, boundary: str,
 ) -> None:
@@ -108,7 +102,7 @@ def test_attempt_root_must_be_owned_without_alias(
     outside.mkdir()
     alias = store / "alias"
     alias.symlink_to(outside, target_is_directory=True)
-    target = {"store": store, "outside": outside, "alias": alias / "attempt", "nested_private": store / ".boxteam" / "attempt"}[boundary]
+    target = {"store": store, "outside": outside, "alias": alias / "attempt"}[boundary]
     with pytest.raises(ForbiddenError):
         ToolTestFilePaths(workspace_root=tmp_path, attempt_root=target)
     assert not (outside / ".boxteam").exists()

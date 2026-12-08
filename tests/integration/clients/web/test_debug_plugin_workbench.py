@@ -147,6 +147,13 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         "const state = { counter: 1 };\nstate.counter += 2;\nstate.counter += 3;\nconsole.log('debug-result', state.counter);\nsetInterval(() => {}, 1000);\n",
         encoding="utf-8",
     )
+    legacy_launch = workspace / ".vscode" / "launch.json"
+    legacy_document = json.dumps({"version": "0.2.0", "configurations": [
+        {"name": "Legacy launch file sentinel", "type": "node", "request": "launch", "program": "debug-ui.mjs"},
+    ]})
+    if scenario == "native-ux":
+        legacy_launch.parent.mkdir(exist_ok=True)
+        legacy_launch.write_text(legacy_document, encoding="utf-8")
     sibling_workspace = prepare_test_workspace(workspace_root=workspace / "sibling",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", template_items=())
     install_test_workspace_config(workspace_root=sibling_workspace,
@@ -197,6 +204,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         receipt = json.loads((context.artifacts_dir / "debug-ui.json").read_text(encoding="utf-8"))
         assert receipt["phase"] == "complete" and receipt["pageErrors"] == []
         if scenario == "native-ux":
+            assert legacy_launch.read_text(encoding="utf-8") == legacy_document
             stages = receipt["ux"]["stages"]
             stopped = next(stage for stage in stages if stage["step"] == "显式停止后核对终态")
             assert any(stage["step"] == "删除后禁止写入，显式重新选择恢复" for stage in stages)

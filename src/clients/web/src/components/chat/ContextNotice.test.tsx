@@ -114,6 +114,16 @@ test("同请求同锚点合成一条标记，在历史和实时模型输出前�
   expect(beforeUser.map(item => item.kind)).toEqual(["aggregated_text"]);
 });
 
+test("同一输入边界按实际派发顺序，不随补页和时钟变化", () => {
+  const first = { ...notice, context_anchor_ordinal: 4, context_call_order: 9,
+    source: { message_sequence: 0, created_at: "2026-12-08T00:00:01Z" } };
+  const second = { ...first, id: "second-call-context", context_model_call_id: "call-later", context_call_order: 10,
+    source: { message_sequence: 0, created_at: "2026-12-08T00:00:00Z" } };
+  const items = responseItemsToTimelineItems([second, first]);
+  expect(items.flatMap(item => item.kind === "context_event" ? item.notices.map(part => part.id) : []))
+    .toEqual([first.id, second.id]);
+});
+
 test("元数据续页只由显式按钮触发，加载中禁用并展示失败", async () => {
   const calls: string[] = [];
   let reject!: (error: Error) => void;

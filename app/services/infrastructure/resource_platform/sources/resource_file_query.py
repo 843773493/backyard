@@ -7,7 +7,7 @@ import json
 import os
 import stat
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -92,7 +92,7 @@ class PageFull(Exception):
 
 def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: ResourceNavigationNodeDTO,
                   request: ResourceNavigationRequest, deadline: float, *, gateway_id: str, root: Path | None = None,
-                  path: Path | None = None, is_private: Callable[[Path, Path], bool] | None = None,
+                  path: Path | None = None,
                   excluded: frozenset = frozenset(), subtrees: frozenset = frozenset(),
                   data: bytes | None = None) -> ResourceNavigationResultDTO:
     from app.services.infrastructure.resource_platform.navigation_contract import (
@@ -238,7 +238,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
             # include_globs 是 OR；与独立 query/file_glob 的交集仍由原 owner 准入核对。
             if options is not None and options.include_globs and not patterns:
                 patterns = options.include_globs
-            excludes = ['**/.boxteam'] if parsed.kind in {'files', 'attachments'} else []
+            excludes = []
             if options is not None:
                 excludes.extend('**/' + pattern.lstrip('/') for pattern in options.exclude_globs)
             for resolved, _logical in subtrees:
@@ -289,15 +289,10 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                         continue
                     info = file.lstat()
                     if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                        resolved = Path(os.path.realpath(file))
-                        if is_private is not None and is_private(file, resolved):
-                            continue
-                        file = owner._contained(root, (*parts[1:],), parsed, is_private)
+                        file = owner._contained(root, (*parts[1:],), parsed)
                         info = file.stat()
                         if request.operation != 'list' and stat.S_ISDIR(info.st_mode):
                             continue
-                    if is_private is not None and is_private(file, file):
-                        continue
                     if any(file.parts[:len(identity[0])] == identity[0] for identity in subtrees):
                         continue
                     if (file.parts, tuple(os.path.normcase(part) for part in file.parts)) in excluded:

@@ -101,10 +101,16 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
         if (latestRequest.current === ticket && current.current.scopeKey === scopeKey) { followsLatestRef.current = false; current.current.onViewStateRestoreStatus?.(errorMessage(cause)); }
       });
     } else {
-      streamRef.current?.scrollToIndex({index:"LAST", align:"end", behavior});
+      // 末尾是当前滚动容器的边界，无须向虚拟列表排队定位并在测量后重放。
+      const scroller = scrollerRef.current;
+      if (scroller) {
+        const top = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        if (behavior === "smooth") scroller.scrollTo({top, behavior});
+        else scroller.scrollTop = top;
+      }
       publish();
     }
-  }, [cancelAnchor, followsLatestRef, hasNewerMessages, onLoadLatestMessages, scopeKey, streamRef]);
+  }, [cancelAnchor, followsLatestRef, hasNewerMessages, onLoadLatestMessages, scopeKey, scrollerRef]);
   const align = React.useCallback(() => {
     const task = anchorRef.current, scroller = scrollerRef.current;
     if (!task || task.loading || !scroller || !canAlign() || task.scopeKey !== current.current.scopeKey) return;

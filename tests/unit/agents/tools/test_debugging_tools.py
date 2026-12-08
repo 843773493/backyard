@@ -78,14 +78,16 @@ async def test_debugging_source_targets_share_workspace_resolution(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_debugging_stop_unknown_does_not_report_success(tmp_path: Path, debug_service_factory) -> None:
+@pytest.mark.parametrize("status", ["reconcile_required", "execution_lost"])
+async def test_debugging_stop_unknown_does_not_report_success(tmp_path: Path, debug_service_factory, status) -> None:
     state = NodeDebugStateDTO(
         session_id="ses_debug_target", thread_id=_MAIN_THREAD_ID,
-        status="reconcile_required", error_message="未能核实原调试进程退出",
+        status=status, error_message="未能核实原调试进程退出",
     )
     service = debug_service_factory(tmp_path)
     service.has_debug_run_selection.return_value = False
     service.apply_action = AsyncMock(return_value=state)
+    service.record_tool_action = AsyncMock()
     context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
         session_id=state.session_id, thread_id=state.thread_id,
     ))
@@ -93,9 +95,36 @@ async def test_debugging_stop_unknown_does_not_report_success(tmp_path: Path, de
     result = json.loads(await next(tool for tool in tools if tool.name == "stop_debugging").ainvoke({}))
     assert result["ok"] is False
     assert result["error"] == {"code": "DEBUG_STOP_RESULT_UNKNOWN", "message": state.error_message}
-    assert result["state"]["status"] == "reconcile_required"
+    assert result["state"]["status"] == status
     service.apply_action.assert_awaited_once()
-    service.record_tool_action.assert_not_called()
+    assert service.record_tool_action.await_args.kwargs["result"] == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tool_name", "arguments", "service_method"), [
+    ("create_debug_configuration", {"name": "fixture", "fileFullPath": "fixture.mjs", "workingDirectory": "."}, "create_configuration"),
+    ("activate_debug_configuration", {"debugConfigurationId": _MISSING_CONFIGURATION_ID}, "activate_configuration"),
+    ("start_debugging", {"fileFullPath": "fixture.mjs", "workingDirectory": "."}, "start"),
+    ("restart_debugging", {}, "restart"),
+])
+async def test_attached_run_does_not_implicitly_switch_to_thread(
+    tmp_path: Path, debug_service_factory, tool_name, arguments, service_method,
+) -> None:
+    service = debug_service_factory(tmp_path)
+    service.has_debug_run_selection.return_value = True
+    tools = create_debugging_tools(
+        session_id="ses_debug_attached", node_debug_service=service,
+        invocation_context=ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+            session_id="ses_debug_attached", thread_id=_MAIN_THREAD_ID,
+        )),
+    )
+    payload = json.loads(await next(tool for tool in tools if tool.name == tool_name).ainvoke(arguments))
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == (
+        "DEBUG_ACTION_NOT_SUPPORTED" if tool_name == "restart_debugging" else "DEBUG_THREAD_TARGET_REQUIRED"
+    )
+    getattr(service, service_method).assert_not_called()
+    service.select_debug_run.assert_not_called()
 
 
 def _debug_configuration(
@@ -242,7 +271,8 @@ def test_debug_tool_names_and_model_schemas_match_debug_mcp_shape() -> None:
     start_schema = by_name["start_debugging"].tool_call_schema.model_json_schema()
     path_description = start_schema["properties"]["fileFullPath"]["description"]
     assert "优先使用工作区相对路径" in path_description
-    assert "已有活动方案时以方案保存的入口" in by_name["start_debugging"].description
+    assert "已有方案时以其保存的入口" in by_name["start_debugging"].description
+    assert "不启动程序" in by_name["create_debug_configuration"].description
     assert "失效断点不会阻止继续" in by_name["continue_execution"].description
     assert "重点查看 relocation_status" in by_name["list_breakpoints"].description
 
@@ -398,9 +428,9 @@ async def test_model_state_does_not_leak_unrequested_variable_values(
     debug_service_factory,
 ) -> None:
     service = debug_service_factory(tmp_path)
-    service.get_state = AsyncMock(return_value=paused_debug_state)
+    service.get_state = AsyncMock(return_value=paused_debug_state.model_copy(update={"status": "exited"}))
     service.get_variables = AsyncMock(
-        return_value=paused_debug_state.call_stack[0].variables
+        return_value=(paused_debug_state.call_stack[0].variables, paused_debug_state)
     )
     service.record_tool_action = AsyncMock(return_value=paused_debug_state)
     tools = create_debugging_tools(
@@ -421,12 +451,53 @@ async def test_model_state_does_not_leak_unrequested_variable_values(
         "tokenCount",
         "renamed",
     }
-    assert payload["state"]["call_stack"][0]["variables"] == []
+    assert "call_stack" not in payload["state"]
+    assert payload["state"]["status"] == "paused"
+    service.get_state.assert_not_awaited()
     assert "session_id" not in payload["state"]
     assert "pid" not in payload["state"]
-    assert "call_frame_id" not in payload["state"]["call_stack"][0]
     assert "hunter2" not in result
     assert "ghp_" not in result
+
+
+@pytest.mark.asyncio
+async def test_control_receipt_shows_only_recent_program_output(
+    tmp_path: Path, paused_debug_state: NodeDebugStateDTO, debug_service_factory,
+) -> None:
+    state = paused_debug_state.model_copy(update={
+        "output": [
+            "Debugger listening on ws://private-inspector",
+            *(f"log {number}" for number in range(10)),
+            "test stdout " + "z" * 6000,
+            "token Bearer abcdef1234567890",
+            "Debugger attached.",
+        ],
+        "args": ["not-for-the-model"],
+    })
+    service = debug_service_factory(tmp_path)
+    service.apply_action = AsyncMock(return_value=state)
+    service.get_state = AsyncMock()
+    service.record_tool_action = AsyncMock()
+    tools = create_debugging_tools(
+        session_id=state.session_id, node_debug_service=service,
+        invocation_context=ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+            session_id=state.session_id, thread_id=state.thread_id,
+        )),
+    )
+    raw = await next(tool for tool in tools if tool.name == "step_over").ainvoke({})
+    payload = json.loads(raw)
+    projected = payload["state"]
+    assert payload["ok"] is True
+    assert projected["output_omitted"] == 4
+    assert projected["output"][:6] == [f"log {number}" for number in range(4, 10)]
+    assert len(projected["output"][6]) < 600 and projected["output"][6].endswith("…")
+    assert projected["output"][7] == f"token {REDACTION_PLACEHOLDER}"
+    assert payload["redaction_notice"]
+    assert projected["call_stack"][0]["path"] == "fixture.mjs"
+    assert {"args", "actions", "configurations", "evaluations"}.isdisjoint(projected)
+    assert {"call_frame_id", "variables"}.isdisjoint(projected["call_stack"][0])
+    assert "private-inspector" not in raw and "abcdef1234567890" not in raw
+    service.get_state.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -436,9 +507,9 @@ async def test_requested_variable_values_are_redacted_before_model_response(
     debug_service_factory,
 ) -> None:
     service = debug_service_factory(tmp_path)
-    service.get_state = AsyncMock(return_value=paused_debug_state)
+    service.get_state = AsyncMock()
     service.get_variables = AsyncMock(
-        return_value=paused_debug_state.call_stack[0].variables
+        return_value=(paused_debug_state.call_stack[0].variables, paused_debug_state)
     )
     service.record_tool_action = AsyncMock(return_value=paused_debug_state)
     tools = create_debugging_tools(
@@ -469,13 +540,16 @@ async def test_requested_variable_values_are_redacted_before_model_response(
     assert all("object_id" not in item for item in payload["variables"])
     assert "hunter2" not in result
     assert "ghp_" not in result
+    service.get_state.assert_not_awaited()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, "JavaScript Error: hunter2"])
 async def test_evaluate_expression_redacts_sensitive_expression_result(
     tmp_path: Path,
     paused_debug_state: NodeDebugStateDTO,
     debug_service_factory,
+    error: str | None,
 ) -> None:
     evaluated_state = paused_debug_state.model_copy(
         update={
@@ -483,6 +557,7 @@ async def test_evaluate_expression_redacts_sensitive_expression_result(
                 expression="process.env.PASSWORD",
                 value="hunter2",
                 description="hunter2",
+                error=error,
                 evaluated_at="2026-08-12T00:00:00Z",
             )
         }
@@ -504,10 +579,47 @@ async def test_evaluate_expression_redacts_sensitive_expression_result(
     ).ainvoke({"expression": "process.env.PASSWORD"})
     payload = json.loads(result)
 
-    assert payload["state"]["last_evaluation"]["value"] == REDACTION_PLACEHOLDER
-    assert payload["state"]["last_evaluation"]["description"] == (REDACTION_PLACEHOLDER)
+    assert payload["ok"] is (error is None)
+    if error is None:
+        assert payload["state"]["last_evaluation"]["value"] == REDACTION_PLACEHOLDER
+        assert payload["state"]["last_evaluation"]["description"] == REDACTION_PLACEHOLDER
+    else:
+        assert payload["error"]["code"] == "DEBUG_EVALUATION_FAILED"
+        assert payload["state"]["last_evaluation"]["error"] == REDACTION_PLACEHOLDER
+        assert "value" not in payload["state"]["last_evaluation"]
+        assert service.record_tool_action.await_args.kwargs["result"] == "error"
     assert payload["redaction_notice"]
     assert "hunter2" not in result
+    service.get_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rejected_evaluation_does_not_echo_an_earlier_result(
+    tmp_path: Path, paused_debug_state: NodeDebugStateDTO, debug_service_factory,
+) -> None:
+    current = paused_debug_state.model_copy(update={
+        "status": "running",
+        "last_evaluation": NodeDebugEvaluationDTO(
+            expression="earlier_expression", value="earlier_result", evaluated_at=datetime.now(UTC),
+        ),
+    })
+    service = debug_service_factory(tmp_path)
+    service.apply_action = AsyncMock(side_effect=RuntimeError("只有暂停在源码断点时才能求值"))
+    service.get_state = AsyncMock(return_value=current)
+    service.record_tool_action = AsyncMock()
+    tools = create_debugging_tools(
+        session_id=current.session_id, node_debug_service=service,
+        invocation_context=ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+            session_id=current.session_id, thread_id=current.thread_id,
+        )),
+    )
+    raw = await next(tool for tool in tools if tool.name == "evaluate_expression").ainvoke({"expression": "n + 1"})
+    receipt = json.loads(raw)
+    assert receipt["ok"] is False
+    assert receipt["error"]["code"] == "DEBUG_CONTEXT_REQUIRED"
+    assert receipt["state"]["status"] == "running"
+    assert "last_evaluation" not in receipt["state"]
+    assert "earlier_result" not in raw
 
 
 @pytest.mark.asyncio
@@ -538,9 +650,7 @@ async def test_tools_resolve_owner_from_trusted_thread_binding(tmp_path: Path, d
     )
 
     assert result["ok"] is True
-    assert {
-        call_args.args for call_args in service.get_state.await_args_list
-    } == {("ses_child_debug", _MAIN_THREAD_ID)}
+    service.get_state.assert_awaited_once_with("ses_child_debug", _MAIN_THREAD_ID)
     assert all(
         call_args.kwargs["thread_id"] == _MAIN_THREAD_ID
         for call_args in service.record_tool_action.await_args_list

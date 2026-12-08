@@ -223,6 +223,7 @@ class TurnResponseItemDTO(BaseModel):
     context_anchor: Literal["before_user_message", "before_model_call"] | None = None
     context_anchor_ordinal: int | None = Field(default=None, ge=0)
     context_plan_ordinal: int | None = Field(default=None, ge=0)
+    context_call_order: int | None = Field(default=None, ge=1)
     context_cursor: str | None = None
 
     @model_validator(mode="after")
@@ -676,6 +677,18 @@ class ContextNoticeBatchDTO(BaseModel):
     owner_id: str
     owner_kind: Literal["turn", "execution"]
     items: list[TurnResponseItemDTO] = Field(max_length=128)
+
+
+class TranscriptContextNoticesDTO(BaseModel):
+    """与紧随其后的正文帧共用续点；不承载冻结正文。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str = Field(min_length=1)
+    turn_stream_id: str = Field(min_length=1)
+    event_seq: int = Field(ge=1)
+    projection_epoch: int = Field(ge=1)
+    items: list[TurnResponseItemDTO] = Field(min_length=1, max_length=128)
 
 
 class TurnHistoryPageDTO(BaseModel):

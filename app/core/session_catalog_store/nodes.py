@@ -454,6 +454,7 @@ class CatalogNodesMixin:
         expected_title: str,
         new_title: str,
         connection: sqlite3.Connection,
+        fork_creation_key: str | None = None,
     ) -> SessionCatalogNode | None:
         """仅在默认来源、原标题和节点 revision 同时匹配时自动改名。"""
         if not isinstance(expected_revision, int) or isinstance(
@@ -465,10 +466,21 @@ class CatalogNodesMixin:
         if not isinstance(new_title, str) or not new_title:
             raise ValueError(f"new_title 不能为空: {new_title!r}")
         node = self._require_node(connection, node_id)
+        source = "default"
+        if fork_creation_key is not None:
+            source = "auto"
+            if connection.execute(
+                "SELECT 1 FROM session_creation_records WHERE session_creation_idempotency_key=? AND session_id=? "
+                "AND purpose='context_fork' AND state='published' AND title_source='auto' AND display_name=? "
+                "AND json_extract(request_intent_json,'$.request.naming_intent')='after_publish'",
+                (fork_creation_key, node_id, expected_title),
+            ).fetchone() is None:
+                return None
         if (
             str(node["kind"]) != "session"
             or str(node["state"]) != "active"
-            or str(node["title_source"]) != "default"
+            or node["archived_at"] is not None
+            or str(node["title_source"]) != source
             or str(node["display_name"]) != expected_title
             or int(node["revision"]) != expected_revision
         ):
@@ -476,9 +488,9 @@ class CatalogNodesMixin:
         updated = connection.execute(
             "UPDATE nodes SET display_name = ?, title_source = 'auto', "
             "revision = revision + 1 WHERE node_id = ? AND kind = 'session' "
-            "AND state = 'active' AND title_source = 'default' "
+            "AND state = 'active' AND title_source = ? "
             "AND display_name = ? AND revision = ?",
-            (new_title, node_id, expected_title, expected_revision),
+            (new_title, node_id, source, expected_title, expected_revision),
         )
         if updated.rowcount != 1:
             return None

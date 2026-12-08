@@ -260,6 +260,7 @@ def runtime_instruction_producers(
         "text": runtime_identity_description,
         "runtime_facts": {
             "agent_id": agent_id, "workspace_root": ".",
+            "workspace_runtime_directory": ".boxteam/",
             "identity_scope": "configured_candidates_not_actual_call",
             "configured_candidates": [
                 {"provider_id": provider_id, "model_id": model_id}

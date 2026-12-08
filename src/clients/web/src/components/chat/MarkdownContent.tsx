@@ -361,7 +361,7 @@ function MarkdownContent({
           </div>
           <button
             type="button"
-            className="chat-markdown-show-full"
+            className="chat-markdown-show-full button-with-icon"
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >

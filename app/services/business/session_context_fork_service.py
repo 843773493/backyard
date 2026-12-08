@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
@@ -153,6 +153,7 @@ class SessionContextForkService:
         terminal_resource_owner: WorkspaceResourceOwner, browser_resource_owner: WorkspaceResourceOwner,
         transport: SessionForkTransportProtocol | None = None,
         persistent_tasks: Callable[[], PersistentTaskService] | None = None,
+        offer_published_name: Callable[[str, str, str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._session_service = session_service
         self._checkpointer = checkpointer
@@ -160,6 +161,7 @@ class SessionContextForkService:
         self._goals = goal_service
         self._transport = transport
         self._persistent_tasks = persistent_tasks
+        self._offer_published_name = offer_published_name
         self._startup_task_copies: list[tuple[str, str, dict]] = []
         self._terminal_owner = terminal_resource_owner
         self._browser_owner = browser_resource_owner
@@ -376,6 +378,12 @@ class SessionContextForkService:
         target = parse_resource_uri(request.target_container_uri, local_gateway_id=gateway_id)
         if target.scope != "workspace":
             raise ValueError("fork target 必须是明确的 Workspace/Session 容器")
+        if request.naming_intent is not None and (
+            source.scope_id != target.scope_id or source.scope_id != self._session_service.workspace_id
+            or (source.gateway_authority or gateway_id) != (target.gateway_authority or gateway_id)
+            or generation_origin is not None
+        ):
+            raise ValueError("Fork 自动命名只针对同一工作区的 Transcript 快捷创建")
         if request.persistent_task_ids and (
             source.scope_id != target.scope_id
             or (source.gateway_authority or gateway_id) != (target.gateway_authority or gateway_id)
@@ -474,6 +482,8 @@ class SessionContextForkService:
             ),
         })
         parent_node_id, target_session_id = self._target_container(request, target)
+        if request.naming_intent is not None and request.creation_kind == "new_child_thread" and target_session_id != source_session_id:
+            raise ValueError("快捷子 Thread 必须发布在原 Session")
         key = self._creation_key(request.idempotency_key)
         async with self._key_locks.lock_for(key):
             if request.creation_kind == "new_child_thread":
@@ -1143,6 +1153,11 @@ class SessionContextForkService:
         async def abort(record: ThreadCreationRecord) -> bool:
             return await self._checkpointer.forks.abort_prepared_child_fork(target_session_id, record)
 
+        async def confirm(record: ThreadCreationRecord, first_publication: bool) -> None:
+            await self._checkpointer.forks.mark_published_child_fork(target_session_id, record)
+            if first_publication and request.naming_intent is not None and self._offer_published_name is not None:
+                await self._offer_published_name(target_session_id, record.child_thread_id, key, intent["display_title"])
+
         with self._delivery_context(intent, delivery_request_id):
             try:
                 result = await service.create(
@@ -1154,7 +1169,7 @@ class SessionContextForkService:
                     source_thread_id=source_thread_id,
                     selection=selection,
                     artifact_manifest={}, before_publish=materialize, before_abort=abort,
-                    on_published=lambda current: self._checkpointer.forks.mark_published_child_fork(target_session_id, current),
+                    on_published=confirm,
                 )
             except Exception:
                 await self._finish_remote_export(intent, key)
@@ -1416,8 +1431,15 @@ class SessionContextForkService:
 
     async def _publish_prepared_fork(self, record: SessionCreationRecord, proof) -> SessionDTO:
         await self._goals.install_fork_goal(record)
+        async def confirm(current: SessionCreationRecord) -> None:
+            await self._checkpointer.forks.mark_published_fork(current)
+            if (current.state == "preparing" and self._offer_published_name is not None
+                and json.loads(current.request_intent_json)["request"].get("naming_intent") == "after_publish"):
+                await self._offer_published_name(
+                    current.session_id, current.main_thread_id, current.session_creation_idempotency_key, current.display_name,
+                )
         session = await self._session_service.publish_prepared_context_fork(
-            record, fork_completion=proof, on_published=self._checkpointer.forks.mark_published_fork,
+            record, fork_completion=proof, on_published=confirm,
         )
         await observe_phase(record.session_creation_idempotency_key, "copy.target.published")
         return session

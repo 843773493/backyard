@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path
 
-from app.core.resource_uri import file_uri_child, parse_resource_uri
+from app.core.resource_uri import file_uri_child
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryRevisionDTO,
@@ -48,7 +48,7 @@ async def file_events(
 ) -> AsyncGenerator[WorkspaceFileChangeBatch, None]:
     def reference(path: Path) -> str | None:
         root = next((root for root in ordered_roots if path.is_relative_to(root)), None)
-        if root is None or owner.paths.is_private(path, root_uri=references[root]):
+        if root is None:
             return None
         return file_uri_child(references[root], *path.relative_to(root).parts)
 
@@ -76,11 +76,10 @@ async def file_events(
 
     ordered_roots = sorted(references, key=lambda path: len(path.parts), reverse=True)
     scope = tuple(dict.fromkeys(references.values()))
-    include_attachments = any(parse_resource_uri(uri).kind == "attachments" for uri in scope)
     ready = asyncio.Event()
     async with (
         aclosing(owner.directory_changes.subscribe()) as commits,
-        aclosing(watcher.subscribe_roots(roots, include_internal_paths=include_attachments, ready=ready)) as filesystem,
+        aclosing(watcher.subscribe_roots(roots, ready=ready)) as filesystem,
     ):
         await anext(commits)
         pending_watch = asyncio.create_task(anext(filesystem))

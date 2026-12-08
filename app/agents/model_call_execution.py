@@ -24,7 +24,12 @@ from langchain.agents.middleware.types import ExtendedModelResponse
 from langchain.agents.structured_output import ResponseFormat, ToolStrategy
 from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    ToolCall,
+    ToolMessage,
+)
 from langchain_core.runnables import Runnable, RunnableBinding
 
 from app.abstractions.internal_message import PreparedInternalMessage
@@ -77,6 +82,7 @@ from app.domain.itemized.compaction import (
     FrozenCompactionRange,
     FrozenSummaryResult,
 )
+from app.domain.itemized.derived_execution import BoundedDerivedText
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -127,6 +133,9 @@ from app.services.infrastructure.rollout_context.runtime.composer import (
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
+)
+from app.services.infrastructure.rollout_context.storage.serialization import (
+    canonical_json_text,
 )
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.services.orchestration.resource_activation.contracts import (
@@ -590,6 +599,7 @@ class ModelCallExecution:
         initial_sources: Sequence[ContextContribution] = (),
         initial_tool_set: ToolSetSnapshot | None = None,
         summary: FrozenSummaryResult | None = None,
+        bounded_text: BoundedDerivedText | None = None,
     ) -> tuple[ContextRequestPlan, ContextSealPreparation, dict[str, object]]:
         from app.domain.itemized.hashing import contribution_content_hash
         from app.domain.itemized.plans.contributions import SourceBinding
@@ -617,6 +627,22 @@ class ModelCallExecution:
             self._session_id, self._thread_id, source, checkpoint_ns=checkpoint_ns,
         )
         source = replace(source, source_ordinal=ordinal)
+        input_messages = ()
+        if bounded_text is not None:
+            body = canonical_json_text({field.name: field.text for field in bounded_text.fields})
+            # 来源坐标保留在冻结输入，摘要协议及模型正文不携带内部 ID。
+            digest = sha256_jcs(bounded_text.model_dump(mode="json"))
+            contribution_id = f"derived-text:{digest}"
+            text_input = ContextContribution(
+                contribution_id=contribution_id, source_kind="derived_request", source_revision=digest,
+                contribution_kind="prompt", body=body,
+                content_hash=contribution_content_hash("prompt", body),
+                source_binding=SourceBinding(source_ref=contribution_id), root_placement="tail_only",
+            )
+            ordinal = self._checkpointer._storage.assemblies.register_context_contribution(
+                self._session_id, self._thread_id, text_input, checkpoint_ns=checkpoint_ns,
+            )
+            input_messages = (replace(text_input, source_ordinal=ordinal),)
         replacement = None
         if summary is not None:
             from app.services.infrastructure.rollout_context.runtime.summary_compiler import (
@@ -639,6 +665,7 @@ class ModelCallExecution:
             provider_profile=f"{target}:{profile.identity()}", items=items, source_refs=source_refs, instruction=source,
             source_snapshot=snapshot, source_contributions=inherited, source_content=content,
             source_positions=source_positions,
+            input_messages=input_messages,
             replacement_message=replacement,
             backing_refs=() if summary is None else summary.output_refs,
             tool_set=tool_set if tool_set is not None else ToolSetSnapshot(selection_revision=sha256_jcs({"tools": []}), tools=()),

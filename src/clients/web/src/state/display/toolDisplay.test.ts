@@ -150,6 +150,19 @@ test("结构化工具失败优先显示错误原因", () => {
   }
 });
 
+test("直接投影的调试配置调用失败时不把旧状态快照当成本次结果", () => {
+  const item = newProtocolToolItem("list_debug_configurations", {}, {
+    ok: false,
+    error: { code: "debug_not_available", message: "调试服务不可用" },
+    state: { status: "exited", active_configuration_name: "demo", configurations: [{ name: "demo" }] },
+  });
+  item.failed = true;
+  expect(deriveToolRowDisplay(item, true)).toMatchObject({
+    toolLabel: "查看调试配置", previewText: "调试服务不可用",
+    detailsContent: { rawResult: true, result: item.resultText },
+  });
+});
+
 test("已移除的 filesystem execute 不再属于常规内部工具", () => {
   expect(isRoutineInternalToolItem(toolItem("execute"))).toBe(false);
 });

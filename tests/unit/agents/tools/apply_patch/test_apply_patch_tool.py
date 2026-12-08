@@ -778,13 +778,12 @@ def test_lock_release_failure_does_not_erase_confirmed_publication(empty_workspa
     assert (empty_workspace_scope[1] / "confirmed.txt").read_bytes() == b"published"
 
 
-@pytest.mark.parametrize("target", [".boxteam", "boxteam://workspace/bad/resources/files/root", "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/skills/demo"])
-def test_patch_invalid_or_private_root_fails_before_publication(text_mutations_factory, empty_workspace_scope, target):
+@pytest.mark.parametrize("target", ["boxteam://workspace/bad/resources/files/root", "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/skills/demo"])
+def test_patch_invalid_root_fails_before_publication(text_mutations_factory, empty_workspace_scope, target):
     root = empty_workspace_scope[1]
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(root))
     result = json.loads(tool.invoke({"input": "*** Begin Patch\n*** Add File: forbidden.txt\n+private\n*** End Patch", "explanation": "边界拒绝",
                                     "target": target}))
     assert result["status"] == "error" and result["effect"] == "not_executed"
-    assert not (root / "forbidden.txt").exists() and not (root / ".boxteam/forbidden.txt").exists()
-    if target.startswith("boxteam:"):
-        assert result["owner"] in {"resource_uri_grammar", "resource_uri_resolver"}
+    assert not (root / "forbidden.txt").exists()
+    assert result["owner"] in {"resource_uri_grammar", "resource_uri_resolver"}

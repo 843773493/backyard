@@ -183,6 +183,8 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
   const [archiveScope, setArchiveScope] = useState(false);
   const children = useChildThreadLoader({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
     enabled: active && !timeline?.restoredFromCache, teamsOnly: !threadsVisible || archiveScope || sessionArchived });
+  const currentChildTitle = state.threadSelection?.display_title;
+  useEffect(() => { if (currentChildTitle) input.refreshChildTitle(currentChildTitle); }, [input, currentChildTitle]);
   const openThreadList = (filter: string) => {
     setArchiveScope(false);
     setTeamFilter(filter); input.resourcesVisible = true; input.resourceTab = 'threads'; onUpdate();

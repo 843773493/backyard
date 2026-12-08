@@ -40,6 +40,7 @@ from app.schemas.internal_v2.message_stream import (
     TranscriptSettledDTO,
 )
 from app.schemas.internal_v2.sse import event_responses
+from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
 from app.services.business.session_service import SessionService
 from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.infrastructure.message_stream_store import (
@@ -164,7 +165,7 @@ def _public_snapshot(
 
 
 async def _stream_message_events(
-    records: AsyncIterator[MessageStreamEventRecord | TranscriptPositionDTO | TranscriptSettledDTO],
+    records: AsyncIterator[MessageStreamEventRecord | TranscriptPositionDTO | TranscriptSettledDTO | TranscriptContextNoticesDTO],
     *,
     request: Request,
     heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
@@ -185,6 +186,9 @@ async def _stream_message_events(
             if isinstance(item, TranscriptPositionDTO):
                 yield encode_event("transcript.history_version", item)
                 continue
+            if isinstance(item, TranscriptContextNoticesDTO):
+                yield encode_event("transcript.context_notices", item)
+                continue
             if isinstance(item, TranscriptSettledDTO):
                 yield encode_event("transcript.settled", item)
                 continue
@@ -199,6 +203,7 @@ async def _stream_message_events(
     response_class=StreamingResponse,
     responses=event_responses("Thread 正文、索引版本与调度收敛", {
         "transcript.history_version": TranscriptPositionDTO, "transcript.settled": TranscriptSettledDTO,
+        "transcript.context_notices": TranscriptContextNoticesDTO,
     }),
 )
 async def thread_transcript_events(
@@ -223,6 +228,7 @@ async def thread_transcript_events(
         _stream_message_events(store.thread_records(
             session_id=session_id, thread_id=thread_id, turn_stream_id=turn_stream_id, after_seq=after_seq,
             read_history_version=partial(history.transcript_version, session_id, thread_id),
+            read_context_notices=partial(history.transcript_context_notices, session_id, thread_id),
         ), request=request),
         media_type="application/x-ndjson",
         headers=EVENT_NO_CACHE_HEADERS,

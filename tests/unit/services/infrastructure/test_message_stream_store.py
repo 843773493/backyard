@@ -25,6 +25,7 @@ from app.schemas.internal_v2.message_stream import (
     TranscriptPositionDTO,
     TranscriptSettledDTO,
 )
+from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
 from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
@@ -571,6 +572,48 @@ async def test_thread_observer_rechecks_transitions_during_initial_history_read(
         assert opened["turn_stream_id"] == next_stream.turn_stream_id
     assert store._thread_observers == {}
     assert store._subscriptions == {}
+
+
+@pytest.mark.asyncio
+async def test_thread_context_projection_shares_reads_and_replays_at_body_cursor(
+    message_stream_store: MessageStreamStoreCase,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="paired")
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    position = TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=writer.turn_stream_id)
+    start = await writer.commit("model.started", {"model_call_id": "paired-call", "attempt": 1})
+    marker = TranscriptContextNoticesDTO.model_validate({
+        "turn_id": writer.turn_id, "turn_stream_id": writer.turn_stream_id,
+        "event_seq": start["event_seq"], "projection_epoch": 1,
+        "items": [{"id": "reminder", "kind": "context_notice", "projection": "summary",
+                   "source": {"message_sequence": 1}, "context_model_call_id": "paired-call",
+                   "context_anchor": "before_user_message",
+                   "context_content_ref": {"kind": "item", "item_id": "reminder"}}],
+    })
+    read = AsyncMock(return_value=marker)
+
+    def observe(after_seq: int = 0):
+        return store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=writer.turn_stream_id,
+            after_seq=after_seq, read_history_version=AsyncMock(return_value=version), read_context_notices=read,
+        )
+
+    async with asyncio.timeout(5), aclosing(observe()) as first, aclosing(observe()) as second:
+        for records in (first, second):
+            assert await anext(records) == position
+            opened = await anext(records)
+            assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+            assert await anext(records) == marker
+        read.assert_awaited_once_with(start)
+        await first.aclose()
+        assert await anext(second) == start
+        async with aclosing(observe(after_seq=1)) as reconnected:
+            assert await anext(reconnected) == position
+            assert await anext(reconnected) == marker
+            assert await anext(reconnected) == start
+        read.assert_awaited_once()
 
 
 @pytest.mark.asyncio

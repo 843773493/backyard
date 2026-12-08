@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -21,14 +21,7 @@ from app.services.infrastructure.workspace_files.watch_runtime import FileWatchR
 FILE_WATCH_DEBOUNCE_MS = 200
 FILE_WATCH_STEP_MS = 50
 FILE_WATCH_QUEUE_SIZE = 32
-WORKSPACE_FILE_WATCH_FILTER = DefaultFilter(
-    ignore_dirs=[*DefaultFilter.ignore_dirs, ".boxteam"],
-)
-# 底层共享 watcher 必须能看到 ResourceRegistry 登记的内部资源；是否向
-# 订阅者暴露由 `_publish` 按订阅选项决定。
-_RESOURCE_FILE_WATCH_FILTER = DefaultFilter(
-    ignore_dirs=list(DefaultFilter.ignore_dirs),
-)
+WORKSPACE_FILE_WATCH_FILTER = DefaultFilter()
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +48,7 @@ _WatcherKey = tuple[Path, bool, int | None]
 @dataclass(slots=True)
 class _SharedWatcher:
     task: asyncio.Task[None]
-    subscribers: dict[asyncio.Queue[WorkspaceFileChangeBatch], bool]
+    subscribers: set[asyncio.Queue[WorkspaceFileChangeBatch]]
     ready: asyncio.Event
     stopping: bool = False
 
@@ -95,13 +88,11 @@ class WorkspaceFileWatchService:
         self,
         extra_paths: Iterable[str],
         *,
-        include_internal_paths: bool = False,
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
     ) -> AsyncIterator[WorkspaceFileChangeBatch]:
         async for batch in self.subscribe_roots(
             self.resolve_watch_roots(extra_paths),
-            include_internal_paths=include_internal_paths,
             recursive=recursive,
             change_filter=change_filter,
         ):
@@ -111,7 +102,6 @@ class WorkspaceFileWatchService:
         self,
         roots: tuple[Path, ...],
         *,
-        include_internal_paths: bool = False,
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
         ready: asyncio.Event | None = None,
@@ -122,7 +112,6 @@ class WorkspaceFileWatchService:
         await self._acquire(
             roots,
             queue,
-            include_internal_paths=include_internal_paths,
             recursive=recursive,
             change_filter=change_filter,
         )
@@ -210,7 +199,6 @@ class WorkspaceFileWatchService:
         roots: tuple[Path, ...],
         queue: asyncio.Queue[WorkspaceFileChangeBatch],
         *,
-        include_internal_paths: bool,
         recursive: bool = True,
         change_filter: WorkspaceFileChangeFilter | None = None,
     ) -> None:
@@ -230,7 +218,7 @@ class WorkspaceFileWatchService:
                     for key in keys:
                         watcher = self._watchers.get(key)
                         if watcher is None or watcher.task.done():
-                            subscribers = {queue: include_internal_paths}
+                            subscribers = {queue}
                             ready = asyncio.Event()
                             task = asyncio.create_task(
                                 self._watch_root(
@@ -242,7 +230,7 @@ class WorkspaceFileWatchService:
                             watcher = _SharedWatcher(task=task, subscribers=subscribers, ready=ready)
                             self._watchers[key] = watcher
                         else:
-                            watcher.subscribers[queue] = include_internal_paths
+                            watcher.subscribers.add(queue)
                         watchers_to_ready.append(watcher)
             if not stopping:
                 break
@@ -277,7 +265,7 @@ class WorkspaceFileWatchService:
                 watcher = self._watchers.get(key)
                 if watcher is None:
                     continue
-                watcher.subscribers.pop(queue, None)
+                watcher.subscribers.discard(queue)
                 if watcher.subscribers:
                     continue
                 self._stop_watcher(watcher)
@@ -287,7 +275,7 @@ class WorkspaceFileWatchService:
     async def _watch_root(
         self,
         root: Path,
-        subscribers: dict[asyncio.Queue[WorkspaceFileChangeBatch], bool],
+        subscribers: set[asyncio.Queue[WorkspaceFileChangeBatch]],
         ready: asyncio.Event,
         *,
         recursive: bool,
@@ -298,9 +286,7 @@ class WorkspaceFileWatchService:
             async for raw_changes in self._runtime.watch(
                 root,
                 recursive=recursive,
-                # 先接收内部资源，再按订阅者过滤；否则 ResourceRegistry
-                # 永远收不到 `.boxteam/skills` 的变化。
-                watch_filter=_RESOURCE_FILE_WATCH_FILTER,
+                watch_filter=WORKSPACE_FILE_WATCH_FILTER,
                 debounce=FILE_WATCH_DEBOUNCE_MS,
                 step=FILE_WATCH_STEP_MS,
                 rust_timeout=FILE_WATCH_STEP_MS,
@@ -324,11 +310,7 @@ class WorkspaceFileWatchService:
                         changes = tuple(change for change in changes if change_filter(change))
                         if not changes:
                             continue
-                    self._publish(
-                        subscribers,
-                        WorkspaceFileChangeBatch(changes=changes),
-                        internal_root=self._workspace_root / ".boxteam",
-                    )
+                    self._publish(subscribers, WorkspaceFileChangeBatch(changes=changes))
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -355,49 +337,20 @@ class WorkspaceFileWatchService:
 
     @staticmethod
     def _publish(
-        subscribers: (
-            Mapping[asyncio.Queue[WorkspaceFileChangeBatch], bool]
-            | set[asyncio.Queue[WorkspaceFileChangeBatch]]
-        ),
+        subscribers: set[asyncio.Queue[WorkspaceFileChangeBatch]],
         batch: WorkspaceFileChangeBatch,
-        *,
-        internal_root: Path | None = None,
     ) -> None:
-        if isinstance(subscribers, set):
-            subscriber_items = tuple((queue, True) for queue in subscribers)
-        else:
-            subscriber_items = tuple(subscribers.items())
-        public_batch = batch
-        if (
-            internal_root is not None
-            and batch.error is None
-            and not batch.overflow
-            and any(not include_internal_paths for _, include_internal_paths in subscriber_items)
-        ):
-            public_changes = tuple(
-                change
-                for change in batch.changes
-                if not _is_path_under(change.path, internal_root)
-            )
-            public_batch = (
-                WorkspaceFileChangeBatch(changes=public_changes)
-                if public_changes
-                else None
-            )
-        for queue, include_internal_paths in subscriber_items:
-            batch_for_subscriber = batch if include_internal_paths else public_batch
-            if batch_for_subscriber is None:
-                continue
+        for queue in tuple(subscribers):
             if queue.full():
                 while not queue.empty():
                     queue.get_nowait()
                 queue.put_nowait(
-                    batch_for_subscriber
-                    if batch_for_subscriber.error is not None
+                    batch
+                    if batch.error is not None
                     else WorkspaceFileChangeBatch(overflow=True)
                 )
                 continue
-            queue.put_nowait(batch_for_subscriber)
+            queue.put_nowait(batch)
 
     @staticmethod
     def _change_kind(change: Change) -> Literal["create", "edit", "delete"]:
@@ -408,10 +361,3 @@ class WorkspaceFileWatchService:
         if change == Change.modified:
             return "edit"
         raise ValueError(f"未知文件变更类型: {change}")
-
-def _is_path_under(path: str, root: Path) -> bool:
-    try:
-        Path(os.path.abspath(path)).relative_to(Path(os.path.abspath(root)))
-    except ValueError:
-        return False
-    return True

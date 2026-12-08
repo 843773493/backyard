@@ -6,6 +6,7 @@ import type { ModelReference } from '../../../../web/src/types/backend.js';
 import { SettingDropdown, type OpenSettingDropdown } from './settingDropdown.js';
 
 export const modelPlansPath = ['llm', 'model_plans'];
+export const sessionNamingPath = ['llm', 'tasks', 'session_naming'];
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
 const modelKey = (providerId: string, modelId: string) => JSON.stringify([providerId, modelId]);
 
@@ -43,9 +44,63 @@ const identity = (value: unknown) => {
   return typeof provider_id === 'string' && typeof model_id === 'string' ? modelKey(provider_id, model_id) : undefined;
 };
 
-export function ModelPlanSettings({ document, draft, selectedId, error, dirty, onSelect, onEdit, onChoose, onRemove, onMore }: {
+function SessionNamingSettings({ document, draft, onEdit, onChoose }: {
+  document: ConfigSourceDocumentDTO;
+  draft?: DefinitionObject;
+  onEdit(key: string, value: unknown): void;
+  onChoose: OpenSettingDropdown;
+}) {
+  const local = definitionObject(definitionValue(draft, ['settings', 'workspace', ...sessionNamingPath]));
+  const inherited = definitionObject(definitionValue(document.source_inherited, sessionNamingPath));
+  const defaults = definitionObject(definitionValue(document.json_schema, ['$defs', 'sessionNaming', 'properties']));
+  const disabled = !document.writable || !draft;
+  const builtin = (field: string) => definitionValue(defaults, [field, 'default']);
+  const read = (field: string) => string(local[field] ?? inherited[field] ?? builtin(field));
+  const choice = (field: string, label: string, choices: { id: string; label: string }[]) => (
+    <div className="configuration-entity-field">
+      <span>{label}</span>
+      <div className="configuration-field-control">
+        <SettingDropdown label={label} selected={read(field)}
+          caption={choices.find(value => value.id === read(field))?.label ?? t('configuration.naming.choosePlan')}
+          choices={choices} disabled={disabled} open={onChoose} onSelect={value => onEdit(field, value.id)} />
+        {restore(field)}
+      </div>
+    </div>
+  );
+  const restore = (field: string) => <small>
+    {t(Object.hasOwn(local, field) ? 'configuration.naming.local' : Object.hasOwn(inherited, field)
+      ? 'configuration.naming.inherited' : 'configuration.naming.builtin')}
+    {Object.hasOwn(local, field) && <button type="button" disabled={disabled}
+      onClick={() => onEdit(field, undefined)}>{t('configuration.entities.restoreField')}</button>}
+  </small>;
+  return <details className="configuration-entity-field">
+    <summary>{t('configuration.naming.title')}</summary>
+    {choice('mode', t('configuration.naming.mode'), [
+      { id: 'off', label: t('configuration.naming.off') },
+      { id: 'manual', label: t('configuration.naming.manual') },
+      { id: 'automatic', label: t('configuration.naming.automatic') },
+    ])}
+    {choice('model_plan_id', t('workbench.settings.modelPlans'), sourcePlanChoices(draft, document).map(({ id, name }) => ({ id, label: name })))}
+    {choice('input_scope', t('configuration.naming.inputScope'), [
+      { id: 'latest_user_message', label: t('configuration.naming.latest') },
+      { id: 'recent_context', label: t('configuration.naming.recent') },
+    ])}
+    <small>{t('configuration.naming.providerNotice')}</small>
+    <details>
+      <summary>{t('configuration.naming.instruction')}</summary>
+      <textarea aria-label={t('configuration.naming.instruction')} disabled={disabled}
+        placeholder={string(inherited.instruction ?? builtin('instruction'))}
+        value={string(local.instruction) ?? ''} maxLength={2048}
+        onChange={event => onEdit('instruction', event.target.value || undefined)} />
+      {restore('instruction')}
+    </details>
+  </details>;
+}
+
+export function ModelPlanSettings({ document, draft, selectedId, error, dirty, onSelect, onEdit, onEditNaming, onChoose, onRemove, onMore }: {
   document: ConfigSourceDocumentDTO; draft?: DefinitionObject; selectedId?: string; error?: string; dirty: boolean;
   onSelect(id: string): void; onEdit(id: string, field: string, value: unknown): void;
+  onEditNaming(key: string, value: unknown): void;
   onChoose: OpenSettingDropdown;
   onRemove(id: string): void; onMore(id: string, anchor: HTMLElement): void;
 }) {
@@ -108,6 +163,7 @@ export function ModelPlanSettings({ document, draft, selectedId, error, dirty, o
   return <section className={`configuration-entity-content configuration-plans${selected && detail ? ' configuration-plans-detail' : ''}`}>
     {error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
     {dirty || document.status?.restart_required ? <small role="status">{t(dirty ? 'configuration.plan.unsaved' : 'configuration.plan.pending')}</small> : null}
+    <SessionNamingSettings document={document} draft={draft} onEdit={onEditNaming} onChoose={onChoose} />
     <div className="configuration-entity-columns">
       <div className="configuration-agent-sidebar">
         {entries.length > 1 || query ? <input className="configuration-list-search" type="search"

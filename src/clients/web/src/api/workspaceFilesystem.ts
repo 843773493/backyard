@@ -1,4 +1,4 @@
-import type { WorkspaceFileReferencesDTO, WorkspaceFileRootsDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { WorkspaceFileReferencesDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import type {
   APIResponse,
   FileTreeShortcutRequest,
@@ -172,6 +172,22 @@ export async function copyWorkspaceFileEntry(
       timeoutMs: BULK_FILE_OPERATION_TIMEOUT_MS,
       body: JSON.stringify(payload),
     },
+  ));
+}
+
+export async function relocateWorkspaceFileEntry(
+  port: number,
+  directoryPath: string,
+  payload: Omit<WorkspaceFileRelocationRequest, "intent"> & { intent: WorkspaceFileMutationIntent },
+  workspaceId?: string | null,
+  signal?: AbortSignal,
+): Promise<WorkspaceFileOperationReceipt> {
+  const { query } = fileTreeLocationQuery(directoryPath);
+  return unwrapApiData(await requestJson<APIResponse<WorkspaceFileOperationReceipt>>(
+    port,
+    `/api/v1/workspace/files/relocations?${query.toString()}`,
+    { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload),
+      timeoutMs: BULK_FILE_OPERATION_TIMEOUT_MS, signal },
   ));
 }
 

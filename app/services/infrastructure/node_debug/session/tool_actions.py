@@ -3,8 +3,7 @@
 承载 record_tool_action 这一条产品入口：把 Agent 工具调用结果映射为调试
 动作时间线（同 tool_call_id 就地更新，否则按 source action 归并或追加），并
 对 runtime 与 pending 两种承载分别落库。由 NodeDebugService 继承（宿主必须
-提供 _runtimes、_session_state、_owner_key、_admit_mutation 与已准入入口
-_get_state_admitted），
+提供 _runtimes、_session_state、_owner_key、_admit_mutation），
 不反向依赖顶层 service.py。
 """
 
@@ -25,6 +24,7 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugSetBreakpointActionRequest,
     NodeDebugStateDTO,
     NodeDebugUpdateBreakpointActionRequest,
+    NodeDebugVariableDTO,
     NodeDebugWorkspaceStateDTO,
 )
 from app.services.infrastructure.node_debug.runtime_state import (
@@ -104,7 +104,7 @@ class NodeDebugToolActionMixin:
 
     @asynccontextmanager
     async def _selected_debug_run(
-        self, caller: NodeDebugOwner, gateway_id: str,
+        self, caller: NodeDebugOwner, gateway_id: str, *, for_control: bool = False,
     ) -> AsyncIterator[tuple[NodeDebugRuntime, NodeDebugRunReferenceDTO]]:
         selected = self._agent_run_selections.get(caller)
         if selected is None:
@@ -113,11 +113,14 @@ class NodeDebugToolActionMixin:
         async with self._admit_mutation(*caller), self._owner_lock(owner):
             runtime = self._runtimes.get(owner)
             if (self._agent_run_selections.get(caller) is not selected or runtime is None
-                    or not runtime.configuration_done or runtime.target_exited or runtime.run_id != seen.run_id
-                    or runtime.debugger_binding is None or runtime.debugger_binding.gateway_id != gateway_id
-                    or runtime.status not in {"running", "paused"}):
+                    or runtime.run_id != seen.run_id or seen.debugger_binding.gateway_id != gateway_id
+                    or runtime.debugger_binding != seen.debugger_binding):
                 raise RuntimeError("所选调试运行已失效或授权已撤销；请重新选择或解除附加")
-            await self._reconcile_run_sources(owner, runtime)
+            controllable = not runtime.target_exited and runtime.status in {"running", "paused"}
+            if for_control and not controllable:
+                raise RuntimeError(f"所选调试运行不能再控制（{runtime.status}）；请用 list_breakpoints 检查状态")
+            if controllable:
+                await self._reconcile_run_sources(owner, runtime)
             yield runtime, seen
             if self._agent_run_selections.get(caller) is selected:
                 self._agent_run_selections[caller] = (owner, run_reference(runtime))
@@ -139,11 +142,34 @@ class NodeDebugToolActionMixin:
                 )
             return self._selected_snapshot(runtime)
 
+    async def read_selected_debug_variables(
+        self, caller: NodeDebugOwner, gateway_id: str, *, scope: str, variable_names: list[str] | None,
+        tool_name: str, tool_call_id: str, extension_catalog_binding: ExtensionCatalogBindingAuditDTO | None,
+    ) -> tuple[list[NodeDebugVariableDTO], NodeDebugStateDTO | NodeDebugWorkspaceStateDTO]:
+        async with self._selected_debug_run(caller, gateway_id) as (runtime, _):
+            state = self._selected_snapshot(runtime)
+            result: Literal["success", "error"] = "success"
+            message = "Agent 检查暂停位置的变量"
+            try:
+                variables = self._variables_from_snapshot(state, scope=scope, variable_names=variable_names)
+            except (RuntimeError, ValueError) as error:
+                result, message = "error", str(error)
+                raise
+            finally:
+                self._append_action(
+                    runtime, tool_name, message, actor="ai", tool_name=tool_name,
+                    tool_call_id=tool_call_id, extension_catalog_binding=extension_catalog_binding, result=result,
+                )
+                owner = runtime.owner
+                if owner[0] is not None:
+                    self._session_state.write_session_manifest(*owner)
+            return variables, state
+
     async def act_on_selected_debug_run(
         self, caller: NodeDebugOwner, gateway_id: str, command: NodeDebugActionRequest | Literal["clear_all", "remove_by_location"],
         *, tool_name: str, tool_call_id: str, breakpoint_location: tuple[str, int] | None = None,
     ) -> NodeDebugStateDTO | NodeDebugWorkspaceStateDTO:
-        async with self._selected_debug_run(caller, gateway_id) as (runtime, seen):
+        async with self._selected_debug_run(caller, gateway_id, for_control=True) as (runtime, seen):
             owner = runtime.owner
             scope = owner if owner[0] is not None else (None, None)
             if isinstance(command, (
@@ -192,7 +218,7 @@ class NodeDebugToolActionMixin:
         message: str,
         thread_id: str | None = None,
         extension_catalog_binding: ExtensionCatalogBindingAuditDTO | None = None,
-    ) -> NodeDebugStateDTO:
+    ) -> None:
         async with self._admit_mutation(session_id, thread_id) as admitted_owner, self._owner_lock(admitted_owner):
             session_id, thread_id = admitted_owner
             owner = self._owner_key(session_id, thread_id)
@@ -235,7 +261,7 @@ class NodeDebugToolActionMixin:
                         result=result,
                     )
                 self._session_state.write_session_manifest(session_id, thread_id)
-                return await self._get_state_admitted(session_id, thread_id)
+                return
             async with runtime.state_lock:
                 existing_index = next(
                     (
@@ -286,4 +312,3 @@ class NodeDebugToolActionMixin:
                             result=result,
                         )
             self._session_state.write_session_manifest(session_id, thread_id)
-            return await self._get_state_admitted(session_id, thread_id)

@@ -17,7 +17,7 @@ import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/us
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 
-export const sessionActionCommands = { rename: 'boxteam.session.rename', fork: 'boxteam.session.fork', delete: 'boxteam.session.delete' } as const;
+export const sessionActionCommands = { rename: 'boxteam.session.rename', suggestName: 'boxteam.session.suggestName', fork: 'boxteam.session.fork', delete: 'boxteam.session.delete' } as const;
 export type SessionAction = keyof typeof sessionActionCommands;
 export interface SessionActionTarget { owner: WorkspaceOwner; sessionId: string; source?: SessionForkSourceSelection }
 export type SessionActionHandlers = Record<SessionAction,
@@ -70,6 +70,7 @@ async function runSessionAction(accessor: ServicesAccessor, action: SessionActio
 
 for (const [action, titleKey] of [
   ['rename', 'workbench.sessionAction.rename'],
+  ['suggestName', 'navigation.sessions.suggestName'],
   ['fork', 'workbench.sessionAction.fork'],
   ['delete', 'workbench.sessionAction.delete'],
 ] as const) registerAction2(class extends Action2 {

@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { appendFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
@@ -7,7 +7,7 @@ import { planChatCalls, testControl } from '../../../../support/e2e_control/brow
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
 if (!artifacts) throw new Error('必须设置浏览器产物目录');
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [], reads: [], opened: [], copied: [],
-  timings: [],
+  timings: [], historyReads: [], streamFrames: [],
   boundary: '真实 Workbench/Gateway/Backend；模型使用既有 model_stream 精确回放和上游响应屏障' };
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -16,9 +16,20 @@ await context.tracing.start({ screenshots: true, snapshots: false, sources: fals
 const page = await context.newPage();
 page.on('pageerror', error => result.pageErrors.push(String(error)));
 page.on('request', request => {
-  if (new URL(request.url()).pathname.endsWith('/items/inspect')) result.reads.push(request.postDataJSON());
+  const path = new URL(request.url()).pathname;
+  if (path.endsWith('/items/inspect')) result.reads.push(request.postDataJSON());
+  if (path.endsWith('/history')) result.historyReads.push({ at: Date.now(), selection: request.postDataJSON() });
 });
-const gates = new Set();
+page.on('websocket', socket => {
+  if (!new URL(socket.url()).pathname.endsWith('/realtime')) return;
+  socket.on('framereceived', ({ payload }) => {
+    if (typeof payload !== 'string' || !/"(model\.started|transcript\.history_version|transcript\.context_notices|stream\.opened|stream\.snapshot)"/.test(payload)) return;
+    const frame = JSON.parse(payload);
+    result.streamFrames.push({ event: frame.event, id: frame.id, seq: frame.data?.event_seq, at: Date.now(), turnId: frame.data?.turn_id,
+      streamId: frame.data?.turn_stream_id ?? frame.data?.active_turn_stream_id, modelCallId: frame.data?.model_call_id });
+  });
+});
+const gates = new Map();
 try {
   await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
@@ -87,6 +98,18 @@ try {
       const turn = element.closest('.chat-turn');
       const user = turn.querySelector('.chat-user-row');
       return !!user && !!(element.compareDocumentPosition(user) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })).toBe(true);
+  };
+  const afterUser = async part => {
+    const marker = markerElement(part);
+    await expect(marker).toBeVisible({ timeout: 3000 });
+    expect(await marker.evaluate(element => {
+      const turn = element.closest('.chat-turn');
+      const user = turn.querySelector('.chat-user-row');
+      const response = turn.querySelector('.chat-turn-activity');
+      const follows = (left, right) => left && right
+        && Boolean(left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return follows(user, element) && !response?.contains(element) && (!response || follows(element, response));
     })).toBe(true);
   };
   const markerLatency = async (part, budget) => {
@@ -163,8 +186,14 @@ try {
     { label: 'marker-first', text: '首轮等待中断。' }, { label: 'marker-second', text: '续发已完成。' },
     { label: 'marker-task', text: '这条任务输出在派发后被打断。' },
   ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
-  const arm = async id => { gates.add(id); await testControl({ action: 'arm', operation_id: id, phase: 'model.response_ready' }); };
-  const release = async id => { await testControl({ action: 'release', operation_id: id, phase: 'model.response_ready' }); gates.delete(id); };
+  const arm = async (id, phase = 'model.response_ready') => {
+    gates.set(`${id}:${phase}`, { operation_id: id, phase });
+    await testControl({ action: 'arm', operation_id: id, phase });
+  };
+  const release = async (id, phase = 'model.response_ready') => {
+    await testControl({ action: 'release', operation_id: id, phase });
+    gates.delete(`${id}:${phase}`);
+  };
   await arm(planned[0]); await arm(planned[1]);
   result.phase = 'first-dispatch';
   const first = await send('U1：检查初始上下文后停止');
@@ -174,12 +203,18 @@ try {
   expect(initial.map(part => part.context_source_id)).toEqual(expect.arrayContaining([
     'instruction:agent-instructions', 'mcp-tool-guidance:v1', 'agents:workspace',
   ]));
-  expect(initial.every(part => part.turn_id === first.turn_id && part.context_anchor === 'before_user_message')).toBe(true);
+  expect(initial.every(part => part.turn_id === first.turn_id)).toBe(true);
+  const firstTail = initial.find(part => part.context_source_id === 'instruction:goal-control');
+  const leading = initial.filter(part => part.context_source_id !== 'instruction:goal-control');
+  // 未启用 Goal 时仍会在 U1 后消费一条 tail-only 提示，不能凭首轮身份抬到 U1 前。
+  expect(firstTail?.context_anchor).toBe('before_model_call');
+  expect(leading.every(part => part.context_anchor === 'before_user_message')).toBe(true);
   await markerLatency(initial[0], 3000);
+  await afterUser(firstTail);
   await verifyOrder(initial[0]);
   expect(result.reads).toHaveLength(0);
   await page.screenshot({ path: join(artifacts, '01-first-running.png') });
-  await viewSource(initial.find(part => part.context_source_id === 'instruction:agent-instructions'), initial, /^Agent 指令/);
+  await viewSource(leading.find(part => part.context_source_id === 'instruction:agent-instructions'), leading, /^Agent 指令/);
   // 复制与查看复用原动作 owner；选择来源、取消均不读正文，接受后只读所选一份。
   const copiedSource = initial.find(part => part.context_source_id === 'instruction:agent-instructions');
   const beforeCopy = result.reads.length;
@@ -187,7 +222,7 @@ try {
   await acceptMenu('复制原文');
   const sourcePicker = page.locator('.quick-input-widget');
   await expect(sourcePicker).toBeVisible();
-  await expect(sourcePicker.locator('.monaco-list-row').nth(initial.indexOf(copiedSource))).toContainText('Agent 指令');
+  await expect(sourcePicker.locator('.monaco-list-row').nth(leading.indexOf(copiedSource))).toContainText('Agent 指令');
   await expect(sourcePicker).not.toContainText(/sha256|source-full:|instruction:/);
   expect(result.reads).toHaveLength(beforeCopy);
   await page.keyboard.press('Escape');
@@ -197,7 +232,7 @@ try {
   await expect(page.locator('.quick-input-widget')).toBeVisible();
   expect(result.reads).toHaveLength(beforeCopy);
   await page.evaluate(() => navigator.clipboard.writeText('等待上下文复制'));
-  await page.locator('.quick-input-widget .monaco-list-row').nth(initial.indexOf(copiedSource)).click();
+  await page.locator('.quick-input-widget .monaco-list-row').nth(leading.indexOf(copiedSource)).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe('等待上下文复制');
   expect(result.reads).toHaveLength(beforeCopy + 1);
   expect(result.reads.at(-1)).toEqual({ operation: 'content', content_ref: copiedSource.context_content_ref });
@@ -214,16 +249,71 @@ try {
       return response.request().method() === 'POST' && url.pathname === '/api/v1/jobs/control'
         && url.searchParams.get('thread_id') === session.thread_id && response.request().postDataJSON()?.action === 'interrupt';
     }),
-    page.getByRole('menuitem', { name: /^(打断|Interrupt)$/ }).click(),
+    acceptMenu(/^(打断|Interrupt)$/),
   ]);
   expect(interrupted.ok()).toBe(true);
   await expect.poll(async () => (await api(`/api/v1/jobs/${first.job_id}`, { headers })).status,
     { timeout: 30_000 }).toBe('cancelled');
   await release(planned[1]);
   await arm(planned[2]);
+  await arm(planned[2], 'model.before_dispatch');
+  await page.setViewportSize({ width: 1440, height: 600 });
+  await appendFile(process.env.BOXTEAM_BROWSER_MARKER_AGENTS_PATH, '\nCONTEXT_MARKER_AGENTS_UPDATE：用户输入后的实际来源增量。\n');
   result.phase = 'second-dispatch';
   const second = await send('U2：继续并查看这次恢复提示');
+  await testControl({ action: 'acknowledged', operation_id: planned[2], phase: 'model.before_dispatch' });
+  const secondTurn = surface().locator(`[data-turn-id="${second.turn_id}"]`);
+  const bubble = secondTurn.locator('.chat-user-bubble');
+  await expect(bubble).toBeInViewport();
+  await expect(secondTurn.locator('[data-context-marker]')).toHaveCount(0);
+  // 等发送/队列态的布局稳定，再逐帧观察派发导致的唯一一次前插。
+  await bubble.evaluate(async element => {
+    const scroller = element.closest('.chat-transcript');
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    for (let stable = 0, previous, attempts = 0; stable < 4; attempts++) {
+      if (attempts > 120) throw new Error('发送后的用户气泡未稳定');
+      await frame();
+      const top = element.getBoundingClientRect().top;
+      stable = top === previous ? stable + 1 : 0;
+      previous = top;
+    }
+    const turn = element.closest('.chat-turn');
+    const sample = () => ({ top: element.getBoundingClientRect().top, connected: element.isConnected,
+      scrollTop: scroller.scrollTop, maxScroll: scroller.scrollHeight - scroller.clientHeight,
+      turnHeight: turn.getBoundingClientRect().height, leading: !!turn.querySelector('[data-context-marker]') });
+    const baseline = sample();
+    const probe = { element, baseline, frames: [] };
+    if (baseline.maxScroll < 24) throw new Error('视口无足够滚动空间，不能证明前插补偿');
+    globalThis.markerInsertProbe = probe;
+    const measure = () => {
+      if (globalThis.markerInsertProbe !== probe || probe.frames.length >= 600) return;
+      probe.frames.push(sample());
+      requestAnimationFrame(measure);
+    };
+    requestAnimationFrame(measure);
+  });
+  const historyReadCount = result.historyReads.length;
+  await release(planned[2], 'model.before_dispatch');
   await testControl({ action: 'acknowledged', operation_id: planned[2], phase: 'model.response_ready' });
+  await expect(secondTurn.locator('.chat-context-notice').first()).toBeVisible();
+  const liveFrames = result.streamFrames.filter(frame => frame.turnId === second.turn_id);
+  const noticesFrame = liveFrames.findIndex(frame => frame.event === 'transcript.context_notices' && frame.streamId === liveFrames.find(item => item.modelCallId === planned[2])?.streamId);
+  expect(noticesFrame).toBeGreaterThanOrEqual(0);
+  expect(liveFrames[noticesFrame + 1]).toMatchObject({ event: 'model.started', seq: liveFrames[noticesFrame].seq, modelCallId: planned[2] });
+  result.insertionViewport = await bubble.evaluate(async element => {
+    for (let index = 0; index < 8; index++) await new Promise(resolve => requestAnimationFrame(resolve));
+    const probe = globalThis.markerInsertProbe;
+    delete globalThis.markerInsertProbe;
+    const changes = probe.frames.filter((frame, index) =>
+      JSON.stringify(frame) !== JSON.stringify(probe.frames[index - 1] ?? probe.baseline));
+    return { sameBubble: probe.element === element, baseline: probe.baseline, changes,
+      samples: probe.frames.length, connected: probe.frames.every(frame => frame.connected),
+      maxDelta: Math.max(...probe.frames.map(frame => Math.abs(frame.top - probe.baseline.top))) };
+  });
+  expect(result.insertionViewport).toMatchObject({ sameBubble: true, connected: true });
+  expect(result.insertionViewport.maxDelta).toBeLessThanOrEqual(2);
+  expect(result.historyReads.slice(historyReadCount).filter(({ selection }) =>
+    selection?.turn_ids?.includes(second.turn_id) && selection?.include?.includes('metadata'))).toHaveLength(0);
   const live = markers(await history());
   const reminders = live.filter(part => part.context_kind === 'checkpoint_reminder');
   expect(reminders.length).toBeGreaterThan(0);
@@ -231,12 +321,23 @@ try {
   expect(live.filter(part => part.turn_id === first.turn_id).map(part => part.id)).toEqual(initial.map(part => part.id));
   await markerLatency(reminders[0], 2000);
   await verifyOrder(initial[0], reminders[0], first.turn_id, second.turn_id);
+  const updated = live.find(part => part.turn_id === second.turn_id && part.context_source_id === 'agents:workspace');
+  expect(updated?.context_anchor).toBe('before_model_call');
+  expect(updated.context_model_call_id).toBe(reminders[0].context_model_call_id);
+  expect(updated.context_call_order).toBe(reminders[0].context_call_order);
+  expect(updated.context_plan_ordinal).toBeGreaterThan(reminders[0].context_plan_ordinal);
+  await afterUser(updated);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  result.updated = updated;
   await page.screenshot({ path: join(artifacts, '02-second-running.png') });
   await viewSource(reminders[0], live);
   await release(planned[2]);
   await expect.poll(async () => (await api(`/api/v1/jobs/${second.job_id}`, { headers })).status,
     { timeout: 30_000 }).toBe('completed');
   const frozen = markers(await history());
+  const settledUpdate = frozen.find(part => part.id === updated.id);
+  expect(settledUpdate.context_anchor_ordinal).toBe(updated.context_anchor_ordinal);
+  expect(settledUpdate.context_call_order).toBe(updated.context_call_order);
   const finalPage = await history();
   expect(finalPage.items.flatMap(turn => turn.response_items.filter(part => part.kind === 'tool_result').map(part => part.source.item_id)))
     .toEqual(result.toolResultIds);
@@ -244,6 +345,7 @@ try {
     const reads = result.reads.length;
     await expect(surface()).toBeVisible({ timeout: 30_000 });
     await verifyOrder(initial[0], reminders[0], first.turn_id, second.turn_id);
+    await afterUser(updated);
     expect(markers(await history())).toEqual(frozen);
     expect(result.reads).toHaveLength(reads);
     await page.screenshot({ path: join(artifacts, `${label}.png`) });
@@ -423,7 +525,7 @@ try {
   await page.screenshot({ path: join(artifacts, 'failure.png') });
   throw error;
 } finally {
-  for (const id of gates) await testControl({ action: 'release', operation_id: id, phase: 'model.response_ready' });
+  for (const gate of gates.values()) await testControl({ action: 'release', ...gate });
   await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   await context.tracing.stop({ path: join(artifacts, 'browser-trace.zip') });
   await browser.close();

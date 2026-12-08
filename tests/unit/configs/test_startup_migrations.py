@@ -123,6 +123,8 @@ def pre_archive_session(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
             ALTER TABLE communication_inbox DROP COLUMN collaboration_json;
             ALTER TABLE communication_outbox DROP COLUMN collaboration_json;
         """)
+        source.execute("DROP TRIGGER thread_catalog_revision_title")
+        source.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
         source.execute("DROP TRIGGER thread_catalog_revision_archive")
         source.execute("DROP TRIGGER thread_catalog_revision_insert")
         source.execute("DROP INDEX idx_thread_catalog_archived")
@@ -226,6 +228,8 @@ def test_initialize_upgrades_v15_local_fork_lineage_and_control_before_serving(
         ).fetchall()
     for control in controls:
         with closing(sqlite3.connect(control)) as source, source:
+            source.execute("DROP TRIGGER thread_catalog_revision_title")
+            source.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
             source.execute("PRAGMA user_version=26")
     originals = {path: path.read_bytes() for path in (catalog, *controls)}
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]

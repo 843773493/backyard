@@ -10,13 +10,13 @@ from pathlib import Path
 import pytest
 
 from app.core.resource_uri import _GRAMMAR_REASON_CODES, ResourceUriGrammarError
-from app.gateway.federation import errors
 from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
 )
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.protocol import FRAME_RESPONSE, FederationFrame
+from app.protocol import federation as errors
 from app.protocol.federation import (
     CLOSE_CODE_INTERNAL_ERROR,
     CLOSE_CODE_POLICY_VIOLATION,
@@ -78,7 +78,9 @@ def test_production_error_constructors_use_registered_owner_codes() -> None:
     root = Path.cwd()
     dynamic_sites = {
         ("app/gateway/federation/channel.py", "FederationError", "code"),
+        ("app/gateway/federation/channel.py", "FederationError", "error.code"),
         ("app/gateway/federation/rpc.py", "FederationError", "code"),
+        ("app/gateway/federation/rpc.py", "FederationError", "error.code"),
         (
             "app/services/business/workspace_resources/records.py",
             "ResourceUriGrammarError",

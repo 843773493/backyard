@@ -476,12 +476,36 @@
             "required": ["name"],
             "properties": {
               "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+              "background_scene": {
+                "type": "object",
+                "description": "为此扩展窗口独立播放的场景，引用入口 Gateway 的壁纸库或已安装主题，不保存路径。",
+                "additionalProperties": false,
+                "properties": {
+                  "gateway_id": { "type": "string", "minLength": 1 },
+                  "source": { "enum": ["steam", "manual"] },
+                  "library_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                  "project_id": { "type": "string", "minLength": 1 },
+                  "package_id": { "type": "string", "minLength": 1 },
+                  "plugin_id": { "type": "string", "minLength": 1 },
+                  "theme_id": { "type": "string", "minLength": 1 }
+                },
+                "required": ["gateway_id"],
+                "oneOf": [
+                  { "required": ["source", "library_id", "project_id"], "not": { "anyOf": [
+                    { "required": ["package_id"] }, { "required": ["plugin_id"] }, { "required": ["theme_id"] }
+                  ] } },
+                  { "required": ["package_id", "plugin_id", "theme_id"], "not": { "anyOf": [
+                    { "required": ["source"] }, { "required": ["library_id"] }, { "required": ["project_id"] }
+                  ] } }
+                ]
+              },
               "background_asset_id": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$",
-                "description": "入口 Gateway 已有 UI 图片的资源 ID；省略时继承本客户端外观。"
+                "description": "入口 Gateway 已有 UI 图片的资源 ID；未配置图片或场景时继承本客户端外观。"
               }
-            }
+            },
+            "not": { "required": ["background_asset_id", "background_scene"] }
           }
         },
         "plugins": {

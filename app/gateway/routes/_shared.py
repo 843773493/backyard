@@ -32,9 +32,10 @@ from app.gateway.config import GatewayConfigReloadService
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.managed_workspaces import list_direct_managed_workspaces
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
+from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceKey
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.runtime.windows_fs import logical_drive_roots
 from app.schemas.gateway.directory import (
     GatewayDirectoryEntryDTO,

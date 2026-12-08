@@ -35,6 +35,7 @@ from app.services.infrastructure.config import (
 from app.services.infrastructure.config.source_uri import (
     config_file_uri,
     inline_config_source_uri,
+    release_inline_config_uri_for_file,
 )
 from app.services.infrastructure.config.state import (
     ConfigSourceLayerRecord,
@@ -48,7 +49,6 @@ from app.services.infrastructure.config_service.config_agent_tools import (
 )
 from app.services.infrastructure.config_service.config_service_common import (
     _INLINE_SOURCE_KEY,
-    release_inline_config_uri_for_file,
 )
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance import ConfigGraph, ResolvedNode

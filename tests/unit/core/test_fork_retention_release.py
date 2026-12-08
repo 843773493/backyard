@@ -10,16 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from app.core.session_catalog_store.contracts import (
-    ForkRetentionClaim,
-    ForkSourceCaptureRecord,
-)
+from app.core.session_catalog_store.contracts import ForkRetentionClaim
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.fork_retention_release import (
     commit_fork_retention_release,
     prepare_fork_retention_release,
     read_fork_retention_releases,
 )
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from tests.support.canonical_id_at import session_id_at, thread_id_at
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 

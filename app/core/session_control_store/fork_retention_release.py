@@ -7,12 +7,10 @@ import json
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from app.core.session_catalog_store.contracts import (
-    ForkRetentionClaim,
-    ForkSourceCaptureRecord,
-)
+from app.core.session_catalog_store.contracts import ForkRetentionClaim
 from app.core.sqlite_state import load_sql
 from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.session_catalog import ForkSourceCaptureRecord
 
 if TYPE_CHECKING:
     import sqlite3

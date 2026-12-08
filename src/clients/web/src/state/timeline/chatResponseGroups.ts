@@ -19,8 +19,8 @@ export function historicalBoundaryStatus(conversation: ConversationView): Histor
   if (conversation.turnStatus === "cancelled") return { kind: "cancelled", role: "status", className: "chat-inline-cancelled", icon: "codicon-debug-stop", title: t("chat.status.cancelled"), detail: t("chat.status.contentKept") };
 
   // 工具 attempt 的失败留在对应工具行；整轮状态只取权威终态。
-  if (conversation.turnStatus === "failed") return { kind: "turn-failed", role: "alert", className: "chat-inline-error chat-inline-tool-status", icon: "codicon-error", title: t("chat.status.turnFailed"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
-  if (conversation.turnStatus === "timed_out") return { kind: "turn-timed-out", role: "alert", className: "chat-inline-error chat-inline-tool-status", icon: "codicon-watch", title: t("chat.status.timedOut"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
+  if (conversation.turnStatus === "failed") return { kind: "turn-failed", role: "alert", className: "chat-inline-error chat-inline-tool-status bt-error-notice", icon: "codicon-error", title: t("chat.status.turnFailed"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
+  if (conversation.turnStatus === "timed_out") return { kind: "turn-timed-out", role: "alert", className: "chat-inline-error chat-inline-tool-status bt-error-notice", icon: "codicon-watch", title: t("chat.status.timedOut"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
   return null;
 }
 

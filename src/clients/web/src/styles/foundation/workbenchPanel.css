@@ -14,7 +14,8 @@
   z-index: 5;
   inset-inline: 8px;
   bottom: 4px;
-  background: var(--bt-floating-surface);
+  background: var(--bt-reading-background);
+  color: var(--bt-reading-foreground);
   display: flex;
   flex-direction: column;
   max-height: 40%;
@@ -41,7 +42,6 @@
 
 .terminal-panel-error-slot [role="alert"] {
   min-width: 0;
-  color: var(--bt-status-danger);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -72,8 +72,7 @@
   cursor: pointer;
 }
 
-.terminal-panel-viewer-empty button:hover,
-.terminal-panel-frame-fallback button:hover {
+.terminal-panel-viewer-empty button:hover {
   background: var(--bt-hover-background);
   color: var(--bt-text-primary);
 }
@@ -274,14 +273,13 @@
   gap: 8px;
   padding: 8px 12px;
   overflow: auto;
-  background: var(--bt-floating-surface);
-  color: var(--bt-text-muted);
+  background: var(--bt-error-background);
+  color: var(--bt-error-foreground);
   font-size: var(--bt-font-size-small);
   text-align: center;
 }
 
 .terminal-panel-frame-fallback strong {
-  color: var(--bt-status-danger);
   font-size: var(--bt-font-size);
 }
 

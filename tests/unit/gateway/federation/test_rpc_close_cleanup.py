@@ -17,7 +17,6 @@ from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
 )
-from app.gateway.federation.errors import FEDERATION_CHANNEL_CLOSED, FederationError
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.protocol import build_request_frame
@@ -30,6 +29,7 @@ from app.gateway.federation.workspace_port import (
     WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
+from app.protocol.federation import FEDERATION_CHANNEL_CLOSED, FederationError
 
 
 class _IdleTransport:

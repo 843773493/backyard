@@ -90,7 +90,7 @@ export default function WorkspaceRenameDialog({
           </label>
         </div>
         {error ? (
-          <div className="workspace-dialog-error failure-summary" role="alert">
+          <div className="workspace-dialog-error failure-summary bt-error-notice" role="alert">
             {errorSummary(error)}
           </div>
         ) : null}

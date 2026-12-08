@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.model_delta_context import get_current_model_delta_sink
+from app.domain.tool_ids import SEND_CHANNEL_MESSAGE_TOOL_ID
 from app.schemas.gateway.channels import (
     ChannelMessageSendRequest,
     ChannelReplyTarget,
@@ -69,7 +70,7 @@ def create_send_channel_message_tool(context: CustomToolFactoryContext) -> BaseT
                     "retryable": False},
             }, ensure_ascii=False)
 
-    return StructuredTool.from_function(coroutine=send_channel_message, name="send_channel_message",
+    return StructuredTool.from_function(coroutine=send_channel_message, name=SEND_CHANNEL_MESSAGE_TOOL_ID,
         description="向当前 Thread 已绑定的一个外部聊天发送进展或主动通知；等待平台回执，sent 不表示已读。"
                     "默认本次来源聊天；无来源时仅单绑定可默认，多绑定须显式 target。unknown 不重试，partial 不整段重发。",
         args_schema=SendChannelMessageInput)

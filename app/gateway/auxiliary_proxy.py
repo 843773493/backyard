@@ -76,6 +76,7 @@ def _browser_asset(path: str) -> FileResponse:
         "browserCollaborationUi.js": client / "browserCollaborationUi.js",
         "browserDebugElementTree.js": client / "browserDebugElementTree.js",
         "browserElementContext.js": client / "browserElementContext.js",
+        "browserViewportPresentation.js": client / "browserViewportPresentation.js",
         "browserInputEvents.js": client / "browserInputEvents.js",
         "browserModalUi.js": client / "browserModalUi.js",
         "browserShortcuts.js": client / "browserShortcuts.js",

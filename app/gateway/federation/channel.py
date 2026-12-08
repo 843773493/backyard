@@ -23,17 +23,6 @@ from app.core.failures import failure_detail
 
 logger = logging.getLogger(__name__)
 
-from app.gateway.federation.errors import (
-    FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_CHANNEL_EPOCH_STALE,
-    FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT,
-    FEDERATION_DEADLINE_EXCEEDED,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_UNKNOWN_METHOD,
-    FederationError,
-    close_code_for,
-)
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.protocol import (
     FRAME_PING,
@@ -51,6 +40,17 @@ from app.gateway.federation.protocol import (
     require_correlation_id,
     require_mapping,
     require_str,
+)
+from app.protocol.federation import (
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_CHANNEL_EPOCH_STALE,
+    FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT,
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_UNKNOWN_METHOD,
+    FederationError,
+    close_code_for,
 )
 
 # 心跳间隔与超时；超时必须显式关闭 channel 并让 in-flight 请求失败。

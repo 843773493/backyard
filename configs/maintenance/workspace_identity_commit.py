@@ -14,7 +14,6 @@ import portalocker
 from app.core.sqlite_state import SQLiteProcessOwnership
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import GatewayStateStore
-from app.schemas.gateway.workspaces import WorkspaceIdentityRecoveryDTO
 from configs.installer import atomic_write
 from configs.maintenance.runtime_logging_commit import (
     MigrationAsset,
@@ -28,8 +27,11 @@ from configs.maintenance.runtime_logging_commit import (
 )
 from configs.maintenance.workspace_identity_migration import (
     WorkspaceIdentityPreview,
-    _registry_file,
     preview_workspace_identity_migration,
+)
+from configs.maintenance.workspace_identity_receipt import (
+    WORKSPACE_IDENTITY_JOURNAL,
+    read_identity_migration_object,
 )
 from configs.maintenance.workspace_identity_storage import (
     database_digest,
@@ -45,23 +47,6 @@ class IdentityMigrationJournal(MigrationJournal):
     migration_id: str
     gateway_root: str
     recovery: dict[str, object]
-
-
-def read_completed_client_recovery(*, gateway_root: Path, gateway_id: str) -> WorkspaceIdentityRecoveryDTO | None:
-    """只公开该 Gateway 已提交的冻结映射，不从当前注册表猜测历史归属。"""
-    root = gateway_root.expanduser().resolve()
-    journal = _registry_file(root / ".workspace-identity-migration.json")
-    if journal is None or journal.get("state") == "restored":
-        return None
-    if journal.get("gateway_root") != str(root) or journal.get("state") != "completed":
-        raise ValueError("工作区身份迁移尚未完成或属于另一 Gateway 根，不能恢复客户端数据")
-    recovery = WorkspaceIdentityRecoveryDTO.model_validate(journal["recovery"])
-    if recovery.registry_gateway_id != gateway_id or recovery.migration_id != journal.get("migration_id"):
-        raise ValueError("客户端恢复记录与已提交的 Gateway 身份迁移不一致")
-    aliases = [mapping.legacy_workspace_id for mapping in recovery.mappings]
-    if len(set(aliases)) != len(aliases):
-        raise ValueError("客户端恢复记录包含重复旧工作区别名")
-    return recovery
 
 
 def _checked_preview(root: Path, project_root: Path, verified: WorkspaceIdentityPreview | None) -> WorkspaceIdentityPreview:
@@ -102,7 +87,7 @@ def _prepare(root: Path, preview: WorkspaceIdentityPreview, connections: dict[Pa
         assets.append({"kind": "database", "path": str(database), "before": str(before), "after": str(after),
                        "before_digest": database_digest(connections[database]), "after_digest": after_digest})
     else:
-        legacy = _registry_file(root / "workspaces.json")
+        legacy = read_identity_migration_object(root / "workspaces.json")
         assert legacy is not None
         with GatewayStateStore(path=after) as store:
             store.replace_workspace_registry(migrated_registry(legacy, preview), expected_revision=0, owner="registry")
@@ -115,7 +100,7 @@ def _prepare(root: Path, preview: WorkspaceIdentityPreview, connections: dict[Pa
     validate_registry_file(candidate, preview.gateway_id)
     files = {root / "workspaces.json": payload}
     navigation = root / "navigation/workspace-tree.json"
-    source = _registry_file(navigation)
+    source = read_identity_migration_object(navigation)
     if source is not None:
         files[navigation] = migrated_navigation(source, preview)
     for index, (path, content) in enumerate(files.items()):
@@ -146,12 +131,12 @@ def commit_workspace_identity_migration(
 ) -> dict[str, object]:
     root = gateway_root.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    journal_path = root / ".workspace-identity-migration.json"
+    journal_path = root / WORKSPACE_IDENTITY_JOURNAL
     with ExitStack() as stack:
         handle = stack.enter_context((root / ".workspace-identity-migration.lock").open("a+b"))
         portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
         stack.callback(portalocker.unlock, handle)
-        journal = cast(IdentityMigrationJournal | None, _registry_file(journal_path))
+        journal = cast(IdentityMigrationJournal | None, read_identity_migration_object(journal_path))
         if journal is not None and journal["gateway_root"] != str(root):
             raise ValueError("身份迁移原件属于另一 Gateway 根，禁止重绑定")
         restore = restore or journal is not None and journal["state"] == "restoring"

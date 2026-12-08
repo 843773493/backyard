@@ -18,9 +18,9 @@ import httpx
 import uvicorn
 from fastapi import FastAPI
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.plugins.workspaces import WorkspacePluginBindings

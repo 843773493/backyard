@@ -77,7 +77,7 @@ export default function ComposerAttachmentTray({
           })}
         </div>
       )}
-      {error && <div className="composer-attachment-error" role="alert" {...menu}>{failureSummary(error)}</div>}
+      {error && <div className="composer-attachment-error bt-error-notice" role="alert" {...menu}>{failureSummary(error)}</div>}
     </>
   );
 }

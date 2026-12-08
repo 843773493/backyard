@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from app.core.session_catalog_store.contracts import (
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.domain.session_catalog import (
     ForkCapturedPoint,
     ForkSourceCaptureRecord,
     fork_source_capture_relative_locator,
 )
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.services.infrastructure.rollout_context.fork import source_capture as capture
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
     ForkRolloutSourceSnapshot,

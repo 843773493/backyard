@@ -55,7 +55,7 @@ from fastapi.responses import Response, StreamingResponse
 import asyncio, uvicorn
 from boxteam_plugin_sdk.logging import configure_application_logging
 from boxteam_plugin_sdk.commands import plugin_command_router
-from app.api.event_stream import EVENT_HEARTBEAT_INTERVAL_SECONDS, stream_events_with_heartbeat
+from app.protocol.event_stream import EVENT_HEARTBEAT_INTERVAL_SECONDS, stream_events_with_heartbeat
 configure_application_logging(service='stream-probe')
 identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
 app = FastAPI()

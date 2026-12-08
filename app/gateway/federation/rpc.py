@@ -44,21 +44,6 @@ from app.gateway.federation.channel import (
     FederationRequestHandler,
     require_relay_capability,
 )
-from app.gateway.federation.errors import (
-    FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_DEADLINE_EXCEEDED,
-    FEDERATION_GRANT_KIND_MISMATCH,
-    FEDERATION_HARDENING_ACTIVE,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_SESSION_MAIN_UNAVAILABLE,
-    FEDERATION_TARGET_AMBIGUOUS,
-    FEDERATION_TARGET_NOT_RESOLVABLE,
-    FEDERATION_TRANSIT_LIMIT_EXCEEDED,
-    FEDERATION_UNKNOWN_PEER,
-    FederationError,
-)
 from app.gateway.federation.grants import (
     DISCOVERY_GRANT_LIFETIME_SECONDS,
     GRANT_CLOCK_SKEW_SECONDS,
@@ -103,6 +88,21 @@ from app.gateway.federation.skill_sources import (
 from app.gateway.federation.store import (
     TRANSPORT_REPLAY_MARGIN_SECONDS,
     FederationControlStore,
+)
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_GRANT_KIND_MISMATCH,
+    FEDERATION_HARDENING_ACTIVE,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_SESSION_MAIN_UNAVAILABLE,
+    FEDERATION_TARGET_AMBIGUOUS,
+    FEDERATION_TARGET_NOT_RESOLVABLE,
+    FEDERATION_TRANSIT_LIMIT_EXCEEDED,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
 )
 from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,

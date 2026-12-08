@@ -219,7 +219,7 @@ function TeamMembershipEvents({ teamId, version, threads, load }: {
     return () => controller.abort();
   }, [teamId, version, load]);
   if (result === null) return <div role="status">{t("child.loadingMembershipHistory")}</div>;
-  if (typeof result === "string") return <div role="alert">{t("child.loadFailed", result)}</div>;
+  if (typeof result === "string") return <div className="bt-error-notice" role="alert">{t("child.loadFailed", result)}</div>;
   if (result.length === 0) return <div>{t("child.emptyMembershipHistory")}</div>;
   const titles = new Map(threads.map(thread => [thread.thread_id, thread.title]));
   return (

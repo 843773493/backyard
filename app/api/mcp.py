@@ -13,13 +13,13 @@ from app.api.deps import (
     get_mcp_connection_service,
     verify_local_token,
 )
-from app.api.event_stream import (
+from app.core.trace_middleware import get_current_gateway_id
+from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.mcp import (
     McpAuthorizationCallbackDTO,
     McpAuthorizationResponseDTO,

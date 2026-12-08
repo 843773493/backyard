@@ -63,10 +63,7 @@
   flex: 0 0 auto;
   margin: 0 12px 8px;
   padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 45%, transparent);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--bt-status-danger) 8%, transparent);
-  color: var(--bt-status-danger);
   font-size: var(--bt-font-size);
   line-height: 1.45;
 }
@@ -75,7 +72,6 @@
   width: max-content;
   margin-top: 4px;
   cursor: pointer;
-  color: var(--bt-text-primary);
 }
 
 .agent-state-invalid-lines code {
@@ -85,7 +81,6 @@
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--bt-text-muted);
 }
 
 .agent-state-summary {

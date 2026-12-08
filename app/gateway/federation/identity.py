@@ -22,7 +22,7 @@ from app.core.file_permissions import (
     require_private_file_access,
     restrict_private_path_access,
 )
-from app.gateway.federation.errors import (
+from app.protocol.federation import (
     FEDERATION_CHANNEL_EPOCH_STALE,
     FEDERATION_GRANT_INVALID_SIGNATURE,
     FEDERATION_UNKNOWN_PEER,

@@ -168,7 +168,8 @@ button.transfer-file { cursor: pointer; }
   outline: 1px solid var(--transfer-accent);
   outline-offset: -1px;
 }
-.transfer-problem { color: var(--vscode-errorForeground); }
+.transfer-problem:not(.codicon) { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding: 4px 8px; overflow-wrap: anywhere; }
+.transfer-problem.codicon { color: var(--bt-status-danger); }
 .transfer-list > .transfer-problem { margin: 8px 14px; overflow-wrap: anywhere; }
 .transfer-detail {
   display: grid;

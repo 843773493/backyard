@@ -10,9 +10,9 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_gateway_root
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.main import gateway_http_exception_handler

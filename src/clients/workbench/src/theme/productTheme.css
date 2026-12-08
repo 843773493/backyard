@@ -1,3 +1,27 @@
+@import '../../../../shared/resourceAppearance.css';
+
+/* 复用宿主通知，不改通知位置、寿命和动作；只覆盖已标为错误的通知。 */
+.monaco-workbench .notifications-list-container .notification-list-item:has(> .notification-list-item-main-row > .notification-list-item-icon.codicon-error) {
+  background: var(--bt-error-background);
+  color: var(--bt-error-foreground);
+  box-shadow: inset 2px 0 currentColor;
+  --vscode-notificationsErrorIcon-foreground: var(--bt-error-foreground);
+  --vscode-notificationLink-foreground: var(--bt-error-foreground);
+  --vscode-focusBorder: var(--bt-error-foreground);
+  --vscode-button-background: var(--bt-error-background);
+  --vscode-button-foreground: var(--bt-error-foreground);
+  --vscode-button-border: var(--bt-error-foreground);
+  --vscode-button-hoverBackground: var(--bt-error-foreground);
+  --vscode-button-secondaryBackground: var(--bt-error-background);
+  --vscode-button-secondaryForeground: var(--bt-error-foreground);
+  --vscode-button-secondaryHoverBackground: var(--bt-error-foreground);
+
+  .monaco-button:not(.disabled):hover {
+    --vscode-button-foreground: var(--bt-error-background);
+    --vscode-button-secondaryForeground: var(--bt-error-background);
+  }
+}
+
 /* 由当前 Workbench 宿主将原生主题输入映射到产品语义。 */
 .monaco-workbench {
   --bt-font-family: var(--boxteam-ui-font-family, var(--vscode-font-family, inherit));

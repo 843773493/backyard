@@ -425,39 +425,41 @@ export default function SessionResourceExplorer({
     return (
       <ul className="session-resource-list" role="group" aria-busy={branch?.loading || undefined}>
         {showContents && mirror?.stale ? (
-          <li className="session-resource-error-card" role="status">
+          <li className="session-resource-error-card bt-error-notice" role="status">
             <strong>{t('navigation.catalog.mirrorUnconfirmed')}</strong>
             {mirror.authoritative_confirmed_at ? <span>{t('navigation.catalog.mirrorConfirmedAt', mirror.authoritative_confirmed_at)}</span> : null}
             {mirror.error ? <span className="failure-summary">{failureSummary(mirror.error)}</span> : null}
-            <button type="button" onClick={() => refreshSessionCatalogBranchInBackground(workspaceId, parentNodeId)}>{t('navigation.catalog.reload')}</button>
+            <div className="session-resource-error-actions">
+              <button type="button" className="button-with-icon bt-error-action" onClick={() => refreshSessionCatalogBranchInBackground(workspaceId, parentNodeId)}>{t('navigation.catalog.reload')}</button>
+            </div>
           </li>
         ) : null}
         {showContents && branch?.items.map((node) => renderCatalogNode(workspaceId, node, depth))}
         {showContents && branch?.consistency_warning ? (
-          <li className="session-resource-error-card" role="status">
+          <li className="session-resource-error-card bt-error-notice" role="status">
             <strong>{t('navigation.catalog.physicalTreeInvalid')}</strong>
             <span>{t('navigation.catalog.physicalTreeExplanation')}</span>
-            <button type="button" onClick={refreshResourceTreeInBackground}>
-              {t('navigation.catalog.revalidate')}
-            </button>
             <div className="session-resource-error-actions">
-              <button type="button" onClick={() => openDiagnostic(t('navigation.catalog.physicalTreeInvalid'), branch.consistency_warning!, workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
+              <button type="button" className="button-with-icon bt-error-action" onClick={refreshResourceTreeInBackground}>
+                {t('navigation.catalog.revalidate')}
+              </button>
+              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.catalog.physicalTreeInvalid'), branch.consistency_warning!, workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
             </div>
           </li>
         ) : null}
         {failure ? (
-          <li className="session-resource-error-card" role="alert">
+          <li className="session-resource-error-card bt-error-notice" role="alert">
             <strong className="failure-summary">{failureSummary(failure.title)}</strong>
             <span className="failure-summary">{failureSummary(failure.message)}</span>
             <div className="session-resource-error-actions">
-              <button type="button" disabled={recovering} onClick={() => void recoverWorkspace()}>
+              <button type="button" className="button-with-icon bt-error-action" disabled={recovering} onClick={() => void recoverWorkspace()}>
                 {t(recovering ? 'navigation.workspace.recovering' : recoveryLabel)}
               </button>
               {reconnect ? (
-                <button type="button" onClick={onOpenConnectionManager}>{t('navigation.workspace.connections')}</button>
+                <button type="button" className="button-with-icon bt-error-action" onClick={onOpenConnectionManager}>{t('navigation.workspace.connections')}</button>
               ) : null}
-              <button type="button" onClick={() => openDiagnostic(failure.title, failure.technicalDetail, workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
-              {workspaceActionError ? <button type="button" onClick={() => setActionError(null)}>{t('navigation.close')}</button> : null}
+              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(failure.title, failure.technicalDetail, workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
+              {workspaceActionError ? <button type="button" className="button-with-icon bt-error-action" onClick={() => setActionError(null)}>{t('navigation.close')}</button> : null}
             </div>
           </li>
         ) : null}
@@ -868,11 +870,11 @@ export default function SessionResourceExplorer({
   };
 
   const actionErrorCard = actionError && !actionError.workspaceId ? (
-    <div className="session-resource-error-card global session-resource-error" role="alert">
+    <div className="session-resource-error-card global session-resource-error bt-error-notice" role="alert">
       <strong className="failure-summary">{failureSummary(actionError.title)}</strong>
       <div className="session-resource-error-actions">
-        <button type="button" onClick={() => openDiagnostic(actionError.title, actionError.detail)}>{t('navigation.diagnostic.viewLogs')}</button>
-        <button type="button" onClick={() => setActionError(null)}>{t('navigation.close')}</button>
+        <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(actionError.title, actionError.detail)}>{t('navigation.diagnostic.viewLogs')}</button>
+        <button type="button" className="button-with-icon bt-error-action" onClick={() => setActionError(null)}>{t('navigation.close')}</button>
       </div>
     </div>
   ) : null;
@@ -883,10 +885,10 @@ export default function SessionResourceExplorer({
         <div className="panel-feedback">
         {actionErrorCard}
         {explorer.searchError ? (
-          <div className="session-resource-error-card global" role="alert">
+          <div className="session-resource-error-card global bt-error-notice" role="alert">
             <strong>{t('navigation.search.failed')}</strong>
             <div className="session-resource-error-actions">
-              <button type="button" onClick={() => openDiagnostic(t('navigation.search.failed'), explorer.searchError!)}>{t('navigation.diagnostic.viewLogs')}</button>
+              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.search.failed'), explorer.searchError!)}>{t('navigation.diagnostic.viewLogs')}</button>
             </div>
           </div>
         ) : null}
@@ -980,23 +982,23 @@ export default function SessionResourceExplorer({
       <div className="panel-feedback">
       {actionErrorCard}
       {explorer.navigationError ? (
-        <div className="session-resource-error-card global" role="alert">
+        <div className="session-resource-error-card global bt-error-notice" role="alert">
           <strong>{t('navigation.workspace.listFailed')}</strong>
           <span>{t('navigation.workspace.navigationUnavailable')}</span>
           <div className="session-resource-error-actions">
-            <button type="button" onClick={() => void explorer.refreshNavigation().catch(() => undefined)}>
+            <button type="button" className="button-with-icon bt-error-action" onClick={() => void explorer.refreshNavigation().catch(() => undefined)}>
               {t('navigation.workspace.reloadList')}
             </button>
-            <button type="button" onClick={() => openDiagnostic(t('navigation.workspace.listFailed'), explorer.navigationError!)}>{t('navigation.diagnostic.viewLogs')}</button>
+            <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.workspace.listFailed'), explorer.navigationError!)}>{t('navigation.diagnostic.viewLogs')}</button>
           </div>
         </div>
       ) : null}
       {explorer.revealError ? (
-        <div className="session-resource-error-card" role="alert">
+        <div className="session-resource-error-card bt-error-notice" role="alert">
           <strong>{t('navigation.sessions.revealCurrentFailed')}</strong>
           <span>{t('navigation.sessions.revealCurrentExplanation')}</span>
           <div className="session-resource-error-actions">
-            <button type="button" onClick={() => openDiagnostic(t('navigation.sessions.revealCurrentFailed'), explorer.revealError!, activeWorkspaceId ?? undefined)}>{t('navigation.diagnostic.viewLogs')}</button>
+            <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.sessions.revealCurrentFailed'), explorer.revealError!, activeWorkspaceId ?? undefined)}>{t('navigation.diagnostic.viewLogs')}</button>
           </div>
         </div>
       ) : null}

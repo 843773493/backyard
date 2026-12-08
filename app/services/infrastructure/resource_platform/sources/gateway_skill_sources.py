@@ -31,6 +31,13 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationResultDTO,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    NAVIGATION_DEADLINE_HEADER,
+    ResourceFileOperationError,
+    check_navigation_deadline,
+    navigation_deadline,
+    navigation_deadline_at,
+)
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservation,
     ResourceObservationChannel,
@@ -41,13 +48,6 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
     send_navigation_request,
     send_navigation_request_sync,
-)
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    NAVIGATION_DEADLINE_HEADER,
-    ResourceFileOperationError,
-    ResourceNavigation,
-    navigation_deadline,
-    navigation_deadline_at,
 )
 from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
     configured_skill_identity,
@@ -233,7 +233,7 @@ class GatewaySkillSources:
         parsed, outgoing = self._navigation_request(request, gateway_id=gateway_id, deadline=deadline)
         response = send_navigation_request_sync(outgoing, deadline=deadline)
         result = self._navigation_response(response, parsed, outgoing.headers["X-Request-ID"], gateway_id)
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result
 
     async def navigate(
@@ -244,7 +244,7 @@ class GatewaySkillSources:
         parsed, outgoing = self._navigation_request(request, gateway_id=gateway_id, deadline=deadline)
         response = await send_navigation_request(outgoing, deadline=deadline)
         result = self._navigation_response(response, parsed, outgoing.headers["X-Request-ID"], gateway_id)
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result
 
     @staticmethod

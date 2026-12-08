@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import app.core.gateway_credentials as credential_diagnostics
 import app.gateway.credentials as credentials_module
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 
@@ -37,11 +38,11 @@ def failed_sink(tmp_path: Path) -> Iterator[FailingLogHandler]:
     blocked = tmp_path / "blocked-log-directory"
     blocked.write_text("原阻塞文件", encoding="utf-8")
     handler = FailingLogHandler(blocked / "service.log")
-    credentials_module.logger.addHandler(handler)
+    credential_diagnostics.logger.addHandler(handler)
     try:
         yield handler
     finally:
-        credentials_module.logger.removeHandler(handler)
+        credential_diagnostics.logger.removeHandler(handler)
         handler.close()
 
 

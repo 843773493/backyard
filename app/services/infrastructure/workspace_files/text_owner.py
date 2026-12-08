@@ -17,7 +17,7 @@ from app.core.resource_uri import (
     resource_display_uri,
 )
 from app.core.trace_middleware import get_current_gateway_id, require_current_gateway_id
-from app.gateway.federation.errors import FederationError
+from app.protocol.federation import FederationError
 from app.schemas.internal_v2.text_mutation import (
     MAX_MUTATION_REQUEST_BYTES,
     CreateText,

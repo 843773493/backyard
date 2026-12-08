@@ -32,8 +32,8 @@ from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from app.api.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.core.async_channel import close_channel, run_channel
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.history_loading import HistoryLoadingConfig
 from app.core.path_utils import get_gateway_root
 from app.core.resource_uri import ResourceUriGrammarError
@@ -42,14 +42,12 @@ from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS
 from app.gateway.auth import (
     LOCAL_TOKEN,
     GatewayAuthContext,
-    get_gateway_local_token,
     verify_gateway_access,
     verify_gateway_download_access,
     verify_gateway_token,
 )
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.errors import FederationError
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.policy import (
     FederationPolicyStore,
@@ -60,15 +58,8 @@ from app.gateway.protocol.proxy import (
     is_proxied_event_stream_path,
     proxy_target_to_proto,
 )
-from app.gateway.protocol.realtime import (
-    REALTIME_STALL_SECONDS,
-    REALTIME_TERMINAL_EVENT,
-    RealtimeLines,
-    realtime_frame,
-)
 from app.gateway.proxy_upstream import (
     GATEWAY_PROXY_DROPPED_HEADERS,
-    TARGET_GATEWAY_ID_HEADER,
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     ProxyStreamingResponse,
     UpstreamResponseBody,
@@ -90,6 +81,15 @@ from app.gateway.registry import (
 )
 from app.gateway.registry.owners import workspace_owner
 from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
+from app.protocol.event_stream import EVENT_MEDIA_TYPE, encode_event
+from app.protocol.federation import FederationError
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.realtime import (
+    REALTIME_STALL_SECONDS,
+    REALTIME_TERMINAL_EVENT,
+    RealtimeLines,
+    realtime_frame,
+)
 from app.schemas.canonical_params import (
     CanonicalSessionId,
     CanonicalThreadId,
@@ -663,7 +663,7 @@ async def _proxy_workspace_request(
         if event_stream_route:
             _set_authoritative_header(headers, "Accept-Encoding", "identity")
         if navigation_deadline_at is not None:
-            from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+            from app.services.infrastructure.resource_platform.navigation_contract import (
                 NAVIGATION_DEADLINE_HEADER,
             )
             _set_authoritative_header(headers, NAVIGATION_DEADLINE_HEADER, str(navigation_deadline_at))

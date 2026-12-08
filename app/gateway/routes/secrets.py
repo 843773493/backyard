@@ -13,12 +13,13 @@ from app.gateway.auth import (
     verify_gateway_token,
 )
 from app.gateway.federation.policy import require_federation_capability
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
+from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.secrets.vault import SecretConflictError, SecretVault
 from app.gateway.server.management_routes import (
     check_management_route,
     management_gateway_route,
 )
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.secrets import (
     CreateSecretRequest,
     GatewaySecretDTO,

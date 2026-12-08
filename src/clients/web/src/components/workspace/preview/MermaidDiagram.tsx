@@ -32,7 +32,7 @@ export default function MermaidDiagram({ source }: { source: string }) {
 
   if (error) {
     return (
-      <div className="workspace-markdown-mermaid-error" role="alert">
+      <div className="workspace-markdown-mermaid-error bt-error-notice" role="alert">
         <strong>{t("workspace.markdown.mermaid.renderFailed")}</strong>
         <pre>{error}</pre>
       </div>

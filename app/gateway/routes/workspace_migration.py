@@ -11,11 +11,12 @@ from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import ValidationError
 
-from app.gateway.auth import get_gateway_local_token, verify_gateway_token
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.core.gateway_credentials import get_gateway_local_token
+from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry
 from app.gateway.server.workspace_proxy import _http_client
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.workspaces import (
     GatewayWorkspaceCopyConfirmation,

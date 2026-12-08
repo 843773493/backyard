@@ -88,9 +88,6 @@ from app.core.session_catalog_store.contracts import (
     CatalogTransactionHook,
     SubtreeDeleteMarkRejectedError,
 )
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservationError,
-)
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import (
     SessionControlSchemaVersionError,
@@ -104,6 +101,7 @@ from app.core.session_lifecycle_gate import (
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import settle_thread_creations
+from app.domain.communication_observation import RemoteObservationError
 
 __all__ = ["SessionSubtreeDeleteService", "SubtreeDeleteResult", "SubtreeDeleteWaitTimeout"]
 

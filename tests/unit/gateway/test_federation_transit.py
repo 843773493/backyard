@@ -25,16 +25,6 @@ from fastapi import FastAPI
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import endpoint
 from app.gateway.federation.dialer import HubDialRequest, dial_spoke_channel
-from app.gateway.federation.errors import (
-    FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_DEADLINE_EXCEEDED,
-    FEDERATION_GRANT_KIND_MISMATCH,
-    FEDERATION_TARGET_NOT_RESOLVABLE,
-    FEDERATION_UNKNOWN_PEER,
-    FederationError,
-)
 from app.gateway.federation.grants import MAX_GATEWAY_HOPS, MAX_TRANSIT_GATEWAYS
 from app.gateway.federation.identity import load_or_create_signing_key
 from app.gateway.federation.policy import FederationPolicyStore
@@ -45,6 +35,16 @@ from app.gateway.federation.store import (
     federation_control_database,
 )
 from app.gateway.runtime.process_ports import allocate_local_port_in_range
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_GRANT_KIND_MISMATCH,
+    FEDERATION_TARGET_NOT_RESOLVABLE,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
+)
 from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     GrantTarget,

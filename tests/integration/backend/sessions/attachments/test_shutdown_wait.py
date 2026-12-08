@@ -12,8 +12,9 @@ import httpx
 import pytest
 
 from app import backend_lifecycle, main
-from app.core.path_utils import build_session_catalog_components, workspace_context
+from app.core.path_utils import workspace_context
 from app.core.resource_uri import parse_attachment_uri
+from app.core.session_catalog_components import build_session_catalog_components
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.service import JobService
 from app.services.infrastructure.attachment_blob_catalog.catalog import (

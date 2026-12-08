@@ -15,9 +15,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Message
 
-from app.api.event_stream import encode_event
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.config import GatewayConfigReloadService, load_gateway_config
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -29,6 +28,7 @@ from app.gateway.routes import health_config
 from app.gateway.routes.health_config import router as config_router
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import router as proxy_router
+from app.protocol.event_stream import encode_event
 from app.schemas.gateway.config import GatewayConfigEventDTO
 from app.services.infrastructure.config.state import ConfigEventInput, ConfigEventRecord
 

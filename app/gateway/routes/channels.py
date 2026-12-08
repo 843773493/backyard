@@ -12,11 +12,6 @@ from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.gateway.auth import (
     GatewayAuthContext,
     verify_gateway_access,
@@ -37,6 +32,11 @@ from app.gateway.server.management_routes import (
 )
 from app.gateway.server.service_plugin_proxy import plugin_events_response
 from app.gateway.server.service_plugins import relay_http_error
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.schemas.gateway.channels import (
     ChannelAccountMutationRequest,
     ChannelBindingMutationRequest,

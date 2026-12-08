@@ -11,6 +11,12 @@
   overflow: auto;
   background: var(--bt-reading-background);
   border-top: 1px solid var(--vscode-panel-border);
-  color: var(--vscode-errorForeground);
   overflow-wrap: anywhere;
+}
+
+.message-container:has(> .codicon-error):has(+ .mcp-servers-list) {
+  background: var(--bt-error-background);
+  color: var(--bt-error-foreground);
+  border-inline-start: 2px solid currentColor;
+  --vscode-notificationsErrorIcon-foreground: var(--bt-error-foreground);
 }

@@ -55,7 +55,7 @@ export default function BootstrapState({ onRetry }: BootstrapStateProps): React.
           <button type="button" onClick={() => void handleRetry()} disabled={retrying}>
             {retrying ? t('shell.bootstrap.retrying') : t('shell.bootstrap.retry')}
           </button>
-          {retryError ? <div className="bootstrap-retry-error failure-summary" role="alert">{failureSummary(retryError)}</div> : null}
+          {retryError ? <div className="bootstrap-retry-error failure-summary bt-error-notice" role="alert">{failureSummary(retryError)}</div> : null}
         </div>
       ) : null}
     </div>

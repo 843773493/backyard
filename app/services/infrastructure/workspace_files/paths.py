@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from app.core import resource_uri
 from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, file_access
 from app.core.path_utils import (
     is_resource_uri_input,
     resolve_native_file_path,
@@ -39,7 +39,6 @@ from app.schemas.gateway.native_directories import (
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.workspace_files.filesystem import file_access
 
 _NativeReply = TypeVar("_NativeReply", NativeDirectoryBindingDTO, NativeDirectoryResolveDTO)
 

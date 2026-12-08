@@ -25,8 +25,8 @@ from boxteam_plugin_sdk.logging import (
 )
 from fastapi import FastAPI
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.config import GatewayConfigReloadService, load_gateway_config
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.diagnostics import _LogCandidate, _logging_process_diagnostics

@@ -10,9 +10,9 @@ from boxteam_plugin_sdk.failures import bounded_failure_text
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.failures import failure_detail
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import mounted_workspace_manifest_digest
 from app.core.shielded_cleanup import run_sync_shielded
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.registry import WorkspaceTarget
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,

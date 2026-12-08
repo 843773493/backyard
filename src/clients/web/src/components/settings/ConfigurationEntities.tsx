@@ -352,7 +352,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       {pendingSubmission ? <p role="status">{t('settings.editor.originalSaveUnknown', pendingSubmission)} <button type="button" onClick={onQuerySubmission}>{t('configuration.entities.querySave')}</button></p> : null}
       {selectedId !== undefined && !selected ? <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p> : null}
     </div> : null}
-    {error ? <p className="failure-summary" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
+    {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
       <div className="configuration-definition-selector" ref={providerList}>
         {(entries.length > 1 || providerSearch) ? <div className="configuration-entity-field configuration-provider-search">
           <input type="search" aria-label={t('configuration.catalog.searchConfigured')} placeholder={t('configuration.catalog.searchConfigured')}

@@ -10,7 +10,8 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from app.api import session_navigation
-from app.core.path_utils import build_session_catalog_components, catalog_provider_scope
+from app.core.path_utils import catalog_provider_scope
+from app.core.session_catalog_components import build_session_catalog_components
 from app.core.trace_middleware import (
     TraceMiddleware,
     get_current_gateway_id,

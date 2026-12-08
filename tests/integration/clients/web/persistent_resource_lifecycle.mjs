@@ -448,7 +448,8 @@ try {
       return revision !== null && revision !== browserOperationRevision;
     });
     await waitUntil("真实 Browser 导航", async () => (await api(`/api/v1/resources/${resource.resource_id}`)).metadata.url === targetUrl);
-    await frame.getByRole("button", { name: "返回运行与连接" }).click();
+    await frame.getByLabel("切换会话资源", { exact: true }).click();
+    await frame.getByRole("button", { name: "运行与连接", exact: true }).click();
     const promoted = await command(await browserRow(activeThread, resource.resource_id), "保留到工作区", "promote", resource.resource_id);
     assert.equal(promoted.resource_id, resource.resource_id);
     assert.equal(promoted.retention_scope, "workspace");

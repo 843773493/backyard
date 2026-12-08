@@ -30,19 +30,19 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_error
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.exceptions import ForbiddenError
 from app.core.resource_uri import (
     ResourceUriGrammarError,
     workspace_agent_spec_display_uri,
 )
 from app.core.trace_middleware import require_current_gateway_id
-from app.gateway.federation.errors import FederationError
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.federation import FederationError
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.skill_sources import GatewaySkillSourcesMetadataDTO
 from app.schemas.internal_v2.common import APIResponse
@@ -84,21 +84,24 @@ from app.services.business.workspace_resources.owner import (
     WorkspaceResourceOwner,
 )
 from app.services.business.workspace_resources.records import ThreadRef
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    NAVIGATION_DEADLINE_HEADER,
+    ResourceFileOperationError,
+    check_navigation_deadline,
+    navigation_deadline,
+    reserve_navigation_envelope,
+)
 from app.services.infrastructure.resource_platform.sources.configured_skill_sources import (
     ConfiguredSkillSources,
 )
 from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
     navigation_http_error,
-    reserve_navigation_envelope,
 )
 from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
     GatewaySkillSources,
 )
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    NAVIGATION_DEADLINE_HEADER,
-    ResourceFileOperationError,
     ResourceNavigation,
-    navigation_deadline,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -173,7 +176,7 @@ async def list_local_skills(
         envelope = APIResponse(data=result, request_id=request_id)
         if len(envelope.model_dump_json().encode("utf-8")) > budget.max_response_bytes:
             raise ResourceFileOperationError("output_limit_exceeded", "导航响应及请求回执超过总字节上限", reason="response_byte_limit")
-        ResourceNavigation._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return envelope
 
 
@@ -230,7 +233,7 @@ async def navigate_resource(
                 raise ResourceFileOperationError(
                     "output_limit_exceeded", "导航响应及请求回执超过总字节上限", reason="response_byte_limit",
                 )
-            ResourceNavigation._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             return envelope
         except FederationError as error:
             raise HTTPException(409, detail=error.to_wire()) from error

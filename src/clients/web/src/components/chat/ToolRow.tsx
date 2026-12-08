@@ -151,13 +151,13 @@ function ToolRow({
           <span>{downloadLabel}</span>
         </TooltipButton> : null}
       </div>
-      {downloadError ? <div className="chat-inline-error failure-summary" role="alert">{failureSummary(downloadError)}</div> : null}
+      {downloadError ? <div className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(downloadError)}</div> : null}
       {open ? (
         <div className="chat-tool-details">
           {loading ? <span role="status">{t("chat.tool.loading")}</span> : null}
           {locatedItemId ? <MessageSearchLocation itemId={locatedItemId} /> : null}
           {error ? (
-            <div className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</div>
+            <div className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div>
           ) : null}
           {detailsContent && (inputSource || detailsContent.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}
             data-transcript-pending={inputSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>

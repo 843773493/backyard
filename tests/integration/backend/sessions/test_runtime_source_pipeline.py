@@ -31,6 +31,7 @@ from app.container import AppContainer
 from app.core import identifier, phase_observer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
@@ -49,7 +50,6 @@ from app.domain.itemized.hashing import (
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord, RuntimeNoticePayload
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget

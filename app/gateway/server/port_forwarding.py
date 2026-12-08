@@ -9,18 +9,18 @@ from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from app.api.event_stream import (
+from app.gateway.auth import verify_gateway_token
+from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.routes._shared import get_registry
+from app.gateway.runtime.port_forwarding import PortForwardManager, port_forward_failure
+from app.gateway.runtime.port_forwarding.hosts import list_hosts
+from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_MEDIA_TYPE,
     EVENT_NO_CACHE_HEADERS,
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.gateway.auth import verify_gateway_token
-from app.gateway.registry import GatewayWorkspaceRegistry
-from app.gateway.routes._shared import get_registry
-from app.gateway.runtime.port_forwarding import PortForwardManager, port_forward_failure
-from app.gateway.runtime.port_forwarding.hosts import list_hosts
 from app.schemas.gateway.port_forwarding import (
     CreatePortForwardRequest,
     PortForwardHostsDTO,

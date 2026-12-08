@@ -72,8 +72,9 @@
 }
 
 .gateway-diagnostics-runtime [role="alert"] {
-  color: var(--bt-text-body);
-  border-inline-start: 2px solid var(--bt-status-danger);
+  background: var(--bt-error-background);
+  color: var(--bt-error-foreground);
+  border-inline-start: 2px solid currentColor;
   padding-inline-start: 8px;
 }
 

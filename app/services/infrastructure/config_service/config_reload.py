@@ -15,9 +15,9 @@ from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.core.failures import failure_detail, report_failure
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
 from app.core.workspace_identity import read_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.schemas.gateway.plugin_private_inputs import WorkspacePluginSchemas
 from app.schemas.gateway.service_plugin import PluginBinding, PluginSlotStatusDTO
 from app.schemas.internal_v2.common import APIResponse

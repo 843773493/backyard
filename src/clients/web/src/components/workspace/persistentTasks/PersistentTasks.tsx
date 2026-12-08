@@ -185,7 +185,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
               <button disabled={state.busy || terminal} onClick={() => void dispatch("checkOnly", task)}>{t("tasks.action.checkOnly")}</button>
               <button disabled={state.busy || terminal} onClick={() => void dispatch("terminate", task)}>{t("tasks.action.terminate")}</button>
             </div>
-            {problem ? <div role="alert">{problem}</div> : null}
+            {problem ? <div className="bt-error-notice" role="alert">{problem}</div> : null}
             <dl><dt>{t("tasks.editor.trigger")}</dt><dd>{taskSchedule(task)}</dd><dt>{t("tasks.detail.workTarget")}</dt><dd><code>{editable.action?.target_uri ?? editable.action?.generation?.session_strategy?.mode}</code></dd><dt>{t("tasks.detail.nextRun")}</dt><dd>{time(task.next_run_at)}</dd><dt>{t("tasks.detail.content")}</dt><dd><pre>{editable.context?.content || t("tasks.detail.generatedContent")}</pre></dd></dl>
             <details><summary>{t("tasks.detail.advanced")}</summary><p>{t("tasks.detail.dryRunHint")}</p><code>{t("tasks.detail.taskId", task.task_id)}</code><pre>{JSON.stringify(editable, null, 2)}</pre></details>
           </> : task.goal ? <>
@@ -195,7 +195,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
               setNavigationError(null);
               void onOpenSession(task.goal!.session_id).catch((cause: unknown) => setNavigationError(errorMessage(cause)));
             }}>{t("tasks.detail.openSession")}</button> : null}
-          </> : <div role="alert">{t("tasks.detail.unsupported", task.application_type, task.application_version)}</div>}
+          </> : <div className="bt-error-notice" role="alert">{t("tasks.detail.unsupported", task.application_type, task.application_version)}</div>}
           <h4 ref={historyHeading} tabIndex={-1}>{t("tasks.history.title")}</h4>
           {state.history?.nextBefore ? <button disabled={state.history.loading} onClick={state.loadOlder}>{t("tasks.history.older")}</button> : null}
           {state.history?.runs.length ? <TaskRunHistory apiPort={apiPort} target={target} runs={state.history.runs} onOpenSession={onOpenSession} onOpenThread={onOpenThread} /> : !state.history?.loading && !state.history?.error ? <p className="persistent-task-hint">{t("tasks.history.empty")}</p> : null}

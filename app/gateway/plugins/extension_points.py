@@ -5,8 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from app.agents.builtin_tool_registry import browser_tool_ids
-from app.agents.policy.tool_groups import DEBUGGING_TOOL_NAMES
+from app.domain.tool_ids import (
+    DEBUGGING_TOOL_NAMES,
+    SEND_CHANNEL_MESSAGE_TOOL_ID,
+    BrowserToolId,
+)
 from app.schemas.gateway.service_plugin import (
     ExtensionPoint,
     ServicePluginManifest,
@@ -69,7 +72,7 @@ EXTENSION_POINTS: dict[str, ExtensionPointSupport] = {
 }
 
 # 原 Backend 业务工具只关联说明，执行仍由资源／调试 owner 通过插件服务受理。
-_PRODUCT_APPROVED_SKILL_TOOL_IDS = frozenset(browser_tool_ids()) | DEBUGGING_TOOL_NAMES | {"send_channel_message"}
+_PRODUCT_APPROVED_SKILL_TOOL_IDS = frozenset(tool.value for tool in BrowserToolId) | DEBUGGING_TOOL_NAMES | {SEND_CHANNEL_MESSAGE_TOOL_ID}
 
 
 def validate_plugin_admission(plugin: ServicePluginManifest) -> None:

@@ -29,6 +29,9 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    check_navigation_deadline,
+)
 from app.services.infrastructure.resource_platform.sources.resource_ripgrep import (
     Ripgrep,
     RipgrepError,
@@ -92,9 +95,11 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
                   path: Path | None = None, is_private: Callable[[Path, Path], bool] | None = None,
                   excluded: frozenset = frozenset(), subtrees: frozenset = frozenset(),
                   data: bytes | None = None) -> ResourceNavigationResultDTO:
+    from app.services.infrastructure.resource_platform.navigation_contract import (
+        ResourceFileOperationError,
+    )
     from app.services.infrastructure.resource_platform.sources.resource_navigation import (
         _MEDIA_EXTENSIONS,
-        ResourceFileOperationError,
     )
 
     options = request.search_options
@@ -127,7 +132,7 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
     # 只有模型工具会预留最终 ToolMessage 信封；公共 HTTP 的 APIResponse 预留只扣减页字节。
     # 因此模型查询使用 2 秒主动工作预算，公共导航继续服从自身显式总期限。
     work_deadline = min(deadline, time.monotonic() + 2) if request.response_envelope_bytes else deadline
-    work = Ripgrep(owner._project_root, work_deadline, lambda: owner._check_deadline(deadline))
+    work = Ripgrep(owner._project_root, work_deadline, lambda: check_navigation_deadline(deadline))
     result = ResourceNavigationResultDTO(node=node, effective_depth=1 if request.operation == 'list' else None)
     entries, matches, counts, contexts = [], [], [], {}
     skip_counts, examples = {}, []

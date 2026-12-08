@@ -15,10 +15,6 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.identifier import create_prefixed_id
 from app.gateway.credentials import FederationCredential
-from app.gateway.federation.errors import (
-    FEDERATION_DEADLINE_EXCEEDED,
-    FederationError,
-)
 from app.gateway.proxy_upstream import send_upstream_request
 from app.gateway.runtime.process_ports import allocate_ssh_tunnel_port
 from app.gateway.runtime.ssh_process import start_ssh_tunnel_process
@@ -26,6 +22,10 @@ from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.runtime.workspace_process import wait_for_http_ok
 from app.gateway.service_types import LocalForwardSpec
 from app.gateway.ssh_command import build_ssh_command
+from app.protocol.federation import (
+    FEDERATION_DEADLINE_EXCEEDED,
+    FederationError,
+)
 from app.schemas.gateway.federation import FederationWorkspaceDTO
 
 logger = logging.getLogger(__name__)

@@ -16,4 +16,3 @@
 .context-included { color: var(--bt-status-success); }
 .context-omitted { color: var(--bt-status-warning); }
 .context-capability-loss strong { color: var(--bt-status-warning); }
-.context-inspector [role="alert"] { color: var(--bt-status-danger); }

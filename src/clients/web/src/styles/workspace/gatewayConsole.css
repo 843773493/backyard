@@ -107,22 +107,21 @@
   gap: 9px;
   margin-bottom: 12px;
   padding: 10px 12px;
+  border-radius: 9px;
+  font-size: var(--bt-font-size);
+}
+
+:is(.gateway-console-alert, .gateway-console-notice, .gateway-console-version-notice, .gateway-console-blockers):where(:not(.bt-error-notice)) {
   border: 1px solid color-mix(
     in srgb,
     var(--bt-status-danger) 28%,
     var(--gateway-border)
   );
-  border-radius: 9px;
   background: color-mix(
     in srgb,
     var(--bt-status-danger) 7%,
     transparent
   );
-  color: var(--bt-text-body);
-  font-size: var(--bt-font-size);
-}
-
-.gateway-console-alert[role="alert"] {
   color: var(--bt-text-body);
 }
 
@@ -177,13 +176,14 @@
 }
 
 .gateway-console-feedback.error {
-  border-color: color-mix(
-    in srgb,
-    var(--bt-status-danger) 28%,
-    var(--gateway-border)
-  );
-  background: color-mix(in srgb, var(--bt-status-danger) 7%, transparent);
-  color: var(--bt-text-body);
+  border-color: currentColor;
+  background: var(--bt-error-background);
+  color: var(--bt-error-foreground);
+}
+
+.gateway-console-feedback .bt-error-action:focus-visible {
+  outline-color: currentColor;
+  outline-offset: -3px;
 }
 
 .gateway-console-feedback.notice {
@@ -193,10 +193,6 @@
     var(--gateway-border)
   );
   background: color-mix(in srgb, var(--bt-status-success) 7%, transparent);
-}
-
-.gateway-console-feedback.error > .codicon {
-  color: var(--bt-status-danger);
 }
 
 .gateway-console-feedback.notice > .codicon {

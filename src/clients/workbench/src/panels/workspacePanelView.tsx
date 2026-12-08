@@ -128,12 +128,12 @@ function WorkspaceConnections({ workspace, input, active, kind, commands, notifi
         ? `${t(kind === 'terminal' ? 'resources.kind.terminal' : 'resources.kind.browser')} · ${!binding ? t('plugins.unbound')
           : !binding.enabled ? t('plugins.disabled') : pluginStateLabel(slot?.state ?? 'waiting')}`
         : t('plugins.loading'))}
-    {currentStatus.error ? <button type="button" onClick={() => setRetry(value => value + 1)}>{t('workbench.panel.retryInitialize')}</button>
+    {currentStatus.error ? <button type="button" className="button-with-icon bt-error-action" onClick={() => setRetry(value => value + 1)}>{t('workbench.panel.retryInitialize')}</button>
       : <button type="button" onClick={() => void commands.executeCommand('workbench.view.extensions').catch((cause: unknown) => notifications.error(String(cause)))}>{t('workbench.plugins.managePluginPackages')}</button>}
     </div> : null}
   </div>;
   return <div ref={container} className="native-workspace-panel-product panel-feedback-host">
-    {currentStatus?.error ? <div className="panel-feedback" role="alert">{failureSummary(currentStatus.error)}<button type="button" onClick={() => setRetry(value => value + 1)}>{t('workbench.panel.retryInitialize')}</button></div> : null}
+    {currentStatus?.error ? <div className="panel-feedback" role="alert">{failureSummary(currentStatus.error)}<button type="button" className="button-with-icon bt-error-action" onClick={() => setRetry(value => value + 1)}>{t('workbench.panel.retryInitialize')}</button></div> : null}
     {kind === 'browser' ? <WarmConfirmProvider><BrowserContent controller={controller} workspaceId={gatewayWorkspaceKey(workspace)}
       currentThread={currentThread} active={active} selectedId={selected} onSelect={setSelected} renderToolbar={toolbar}
       onOpenEditor={(id, thread) => void commands.executeCommand(OPEN_BROWSER_EDITOR,
@@ -203,7 +203,7 @@ function WorkspacePanelView({ editors, kind, visible, commands, notifications, r
   const selectedWorkspace = current;
   return <div className={`native-workspace-panel panel-feedback-host${kind === 'automation' ? ' native-workspace-automation' : ''}`} data-workspace-id={selectedWorkspace?.workspace_id ?? ''} data-panel-kind={kind}>
     {snapshot.error ? <p className="panel-feedback" role="alert">{t('workbench.panel.readFailed', snapshot.error)}</p> : snapshot.loading ? null
-      : scopeError ? <p className="panel-feedback" role="alert">{failureSummary(scopeError)}{selectedWorkspace ? <button type="button"
+      : scopeError ? <p className="panel-feedback" role="alert">{failureSummary(scopeError)}{selectedWorkspace ? <button type="button" className="button-with-icon bt-error-action"
         onClick={() => void commands.executeCommand('boxteam.workspace.details', {
           gatewayId: selectedWorkspace.gateway_id, workspaceId: selectedWorkspace.workspace_id,
         }).catch((cause: unknown) => notifications.error(String(cause)))}>{t('workbench.workspaceAction.details')}</button> : null}</p>

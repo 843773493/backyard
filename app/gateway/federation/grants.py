@@ -22,7 +22,8 @@ from typing import Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from app.gateway.federation.errors import (
+from app.gateway.federation.identity import FederationPeerIdentity
+from app.protocol.federation import (
     FEDERATION_GRANT_AUDIENCE_MISMATCH,
     FEDERATION_GRANT_EXPIRED,
     FEDERATION_GRANT_INVALID_SIGNATURE,
@@ -33,7 +34,6 @@ from app.gateway.federation.errors import (
     FEDERATION_MALFORMED_FRAME,
     FederationError,
 )
-from app.gateway.federation.identity import FederationPeerIdentity
 from app.schemas.gateway import federation_targets as grant_targets
 
 GrantKind = Literal["discovery", "operation"]

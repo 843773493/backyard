@@ -3955,9 +3955,7 @@ def test_nonempty_v0_database_rejects_before_journal_or_ddl_and_keeps_bytes(
 
 
 def test_remote_page_database_unique_ordinal_and_call(store: SessionControlStore) -> None:
-    from app.core.session_control_communication_ledger.observations import (
-        RemoteObservationError,
-    )
+    from app.domain.communication_observation import RemoteObservationError
     store.admit_remote_observation("obs_constraint", side="target", request={"fixed": True}, expires_at=JUNE_2.isoformat())
     store.admit_remote_page("obs_constraint", side="target", page_identity="call-one", page_ordinal=0, request={"cursor": None})
     with pytest.raises(RemoteObservationError, match="read-snapshot-mismatch"):

@@ -14,17 +14,17 @@ from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
 )
-from app.gateway.federation.errors import (
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT,
-    FEDERATION_DEADLINE_EXCEEDED,
-    FederationError,
-)
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.protocol import (
     FRAME_REQUEST,
     FederationFrame,
     build_request_frame,
+)
+from app.protocol.federation import (
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_CHANNEL_HEARTBEAT_TIMEOUT,
+    FEDERATION_DEADLINE_EXCEEDED,
+    FederationError,
 )
 
 

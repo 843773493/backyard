@@ -878,7 +878,6 @@ body > #root {
 }
 .composer-attachment-error {
   margin-block-end: 6px;
-  color: var(--bt-status-danger);
   font-size: var(--bt-font-size-small);
   line-height: var(--bt-line-height-small);
 }
@@ -1115,10 +1114,7 @@ body > #root {
 }
 .error-state {
   margin: 16px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 28%, transparent);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--bt-status-danger) 8%, transparent);
-  color: var(--bt-text-primary);
 }
 .error-title {
   font-weight: 700;
@@ -1129,16 +1125,7 @@ body > #root {
   line-height: 1.5;
 }
 
-.error-retry-button {
-  min-height: 30px;
-  margin-top: 16px;
-  padding: 0 11px;
-  border: 1px solid var(--bt-border);
-  border-radius: 6px;
-  background: var(--bt-button-background);
-  color: var(--bt-button-foreground);
-  cursor: pointer;
-}
+.error-state > .bt-error-action { margin-top: 8px; }
 
 .app-fatal-error {
   display: flex;
@@ -1154,9 +1141,7 @@ body > #root {
 .app-fatal-error-card {
   width: min(560px, 100%);
   padding: 24px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 32%, transparent);
   border-radius: 12px;
-  background: var(--bt-panel-surface);
   box-shadow: 0 12px 32px color-mix(in srgb, var(--bt-text-primary) 16%, transparent);
 }
 
@@ -1167,7 +1152,6 @@ body > #root {
 
 .app-fatal-error-card p {
   margin: 0 0 12px;
-  color: var(--bt-text-muted);
 }
 
 .app-fatal-error-summary {
@@ -1182,17 +1166,13 @@ body > #root {
   max-height: 180px;
   margin: 0 0 16px;
   overflow: auto;
-  color: var(--bt-status-danger);
   white-space: pre-wrap;
 }
 
 .app-fatal-error-card button {
   min-height: 30px;
   padding: 0 12px;
-  border: 1px solid var(--bt-border);
   border-radius: 6px;
-  background: var(--bt-button-background);
-  color: var(--bt-button-foreground);
   cursor: pointer;
 }
 
@@ -1207,10 +1187,7 @@ body > #root {
 .bootstrap-actions button {
   min-height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--bt-border);
   border-radius: 6px;
-  background: var(--bt-button-background);
-  color: var(--bt-button-foreground);
   cursor: pointer;
 }
 
@@ -1220,7 +1197,6 @@ body > #root {
 }
 
 .bootstrap-retry-error {
-  color: var(--bt-status-danger);
   font-size: var(--bt-font-size-small);
 }
 

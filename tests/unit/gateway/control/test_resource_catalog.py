@@ -11,12 +11,13 @@ from app.core.path_utils import get_gateway_root
 from app.gateway.control.resource_catalog import GatewayResourceCatalogService
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, load_proxy_gateway_id
+from app.gateway.proxy_upstream import load_proxy_gateway_id
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
     WorkspaceTarget,
 )
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 - 复用真实日志 I/O 故障。

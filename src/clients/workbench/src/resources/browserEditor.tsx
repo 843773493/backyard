@@ -208,7 +208,7 @@ class BrowserEditorPane extends EditorPane {
       </div>);
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
-      surface.render(<div role="alert">{String(error)}</div>);
+      surface.render(<div className="bt-error-notice" role="alert">{String(error)}</div>);
     });
   }
 

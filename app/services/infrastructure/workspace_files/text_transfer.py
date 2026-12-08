@@ -8,7 +8,7 @@ from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
 )
-from app.gateway.federation.errors import FederationError
+from app.protocol.federation import FederationError
 from app.schemas.internal_v2.text_mutation import (
     CreateText,
     PatchText,

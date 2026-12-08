@@ -6,6 +6,7 @@ export const resourceAppearanceColors = [
   'hover-background', 'hover-foreground', 'active-selection-background', 'active-selection-foreground',
   'menu-background', 'menu-foreground', 'menu-border', 'focus-border',
   'link-foreground', 'status-danger', 'status-warning', 'status-success',
+  'error-palette-background', 'error-palette-foreground',
 ];
 
 /** 安装于具体文档。重载后生成新身份，只接受发给该文档的外观。 */

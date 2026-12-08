@@ -42,7 +42,7 @@ export default class ChatTurnErrorBoundary extends React.Component<Props, State>
       return this.props.children;
     }
     return (
-      <article className="chat-turn chat-turn-error" role="alert">
+      <article className="chat-turn chat-turn-error bt-error-notice" role="alert">
         <div className="chat-inline-error">
           <span className="codicon codicon-error" aria-hidden="true" />
           <span>

@@ -15,9 +15,10 @@ from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.resource_uri import resource_display_uri
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import LOCAL_TOKEN, get_gateway_local_token
+from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.control.catalog_search import (
     GatewaySessionCatalogSearchService,
     _CatalogSnapshot,
@@ -26,12 +27,12 @@ from app.gateway.credentials import FederationCredentialStore, load_or_create_ga
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.main import gateway_http_exception_handler
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.resource_navigation import router as navigation_router
 from app.gateway.server.text_mutation import router as text_mutation_router
 from app.gateway.server.workspace_proxy import router
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     ResourceNavigationGrantTarget,

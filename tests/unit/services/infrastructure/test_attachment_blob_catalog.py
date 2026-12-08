@@ -37,7 +37,6 @@ from app.core.resource_uri import (
     resource_display_uri,
 )
 from app.core.session_catalog_store import SessionCatalogStore
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
     SessionDeletionPendingError,
@@ -56,6 +55,7 @@ from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import user_input_payload
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest

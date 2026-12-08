@@ -32,10 +32,8 @@ from app.agents.tools.session_history import (
     create_search_context_tool,
 )
 from app.core import failures
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservationError,
-)
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.domain.communication_observation import RemoteObservationError
 from app.schemas.internal_v2.session_context import (
     SessionContextReadResultDTO,
     SessionContextSearchResultDTO,

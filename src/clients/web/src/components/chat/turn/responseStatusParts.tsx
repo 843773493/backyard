@@ -23,7 +23,7 @@ export function ErrorPart({ item }: { item: Extract<TimelineItem, { kind: "trace
     .find((value): value is string => typeof value === "string" && value.trim().length > 0);
   const menu = useChatItemMenu(() => message ? [copyItemAction(message)] : [], Boolean(message));
   return (
-    <div className="chat-inline-error" role="alert" {...menu}>
+    <div className="chat-inline-error bt-error-notice" role="alert" {...menu}>
       <span className="codicon codicon-error" aria-hidden="true" />
       <span>{failureSummary(message ?? t("chat.status.failed"))}</span>
     </div>
@@ -63,7 +63,7 @@ export function ActivityStatusPart({
 }) {
   return (
     <div
-      className={`chat-inline-activity is-${activity.status}`}
+      className={`chat-inline-activity is-${activity.status}${activityRole(activity.status) === "alert" ? " bt-error-notice" : ""}`}
       role={activityRole(activity.status)}
       data-activity-id={activity.activity_id}
     >
@@ -108,7 +108,7 @@ export function MessageStreamStatusPart({ conversation }: { conversation: Conver
       return (
         <>
           {activityHistory}
-          <div className="chat-inline-error" role="alert" {...menu}>
+          <div className="chat-inline-error bt-error-notice" role="alert" {...menu}>
             <span className="codicon codicon-watch" aria-hidden="true" />
             <span>{t("chat.status.timedOut")}</span>
             <span>{failureSummary(stream.failure.message)}</span>
@@ -126,7 +126,7 @@ export function MessageStreamStatusPart({ conversation }: { conversation: Conver
     return (
       <>
         {activityHistory}
-        <div className="chat-inline-error" role="alert" {...menu}>
+        <div className="chat-inline-error bt-error-notice" role="alert" {...menu}>
           <span className="codicon codicon-error" aria-hidden="true" />
           <span>{failureTitle}</span>
           <span>{failureSummary(stream.failure.message)}</span>
@@ -138,7 +138,7 @@ export function MessageStreamStatusPart({ conversation }: { conversation: Conver
     return (
       <>
         {activityHistory}
-        <div className="chat-inline-error" role="alert">
+        <div className="chat-inline-error bt-error-notice" role="alert">
           <span className="codicon codicon-error" aria-hidden="true" />
           <span>{t("chat.status.noFailureDetail")}</span>
         </div>
@@ -300,8 +300,8 @@ function OutputContentPart({item, parentNode, menu, load}: {
           onError={() => setMediaError(true)} />
           : item.content ? <details><summary>{t("chat.output.structured")}</summary><pre>{JSON.stringify(item.content, null, 2)}</pre></details>
             : <p role="status">{t("chat.output.pending")}</p>}
-    {error ? <p className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</p> : null}
-    {mediaError ? <p className="chat-inline-error" role="alert">{t("chat.output.loadFailed")}</p> : null}
+    {error ? <p className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p> : null}
+    {mediaError ? <p className="chat-inline-error bt-error-notice" role="alert">{t("chat.output.loadFailed")}</p> : null}
   </section>;
 }
 
@@ -325,7 +325,7 @@ function CompactionPart({item, parentNode, menu, load}: {
       {pending ? <button type="button" disabled={!load || loading} onClick={() => void read()}>
         {t(loading ? "chat.activity.loading" : "chat.output.load")}</button>
         : <MarkdownContent value={item.text} renderMode="plain" />}
-      {error ? <p className="chat-inline-error failure-summary" role="alert">{failureSummary(error)}</p> : null}
+      {error ? <p className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p> : null}
     </div> : null}
   </section>;
 }

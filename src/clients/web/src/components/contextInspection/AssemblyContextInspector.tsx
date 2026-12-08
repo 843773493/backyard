@@ -127,10 +127,10 @@ export default function AssemblyContextInspector(owner: InspectionOwner) {
       {inspection.catalog.hasMore ? <button type="button" disabled={inspection.catalogLoading} onClick={() => void inspection.loadCatalog()}>{t("inspection.context.older")}</button> : null}
     </div>
 
-    <div className="panel-feedback">
-      {inspection.catalogError ? <p role="alert">{t("inspection.context.catalogFailed", inspection.catalogError)}</p> : null}
-      {inspection.projectionError ? <div role="alert"><p>{t("inspection.context.failed", inspection.projectionError)}</p>
-        <button type="button" onClick={() => void inspection.loadProjection(inspection.selectedAssembly, true)}>{t("inspection.context.retry")}</button></div> : null}
+    <div className="panel-feedback" role="alert">
+      {inspection.catalogError ? <p>{t("inspection.context.catalogFailed", inspection.catalogError)}</p> : null}
+      {inspection.projectionError ? <div><p>{t("inspection.context.failed", inspection.projectionError)}</p>
+        <button type="button" className="bt-error-action" onClick={() => void inspection.loadProjection(inspection.selectedAssembly, true)}>{t("inspection.context.retry")}</button></div> : null}
     </div>
     {!inspection.catalogLoading && !inspection.catalogError && !inspection.catalog.items.length ? <p>{t("inspection.context.empty")}</p> : null}
     {inspection.assemblyRef ? <div className="context-projection" data-assembly-id={inspection.assemblyId}>

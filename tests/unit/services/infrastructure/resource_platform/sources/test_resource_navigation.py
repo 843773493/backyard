@@ -23,9 +23,12 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationResultDTO,
     ResourceNavigationSearchOptions,
 )
+from app.services.infrastructure.resource_platform import navigation_contract
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    ResourceFileOperationError,
+)
 from app.services.infrastructure.resource_platform.sources import resource_navigation
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    ResourceFileOperationError,
     ResourceNavigation,
 )
 from app.services.infrastructure.resource_platform.sources.resource_ripgrep import (
@@ -546,7 +549,9 @@ async def test_fuzzy_cancellation_stops_worker_without_extending_deadline(naviga
 
     monkeypatch.setattr(owner, "_navigate_local", blocked)
     clock = [0.0]
-    monkeypatch.setattr(resource_navigation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(navigation_contract, "time", fake_time)
+    monkeypatch.setattr(resource_navigation, "time", fake_time)
     task = asyncio.create_task(owner.navigate(ResourceNavigationRequest(
         uri=uri, operation="search", search_mode="fuzzy", query="a", timeout_ms=1000), local_gateway_id=GATEWAY_ID))
     try:
@@ -641,7 +646,9 @@ async def test_one_deadline_covers_root_resolution_and_recursive_scan(navigation
     (workspace / "sub").mkdir()
     (workspace / "sub/a.txt").touch()
     ticks = iter([0.0, 0.0, 0.0, 0.0, 0.01, 0.01])
-    monkeypatch.setattr(resource_navigation, "time", SimpleNamespace(monotonic=lambda: next(ticks, 0.01)))
+    fake_time = SimpleNamespace(monotonic=lambda: next(ticks, 0.01))
+    monkeypatch.setattr(navigation_contract, "time", fake_time)
+    monkeypatch.setattr(resource_navigation, "time", fake_time)
     with pytest.raises(ResourceFileOperationError) as failure:
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation="search", search_mode=search_mode, query="a", timeout_ms=1), local_gateway_id=GATEWAY_ID)
     assert (failure.value.code, failure.value.reason) == ("output_limit_exceeded", "deadline")
@@ -657,7 +664,9 @@ async def test_response_serialization_consumes_the_same_deadline(navigation_case
         clock[0] = 0.002
         return original(result)
 
-    monkeypatch.setattr(resource_navigation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(navigation_contract, "time", fake_time)
+    monkeypatch.setattr(resource_navigation, "time", fake_time)
     monkeypatch.setattr(owner, "_size", serialize)
     with pytest.raises(ResourceFileOperationError) as failure:
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation="describe", timeout_ms=1), local_gateway_id=GATEWAY_ID)

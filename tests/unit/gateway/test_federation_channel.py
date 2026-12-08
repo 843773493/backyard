@@ -33,19 +33,6 @@ from app.gateway.federation.endpoint import (
     FederationChannelServer,
     serve_federation_channel,
 )
-from app.gateway.federation.errors import (
-    CLOSE_CODE_POLICY_VIOLATION,
-    CLOSE_CODE_PROTOCOL_ERROR,
-    FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_GRANT_EXPIRED,
-    FEDERATION_GRANT_INVALID_SIGNATURE,
-    FEDERATION_GRANT_REPLAY,
-    FEDERATION_HARDENING_ACTIVE,
-    FEDERATION_TARGET_NOT_RESOLVABLE,
-    FEDERATION_TRANSIT_LIMIT_EXCEEDED,
-    FederationError,
-)
 from app.gateway.federation.grants import (
     MAX_GATEWAY_HOPS,
     MAX_TRANSIT_GATEWAYS,
@@ -80,6 +67,19 @@ from app.gateway.federation.store import (
     federation_control_database,
 )
 from app.gateway.runtime.process_ports import allocate_local_port_in_range
+from app.protocol.federation import (
+    CLOSE_CODE_POLICY_VIOLATION,
+    CLOSE_CODE_PROTOCOL_ERROR,
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_GRANT_EXPIRED,
+    FEDERATION_GRANT_INVALID_SIGNATURE,
+    FEDERATION_GRANT_REPLAY,
+    FEDERATION_HARDENING_ACTIVE,
+    FEDERATION_TARGET_NOT_RESOLVABLE,
+    FEDERATION_TRANSIT_LIMIT_EXCEEDED,
+    FederationError,
+)
 from app.schemas.gateway.federation_targets import GrantTarget
 from app.services.business.session_context_query.resources import (
     session_resource_identity,

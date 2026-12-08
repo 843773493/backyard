@@ -223,7 +223,7 @@ export function TerminalContent({
               </details>
             ) : null}
             {terminalErrorMessage ? (
-              <div className="failure-summary" role="alert">
+              <div className="failure-summary bt-error-notice" role="alert">
                 {failureSummary(terminalErrorMessage)}
               </div>
             ) : null}
@@ -264,6 +264,7 @@ export function TerminalContent({
                   {attach && "error" in attach ? null : (
                     <button
                       type="button"
+                      className="bt-error-action"
                       onClick={() => setFrameReloadToken((token) => token + 1)}
                     >
                       {t("bottom.terminal.retryConnection")}
@@ -274,7 +275,7 @@ export function TerminalContent({
             </div>
           ) : (
             <div className="terminal-panel-viewer-empty">
-              {selectedTerminalId && !loading ? <strong role="alert">{t("bottom.terminal.selectedMissing", selectedTerminalId)}</strong>
+              {selectedTerminalId && !loading ? <strong className="bt-error-notice" role="alert">{t("bottom.terminal.selectedMissing", selectedTerminalId)}</strong>
                 : <strong>{loading ? t("bottom.terminal.loading") : t("bottom.terminal.empty")}</strong>}
             </div>
           )}

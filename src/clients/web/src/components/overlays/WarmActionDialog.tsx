@@ -132,7 +132,7 @@ export default function WarmActionDialog({
           </div>
         ) : null}
         {children ? <fieldset className="workspace-dialog-grid" disabled={pending}>{children}</fieldset> : null}
-        {error ? <div className="workspace-dialog-error failure-summary" role="alert">{failureSummary(error)}</div> : null}
+        {error ? <div className="workspace-dialog-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
         <footer className="workspace-dialog-actions">
           <button type="button" disabled={pending} onClick={onClose}>{t("dialogs.cancel")}</button>
           <button

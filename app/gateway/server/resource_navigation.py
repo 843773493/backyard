@@ -20,7 +20,13 @@ from app.gateway.auth import (
     verify_gateway_access,
     verify_gateway_token,
 )
-from app.gateway.federation.errors import (
+from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
+from app.gateway.proxy_upstream import parse_target_gateway_id
+from app.gateway.server.workspace_proxy import (
+    _proxy_workspace_request,
+    _registry,
+)
+from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CAPABILITY_DENIED,
     FEDERATION_HARDENING_ACTIVE,
@@ -30,12 +36,7 @@ from app.gateway.federation.errors import (
     FEDERATION_TARGET_OWNER_REJECTED,
     FederationError,
 )
-from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
-from app.gateway.server.workspace_proxy import (
-    _proxy_workspace_request,
-    _registry,
-)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.federation_targets import ResourceNavigationGrantTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ResourceNavigationRelayRequest
@@ -43,16 +44,14 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
 )
-from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
-    qualify_navigation_result,
-    reserve_navigation_envelope,
-)
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
     ResourceFileOperationError,
-    ResourceNavigation,
+    check_navigation_deadline,
     navigation_deadline,
     navigation_deadline_at,
+    qualify_navigation_result,
+    reserve_navigation_envelope,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -69,7 +68,7 @@ async def _navigate(
         deadline = navigation_deadline(payload, deadline_at=request.headers.get(NAVIGATION_DEADLINE_HEADER))
         async with asyncio.timeout(max(0, deadline - time.monotonic())):
             response = await _navigate_target(payload, request, auth=auth, workspace_id=workspace_id, deadline=deadline)
-            ResourceNavigation._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             return response
     except TimeoutError as error:
         raise HTTPException(400, detail=ResourceFileOperationError(

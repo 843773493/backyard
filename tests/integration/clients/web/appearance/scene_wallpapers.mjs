@@ -68,7 +68,7 @@ try {
   await expect(root).toHaveClass(/boxteam-theme-background/);
   await panel.getByRole('combobox', { name: /场景播放|Scene playback/ }).selectOption('motion');
   if (input.playable) {
-    await expect(root.locator(':scope > .boxteam-scene-wallpaper.is-ready canvas')).toHaveCount(1, { timeout: 30_000 });
+    await expect(root.frameLocator(':scope > .boxteam-scene-wallpaper.is-ready > iframe').locator('canvas')).toHaveCount(1, { timeout: 30_000 });
     await page.keyboard.press('Escape');
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeAllEditors'));
     await page.screenshot({ path: join(input.artifacts, 'wallpaper-library-applied.png') });

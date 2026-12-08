@@ -130,6 +130,7 @@
   pointer-events: none;
   visibility: hidden;
 }
+.boxteam-scene-wallpaper > iframe { display: block; width: 100%; height: 100%; border: 0; }
 .boxteam-scene-wallpaper.is-ready { visibility: visible; }
 .boxteam-scene-wallpaper::after {
   content: '';

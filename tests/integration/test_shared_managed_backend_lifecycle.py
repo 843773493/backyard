@@ -19,8 +19,8 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.credentials import (
     FederationCredential,
     FederationCredentialStore,

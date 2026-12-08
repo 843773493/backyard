@@ -39,8 +39,6 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.core.session_catalog_store import SessionCreationRecord
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
-from app.core.session_catalog_store.contracts import SessionGenerationOriginDTO
 from app.core.session_catalog_store.creation_envelope import (
     validate_session_creation_envelope,
 )
@@ -61,6 +59,10 @@ from app.core.trace_middleware import (
 )
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.session_catalog import (
+    ForkSourceCaptureRecord,
+    SessionGenerationOriginDTO,
+)
 from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import (
     SessionDTO,
@@ -86,16 +88,16 @@ from app.schemas.internal_v2.workspace_resource import (
     WorkspaceResourceDTO,
 )
 from app.services.business.persistent_tasks.goal import normalize_objective
-from app.services.business.session_navigation.copy_target import (
-    WorkspaceSessionCopyOwner,
-    workspace_copy_transfer_request,
-)
 from app.services.business.session_context_query.resources import (
     parse_session_context_ref,
     session_resource_identity,
     workspace_session_inventory_uri,
 )
 from app.services.business.session_goal_service import SessionGoalService
+from app.services.business.session_navigation.copy_target import (
+    WorkspaceSessionCopyOwner,
+    workspace_copy_transfer_request,
+)
 from app.services.business.session_service import SessionService
 from app.services.business.workspace_resources.facts import (
     resource_target_facts,

@@ -16,13 +16,13 @@ from app.abstractions.terminal.resources import (
 )
 from app.abstractions.workspace_resources import ResourceChanges
 from app.core.failures import mark_public_failure
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import validate_workspace_id
-from app.gateway.auth import get_gateway_local_token
-from app.gateway.protocol.realtime import REALTIME_TERMINAL_EVENT
 from app.protocol.codecs.terminal import (
     terminal_session_to_json,
     terminal_session_to_proto,
 )
+from app.protocol.realtime import REALTIME_TERMINAL_EVENT
 from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 from app.services.infrastructure.config.workspace_plugins import (

@@ -11,17 +11,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.core.resource_uri import thread_resource_uri
-from app.gateway.federation.errors import (
-    FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_GRANT_AUDIENCE_MISMATCH,
-    FEDERATION_GRANT_EXPIRED,
-    FEDERATION_GRANT_INVALID_SIGNATURE,
-    FEDERATION_GRANT_KIND_MISMATCH,
-    FEDERATION_GRANT_LIFETIME_INSUFFICIENT,
-    FEDERATION_GRANT_PATH_MISMATCH,
-    FederationError,
-)
 from app.gateway.federation.grants import (
     MAX_GATEWAY_HOPS,
     MAX_TRANSIT_GATEWAYS,
@@ -46,6 +35,17 @@ from app.gateway.federation.policy import (
     normalize_policy,
 )
 from app.gateway.federation.rpc import FederationRpcService
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_GRANT_AUDIENCE_MISMATCH,
+    FEDERATION_GRANT_EXPIRED,
+    FEDERATION_GRANT_INVALID_SIGNATURE,
+    FEDERATION_GRANT_KIND_MISMATCH,
+    FEDERATION_GRANT_LIFETIME_INSUFFICIENT,
+    FEDERATION_GRANT_PATH_MISMATCH,
+    FederationError,
+)
 from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     ForkGrantTarget,

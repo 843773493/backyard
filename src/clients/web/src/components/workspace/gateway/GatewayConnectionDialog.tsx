@@ -111,7 +111,7 @@ export default function GatewayConnectionDialog({ open, apiPort, onClose, onDevi
       <header className="modal-header"><h2 id="gateway-device-dialog-title">{t('gateway.inbound.addDevice')}</h2>
         <button type="button" disabled={submitting} onClick={onClose} aria-label={t('gateway.connection.cancel')}><span className="codicon codicon-close" /></button></header>
       <div className="modal-body">
-        {error ? <p role="alert" className="failure-summary">{failureSummary(error)}</p> : null}
+        {error ? <p role="alert" className="failure-summary bt-error-notice">{failureSummary(error)}</p> : null}
           {page === "external-device" ? (
             <div className="gateway-device-form">
               <label>

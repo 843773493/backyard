@@ -6,12 +6,13 @@ import type { AppearanceSettings, BackgroundOverride, PluginThemeSelection } fro
 import { BackgroundSettings } from './backgroundSettings.js';
 import { PluginThemeSetting } from './pluginThemeSetting.js';
 import { restoreAppearanceReadingState, type AppearanceReadingState } from './appearanceReadingState.js';
+import type { SettingsCategoryOptions } from '../categories.js';
 
-export function AppearanceSettingsPage({ gatewayId, settings, readingState, revealAdvanced, selectColorTheme, selectTheme, updateBackground, openJson }: {
+export function AppearanceSettingsPage({ gatewayId, settings, readingState, reveal, selectColorTheme, selectTheme, updateBackground, openJson }: {
   gatewayId: string;
   settings: AppearanceSettings;
   readingState?: AppearanceReadingState;
-  revealAdvanced?: boolean;
+  reveal?: SettingsCategoryOptions['revealAppearance'];
   selectColorTheme(): void;
   selectTheme(selection: PluginThemeSelection | null): void;
   updateBackground(patch: BackgroundOverride): Promise<void>;
@@ -20,22 +21,25 @@ export function AppearanceSettingsPage({ gatewayId, settings, readingState, reve
   const [inventory, setInventory] = useState<PluginInventoryResultDTO>();
   const [inventoryError, setInventoryError] = useState<unknown>();
   const root = useRef<HTMLDivElement>(null);
-  const advanced = useRef<HTMLDetailsElement>(null);
   const [advancedOpen, setAdvancedOpen] = useState(() => readingState?.expanded.includes('advanced') ?? false);
   useLayoutEffect(() => {
-    if (readingState && root.current) restoreAppearanceReadingState(root.current, readingState);
-  }, [readingState]);
+    const view = root.current;
+    if (!view) return;
+    if (reveal) {
+      const section = view.querySelector<HTMLDetailsElement>(`details[data-appearance-anchor="${reveal}"]`)!;
+      section.open = true;
+      section.scrollIntoView({ block: 'start' });
+      section.querySelector('summary')?.focus({ preventScroll: true });
+    } else if (readingState) {
+      restoreAppearanceReadingState(view, readingState);
+    }
+  }, [readingState, reveal]);
   useEffect(() => {
     const controller = new AbortController();
     void watchPluginInventory({ gateway_id: gatewayId }, controller.signal, setInventory)
       .catch(cause => { if (!controller.signal.aborted) setInventoryError(cause); });
     return () => controller.abort();
   }, [gatewayId]);
-  useEffect(() => {
-    if (!revealAdvanced || !advanced.current) return;
-    setAdvancedOpen(true);
-    advanced.current.querySelector('summary')?.focus();
-  }, [revealAdvanced]);
   return <div ref={root} tabIndex={-1} className="appearance-settings" data-management-page="appearance">
     <section className="appearance-settings-group" aria-label={t('appearance.themeSection')}>
       <h3>{t('appearance.themeSection')}</h3>
@@ -56,7 +60,7 @@ export function AppearanceSettingsPage({ gatewayId, settings, readingState, reve
       <BackgroundSettings gatewayId={gatewayId} settings={settings} inventory={inventory}
         inventoryError={inventoryError} initialExpanded={readingState?.expanded} update={updateBackground} />
     </section>
-    <details ref={advanced} className="appearance-section appearance-advanced" data-appearance-anchor="advanced"
+    <details className="appearance-section appearance-advanced" data-appearance-anchor="advanced"
       open={advancedOpen} onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
       <summary>{t('appearance.advancedSection')}</summary>
       <p>{t('appearance.advancedDescription')}</p>

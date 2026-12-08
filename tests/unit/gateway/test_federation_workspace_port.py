@@ -17,22 +17,20 @@ from boxteam_plugin_sdk.request_context import (
 from pydantic import ValidationError
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
-from app.core.session_control_communication_ledger.observations import (
-    observation_error_code,
-)
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.domain.communication_observation import observation_error_code
 from app.gateway.federation import workspace_port
-from app.gateway.federation.errors import (
+from app.gateway.federation.workspace_port import (
+    WorkspaceCatalogPort,
+    WorkspaceSessionMainPort,
+)
+from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_MALFORMED_FRAME,
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
     FEDERATION_TARGET_NOT_RESOLVABLE,
     FEDERATION_TARGET_OWNER_REJECTED,
     FederationError,
-)
-from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
-    WorkspaceSessionMainPort,
 )
 from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.session_context_query.resources import (
@@ -42,8 +40,8 @@ from app.services.business.session_context_query.resources import (
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
 )
-from app.services.infrastructure.resource_platform.sources import resource_navigation
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform import navigation_contract
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
 )
 from tests.support.communication.probe import (
@@ -460,7 +458,7 @@ async def test_context_target_enforces_one_total_deadline(
 async def test_navigation_forwards_execution_budget_without_changing_query(http_context, monkeypatch):
     clock = SimpleNamespace(monotonic=lambda: 50.0, time=lambda: 1000.0)
     monkeypatch.setattr(workspace_port, "time", clock)
-    monkeypatch.setattr(resource_navigation, "time", clock)
+    monkeypatch.setattr(navigation_contract, "time", clock)
     gateway_id = "gateway_3097a8378d6e2c98a52a687e4a004769"
     uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
     qualified = uri.replace("boxteam://", f"boxteam://{gateway_id}/")

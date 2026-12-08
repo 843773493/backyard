@@ -15,7 +15,7 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
-from app.gateway.federation.errors import FEDERATION_AUTHORIZATION_REVOKED
+from app.protocol.federation import FEDERATION_AUTHORIZATION_REVOKED
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.cases import (
     FederatedCommunicationCase,

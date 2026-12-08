@@ -90,7 +90,7 @@ export function PortEditor({ model, initial, id, onClose }: {
           <p className="workspace-dialog-wide" id={`${title}-protocol`}>{t('hostPorts.protocolHint')}</p>
         </fieldset>
       </div>
-      {error && <p className="workspace-dialog-error" role="alert">{error}</p>}
+      {error && <p className="workspace-dialog-error bt-error-notice" role="alert">{error}</p>}
       <div className="workspace-dialog-actions">
         <button type="button" disabled={busy} onClick={onClose}>{t('hostPorts.cancel')}</button>
         <button type="submit" disabled={busy} className={id ? 'workspace-dialog-primary' : undefined}>

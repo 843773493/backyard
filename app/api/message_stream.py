@@ -21,16 +21,16 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import not_found_http_error
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.exceptions import NotFoundError
 from app.protocol.codecs.message_stream import (
     message_stream_to_json,
     message_stream_to_proto,
+)
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse

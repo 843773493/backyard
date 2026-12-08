@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_prefixed_id
 from app.core.resource_uri import (
     change_resource_uri,
@@ -14,7 +15,6 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.routes.resource_addresses import router
 
 GATEWAY = "gateway_" + "a" * 32

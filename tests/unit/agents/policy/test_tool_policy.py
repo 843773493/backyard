@@ -27,6 +27,7 @@ from app.agents.tool_invocation_context import (
     ToolInvocationContextMiddleware,
 )
 from app.agents.tool_node_adapter import extract_agent_tools_by_name
+from app.agents.tools.skill_loading import create_skill_load_tool
 from app.agents.tools.tool_discovery import create_search_tools_tool
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -169,6 +170,9 @@ def test_policy_default_names_match_actual_agent_graph_tools(
         session_subagent_service=MagicMock(),
         team_service=MagicMock(),
         terminal_resource_owner=MagicMock(),
+        persistent_task_service=MagicMock(),
+        user_question_service=MagicMock(),
+        file_sender=MagicMock(),
         invocation_context=invocation_context,
         session_communication_service=communication_probe,
         include_team_tools=True,
@@ -179,6 +183,7 @@ def test_policy_default_names_match_actual_agent_graph_tools(
         tool_output_store=MagicMock(), session_id="ses_policy_consistency",
         invocation_context=invocation_context, response_byte_limit=32768,
     ))
+    direct_tools.append(create_skill_load_tool(MagicMock(), control_admission=MagicMock()))
     model = FakeListChatModel(responses=["ok"])
     middleware = build_deep_agent_middleware(
         model=model,

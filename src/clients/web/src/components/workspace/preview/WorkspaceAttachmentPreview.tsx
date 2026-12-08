@@ -145,10 +145,10 @@ export default function WorkspaceAttachmentPreview({
         </button>
       </header>
 
-      <div className="panel-feedback">
-        {shortcutError ? <p role="alert">{t("workspace.attachment.addDirectoryFailed", shortcutError)}</p> : null}
-        {downloadError ? <p role="alert">{t("fileTree.menu.downloadFailed")} · {downloadError}</p> : null}
-        {error ? <p role="alert">{t("workspace.attachment.readOriginalFailed", error)}</p> : null}
+      <div className="panel-feedback" role="alert">
+        {shortcutError ? <p>{t("workspace.attachment.addDirectoryFailed", shortcutError)}</p> : null}
+        {downloadError ? <p>{t("fileTree.menu.downloadFailed")} · {downloadError}</p> : null}
+        {error ? <p>{t("workspace.attachment.readOriginalFailed", error)}</p> : null}
       </div>
       {!loading && !error && text !== null ? (
         <div className="workspace-attachment-text-preview">

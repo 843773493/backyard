@@ -19,10 +19,10 @@ from app.core.workspace_identity import bind_workspace_id, load_or_create_worksp
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import router as proxy_router
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.services.infrastructure.html_snapshot_store import HtmlSnapshotStore
 
 SESSION_ID = "ses_019c257bff2c7c6989d1c38a6ae7fbf2"

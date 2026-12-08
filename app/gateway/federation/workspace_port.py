@@ -21,8 +21,14 @@ from app.abstractions.session_context import (
 )
 from app.abstractions.state_conflict import ARCHIVE_ADMISSION_CODES
 from app.core.trace_middleware import require_current_gateway_id
+from app.domain.communication_observation import observation_error_code
 from app.gateway.auth import LOCAL_TOKEN
-from app.gateway.federation.errors import (
+from app.gateway.federation.rpc import FederationSpoke
+from app.gateway.proxy_upstream import load_proxy_gateway_id
+from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.search.scope import SearchScopeError
+from app.gateway.search.service import GatewaySearchService
+from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_MALFORMED_FRAME,
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
@@ -30,11 +36,6 @@ from app.gateway.federation.errors import (
     FEDERATION_TARGET_OWNER_REJECTED,
     FederationError,
 )
-from app.gateway.federation.rpc import FederationSpoke
-from app.gateway.proxy_upstream import load_proxy_gateway_id
-from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
-from app.gateway.search.scope import SearchScopeError
-from app.gateway.search.service import GatewaySearchService
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -229,7 +230,7 @@ class WorkspaceSessionMainPort:
             "X-BoxTeam-Communication-Origin": origin,
         }
         if navigation_deadline_at is not None:
-            from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+            from app.services.infrastructure.resource_platform.navigation_contract import (
                 NAVIGATION_DEADLINE_HEADER,
             )
             headers[NAVIGATION_DEADLINE_HEADER] = str(navigation_deadline_at)
@@ -243,9 +244,6 @@ class WorkspaceSessionMainPort:
             projected.args = (detail,)
             raise projected from error
         if response.status_code >= 400:
-            from app.core.session_control_communication_ledger.observations import (
-                observation_error_code,
-            )
             payload = None
             if response.headers.get("content-type", "").startswith("application/json"):
                 try:
@@ -417,7 +415,7 @@ class WorkspaceSessionMainPort:
             from app.schemas.internal_v2.resource_navigation import (
                 ResourceNavigationResultDTO,
             )
-            from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+            from app.services.infrastructure.resource_platform.navigation_contract import (
                 ResourceFileOperationError,
                 navigation_deadline_at,
             )

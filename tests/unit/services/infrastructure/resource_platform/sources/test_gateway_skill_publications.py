@@ -18,8 +18,8 @@ from boxteam_plugin_sdk.request_context import (
 from fastapi import FastAPI
 
 import app.services.infrastructure.resource_platform.sources.gateway_skill_sources as gateway_sources
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes.skill_sources import router
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner

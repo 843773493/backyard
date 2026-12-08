@@ -20,7 +20,6 @@ from app.gateway.control.catalog_search import (
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
     WorkspaceTarget,
@@ -28,6 +27,7 @@ from app.gateway.registry import (
 from app.gateway.registry.owners import workspace_owner
 from app.gateway.routes.search import router
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import WorkspaceSearchResultDTO
 from app.schemas.internal_v2.session_navigation import (

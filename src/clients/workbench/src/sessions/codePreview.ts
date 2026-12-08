@@ -33,7 +33,7 @@ export function createCodePreviewRenderer(instantiation: IInstantiationService):
       ? languages.createById(initial.language) : languages.createByFilepathOrFirstLine(resource, initial.content.split('\n', 1)[0]), resource);
     const options = (): IEditorOptions => ({ ...configuration.getValue<IEditorOptions>('editor'), readOnly: props.readOnly,
       minimap: { enabled: false }, glyphMargin: false, showFoldingControls: 'never', lineNumbersMinChars: 1,
-      lineDecorationsWidth: 6, automaticLayout: false, scrollBeyondLastLine: false });
+      lineDecorationsWidth: 6, wordWrap: 'on', automaticLayout: false, scrollBeyondLastLine: false });
     const editor = instantiation.createInstance(CodeEditorWidget, element, options(), {});
     editor.setModel(model);
     disposables.add(editor.onDidChangeModelContent(() => {

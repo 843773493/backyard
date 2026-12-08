@@ -425,7 +425,7 @@ function ResourcePanelForOwner({
               </details>
             ) : null}
           </div> : null}
-          {error && !waitingForFirstMessage ? <div className="resource-notice is-error failure-summary" role="alert">{failureSummary(t("resources.panel.loadFailed", error))}</div> : null}
+          {error && !waitingForFirstMessage ? <div className="resource-notice is-error failure-summary bt-error-notice" role="alert">{failureSummary(t("resources.panel.loadFailed", error))}</div> : null}
         </div>
       ) : null}
       {waitingForFirstMessage && !loading ? (

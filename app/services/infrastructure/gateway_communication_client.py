@@ -15,9 +15,13 @@ from app.abstractions.state_conflict import (
     ARCHIVE_ADMISSION_CODES,
     SessionArchiveConflictError,
 )
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.resource_uri import parse_resource_uri
-from app.gateway.auth import get_gateway_local_token
-from app.gateway.federation.errors import (
+from app.domain.communication_observation import (
+    RemoteObservationError,
+    observation_error_code,
+)
+from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CAPABILITY_DENIED,
     FEDERATION_ERROR_CODES,
@@ -126,10 +130,6 @@ class GatewayCommunicationClient:
                 projected.args = (detail,)
                 raise projected from error
         if not response.is_success:
-            from app.core.session_control_communication_ledger.observations import (
-                RemoteObservationError,
-                observation_error_code,
-            )
             message = f"Gateway 通信失败: path={path}, request_id={request_id}, stage=http_response, status={response.status_code}"
             observation_code = None
             if response.headers.get("content-type", "").startswith("application/json"):

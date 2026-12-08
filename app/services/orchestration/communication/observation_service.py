@@ -17,11 +17,7 @@ import psutil
 
 from app.core.exceptions import NotFoundError
 from app.core.phase_observer import observe_phase
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservation,
-    RemoteObservationError,
-    observation_error_code,
-)
+from app.core.session_control_communication_ledger.observations import RemoteObservation
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -32,6 +28,10 @@ from app.core.session_lifecycle_gate import (
     SessionOperationLease,
 )
 from app.core.trace_middleware import require_current_gateway_id
+from app.domain.communication_observation import (
+    RemoteObservationError,
+    observation_error_code,
+)
 from app.schemas.internal_v2.communication import CommunicationObservationRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,

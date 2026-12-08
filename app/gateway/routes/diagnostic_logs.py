@@ -9,12 +9,6 @@ from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.failures import failure_detail
 from app.gateway.auth import (
     GatewayAuthContext,
@@ -35,7 +29,6 @@ from app.gateway.federation.policy import (
     require_federation_capability,
 )
 from app.gateway.proxy_upstream import (
-    TARGET_GATEWAY_ID_HEADER,
     ProxyStreamingResponse,
     UpstreamResponseBody,
     budgeted_realtime_response,
@@ -47,6 +40,13 @@ from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.log_query import RuntimeLogQueryError
 from app.gateway.server.management_routes import management_gateway_route
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticLogDTO,
     GatewayDiagnosticLogHistoryRequest,

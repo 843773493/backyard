@@ -1,3 +1,5 @@
+import { FileAccess } from '../../upstream/src/vs/base/common/network.js';
+import { mainWindow } from '../../upstream/src/vs/base/browser/window.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import type { SceneInstance } from 'webwallgl';
@@ -13,10 +15,29 @@ export const sceneWallpaperStatus = { get: () => status, subscribe: (listener: (
   const subscription = statusChange.event(listener);
   return () => subscription.dispose();
 } };
-function publish(value: SceneWallpaperStatus): void {
+export function publishMainSceneStatus(value: SceneWallpaperStatus): void {
   if (value === status) return;
   status = value;
   statusChange.fire();
+}
+
+function loadRenderer(layer: HTMLElement, signal: AbortSignal): Promise<NonNullable<Window['boxteamCreateScene']>> {
+  const frame = mainWindow.document.createElement('iframe');
+  frame.src = FileAccess.asBrowserUri('boxteam/sceneRenderer.html').toString(true);
+  frame.title = 'Scene wallpaper renderer';
+  frame.tabIndex = -1;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    frame.addEventListener('load', () => {
+      signal.removeEventListener('abort', abort);
+      if (signal.aborted) return;
+      const create = frame.contentWindow?.boxteamCreateScene;
+      if (create) resolve(create);
+      else reject(new Error('场景渲染模块加载失败'));
+    }, { once: true });
+    layer.append(frame);
+  });
 }
 
 interface Playback {
@@ -30,11 +51,13 @@ interface Playback {
 }
 
 export class SceneWallpaper extends Disposable {
+  private status: SceneWallpaperStatus = 'none';
   private scene?: SceneBackground;
   private playback?: Playback;
   private readonly window: Window;
 
-  constructor(private readonly container: HTMLElement, private readonly onFailure: (error: unknown) => void) {
+  constructor(private readonly container: HTMLElement, private readonly onFailure: (error: unknown) => void,
+    private readonly onStatus?: (status: SceneWallpaperStatus) => void) {
     super();
     this.window = container.ownerDocument.defaultView!;
     this.container.ownerDocument.addEventListener('visibilitychange', this.visibilityChanged);
@@ -46,9 +69,10 @@ export class SceneWallpaper extends Disposable {
       this.scene = scene;
       return;
     }
+    if (!scene && !this.scene && idle === this.status) return;
     this.clearPlayback();
     this.scene = scene;
-    publish(scene ? 'loading' : idle);
+    this.publish(scene ? 'loading' : idle);
     if (scene) this.visibilityChanged();
   }
 
@@ -63,8 +87,8 @@ export class SceneWallpaper extends Disposable {
         playback.player?.pause();
         this.stopDeadline(playback);
       }
-    } else if (visible && this.scene && status === 'loading') {
-      const layer = this.container.ownerDocument.createElement('div');
+    } else if (visible && this.scene && this.status === 'loading') {
+      const layer = mainWindow.document.createElement('div');
       layer.className = 'boxteam-scene-wallpaper';
       layer.setAttribute('aria-hidden', 'true');
       this.container.prepend(layer);
@@ -92,10 +116,11 @@ export class SceneWallpaper extends Disposable {
 
   private async load(playback: Playback, url: string): Promise<void> {
     const { signal } = playback.abort;
-    const { createScene } = await import('webwallgl');
+    const document = this.container.ownerDocument;
+    const createScene = await loadRenderer(playback.layer, signal);
     signal.throwIfAborted();
     const readAsset = async (name: 'project.json' | 'scene.pkg', assetSignal: AbortSignal) => {
-      const response = await fetch(`${url}/${name}`, { signal: assetSignal, credentials: 'same-origin', redirect: 'error' });
+      const response = await this.window.fetch(`${url}/${name}`, { signal: assetSignal, credentials: 'same-origin', redirect: 'error' });
       if (!response.ok) throw new Error(`${name}: HTTP ${response.status} (${response.headers.get('X-Request-ID') ?? 'no request ID'})`);
       return response;
     };
@@ -107,7 +132,6 @@ export class SceneWallpaper extends Disposable {
       || !('file' in project) || (project.file !== 'scene.json' && project.file !== 'scene.pkg')
       || ('dependency' in project && project.dependency)) throw new Error(`Invalid or inaccessible Scene project: ${url}`);
 
-    const document = this.container.ownerDocument;
     if (document.hidden) {
       await new Promise<void>(resolve => {
         const done = () => {
@@ -121,7 +145,7 @@ export class SceneWallpaper extends Disposable {
       });
     }
     signal.throwIfAborted();
-    const player = playback.player = createScene(playback.layer, {
+    const player = playback.player = createScene({
       fit: this.scene!.fit, fps: 24, renderDpr: 1, volume: 0, scripts: false, audio: null, media: null,
       localAssets: 'off', mountTimeoutMs: 0, onError: error => this.fail(playback, error),
     });
@@ -135,13 +159,18 @@ export class SceneWallpaper extends Disposable {
     if (document.hidden) player.pause();
     player.setFit(this.scene!.fit);
     playback.layer.classList.add('is-ready');
-    publish('playing');
+    this.publish('playing');
+  }
+
+  private publish(status: SceneWallpaperStatus): void {
+    this.status = status;
+    this.onStatus?.(status);
   }
 
   private fail(playback: Playback, error: unknown): void {
     if (this.playback !== playback) return;
     this.clearPlayback();
-    publish('failed');
+    this.publish('failed');
     this.onFailure(error);
   }
 
@@ -149,10 +178,10 @@ export class SceneWallpaper extends Disposable {
     const current = this.playback;
     if (!current) return;
     this.playback = undefined;
-    current.layer.remove();
     this.stopDeadline(current);
     current.abort.abort();
     current.player?.destroy({ releasePkgCache: true });
+    current.layer.remove();
   }
 
   override dispose(): void {

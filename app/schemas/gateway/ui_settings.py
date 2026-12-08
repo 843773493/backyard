@@ -192,9 +192,28 @@ class GatewayUIAssetListDTO(BaseModel):
     items: list[GatewayUIAssetDTO] = Field(default_factory=list)
 
 
+class _LocalSceneReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gateway_id: str
+    source: Literal["steam", "manual"]
+    library_id: str
+    project_id: str
+
+
+class _PluginSceneReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gateway_id: str
+    package_id: str
+    plugin_id: str
+    theme_id: str
+
+
 class GatewayAuxiliaryWindowDTO(BaseModel):
     name: str
     background_asset_id: str | None = None
+    background_scene: _LocalSceneReference | _PluginSceneReference | None = None
 
 
 class GatewayAuxiliaryWindowsDTO(BaseModel):

@@ -22,7 +22,7 @@ from app.gateway.protocol.proxy import (
     is_plugin_observation_stream,
     is_realtime_subscription_path,
 )
-from app.gateway.protocol.realtime import (
+from app.protocol.realtime import (
     PLUGIN_REALTIME_MAX_LINE_BYTES,
     REALTIME_MAX_CONNECTION_BYTES,
     REALTIME_MAX_CONTROL_BYTES,

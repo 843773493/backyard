@@ -17,13 +17,18 @@ from boxteam_plugin_sdk.request_context import (
 
 from app.core.failures import public_failure_message
 from app.core.resource_uri import resource_display_uri
-from app.gateway.federation.errors import (
+from app.protocol.federation import (
     FEDERATION_MALFORMED_FRAME,
     FEDERATION_TARGET_NOT_RESOLVABLE,
     FederationError,
 )
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.resource_platform import navigation_contract
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    NAVIGATION_DEADLINE_HEADER,
+    ResourceFileOperationError,
+)
 from app.services.infrastructure.resource_platform.sources import (
     gateway_resource_navigation,
     resource_navigation,
@@ -33,8 +38,6 @@ from app.services.infrastructure.resource_platform.sources.gateway_resource_navi
     navigation_http_error,
 )
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    NAVIGATION_DEADLINE_HEADER,
-    ResourceFileOperationError,
     ResourceNavigation,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
@@ -105,6 +108,7 @@ async def test_remote_uri_uses_configured_gateway_and_keeps_target(routed_case, 
 def navigation_clock(monkeypatch):
     clock = [50.0]
     value = SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 1000 + clock[0] - 50)
+    monkeypatch.setattr(navigation_contract, "time", value)
     monkeypatch.setattr(resource_navigation, "time", value)
     monkeypatch.setattr(gateway_resource_navigation, "time", value)
     return clock

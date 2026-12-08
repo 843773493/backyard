@@ -9,17 +9,17 @@ from __future__ import annotations
 
 import time
 
-from app.gateway.federation.errors import (
-    FEDERATION_DEADLINE_EXCEEDED,
-    FEDERATION_GRANT_KIND_MISMATCH,
-    FEDERATION_TRANSIT_LIMIT_EXCEEDED,
-    FederationError,
-)
 from app.gateway.federation.grants import (
     MAX_GATEWAY_HOPS,
     MAX_TRANSIT_GATEWAYS,
     OperationKind,
     decode_grant_target,
+)
+from app.protocol.federation import (
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_GRANT_KIND_MISMATCH,
+    FEDERATION_TRANSIT_LIMIT_EXCEEDED,
+    FederationError,
 )
 from app.schemas.gateway.federation_targets import (
     FederationGrantTarget,

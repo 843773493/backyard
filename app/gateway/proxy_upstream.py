@@ -24,11 +24,12 @@ from starlette.responses import ContentStream, StreamingResponse
 from starlette.types import Receive, Scope, Send
 from websockets.asyncio.client import ClientConnection
 
-from app.api.event_stream import encode_event
 from app.core.async_channel import close_channel
 from app.core.failures import HTTP_FAILURE_HEADER, mark_http_failure
 from app.core.identifier import validate_gateway_id
-from app.gateway.protocol.realtime import (
+from app.protocol.event_stream import encode_event
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.realtime import (
     REALTIME_MAX_ERROR_BYTES,
     REALTIME_MAX_LINE_BYTES,
     REALTIME_STALL_SECONDS,
@@ -39,7 +40,6 @@ from app.gateway.protocol.realtime import (
 
 __all__ = [
     "GATEWAY_PROXY_DROPPED_HEADERS",
-    "TARGET_GATEWAY_ID_HEADER",
     "UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS",
     "ProxyStreamingResponse",
     "UpstreamResponseBody",
@@ -55,7 +55,6 @@ __all__ = [
 ]
 
 UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS = 60.0
-TARGET_GATEWAY_ID_HEADER = "X-BoxTeam-Target-Gateway-Id"
 
 # httpx 按 RFC 3986 解析 path 组件：`#` 之后算 fragment、`?` 之后算 query，两者都
 # 不能出现在 path 里，ASCII 控制字符同样非法。uvicorn 只对请求行解码一层，因此

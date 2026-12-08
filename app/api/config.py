@@ -14,19 +14,19 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
-from app.api.event_stream import (
+from app.container import AppContainer
+from app.core.trace_middleware import require_current_gateway_id
+from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.api.sse_heartbeat import (
+from app.protocol.sse_heartbeat import (
     SSE_HEARTBEAT_INTERVAL_SECONDS,
     SSE_NO_CACHE_HEADERS,
     stream_sse_with_heartbeat,
 )
-from app.container import AppContainer
-from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.gateway.plugin_private_inputs import (
     PluginPrivateInputReference,
     PluginPrivateInputWriteRequest,

@@ -405,8 +405,7 @@ body.is-layout-resizing {
 }
 
 .workspace-markdown-image-error,
-.workspace-markdown-link-error,
-.workspace-markdown-mermaid-error {
+.workspace-markdown-link-error {
   color: var(--bt-status-danger);
 }
 
@@ -553,10 +552,6 @@ body.is-layout-resizing {
   bottom: 12px;
   max-width: calc(100% - 24px);
   padding: 5px 8px;
-  border: 1px solid color-mix(in srgb, var(--bt-text-muted) 18%, transparent);
-  border-radius: var(--bt-radius-small);
-  background: color-mix(in srgb, var(--bt-panel-background) 95%, transparent);
-  color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -564,9 +559,11 @@ body.is-layout-resizing {
   box-shadow: 0 4px 16px color-mix(in srgb, var(--bt-text-primary) 12%, transparent);
 }
 
-.workspace-preview-error {
-  color: var(--bt-status-danger);
-  border-color: color-mix(in srgb, var(--bt-status-danger) 28%, transparent);
+.workspace-preview-status {
+  border: 1px solid color-mix(in srgb, var(--bt-text-muted) 18%, transparent);
+  border-radius: var(--bt-radius-small);
+  background: color-mix(in srgb, var(--bt-panel-background) 95%, transparent);
+  color: var(--bt-text-muted);
 }
 
 .auxiliary-titlebar {
@@ -963,10 +960,7 @@ body.is-layout-resizing {
   min-width: 0;
   margin: 0;
   padding: 4px 8px;
-  border: 1px solid color-mix(in srgb, var(--bt-panel-border) 80%, transparent);
   border-radius: 4px;
-  background: var(--bt-panel-background);
-  box-shadow: 0 4px 12px color-mix(in srgb, black 18%, transparent);
 }
 
 .files-tree-notification-next {
@@ -977,18 +971,10 @@ body.is-layout-resizing {
   gap: 2px;
   min-width: 46px;
   padding: 0 5px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 35%, transparent);
   border-radius: 4px;
-  background: var(--bt-panel-background);
-  color: var(--bt-status-danger);
   font: inherit;
   font-size: var(--bt-font-size-small);
   cursor: pointer;
-}
-
-.files-tree-notification-next:hover,
-.files-tree-notification-next:focus-visible {
-  background: var(--bt-toolbar-hover-background);
 }
 
 .files-tree-root {
@@ -1005,9 +991,6 @@ body.is-layout-resizing {
   gap: 6px;
   margin: 0;
   padding: 6px 8px;
-  color: var(--bt-status-danger);
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
   border-radius: 4px;
   font-size: var(--bt-font-size-small);
   line-height: 1.4;
@@ -1022,8 +1005,6 @@ body.is-layout-resizing {
 
 .files-tree-action-error button {
   padding: 0;
-  color: inherit;
-  background: transparent;
   border: 0;
   cursor: pointer;
 }
@@ -1403,7 +1384,6 @@ body.is-layout-resizing {
   align-items: center;
   gap: 6px;
   min-height: 24px;
-  color: var(--bt-status-danger);
   font-size: var(--bt-font-size-small);
 }
 
@@ -1417,16 +1397,9 @@ body.is-layout-resizing {
 .files-tree-error button {
   flex: 0 0 auto;
   min-height: 22px;
-  border: 0;
   border-radius: var(--bt-radius-small);
-  background: transparent;
-  color: var(--bt-text-muted);
   font: inherit;
   cursor: pointer;
-}
-
-.files-tree-error button:hover {
-  background: var(--bt-toolbar-hover-background);
 }
 
 .files-tree-note {
@@ -1757,9 +1730,6 @@ button.files-tree-item:hover {
   right: 18px;
 }
 
-.message-media-load-error {
-  color: var(--bt-status-danger);
-}
 .preserve-mounted-hidden {
   display: none !important;
 }

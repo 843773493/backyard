@@ -62,7 +62,8 @@ async def test_hard_exit_resumes_working_copy_without_changing_resource_or_histo
         import sys
         from contextlib import ExitStack, closing
         from pathlib import Path
-        from app.core.path_utils import build_session_catalog_components, catalog_provider_scope
+        from app.core.path_utils import catalog_provider_scope
+        from app.core.session_catalog_components import build_session_catalog_components
         from app.core.trace_middleware import set_current_gateway_id
         from app.core.workspace_identity import read_workspace_id
         from app.services.infrastructure.attachment_blob_catalog import store as module

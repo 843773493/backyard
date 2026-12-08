@@ -12,6 +12,8 @@ import type { IColorMap } from '../../upstream/src/vs/workbench/services/themes/
 registerColor('boxteam.surface.background', 'editor.background', t('appearance.surfaceBackground'));
 registerColor('boxteam.surface.foreground', 'editor.foreground', t('appearance.surfaceForeground'));
 registerColor('boxteam.readingPage.background', 'editorWidget.background', t('appearance.readingPageBackground'));
+const errorBackground = registerColor('boxteam.error.background', null, t('appearance.errorBackground'));
+const errorForeground = registerColor('boxteam.error.foreground', null, t('appearance.errorForeground'));
 registerColor('boxteam.codeBackground', 'textCodeBlock.background', t('appearance.codeBackground'));
 registerColor('boxteam.linkForeground', 'textLink.foreground', t('appearance.linkForeground'));
 registerColor('boxteam.chat.background', 'editor.background', t('appearance.chatBackground'));
@@ -64,6 +66,11 @@ const panelTextColors = [
 
 registerThemingParticipant((theme, collector) => {
   collector.addRule(`.monaco-workbench { --bt-color-scheme: ${isDark(theme.type) ? 'dark' : 'light'}; }`);
+  const errorFill = theme.getColor(errorBackground, false);
+  const errorText = theme.getColor(errorForeground, false);
+  if (!isHighContrast(theme.type) && errorFill?.isOpaque() && errorText?.isOpaque() && errorFill.getContrastRatio(errorText) >= 4.5) {
+    collector.addRule(`.monaco-workbench { --bt-error-palette-background: ${errorFill}; --bt-error-palette-foreground: ${errorText}; }`);
+  }
   const contrast = translucentPanelContrast(theme);
   if (!contrast) return;
   const { background, lightText, text, tint, readable } = contrast;

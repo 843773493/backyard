@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
-from app.core.session_control_communication_ledger.observations import (
+from app.domain.communication_observation import (
     OBSERVATION_ERROR_CODES,
     RemoteObservationError,
 )

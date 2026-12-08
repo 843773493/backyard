@@ -14,7 +14,7 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
-from app.api.sse_heartbeat import (
+from app.protocol.sse_heartbeat import (
     SSE_HEARTBEAT_INTERVAL_SECONDS,
     SSE_NO_CACHE_HEADERS,
     stream_sse_with_heartbeat,

@@ -15,7 +15,6 @@ from pydantic import ValidationError
 
 from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
 from app.agents.policy import DEBUGGING_TOOL_GROUP, parse_custom_tool_specs
-from app.agents.policy.tool_groups import DEBUGGING_TOOL_NAMES
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
@@ -29,6 +28,7 @@ from app.agents.tools.extension_invocation import (
     create_extension_tool_invoker_tool,
 )
 from app.agents.tools.testing import create_test_tool_2
+from app.domain.tool_ids import DEBUGGING_TOOL_NAMES
 from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
 from app.services.infrastructure.config_service import ConfigService
 

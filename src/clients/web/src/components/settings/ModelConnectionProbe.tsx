@@ -300,11 +300,11 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       {entry.result.preview_truncated ? ` · ${t('configuration.probe.truncated')}` : ''}
       {entry.result.usage ? ` · usage ${JSON.stringify(entry.result.usage)}` : ''}</p> : null}
     {entry.error || entry.result?.error ? <>
-      <p role="alert" className="failure-summary">{entry.error ? errorSummary(entry.error) : failureSummary(entry.result!.error!.message)}</p>
-      <details><summary>{t('configuration.probe.errorDetails')}</summary>
+      <p role="alert" className="failure-summary bt-error-notice">{entry.error ? errorSummary(entry.error) : failureSummary(entry.result!.error!.message)}</p>
+      <details><summary className="bt-error-action">{t('configuration.probe.errorDetails')}</summary>
         <pre>{entry.error ? errorDiagnostic(entry.error) : `${entry.result!.error!.category}${entry.result!.error!.field ? ` · ${entry.result!.error!.field}` : ''}\n${entry.result!.error!.message}`}
           {entry.start ? `\nrequest_id: ${entry.start.request_id}` : ''}</pre>
-        {onOpenSource ? <button type="button" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
+        {onOpenSource ? <button type="button" className="bt-error-action" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
       </details>
     </> : null}
     {entry.status === 'passed' && entry.result ? <button type="button" disabled={!document.writable || !canApplyMode(entry.modelId) || testStale(entry) || !models.some(model => model.id === entry.modelId)} onClick={() => onApplyMode(entry.modelId, entry.result!.streaming)}>{t('configuration.probe.applyMode')}</button> : null}
@@ -338,8 +338,8 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
         {stale(catalog.result.observation, catalog.version) ? ` · ${t('configuration.probe.stale')}` : ''}</p>
       {catalog.result.observation ? <details><summary>{t('configuration.probe.observationDetails')}</summary>{observation(catalog.result.observation)}</details> : null}
       {catalog.result.error ? <>
-        <p role="alert" className="failure-summary">{failureSummary(catalog.result.error.message)}</p>
-        <details><summary>{t('configuration.probe.errorDetails')}</summary>
+        <p role="alert" className="failure-summary bt-error-notice">{failureSummary(catalog.result.error.message)}</p>
+        <details><summary className="bt-error-action">{t('configuration.probe.errorDetails')}</summary>
           <pre>{`${catalog.result.error.category}${catalog.result.error.field ? ` · ${catalog.result.error.field}` : ''}\n${catalog.result.error.message}`}</pre>
         </details>
       </> : null}
@@ -415,6 +415,6 @@ export function ModelConnectionProbe({ providerId, models, selectedModelId, docu
       {renderTestDetails(entry)}
     </section>)}
     </details>
-    {error ? <p role="alert" className="failure-summary">{errorSummary(error)}</p> : null}
+    {error ? <p role="alert" className="failure-summary bt-error-notice">{errorSummary(error)}</p> : null}
   </section>;
 }

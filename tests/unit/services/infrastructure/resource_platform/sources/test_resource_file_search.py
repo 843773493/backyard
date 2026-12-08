@@ -13,8 +13,10 @@ from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationSearchOptions,
 )
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
+)
+from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (

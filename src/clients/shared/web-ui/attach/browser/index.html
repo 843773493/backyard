@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-bt-attach>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -72,7 +72,11 @@
           status.textContent = statusMessage;
           status.hidden = false;
           status.classList.add("error");
-          overlay.textContent = "初始化失败，点击重新加载";
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "screen-failure bt-error-action";
+          retry.textContent = "初始化失败，点击重新加载";
+          overlay.replaceChildren(retry);
           overlay.style.cursor = "pointer";
           overlay.addEventListener("click", () => window.location.reload(), { once: true });
         }, 8000);
@@ -88,9 +92,12 @@
       <div class="browser-layout">
         <section class="browser-main-column">
           <form id="url-form" class="url-toolbar">
-            <button id="return-to-resources" class="icon-button" type="button" title="返回运行与连接" aria-label="返回运行与连接" hidden>
-              <span class="codicon codicon-list-tree" aria-hidden="true"></span>
-            </button>
+            <details id="session-resource-switch" class="browser-control" hidden>
+              <summary class="icon-button">
+                <span class="codicon codicon-list-tree" aria-hidden="true"></span>
+              </summary>
+              <div class="browser-popover"></div>
+            </details>
             <span id="browser-navigation-anchor" hidden></span>
             <button id="back-button" class="icon-button" type="button" title="后退" aria-label="后退">
               <span class="codicon codicon-arrow-left" aria-hidden="true"></span>
@@ -192,6 +199,19 @@
               <button id="saved-browser-recording" type="button" hidden>下载已保存的录制</button>
               <details class="browser-tool-section device-toolbar">
                 <summary>设备与画面</summary>
+            <label class="browser-view-option">
+              <input id="browser-follow-window" type="checkbox" disabled /> 视口跟随窗口
+            </label>
+            <label class="browser-view-option">
+              <span>传输画质</span>
+              <select id="browser-stream-quality" disabled>
+                <option value="economy">省流量</option>
+                <option value="balanced" selected>均衡</option>
+                <option value="sharp">清晰</option>
+              </select>
+            </label>
+            <small id="browser-view-delivery" class="browser-view-detail"></small>
+            <small id="browser-view-control-note" class="browser-view-detail" hidden>视口与画质由另一个视图控制</small>
             <label class="device-profile-field">
               <span>设备</span>
               <select id="device-profile-select" aria-label="选择浏览器设备">

@@ -312,9 +312,7 @@
 
 .debug-error {
   padding: 7px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 48%, var(--bt-panel-border));
   border-radius: var(--bt-radius-small);
-  color: var(--bt-status-danger);
   font-size: var(--bt-font-size);
   line-height: var(--bt-line-height);
 }

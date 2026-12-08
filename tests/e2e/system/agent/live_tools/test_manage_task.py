@@ -9,7 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.path_utils import build_session_catalog_components, catalog_provider_scope
+from app.core.path_utils import catalog_provider_scope
+from app.core.session_catalog_components import build_session_catalog_components
 from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.services.infrastructure.rollout_context.checkpoint.saver import (

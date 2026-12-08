@@ -459,7 +459,7 @@ export default function WorkspaceFilePreviewArea({
           <div className="workspace-preview-status">{t("workspace.preview.readingFile", loadingPath)}</div>
         ) : null}
         {error ? (
-          <div className="workspace-preview-error failure-summary" role="alert">
+          <div className="workspace-preview-error failure-summary bt-error-notice" role="alert">
             {failureSummary(error)}
           </div>
         ) : null}

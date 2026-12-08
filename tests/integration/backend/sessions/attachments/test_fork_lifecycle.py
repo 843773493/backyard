@@ -101,7 +101,7 @@ async def test_directory_claim_and_release_share_holder_before_target_publicatio
         import json
         import sys
         from pathlib import Path
-        from app.core.path_utils import build_session_catalog_components
+        from app.core.session_catalog_components import build_session_catalog_components
         from app.core.workspace_identity import read_workspace_id
         from app.services.infrastructure.attachment_blob_catalog.store import AttachmentBlobStore
         from app.services.infrastructure.external_resource_leases import ExternalResourceLeaseLedger

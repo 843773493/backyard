@@ -4,6 +4,7 @@ import {
 } from "@boxteam/plugin-sdk/browser-protocol";
 import { parseJsonInput } from "@boxteam/plugin-sdk/http";
 import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { browserStreamQuality } from "./browserStreamQuality.js";
 
 const logger = createRuntimeLogger("browser", "browser.protocol");
 
@@ -26,6 +27,7 @@ export const CLIENT_MESSAGE_TYPES = new Set([
   "paste",
   "command",
   "viewport",
+  "viewportPresentation",
   "deviceProfile",
   "deviceSettings",
   "saveDevicePreset",
@@ -278,6 +280,17 @@ export function parseClientMessage(raw) {
     assertPositiveInteger(message.height, "height");
     if (message.width > 4096 || message.height > 4096) {
       throw new Error(`viewport 过大: ${message.width}x${message.height}`);
+    }
+  }
+  if (message.type === "viewportPresentation") {
+    if (message.action === "quality") {
+      browserStreamQuality(message.quality);
+    } else if (["initialize", "follow", "resize"].includes(message.action)) {
+      assertPositiveInteger(message.width, "width");
+      assertPositiveInteger(message.height, "height");
+      if (message.width > 4096 || message.height > 4096) throw new Error("浏览器视口最大为 4096 × 4096");
+    } else if (message.action !== "fixed") {
+      throw new Error("未知浏览器视口操作");
     }
   }
   if (message.type === "deviceProfile") {

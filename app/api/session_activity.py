@@ -11,7 +11,11 @@ from app.api.deps import (
     get_workspace_activity_service,
     verify_local_token,
 )
-from app.api.event_stream import EVENT_HEARTBEAT, EVENT_NO_CACHE_HEADERS, encode_event
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+)
 from app.schemas.canonical_params import CanonicalSessionId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.services.infrastructure.workspace_state_store import (

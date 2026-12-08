@@ -17,10 +17,10 @@ from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
 from app.core.failures import report_failure
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import workspace_context
 from app.core.session_lifecycle_gate import NavigationTopologyGate
 from app.core.shielded_cleanup import run_sync_shielded
-from app.gateway.auth import get_gateway_local_token
 from app.runtime.agent_runtime import preload_agent_dependencies
 from app.schemas.event import Event
 from app.schemas.gateway.service_plugin import WorkspacePluginConfigurationDTO

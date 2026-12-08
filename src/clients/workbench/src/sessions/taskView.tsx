@@ -43,7 +43,7 @@ export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, 
 
   return <WarmConfirmProvider><div className="task-view panel-feedback-host" aria-busy={snapshot.loading}>
     <div className="panel-feedback">
-      {error ? <p role="alert">{t('workbench.automation.loadFailed', error)}</p> : null}
+      {error ? <p className="bt-error-notice" role="alert">{t('workbench.automation.loadFailed', error)}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
     </div>
     {target ? <PersistentTasks apiPort={0} target={target.route} sessionId={sessionId} goalSessionId={goalSessionId} active={active}

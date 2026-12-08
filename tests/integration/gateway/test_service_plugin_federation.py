@@ -14,7 +14,7 @@ from websockets.sync.client import connect
 
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.ports import principal_ref_for_gateway
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.service_plugin_stream_probe import (
     OBSERVATION_BASE,
     install_stream_plugin,

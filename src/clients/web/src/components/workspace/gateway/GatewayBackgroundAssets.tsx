@@ -50,7 +50,7 @@ export default function GatewayBackgroundAssets({ apiPort, gatewayId, image, onU
   };
   return <section className="gateway-theme-section panel-feedback-host" aria-label={t('appearance.imageLibrary')}>
     <p>{t('gateway.settings.assetScope')}</p>
-    {error ? <p className="failure-summary" role="alert">{errorSummary(error, t('gateway.theme.settingsFailed'))}</p> : null}
+    {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error, t('gateway.theme.settingsFailed'))}</p> : null}
     {notice ? <p role="status">{notice}</p> : null}
     <div className="gateway-control-actions">
       <label className="gateway-theme-upload button-with-icon"><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy} onChange={upload} />{t('gateway.theme.importLocalImage')}</label>

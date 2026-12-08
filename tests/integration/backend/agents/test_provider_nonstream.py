@@ -23,6 +23,7 @@ from app.agents.providers.wire_finalize import (
     chat_wire_params,
     responses_wire_params,
 )
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_session_path_resolver, workspace_context
 from app.core.turn_execution_scope import (
     ScopeCancelledError,
@@ -34,7 +35,6 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.identity.model_source import MODEL_SOURCE_EXTENSION
 from app.domain.itemized.serialization import normalize_wire_request
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.secrets.vault import SecretVault
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_model import build_model_from_provider
@@ -58,7 +58,11 @@ from tests.integration.backend.config.test_llm_discovery import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     _managed_gateway_skill_source,
 )
-from tests.support.api_helpers import create_session, patch_main_thread_selection, with_message_run_operation_id
+from tests.support.api_helpers import (
+    create_session,
+    patch_main_thread_selection,
+    with_message_run_operation_id,
+)
 from tests.support.http_server import running_http_server
 from tests.support.workspaces import (
     install_test_workspace_config,

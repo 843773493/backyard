@@ -11,7 +11,7 @@ from typing import Protocol
 from starlette.websockets import WebSocket, WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
 
-from app.gateway.federation.errors import FEDERATION_MALFORMED_FRAME, FederationError
+from app.protocol.federation import FEDERATION_MALFORMED_FRAME, FederationError
 
 
 class _ClosingWebSocket(Protocol):

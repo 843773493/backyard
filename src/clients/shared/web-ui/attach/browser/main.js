@@ -16,6 +16,8 @@ import {
   formatBrowserElementClipboard,
 } from "./browserElementContext.js";
 
+import { createBrowserViewportPresentation } from "./browserViewportPresentation.js";
+
 const params = new URLSearchParams(window.location.search);
 const browserId = params.get("browserId");
 const announceAppearance = receiveResourceAppearance("browser", browserId);
@@ -237,18 +239,14 @@ function setStatus(message, error = false) {
   statusLine.classList.toggle("error", error);
 }
 
-function setRemoteViewport(viewport, pixelRatio = 1) {
+function setRemoteViewport(viewport) {
   const viewportChanged = remoteViewport.width !== viewport.width || remoteViewport.height !== viewport.height;
   remoteViewport = {
     width: viewport.width,
     height: viewport.height,
   };
   remoteViewportInitialized = true;
-  const pixelWidth = Math.max(1, Math.round(viewport.width * pixelRatio));
-  const pixelHeight = Math.max(1, Math.round(viewport.height * pixelRatio));
-  if (viewportChanged || canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-    canvas.width = pixelWidth;
-    canvas.height = pixelHeight;
+  if (viewportChanged) {
     clearCanvas();
     if (attached && currentStatus === "running") {
       waitingForFramePageId = currentActivePageId;
@@ -259,7 +257,13 @@ function setRemoteViewport(viewport, pixelRatio = 1) {
   layoutScreen();
 }
 
-const screenResizeObserver = new ResizeObserver(layoutScreen);
+const viewportPresentation = createBrowserViewportPresentation({
+  screen: screenScroll, send: sendIfAttached, initialize: window.location.hash === "#follow-window",
+});
+const screenResizeObserver = new ResizeObserver(() => {
+  layoutScreen();
+  viewportPresentation.resize();
+});
 screenResizeObserver.observe(screenScroll);
 window.addEventListener("resize", layoutScreen);
 
@@ -338,6 +342,7 @@ function browserHttpUrl(service, path) {
 }
 
 function setAttachButtonMode(mode) {
+  if (mode !== "attached") viewportPresentation.disconnect();
   const labels = {
     detached: "连接浏览器",
     attaching: "正在连接浏览器",
@@ -366,21 +371,21 @@ function updateControls() {
   reloadButton.disabled = !hasBrowserId || !attached || deleted || !running;
   addressInput.disabled = !addressAvailable;
   goButton.disabled = !addressAvailable || !addressInput.value.trim();
-  deviceProfileSelect.disabled = !hasBrowserId || !attached || deleted || !running;
-  deviceWidthInput.disabled = !hasBrowserId || !attached || deleted || !running;
-  deviceHeightInput.disabled = !hasBrowserId || !attached || deleted || !running;
-  deviceDprSelect.disabled = !hasBrowserId || !attached || deleted || !running;
+  const deviceUnavailable = !viewportPresentation.canControl || !attached || !running;
+  deviceProfileSelect.disabled = deviceUnavailable;
+  deviceWidthInput.disabled = deviceUnavailable;
+  deviceHeightInput.disabled = deviceUnavailable;
+  deviceDprSelect.disabled = deviceUnavailable;
   deviceFitButton.disabled = !hasBrowserId || deleted;
-  deviceNetworkSelect.disabled = !hasBrowserId || !attached || deleted || !running;
+  deviceNetworkSelect.disabled = deviceUnavailable;
   devicePresetName.disabled = !hasBrowserId || !attached || deleted || !running;
   deviceSavePresetButton.disabled = !hasBrowserId || !attached || deleted || !running;
-  deviceUaInput.disabled = !hasBrowserId || !attached || deleted || !running;
-  deviceTouchInput.disabled = !hasBrowserId || !attached || deleted || !running;
+  deviceUaInput.disabled = deviceUnavailable;
+  deviceTouchInput.disabled = deviceUnavailable;
   deviceScreenshotButton.disabled = !hasBrowserId || !attached || deleted || !running;
   for (const button of recordingButtons) button.disabled = !attached || !running || recordingRequestInFlight;
-  deviceResetButton.disabled = !hasBrowserId || !attached || deleted || !running;
-  deviceRotateButton.disabled = !hasBrowserId || !attached || deleted || !running
-    || currentDeviceProfile?.is_mobile !== true;
+  deviceResetButton.disabled = deviceUnavailable;
+  deviceRotateButton.disabled = deviceUnavailable || currentDeviceProfile?.is_mobile !== true;
   elementPickerToggle.disabled = !hasBrowserId || !attached || deleted || !running;
   copyBrowserLogsButton.disabled = !hasBrowserId || deleted;
   agentLockToggle.disabled = !hasBrowserId
@@ -389,7 +394,7 @@ function updateControls() {
     || (agentAccessLocked && agentLockOwnerId !== participantId);
   newTabButton.disabled = !hasBrowserId || !attached || deleted || !running;
   canvas.classList.toggle("is-disabled", !hasBrowserId || deleted || !running);
-  deviceSizeApplyButton.disabled = !hasBrowserId || !attached || deleted || !running;
+  deviceSizeApplyButton.disabled = deviceUnavailable;
 }
 
 let currentDeviceProfile = null;
@@ -432,10 +437,7 @@ function renderDeviceState(snapshot) {
     || "portrait";
   currentDeviceOrientation = orientation;
   const viewport = snapshot.viewport || snapshot.device_emulation?.viewport || { width: 1280, height: 800 };
-  const pixelRatio = snapshot.device_scale_factor
-    || snapshot.device_emulation?.pixel_ratio
-    || 1;
-  setRemoteViewport(viewport, pixelRatio);
+  setRemoteViewport(viewport);
   currentDeviceSnapshot = snapshot;
   if (viewport.width === Number(deviceWidthInput.value) && viewport.height === Number(deviceHeightInput.value)) {
     viewportInputsDirty = false;
@@ -742,6 +744,7 @@ function applyState(snapshot) {
   if (snapshot.recording?.phase === "failed") setStatus(`录制失败：${snapshot.recording.message}`, true);
   else if (snapshot.preview_reopen && !snapshot.preview_file) setStatus(`请重新打开 HTML：${snapshot.preview_reopen}`);
   renderDeviceState(snapshot);
+  if (attached) viewportPresentation.sync(snapshot);
   browserModalUi.sync(snapshot);
   updateControls();
 }
@@ -1029,21 +1032,19 @@ async function renderLatestFrame() {
         acknowledgeFrame(message, { decodeMs });
         continue;
       }
-      const pixelWidth = message.pixelWidth || message.width;
-      const pixelHeight = message.pixelHeight || message.height;
       // 设备与文档身份吻合即可显示静态帧；亮度或后续重绘不是就绪信号。
       if (remoteViewportInitialized && (message.width !== remoteViewport.width
-        || message.height !== remoteViewport.height || pixelWidth !== canvas.width || pixelHeight !== canvas.height)) {
+        || message.height !== remoteViewport.height)) {
         bitmap.close();
         acknowledgeFrame(message, { decodeMs });
         continue;
       }
       if (!remoteViewportInitialized) {
-        setRemoteViewport(
-          { width: message.width, height: message.height },
-          (message.pixelWidth || message.width) / message.width,
-        );
+        setRemoteViewport({ width: message.width, height: message.height });
       }
+      if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+      if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+      viewportPresentation.showFrame(bitmap.width, bitmap.height);
       layoutScreen();
       const drawStartedAtPerformanceMs = performance.now();
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
@@ -1104,7 +1105,10 @@ async function attach() {
     setStatus(error instanceof Error ? error.message : String(error), true);
     setAttachButtonMode("detached");
     overlay.hidden = false;
-    overlay.textContent = "无法连接浏览器；请从浏览器操作菜单重试";
+    const failure = document.createElement("span");
+    failure.className = "screen-failure";
+    failure.textContent = "无法连接浏览器；请从浏览器操作菜单重试";
+    overlay.replaceChildren(failure);
     return;
   } finally {
     if (attachRequest === controller) attachRequest = null;
@@ -1139,6 +1143,7 @@ async function attach() {
       if (metadata.type !== "frame") {
         throw new Error(`未知二进制浏览器消息类型: ${metadata.type}`);
       }
+      viewportPresentation.receiveBytes(view.byteLength);
       drawFrame({
         ...metadata,
         jpeg: new Blob([event.data.slice(4 + metadataLength)], { type: "image/jpeg" }),
@@ -1210,6 +1215,7 @@ async function attach() {
       return;
     }
     if (message.type === "operationAck") {
+      viewportPresentation.complete(message.clientOperationId);
       document.documentElement.dataset.browserOperationRevision = String(
         message.operation?.operation_revision || "",
       );
@@ -1229,6 +1235,10 @@ async function attach() {
       if (message.requestType === "captureScreenshot") capturePending = false;
       if (message.requestType === "selectElement") pendingElementSelection = null;
       setStatus(message.message, true);
+      if (message.requestType === "viewportPresentation") {
+        viewportPresentation.complete(message.clientOperationId, true);
+        return;
+      }
       void syncBrowserState().catch((error) => {
         setStatus(error instanceof Error ? error.message : String(error), true);
       });
@@ -1650,12 +1660,14 @@ document.querySelector("#debug-add-panel").addEventListener("click", () => {
 });
 
 const browserHostActions = {
-  return: document.querySelector("#return-to-resources"),
   maximize: document.querySelector("#maximize-browser"),
   openEditor: document.querySelector("#open-browser-editor"),
   chooseHtml: document.querySelector("#choose-browser-html"),
   browseCaptures: document.querySelector("#browse-browser-captures"),
 };
+function postPresentationAction(action, fields) {
+  window.parent.postMessage({ type: "boxteam.browser.presentation.action", browserId, action, ...fields }, window.location.origin);
+}
 for (const [action, button] of Object.entries(browserHostActions)) {
   button.addEventListener("click", () => {
     if (action === "chooseHtml") {
@@ -1663,9 +1675,29 @@ for (const [action, button] of Object.entries(browserHostActions)) {
       selectingHtml = true;
     }
     if (action !== "maximize") browserTools.open = false;
-    window.parent.postMessage({ type: "boxteam.browser.presentation.action", browserId, action }, window.location.origin);
+    postPresentationAction(action);
   });
 }
+const resourceSwitch = document.querySelector("#session-resource-switch");
+const resourceSwitchTrigger = resourceSwitch.querySelector("summary");
+const resourceSwitchItems = resourceSwitch.querySelector(".browser-popover");
+let resourceMenu;
+resourceSwitch.addEventListener("toggle", () => {
+  if (!resourceSwitch.open) return;
+  resourceSwitchItems.replaceChildren(...resourceMenu.tabs.map(({ tab, label, icon }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    const glyph = document.createElement("span");
+    glyph.className = `codicon ${icon}`;
+    glyph.setAttribute("aria-hidden", "true");
+    button.append(glyph, label);
+    button.addEventListener("click", () => {
+      resourceSwitch.open = false;
+      postPresentationAction("selectResourceTab", { resourceTab: tab });
+    });
+    return button;
+  }));
+});
 window.addEventListener("message", (event) => {
   if (window.parent === window || event.source !== window.parent || event.origin !== window.location.origin) return;
   const presentation = event.data;
@@ -1682,8 +1714,11 @@ window.addEventListener("message", (event) => {
     return;
   }
   if (presentation.type !== "boxteam.browser.presentation") return;
-  browserHostActions.return.hidden = presentation.session !== true;
-  browserHostActions.maximize.hidden = presentation.session !== true;
+  resourceMenu = presentation.resourceMenu;
+  resourceSwitch.hidden = !resourceMenu;
+  if (resourceMenu) resourceSwitchTrigger.setAttribute("aria-label", resourceMenu.label);
+  else resourceSwitch.open = false;
+  browserHostActions.maximize.hidden = !resourceMenu;
   browserHostActions.maximize.setAttribute("aria-pressed", String(presentation.maximized));
   const label = presentation.maximized ? "恢复浏览器大小" : "放大浏览器";
   browserHostActions.maximize.setAttribute("aria-label", label);
@@ -1701,7 +1736,7 @@ function arrangeNavigation() {
 }
 narrowToolbar.addEventListener("change", arrangeNavigation);
 arrangeNavigation();
-const toolbarPopovers = [browserPages, browserTools, elementSelection, recordingControl];
+const toolbarPopovers = [resourceSwitch, browserPages, browserTools, elementSelection, recordingControl];
 document.addEventListener("pointerdown", (event) => {
   for (const popover of toolbarPopovers) {
     if (popover.open && !popover.contains(event.target)) popover.open = false;

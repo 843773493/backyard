@@ -18,7 +18,8 @@ from google.protobuf.json_format import ParseDict
 from pydantic import ValidationError
 from pydantic.json_schema import JsonSchemaValue
 
-from app.gateway.auth import get_gateway_local_token, verify_federation_token
+from app.core.gateway_credentials import get_gateway_local_token
+from app.gateway.auth import verify_federation_token
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget

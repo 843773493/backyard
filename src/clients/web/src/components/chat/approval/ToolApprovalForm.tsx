@@ -63,7 +63,7 @@ export default function ToolApprovalForm({ approvals, disabled, onSubmit }: {
         </label> : null}
       </fieldset>;
     }))}
-    {error ? <p className="failure-summary" role="alert">{failureSummary(error)}</p> : null}
+    {error ? <p className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p> : null}
     <button type="submit" disabled={disabled}>{t("chat.approval.submit")}</button>
   </form>;
 }

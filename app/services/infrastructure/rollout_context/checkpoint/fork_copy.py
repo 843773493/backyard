@@ -8,9 +8,9 @@ import shutil
 from typing import TYPE_CHECKING
 
 from app.core.atomic_fs import native_io_path
-from app.core.session_catalog_store.contracts import ForkCapturedPoint
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.session_catalog import ForkCapturedPoint
 from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     CheckpointForkSource,
     RolloutForkResult,
@@ -32,8 +32,8 @@ from app.services.infrastructure.rollout_context.storage.primitives import _stor
 
 if TYPE_CHECKING:
     from app.core.session_catalog_store import SessionCreationRecord
-    from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
     from app.core.session_control_store import ThreadCreationRecord
+    from app.domain.session_catalog import ForkSourceCaptureRecord
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
     )

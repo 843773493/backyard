@@ -13,13 +13,13 @@ from app.core.session_catalog_store import (
     CatalogMaintenanceRequiredError,
     SessionCatalogStore,
 )
-from app.core.session_catalog_store.contracts import ForkCapturedPoint
 from app.core.session_catalog_store.fork_source_capture import (
     _capture_request_preimage,
 )
 from app.core.session_catalog_store.migrations import (
     v10_sqlite_to_v11_sqlite as migration,
 )
+from app.domain.session_catalog import ForkCapturedPoint
 from tests.unit.core.test_session_catalog_store import (
     create_session,
     external_catalog_connection,

@@ -7,6 +7,7 @@ import TooltipButton from "../overlays/TooltipButton";
 interface WorkspaceEditorHeaderProps {
   auxiliaryTab: WorkspaceAuxiliaryTab;
   tabOrder: ReadonlyArray<WorkspaceAuxiliaryTab>;
+  focusSelectedTab?: boolean;
   onSelectAuxiliaryTab: (tab: WorkspaceAuxiliaryTab) => void;
   onReorderAuxiliaryTabs: (tabOrder: WorkspaceAuxiliaryTab[]) => void;
 }
@@ -56,9 +57,17 @@ const WORKSPACE_COMPONENT_OPTIONS: ReadonlyArray<{
   },
 ];
 
+export function orderedWorkspaceTabs(tabOrder: ReadonlyArray<WorkspaceAuxiliaryTab>) {
+  return tabOrder.flatMap(tab => {
+    const option = WORKSPACE_COMPONENT_OPTIONS.find(candidate => candidate.tab === tab);
+    return option ? [option] : [];
+  });
+}
+
 export default function WorkspaceEditorHeader({
   auxiliaryTab,
   tabOrder,
+  focusSelectedTab,
   onSelectAuxiliaryTab,
   onReorderAuxiliaryTabs,
 }: WorkspaceEditorHeaderProps) {
@@ -111,22 +120,15 @@ export default function WorkspaceEditorHeader({
     setDropTargetTab(null);
   };
 
-  // tabOrder 是必填数组，调用方（AppShell）两种分支都传入明确的顺序；此处不得
-  // 再保留一份本地默认顺序兜底：那是永不执行的死分支，还会与布局偏好里的默认
-  // 顺序形成第二套口径。
-  const orderedOptions = tabOrder.flatMap((tab) => {
-    const option = WORKSPACE_COMPONENT_OPTIONS.find((candidate) => candidate.tab === tab);
-    return option ? [option] : [];
-  });
-
   return (
     <header className="workspace-editor-header" aria-label={t("workspace.editor.auxiliaryComponents")}>
       <nav ref={tabsRef} className="workspace-component-tabs" role="tablist" aria-label={t("workspace.editor.auxiliaryComponentTabs")}>
-        {orderedOptions.map((option) => (
+        {orderedWorkspaceTabs(tabOrder).map((option) => (
           <TooltipButton
             type="button"
             role="tab"
             draggable
+            autoFocus={focusSelectedTab && auxiliaryTab === option.tab}
             className={`workspace-component-tab button-with-icon${auxiliaryTab === option.tab ? " active" : ""}${dropTargetTab === option.tab ? " drop-target" : ""}`}
             aria-selected={auxiliaryTab === option.tab}
             aria-label={option.label}

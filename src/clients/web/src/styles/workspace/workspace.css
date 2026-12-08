@@ -144,10 +144,7 @@ fieldset.workspace-dialog-grid {
 .workspace-dialog-error {
   margin: 0 16px;
   padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 30%, transparent);
   border-radius: var(--bt-radius-small);
-  background: color-mix(in srgb, var(--bt-status-danger) 8%, var(--bt-surface-raised));
-  color: var(--bt-status-danger);
   font-size: var(--bt-font-size-small);
 }
 

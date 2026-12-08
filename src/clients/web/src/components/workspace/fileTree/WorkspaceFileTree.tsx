@@ -568,9 +568,9 @@ export default function WorkspaceFileTree({
 
     if (directory.error) {
       return (
-        <div className="files-tree-error" style={{ marginLeft: `${22 + depth * 14}px` }}>
+        <div className="files-tree-error bt-error-notice" role="alert" style={{ marginLeft: `${22 + depth * 14}px` }}>
           <span className="failure-summary">{failureSummary(directory.error)}</span>
-          <button type="button" onClick={() => void loadDirectory(path)}>
+          <button type="button" className="button-with-icon bt-error-action" onClick={() => void loadDirectory(path)}>
             {t("fileTree.retry")}
           </button>
         </div>
@@ -814,9 +814,9 @@ export default function WorkspaceFileTree({
     }
     if (row.status === "error") {
       return (
-        <div className="files-tree-error" style={{ marginLeft: `${22 + row.depth * 14}px` }}>
+        <div className="files-tree-error bt-error-notice" role="alert" style={{ marginLeft: `${22 + row.depth * 14}px` }}>
           <span>{row.text}</span>
-          <button type="button" onClick={() => void loadDirectory(row.directoryPath)}>
+          <button type="button" className="button-with-icon bt-error-action" onClick={() => void loadDirectory(row.directoryPath)}>
             {t("fileTree.retry")}
           </button>
         </div>
@@ -859,11 +859,12 @@ export default function WorkspaceFileTree({
         {activeNotification ? (
           <div className="files-tree-notification-row">
             {activeNotification.kind === "action" ? (
-              <div className="files-tree-action-error" role="alert">
+              <div className="files-tree-action-error bt-error-notice" role="alert">
                 <span className="codicon codicon-error" aria-hidden="true" />
                 <span title={activeNotification.message}>{activeNotification.message}</span>
                 <button
                   type="button"
+                  className="bt-error-action"
                   aria-label={t("fileTree.status.closeActionError")}
                   onClick={menu.clearActionError}
                 >
@@ -872,7 +873,7 @@ export default function WorkspaceFileTree({
               </div>
             ) : (
               <div
-                className={`files-tree-error${activeNotification.kind === "settings"
+                className={`files-tree-error bt-error-notice${activeNotification.kind === "settings"
                   ? " files-tree-settings-error"
                   : ""}`}
                 role="alert"
@@ -888,9 +889,7 @@ export default function WorkspaceFileTree({
                 </span>
                 <button
                   type="button"
-                  className={activeNotification.kind === "settings"
-                    ? "files-tree-settings-retry"
-                    : undefined}
+                  className={`button-with-icon bt-error-action${activeNotification.kind === "settings" ? " files-tree-settings-retry" : ""}`}
                   onClick={() => {
                     if (activeNotification.kind === "settings") {
                       setSettingsReloadNonce((nonce) => nonce + 1);
@@ -906,7 +905,7 @@ export default function WorkspaceFileTree({
             {notifications.length > 1 ? (
               <button
                 type="button"
-                className="files-tree-notification-next"
+                className="files-tree-notification-next button-with-icon bt-error-action"
                 title={t("fileTree.status.nextNotification", activeNotificationIndex + 1, notifications.length)}
                 aria-label={t("fileTree.status.nextNotification", activeNotificationIndex + 1, notifications.length)}
                 onClick={() => {

@@ -17,10 +17,8 @@ from app.abstractions.session_context import (
 )
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.core.failures import report_failure
-from app.core.session_control_communication_ledger.observations import (
-    RemoteObservationError,
-)
 from app.core.trace_middleware import get_current_gateway_id, require_current_gateway_id
+from app.domain.communication_observation import RemoteObservationError
 from app.schemas.gateway.federation_targets import ContextGrantTarget
 from app.schemas.gateway.search import GatewaySearchScopeRequest
 from app.schemas.internal_v2.search import WorkspaceContextSearchOptionsDTO

@@ -200,12 +200,12 @@ export default function ContentViewSlots({
 }: ContentViewSlotsProps) {
   if (error) {
     return (
-      <div className="empty-state error-state">
+      <div className="empty-state error-state bt-error-notice" role="alert">
         <div className="error-title">{t('shell.bootstrap.failed')}</div>
         <div className="error-message failure-summary">{failureSummary(error)}</div>
         <button
           type="button"
-          className="error-retry-button"
+          className="button-with-icon bt-error-action"
           onClick={() => void onRetryGatewayState().catch(() => undefined)}
         >
           {t('shell.bootstrap.reloadWorkspace')}

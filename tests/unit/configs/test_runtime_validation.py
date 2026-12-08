@@ -6,10 +6,13 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+from app.agents.policy.custom_tool_spec import resolve_agent_custom_tool_specs
+from app.agents.policy.tool_capability import ToolMetadata, metadata_for_custom_tool
 from app.services.infrastructure.config.source_uri import config_file_uri
+from app.services.infrastructure.config_service import ConfigService
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.inheritance import ConfigGraph
-from configs.installer import install_user_configuration
+from configs.installer import ConfigProfile, install_user_configuration
 from configs.runtime import (
     merge_json_objects,
     read_jsonc_object,
@@ -58,6 +61,49 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
             options = workspace_graph.resolve_model(provider_id, model_id).settings
             assert options["model_options"]["api_mode"]["streaming"] is True
     assert workspace_graph.resolve_provider("DeepSeek-V4.1-Flash").settings["network"]["proxy"]["mode"] == "direct"
+
+
+@pytest.mark.parametrize("profile", ["default", "development"])
+def test_installed_builtin_agents_share_defaults_and_enforce_role_tools(
+    tmp_path: Path, profile: ConfigProfile,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config_root = tmp_path / "home/config"
+    install_user_configuration(config_root=config_root, profile=profile, workspace_root=workspace)
+    service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc", workspace_root=workspace)
+    service.validate_workspace_config()
+
+    assert {agent_id: agent["model_plan_id"] for agent_id, agent in service.list_agents().items()} == dict.fromkeys(
+        ("default", "coder", "reviewer", "researcher"), "default",
+    )
+    assert service.get_default_agent_id() == "default"
+    assert service.development_test_tools_enabled() == (profile == "development")
+    assert {"start_debugging", "connections.manage", "send_channel_message"} <= service.resolve_agent_tool_policy("default").enabled_names
+    assert "edit_file" in service.resolve_agent_tool_policy("coder").enabled_names
+
+    local_reads = {"read_file", "glob", "grep", "search_tools"}
+    web_tools = {"web_search", "fetch_webpage"}
+    for agent_id, expected in (("reviewer", local_reads), ("researcher", local_reads | web_tools)):
+        assert service.resolve_agent_tool_policy(agent_id).enabled_names == expected
+        resolver = service.get_tool_policy_resolver(agent_id)
+        for name in ("write_file", "exec_command", "python_exec", "task", "ask_user_async", "manage_task", "skill_load"):
+            policy = resolver.resolve(ToolMetadata(name, "builtin", "default", "default"), execution_override=True)
+            assert not policy.execution_enabled and policy.execution_locked, name
+        mcp = resolver.resolve(
+            ToolMetadata("mcp__new__tool", "mcp", "extension", "mcp:new"),
+            execution_override=True,
+        )
+        assert not mcp.execution_enabled and mcp.execution_locked
+
+    researcher = service.get_tool_policy_resolver("researcher")
+    specs = resolve_agent_custom_tool_specs(service.get_agent_tool_config("researcher")["custom"], context="researcher")
+    extension_policies = {spec.name: researcher.resolve(metadata_for_custom_tool(spec)) for spec in specs}
+    assert {name for name, policy in extension_policies.items() if policy.execution_enabled} == web_tools
+    for name in web_tools:
+        policy = extension_policies[name]
+        assert not policy.model_visibility_locked
+        assert not policy.model_visible  # 通过 search_tools 发现，不额外改写固定工具面。
 
 
 def test_workspace_document_and_flat_payload_require_their_explicit_validation_port(

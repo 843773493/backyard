@@ -14,7 +14,7 @@ import pytest
 
 from app.core.resource_uri import parse_resource_uri
 from app.gateway.federation.ports import principal_ref_for_gateway
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.plugin_package import install_plugin
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.target_gateway_network import (

@@ -63,9 +63,11 @@ export default function ComposerAgentControl({
   const hint = invalid ? `${label} · ${t("composer.agent.unavailable")}` : label;
   const searchLabel = t("composer.agent.search");
   const filter = query.trim().toLocaleLowerCase();
-  const matching = agents.filter(agent => [agent.name, agent.agent_id, agent.description].some(
-    value => value?.toLocaleLowerCase().includes(filter),
-  ));
+  const matching = agents
+    .filter(agent => [agent.name, agent.agent_id, agent.description].some(
+      value => value?.toLocaleLowerCase().includes(filter),
+    ))
+    .sort((left, right) => Number(right.workspace_default) - Number(left.workspace_default));
   return (
     <div
       ref={controlRef}

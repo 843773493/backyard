@@ -58,7 +58,7 @@ export default function WorkspaceMarkdownRenderer({
   }, [fragment, content]);
   return (
     <div ref={root} className="workspace-markdown-document">
-    {anchorError ? <div className="failure-summary" role="alert">{failureSummary(anchorError)}</div> : null}
+    {anchorError ? <div className="failure-summary bt-error-notice" role="alert">{failureSummary(anchorError)}</div> : null}
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       rehypePlugins={[[rehypeSanitize, workspaceSchema], rehypeSlug]}

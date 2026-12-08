@@ -286,6 +286,12 @@ export class SettingsEditor2 extends EditorPane {`);
         if (!active && wasActive) this.refreshTree();
         if (this.dimension) this.layoutSplitView(this.dimension);
       }, target => this.settingsNavigation.openGatewayConfiguration(target),
+      () => {
+        const options: ISettingsEditorOptions & DefinitionEditorOptions = {
+          settingsCategory: 'client', settingsSection: 'appearance', revealAppearance: 'images',
+        };
+        this._setOptions(options);
+      },
       () => { if (this.dimension) this.layoutSplitView(this.dimension); }));`);
     contents = replaceOnce(contents, '\t\t\t\tthis.settingsTree.layout(height, width);', `
         const controls = this.settingsTreeContainer.querySelector<HTMLElement>('.settings-target-container');

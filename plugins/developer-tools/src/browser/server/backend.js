@@ -652,9 +652,12 @@ async function main() {
 
     // 撤销后的事件只丢弃旧连接输出；输入仍由 assertTransport 明确拒绝。
     const canSend = () => attachedBrowser?.transportAuthorized(client) === true;
+    const connectionState = (state) => ({
+      ...state, controls_viewport: attachedBrowser?.viewportController() === client,
+    });
     const onFrame = (frame) => { if (canSend()) client.sendFrame(frame); };
     const onState = (state) => {
-      if (canSend()) client.sendJson({ type: "state", browserId: state.browser_id, state });
+      if (canSend()) client.sendJson({ type: "state", browserId: state.browser_id, state: connectionState(state) });
     };
     const onParticipantPointer = (pointer) => {
       if (canSend() && pointer.participantId !== client.participantId) {
@@ -721,7 +724,7 @@ async function main() {
           actor: `user:${client.participantId}`, action: "attach", transportOwnerRevision: grant.transportOwnerRevision,
         }, () => browser.attachClient(client));
         browser.assertTransport(client);
-        client.sendJson({ type: "attached", browserId: browser.id, state: output });
+        client.sendJson({ type: "attached", browserId: browser.id, state: connectionState(output) });
         browser.on("frame", onFrame);
         await browser.sendCurrentFrame(client);
         return;
@@ -826,14 +829,20 @@ async function main() {
         await runUserOperation(message, "viewport", () => browser.setViewport(
             parsePositiveInt(message.width, "width"),
             parsePositiveInt(message.height, "height"),
+            client,
           ));
+        return;
+      }
+      if (message.type === "viewportPresentation") {
+        await runUserOperation(message, "viewport-presentation",
+          () => browser.changeViewportPresentation(client, message), { visible: false });
         return;
       }
       if (message.type === "deviceProfile") {
         await runUserOperation(
           message,
           "device-profile",
-          () => browser.setDeviceProfile(message.profileId, message.orientation),
+          () => browser.setDeviceProfile(message.profileId, message.orientation, client),
         );
         return;
       }
@@ -841,7 +850,7 @@ async function main() {
         await runUserOperation(
           message,
           "device-settings",
-          () => browser.setDeviceSettings(message.settings || {}),
+          () => browser.setDeviceSettings(message.settings || {}, { client }),
         );
         return;
       }
@@ -928,6 +937,7 @@ async function main() {
         type: "error",
         message: visibleMessage,
         requestType: message.type,
+        ...(message.clientOperationId ? { clientOperationId: message.clientOperationId } : {}),
         ...(error?.code ? { code: error.code } : {}),
       });
     }

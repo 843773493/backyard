@@ -5,7 +5,7 @@ import { expect } from 'playwright/test';
 
 const assetPath = url => new URL(url).pathname;
 const packageRequests = responses => responses.filter(item => item.path.endsWith('/scene/scene.pkg'));
-const readyCanvas = '.monaco-workbench > .boxteam-scene-wallpaper.is-ready canvas';
+const readyFrame = '.monaco-workbench > .boxteam-scene-wallpaper.is-ready > iframe';
 
 async function openSession(page) {
   return page.evaluate(async () => {
@@ -43,7 +43,7 @@ export async function openBackgroundSettings(page) {
 export async function checkSceneWallpapers(page, { artifacts, playable, publishReplacement, visibility, resize }) {
   const evidence = { phase: 'startup', responses: [], samples: [], playable };
   const root = page.locator('.monaco-workbench');
-  const canvas = page.locator(readyCanvas);
+  const canvas = page.frameLocator(readyFrame).locator('canvas');
   const observe = response => evidence.responses.push({ path: assetPath(response.url()), status: response.status(),
     requestId: response.headers()['x-request-id'] ?? null });
   page.on('response', observe);
@@ -66,7 +66,7 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
     // 首次初始化原生主题可能晚于编辑器恢复；以实际点击前的主题为基线。
     const untouchedColors = await root.evaluate(node => getComputedStyle(node).getPropertyValue('--vscode-editor-foreground'));
     assert.equal(packageRequests(evidence.responses).length, 0, '预览候选列表不读取场景包');
-    assert(!evidence.responses.some(item => /webwallgl[-.]/i.test(item.path)), '静态主题不加载渲染器');
+    assert(!evidence.responses.some(item => /sceneRenderer\.(?:html|js)$/i.test(item.path)), '静态主题不加载渲染器');
 
     evidence.phase = 'select';
     const started = performance.now();
@@ -80,7 +80,7 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
     if (playable) {
       await expect(canvas).toBeVisible({ timeout: 30_000 });
       const firstFrameMs = performance.now() - started;
-      assert.equal(await root.locator(':scope > .boxteam-scene-wallpaper canvas').count(), 1);
+      assert.equal(await page.locator(readyFrame).count(), 1);
       // 设置弹层和欢迎编辑器有实色底；对真正露出的背景区域取样。
       await page.keyboard.press('Escape');
       await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeAllEditors'));

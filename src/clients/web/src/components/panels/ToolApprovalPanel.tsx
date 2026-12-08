@@ -15,7 +15,7 @@ export default function ToolApprovalPanel({ apiPort, workspaceId, sessionId, thr
   }
   if (!state.error && batches.size === 0) return null;
   return <aside aria-label={t("chat.approval.panel")} className="chat-tool-approvals">
-    {state.error ? <div role="alert"><span className="failure-summary">{failureSummary(state.error)}</span><button type="button" onClick={() => void state.retry()}>{t("chat.approval.reload")}</button></div> : null}
+    {state.error ? <div className="bt-error-notice" role="alert"><span className="failure-summary">{failureSummary(state.error)}</span><button type="button" className="bt-error-action" onClick={() => void state.retry()}>{t("chat.approval.reload")}</button></div> : null}
     {[...batches].map(([key, approvals]) => {
       const accepted = state.receipt?.checkpoint_id === approvals[0].checkpoint_id && state.receipt.status !== "rejected";
       return <div key={key}>

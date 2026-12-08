@@ -183,8 +183,9 @@ button:disabled:hover {
 }
 
 .status-line.error {
-  border-color: var(--bt-status-danger);
-  color: var(--bt-status-danger);
+  border-inline-start: 2px solid currentColor;
+  background: var(--bt-error-background);
+  color: var(--bt-error-foreground);
 }
 
 .terminal-search-bar {

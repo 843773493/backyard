@@ -223,6 +223,11 @@ try {
   );
 
   const attachedPage = preview.frameLocator(iframeSelector);
+  const resourceSwitch = attachedPage.getByLabel("切换会话资源", { exact: true });
+  const chooseSessionResource = async (name) => {
+    await resourceSwitch.click();
+    await attachedPage.getByRole("button", { name, exact: true }).click();
+  };
   const attachControl = attachedPage.locator("#attach-toggle");
   const statusLine = attachedPage.locator("#status-line");
   const overlay = attachedPage.locator("#screen-overlay");
@@ -278,6 +283,48 @@ try {
   );
   assertCondition(focusedElement === "address-input", `空白浏览器连接后焦点不在地址栏: ${focusedElement}`);
   await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("Manual Ready", { timeout: 20_000 });
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
+  await attachedPage.getByText("设备与画面", { exact: true }).click();
+  const follow = attachedPage.getByLabel("视口跟随窗口");
+  const quality = attachedPage.getByLabel("传输画质");
+  const width = attachedPage.getByLabel("视口宽度");
+  const height = attachedPage.getByLabel("视口高度");
+  const pictureArea = attachedPage.locator("#screen-scroll");
+  const expectFollowing = () => expect.poll(async () => {
+    const [availableWidth, availableHeight] = await pictureArea.evaluate(node => [node.clientWidth, node.clientHeight]);
+    return Number(await width.inputValue()) === availableWidth && Number(await height.inputValue()) === availableHeight;
+  }).toBe(true);
+  await expect(follow).toBeChecked();
+  await expectFollowing();
+  await page.setViewportSize({ width: 1510, height: 950 });
+  await expectFollowing();
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await expectFollowing();
+  const followedSize = [await width.inputValue(), await height.inputValue()];
+  const countFramePixels = () => attachedPage.locator("#screen-canvas").evaluate(element => element.width * element.height);
+  const framePixelsBefore = await countFramePixels();
+  await quality.selectOption("economy");
+  await expect(quality).toHaveValue("economy");
+  await expect.poll(countFramePixels).toBeLessThanOrEqual(550_000);
+  expect(await countFramePixels()).toBeLessThan(framePixelsBefore);
+  await expect(width).toHaveValue(followedSize[0]);
+  await expect(height).toHaveValue(followedSize[1]);
+  await expect(attachedPage.locator("#browser-view-delivery")).toContainText("画面下行");
+  result.followWindow = {
+    viewport: followedSize.map(Number),
+    balancedPixels: framePixelsBefore,
+    economyPixels: await countFramePixels(),
+    delivery: await attachedPage.locator("#browser-view-delivery").textContent(),
+  };
+  await quality.selectOption("balanced");
+  await expect(quality).toBeEnabled();
+  await expect(quality).toHaveValue("balanced");
+  // 后续坐标、静态布局和录制仍在显式固定视口验收。
+  await width.fill("1120");
+  await height.fill("900");
+  await attachedPage.getByRole("button", { name: "应用视口尺寸" }).click();
+  await expect(follow).not.toBeChecked();
+  await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
   result.final = {
     attached: (await attachControl.getAttribute("data-mode")) === "attached",
     focusedElement,
@@ -296,7 +343,7 @@ try {
   })).toBe(true);
   result.initialAttachMs = performance.now() - initialAttachStart;
   trafficPhase = "active";
-  await expect(attachedPage.getByRole("button", { name: "返回运行与连接" })).toBeVisible();
+  await expect(resourceSwitch).toBeVisible();
   const stage = await attachedPage.locator("#screen-stage").boundingBox();
   const frame = await iframe.boundingBox();
   const region = await thread.locator(".native-thread-browser").boundingBox();
@@ -568,7 +615,7 @@ try {
     result.revokedRecording = recordingStates.at(-1).capture;
 
     await openHtml();
-    await attachedPage.getByRole("button", { name: "返回运行与连接" }).click();
+    await chooseSessionResource("运行与连接");
     await expect(iframe).toHaveCount(0);
     const currentBrowser = async () => (await (await context.request.get(resourceEndpoint.href,
       { headers: ownerHeaders, failOnStatusCode: true })).json()).data;
@@ -716,14 +763,28 @@ try {
   await page.setViewportSize({ width: 760, height: 590 });
   await expect(thread.locator(".native-thread-conversation")).toBeHidden();
   await expect(sash).toBeHidden();
-  await expect(attachedPage.getByRole("button", { name: "返回运行与连接" })).toBeVisible();
+  await expect(resourceSwitch).toBeVisible();
   await attachedPage.getByRole("button", { name: "选择页面元素" }).click();
   const singlePicture = await canvas.boundingBox();
   await canvas.click({ position: { x: Math.round(singlePicture.width * 86 / 1120),
     y: Math.round(singlePicture.height * 86 / 900) } });
   await expect(attachedPage.locator("#element-selection-label")).toContainText("输入探针");
   result.layout.singleRegion = { toolbar: (await toolbar.boundingBox()).width, windowWidth: 760 };
-  await attachedPage.getByRole("button", { name: "返回运行与连接" }).click();
+  await resourceSwitch.press("Enter");
+  const filesChoice = attachedPage.getByRole("button", { name: "文件", exact: true });
+  await expect(filesChoice).toBeVisible();
+  await filesChoice.press("Escape");
+  await expect(filesChoice).toBeHidden();
+  await expect(resourceSwitch).toBeFocused();
+  await resourceSwitch.press("Enter");
+  await filesChoice.press("Enter");
+  await expect(iframe).toHaveCount(0);
+  const filesTab = thread.getByRole("tab", { name: "文件", exact: true });
+  await expect(filesTab).toHaveAttribute("aria-selected", "true");
+  await expect(filesTab).toBeFocused();
+  await thread.getByRole("tab", { name: "运行与连接", exact: true }).click();
+  await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE");
+  await chooseSessionResource("运行与连接");
   await expect(iframe).toHaveCount(0);
   await expect(thread.locator('[data-resource-kind="browser"] .resource-tree-main')).toBeVisible();
   await page.setViewportSize({ width: 1600, height: 1000 });
@@ -784,6 +845,16 @@ try {
     }).toBe(true);
   };
   await expect(secondView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
+  await secondView.getByLabel("浏览器操作", { exact: true }).click();
+  await secondView.getByText("设备与画面", { exact: true }).click();
+  await expect(secondView.getByLabel("视口跟随窗口")).toBeDisabled();
+  await expect(secondView.getByLabel("传输画质")).toBeDisabled();
+  await expect(secondView.getByLabel("视口宽度")).toBeDisabled();
+  await other.setViewportSize({ width: 1280, height: 860 });
+  await expect(secondView.getByLabel("视口宽度")).toHaveValue("1120");
+  await expect(secondView.getByLabel("视口高度")).toHaveValue("900");
+  await other.setViewportSize({ width: 1600, height: 1000 });
+  await secondView.getByLabel("浏览器操作", { exact: true }).click();
   await expect(secondView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE");
   await expect.poll(async () => {
     const [red, green, blue] = await pixel(80, 80);
@@ -816,7 +887,7 @@ try {
   await expect(thread).toBeHidden();
   const editorView = page.frameLocator(`${iframeSelector}:visible`);
   await expect(editorView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
-  await expect(editorView.locator("#return-to-resources")).toBeHidden();
+  await expect(editorView.getByLabel("切换会话资源", { exact: true })).toBeHidden();
   await expect(editorView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("TAB_ONE_GREEN");
   await expect(secondView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
   await editorView.getByLabel("浏览器操作", { exact: true }).click();

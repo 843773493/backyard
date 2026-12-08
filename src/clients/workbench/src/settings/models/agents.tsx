@@ -142,7 +142,7 @@ export function AgentSettings(props: Props) {
   const reportLabel = t('configuration.agent.requireReport');
   const effectivePlan = nameOfPlan(active?.default_model_plan_id);
   return <section className={`configuration-entity-content configuration-plans configuration-agents${detail && selected ? ' configuration-plans-detail' : ''}`}>
-    {props.error && <p role="alert">{props.error}</p>}
+    {props.error && <p className="bt-error-notice" role="alert">{props.error}</p>}
     {props.pendingSubmission && <p role="status">{t('settings.editor.originalSaveUnknown', props.pendingSubmission)}
       {' '}<button type="button" onClick={props.onQuerySubmission}>{t('configuration.entities.querySave')}</button></p>}
     <div className="configuration-agent-defaults">
@@ -157,7 +157,7 @@ export function AgentSettings(props: Props) {
       ], workspaceDefault?.agent_id ?? '', id => mutate(() => setWorkspaceDefaultAgent(0, id || null, target)), pending)
         : <strong title={workspaceDefault?.name}>{workspaceDefault?.name ?? '—'}</strong>, undefined, t('configuration.agent.defaultHint'))}
     </div>
-    {Boolean(failure || directoryError || models.error) && <p role="alert">{failure ?? errorMessage(directoryError ?? models.error)}</p>}
+    {Boolean(failure || directoryError || models.error) && <p className="bt-error-notice" role="alert">{failure ?? errorMessage(directoryError ?? models.error)}</p>}
     <div className="configuration-entity-columns">
       <aside className="configuration-agent-sidebar">
         {entries.length > 1 || query ? <input className="configuration-list-search" type="search"

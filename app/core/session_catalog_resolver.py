@@ -41,11 +41,7 @@ from app.core.session_catalog_store import (
     SessionCreationRecord,
     SubtreeDeleteRecord,
 )
-from app.core.session_catalog_store.contracts import (
-    CatalogTransactionHook,
-    SessionGenerationOriginDTO,
-    SessionKind,
-)
+from app.core.session_catalog_store.contracts import CatalogTransactionHook
 from app.core.session_catalog_store.queries import CatalogReadRange
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
@@ -54,6 +50,10 @@ from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_subtree_delete import (
     SessionSubtreeDeleteService,
     SubtreeDeleteResult,
+)
+from app.domain.session_catalog import (
+    SessionGenerationOriginDTO,
+    SessionKind,
 )
 
 __all__ = [

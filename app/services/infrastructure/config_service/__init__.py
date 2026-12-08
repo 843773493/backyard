@@ -66,7 +66,6 @@ from app.services.infrastructure.config_service.config_runtime_accessors import 
 )
 from app.services.infrastructure.config_service.config_service_common import (
     ConfigCandidateApplier,
-    release_inline_config_uri_for_file,
 )
 from app.services.infrastructure.config_service.config_snapshot import (
     ConfigSnapshotMixin,
@@ -232,4 +231,4 @@ class ConfigService(ConfigSourceLayersMixin,
         return self._build_public_config()
 
 
-__all__ = ["ConfigService", "release_inline_config_uri_for_file"]
+__all__ = ["ConfigService"]

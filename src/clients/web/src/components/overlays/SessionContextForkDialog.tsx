@@ -265,7 +265,7 @@ export default function SessionContextForkDialog({
               </> : sourcePoint.goal_available ? <p>{t('navigation.fork.goalNewSessionOnly')}</p> : null}
               {!tasksSameWorkspace ? <p>{t('navigation.fork.tasksSameWorkspace')}</p>
                 : state.frozenRequest ? null
-                : sourceTasks.error ? <p role="alert">{sourceTasks.error} <button type="button" onClick={sourceTasks.retry}>{t('navigation.fork.retryTasksRead')}</button></p>
+                : sourceTasks.error ? <p className="bt-error-notice" role="alert">{sourceTasks.error} <button type="button" className="bt-error-action" onClick={sourceTasks.retry}>{t('navigation.fork.retryTasksRead')}</button></p>
                 : !sourceTasks.tasks ? <p role="status">{t('navigation.fork.loadingTasks')}</p>
                 : sourceTasks.tasks.length === 0 ? <p>{t('navigation.fork.noTasks')}</p>
                 : <><p>{t('navigation.fork.copyTasksHint')}</p>{sourceTasks.tasks.map(task => <label className="fork-task-choice" key={task.taskId}>

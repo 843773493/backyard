@@ -11,15 +11,17 @@ from app.core.exceptions import NotFoundError
 from app.core.hashing import sha256_hex
 from app.core.session_control_communication_ledger.observations import (
     RemoteObservation,
-    RemoteObservationError,
     canonical_json,
-    observation_error_code,
 )
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
     SESSION_OPERATION_LEASE_TERMINAL_STATES,
     SessionDeletionPendingError,
     SessionOperationLease,
+)
+from app.domain.communication_observation import (
+    RemoteObservationError,
+    observation_error_code,
 )
 from app.services.business.communication.addresses import GlobalThreadAddress
 

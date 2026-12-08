@@ -40,6 +40,7 @@ from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.communication_observation import RemoteObservationError
 from app.domain.itemized.execution_queue import (
     MessageSubmissionConflictError,
     QueueOrderConflictError,
@@ -448,9 +449,6 @@ async def observe_communication(
     from app.core.trace_middleware import require_current_gateway_id
     if payload.target.gateway_id != require_current_gateway_id("target observation"):
         raise HTTPException(status_code=400, detail="观察 Gateway audience 不一致")
-    from app.core.session_control_communication_ledger.observations import (
-        RemoteObservationError,
-    )
     try:
         result = await service.observations.observe(payload)
     except RemoteObservationError as error:

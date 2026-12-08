@@ -30,12 +30,6 @@ from app.api.errors import (
     not_found_http_error,
     state_conflict_http_error,
 )
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.exceptions import NotFoundError
 from app.core.failures import report_failure
 from app.core.session_catalog_store.workspace_copy import WorkspaceCopyConflict
@@ -45,6 +39,12 @@ from app.core.session_control_thread_catalog.search import (
 from app.core.trace_middleware import (
     require_current_gateway_id,
     require_current_navigation_actor,
+)
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.schemas.canonical_params import CanonicalSessionId
 from app.schemas.internal_v2.common import APIResponse

@@ -14,11 +14,11 @@ from app.abstractions.session_context import (
     SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
 )
-from app.core.session_control_communication_ledger.observations import (
+from app.domain.communication_observation import (
     OBSERVATION_ERROR_CODES,
     observation_error_code,
 )
-from app.gateway.federation.errors import (
+from app.protocol.federation import (
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
     FEDERATION_TARGET_OWNER_REJECTED,
     FederationError,

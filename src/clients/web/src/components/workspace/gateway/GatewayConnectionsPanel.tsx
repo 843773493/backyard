@@ -138,7 +138,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
     onShowActions(anchor, actions);
   };
   return <section className={`gateway-connections-master${adding || editing || compactDetail ? ' is-detail' : ''}`} aria-busy={busy}>
-    {error ? <p className="failure-summary" role="alert">{failureSummary(error)}</p> : null}
+    {error ? <p className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p> : null}
     <div className="gateway-connections-layout">
       <div className="gateway-connections-list" aria-label={t('gateway.control.remoteGateways')}>
         {!directory && !error ? <p role="status">{t('gateway.control.loadingPage')}</p> : null}
@@ -162,7 +162,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
             existing={adding ? undefined : target} signal={scope.signal} onSave={save}
             onCancel={() => { onCloseAdd(); setEditing(false); }} onReload={() => setFormVersion(value => value + 1)} /> : target ? <>
             <p className={`gateway-connection-status status-${target.status}`}>{target.enabled === false ? t('gateway.connections.disabled') : t(`gateway.connections.status.${target.status ?? 'disconnected'}`)}</p>
-            {target.connection_error ? <p className="failure-summary" role="alert">{failureSummary(target.connection_error)}</p> : null}
+            {target.connection_error ? <p className="failure-summary bt-error-notice" role="alert">{failureSummary(target.connection_error)}</p> : null}
             <dl className="gateway-connection-facts">
               <div><dt>{t('gateway.connection.sshHost')}</dt><dd>{target.ssh_config_host ? <>{target.ssh_config_host}<small>{target.username}@{target.host}:{target.port}</small></> : `${target.username}@${target.host}:${target.port}`}</dd></div>
               <div><dt>{t('gateway.connection.remoteGatewayPort')}</dt><dd>{target.remote_gateway_port}</dd></div>
@@ -178,7 +178,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
             </dl></details>
           </> : null}
         </> : directory ? selected
-          ? <><p role="alert">{t('gateway.connections.ownerUnavailable')}</p>
+          ? <><p className="bt-error-notice" role="alert">{t('gateway.connections.ownerUnavailable')}</p>
             <button type="button" className="gateway-connections-back" onClick={() => setCompactDetail(false)}>{t('gateway.connection.back')}</button></>
           : <p>{t('gateway.connections.chooseOrAdd')}</p> : null}
       </div>

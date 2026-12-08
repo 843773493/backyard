@@ -29,6 +29,7 @@ from app.core.env import (
     get_project_root,
     load_boxteam_env,
 )
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.logging_layout import get_runtime_log_root
 from app.core.path_utils import (
     get_boxteam_home,
@@ -36,7 +37,6 @@ from app.core.path_utils import (
     get_user_gateway_local_config_path,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.channels.configuration import ChannelAccountConfigurationOwner
 from app.gateway.channels.runtime import ChannelPluginRuntimeBridge
 from app.gateway.channels.service import ChannelService

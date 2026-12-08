@@ -173,7 +173,15 @@ def test_auxiliary_windows_projection_uses_active_config_and_replace_inheritance
     user_document = case.document(SOURCE)
     gateway_id = user_document["gateway_id"]
     assert projection() == {"gateway_id": gateway_id, "windows": {}}
-    definitions = {"review": {"name": "审查台", "background_asset_id": "a" * 64}}
+    definitions = {
+        "review": {"name": "审查台", "background_asset_id": "a" * 64},
+        "local_scene": {"name": "本地场景", "background_scene": {
+            "gateway_id": gateway_id, "source": "manual", "library_id": "b" * 64, "project_id": "d-scene",
+        }},
+        "theme_scene": {"name": "主题场景", "background_scene": {
+            "gateway_id": gateway_id, "package_id": "boxteam.demo", "plugin_id": "theme", "theme_id": "scene",
+        }},
+    }
     source = commentjson.loads(user_document["jsonc"])
     source["settings"]["gateway"]["auxiliary_windows"] = definitions
     first, _ = case.edit(SOURCE, json.dumps(source, ensure_ascii=False), "publish-window")

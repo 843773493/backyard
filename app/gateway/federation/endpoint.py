@@ -29,13 +29,6 @@ from app.gateway.federation.channel import (
     parse_hello_payload,
     parse_peer_capabilities,
 )
-from app.gateway.federation.errors import (
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_INVALID_CREDENTIAL,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_MISSING_CREDENTIAL,
-    FederationError,
-)
 from app.gateway.federation.identity import (
     load_or_create_signing_key,
     peer_identity_from_hello,
@@ -47,6 +40,13 @@ from app.gateway.federation.protocol import (
     FederationFrame,
 )
 from app.gateway.federation.transport import FastApiWebSocketTransport
+from app.protocol.federation import (
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_INVALID_CREDENTIAL,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_MISSING_CREDENTIAL,
+    FederationError,
+)
 
 logger = logging.getLogger(__name__)
 

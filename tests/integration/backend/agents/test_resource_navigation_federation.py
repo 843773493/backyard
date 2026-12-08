@@ -15,10 +15,10 @@ from langchain_core.messages import ToolMessage
 
 from app.core.resource_uri import resource_display_uri
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.errors import (
+from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
 )
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.integration.backend.agents.test_resource_navigation import _tracking_counts
 from tests.support.api_helpers import (
     create_session,

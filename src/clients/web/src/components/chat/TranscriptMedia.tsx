@@ -51,7 +51,7 @@ export function TranscriptMediaViewer({ kind, name, source, error, onClose, gall
         </div>
       </header>
       <div className="message-media-viewer-canvas">
-        {error || failed ? <div className="message-media-load-error" role="alert">{error || t("chat.output.loadFailed")}</div>
+        {error || failed ? <div className="bt-error-notice" role="alert">{error || t("chat.output.loadFailed")}</div>
           : !source ? <span role="status">{t("chat.activity.loading")}</span>
             : kind === "image" ? <img src={source} alt={name} style={{ transform: `scale(${scale})` }} onError={failedMedia} />
               : kind === "video" ? <video src={source} controls preload="metadata" aria-label={name} onError={failedMedia} />

@@ -371,8 +371,8 @@ export default function NodeDebugConfigurationView({
 
         {t("debug.config.save")}
       </button>
-      {activeProfile?.supported === false ? <div className="debug-error">{t("debug.config.unsupported", activeProfile.adapter)}</div> : null}
-      {capabilities?.enabled === false ? <div className="debug-error">{t("debug.config.disabled")}</div> : null}
+      {activeProfile?.supported === false ? <div className="debug-error bt-error-notice">{t("debug.config.unsupported", activeProfile.adapter)}</div> : null}
+      {capabilities?.enabled === false ? <div className="debug-error bt-error-notice">{t("debug.config.disabled")}</div> : null}
     </div>
   );
 }

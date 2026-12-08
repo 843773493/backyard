@@ -190,7 +190,7 @@
 }
 .persistent-task-runs { padding-inline-start: 22px; }
 .persistent-task-runs > li { padding: 8px 0; border-bottom: 1px solid var(--bt-panel-border); }
-.persistent-tasks [role="alert"] { color: var(--bt-status-danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+.persistent-tasks [role="alert"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .goal-manager { padding: 8px; border: 1px solid var(--bt-panel-border); border-radius: 5px; }
 .goal-manager-heading, .goal-manager-title-row, .goal-manager-actions, .goal-manager-metrics, .goal-manager-empty {

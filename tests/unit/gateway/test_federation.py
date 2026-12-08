@@ -15,7 +15,7 @@ import pytest
 from starlette.requests import Request
 
 import app.gateway.remote_gateway as remote_gateway_module
-from app.gateway.auth import get_gateway_local_token
+from app.core.gateway_credentials import get_gateway_local_token
 from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -27,7 +27,6 @@ from app.gateway.federation import (
     obtain_pairing_credential_over_ssh,
     start_remote_gateway_tunnel,
 )
-from app.gateway.federation.errors import FederationError
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.registry.core import _REGISTRY_SCHEMA_VERSION
 from app.gateway.remote_gateway import reconcile_configured_remote_gateways
@@ -36,6 +35,7 @@ from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyErr
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import _proxy_headers
+from app.protocol.federation import FederationError
 from app.schemas.gateway.lifecycle import GatewayRuntimeGroupRequest
 from app.services.infrastructure.config.state import ConfigConflictError
 

@@ -137,7 +137,7 @@ export default function GatewayDiagnosticsPanel({
             <span className="codicon codicon-error" aria-hidden="true" />
             <strong>{diagnostics ? t("gateway.diagnostics.refreshFailed") : t("gateway.diagnostics.readFailedTitle")}</strong>
             <span className="gateway-console-feedback-message failure-summary">{errorSummary(error)}</span>
-            <button type="button" className="gateway-compact-button" onClick={() => {
+            <button type="button" className="gateway-compact-button bt-error-action" onClick={() => {
               void copyTextToClipboard(errorDiagnostic(error)).then(() => setCopyNotice(t('gateway.diagnostics.summaryCopied')))
                 .catch(cause => setCopyNotice(errorSummary(cause)));
             }}>{t('shell.copyDiagnostic')}</button>

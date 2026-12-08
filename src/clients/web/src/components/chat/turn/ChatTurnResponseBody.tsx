@@ -130,7 +130,7 @@ export default function ChatTurnResponseBody({
         </div>
       ) : null}
       {actions.actionError ? (
-        <div className="chat-inline-error" role="alert">
+        <div className="chat-inline-error bt-error-notice" role="alert">
           <span className="codicon codicon-error" aria-hidden="true" />
           <span>{actions.actionError}</span>
         </div>

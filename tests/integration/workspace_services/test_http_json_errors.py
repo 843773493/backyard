@@ -10,8 +10,8 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace
-from app.gateway.auth import get_gateway_local_token
 from app.services.infrastructure.browser_manager_client import BrowserManagerClient
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.terminal_manager_client import TerminalManagerClient

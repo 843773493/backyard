@@ -16,8 +16,8 @@ from app.abstractions.browser_resources import (
 )
 from app.abstractions.workspace_resources import ResourceTransportGrantRejected
 from app.core.failures import mark_public_failure
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import validate_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.protocol.codecs.browser import browser_page_to_json, browser_page_to_proto
 from app.runtime.http_tls import auxiliary_service_tls_context
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference

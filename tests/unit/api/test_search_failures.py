@@ -32,7 +32,7 @@ from app.services.business.session_navigation.thread_search import (
 from app.services.business.session_turn_history.workspace_search import (
     WorkspaceMessageSearchCursorError,
 )
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
 )
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.session_catalog_store.contracts import ForkCapturedPoint
+from app.domain.session_catalog import ForkCapturedPoint
 from app.services.infrastructure.attachment_blob_catalog.records import (
     ForkAttachmentSnapshot,
 )

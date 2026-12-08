@@ -23,7 +23,6 @@ from app.core.session_catalog_store._schema import (
 from app.core.session_catalog_store.contracts import (
     _UNSET,
     SessionCatalogNode,
-    SessionGenerationOriginDTO,
 )
 from app.core.session_catalog_store.validators import (
     validate_path_budget,
@@ -34,6 +33,7 @@ from app.core.session_catalog_store.workspace_copy import (
     record_copy_publication,
     require_copy_publication,
 )
+from app.domain.session_catalog import SessionGenerationOriginDTO
 
 
 class CatalogNodesMixin:

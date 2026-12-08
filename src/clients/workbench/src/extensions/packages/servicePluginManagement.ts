@@ -258,12 +258,12 @@ export class ServicePluginPackagesView extends ViewPane {
       clearNode(feedback);
       feedback.hidden = false;
       append(feedback, $('span')).textContent = errorSummary(error);
-      const copy = append(feedback, $('button'));
+      const copy = append(feedback, $('button.bt-error-action'));
       copy.textContent = t('shell.copyDiagnostic');
       copy.addEventListener('click', () => {
         void copyTextToClipboard(errorDiagnostic(error)).catch(copyError => this.notifications.error(copyError));
       });
-      const retry = append(feedback, $('button'));
+      const retry = append(feedback, $('button.bt-error-action'));
       retry.textContent = t('plugins.retry');
       retry.addEventListener('click', () => void this.refresh());
     } finally {

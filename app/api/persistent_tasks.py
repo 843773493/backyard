@@ -18,14 +18,14 @@ from app.api.errors import (
     not_found_http_error,
     state_conflict_http_error,
 )
-from app.api.event_stream import (
+from app.core.exceptions import NotFoundError
+from app.core.shielded_cleanup import run_sync_shielded
+from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.core.exceptions import NotFoundError
-from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.generator_import import SessionGeneratorImportRequest
 from app.schemas.internal_v2.persistent_task import (

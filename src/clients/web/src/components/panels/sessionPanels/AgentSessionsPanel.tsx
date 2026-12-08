@@ -376,7 +376,7 @@ export default function AgentSessionsPanel({
           {gatewayWorkspacesStale && gatewayWorkspaces.length > 0 ? (
             // 刷新失败时保留旧列表仅作过渡展示，必须显式告知「这份结构可能已过期」，
             // 不能让用户把陈旧的工作区结构当成当前权威数据。
-            <div className="agent-sessions-stale-notice" role="alert">
+            <div className="agent-sessions-stale-notice bt-error-notice" role="alert">
               <span className="codicon codicon-warning" aria-hidden="true" />
               <span>{t('navigation.workspace.staleStructure')}</span>
             </div>

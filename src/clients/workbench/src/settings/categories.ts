@@ -27,7 +27,7 @@ export interface SettingsCategoryOptions {
   settingsGroup?: AgentSharedGroup;
   settingsSection?: string;
   managementPage?: ManagementPage;
-  revealAppearanceAdvanced?: boolean;
+  revealAppearance?: 'advanced' | 'images';
   revealConnection?: { id: string };
   revealRuntimeWorkspace?: WorkspaceOwner;
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from app.core.resource_uri import resource_display_uri
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
 )
 from tests.harness.python.run_context import TestRunContext

@@ -39,6 +39,7 @@ import {
 import { BrowserOperationQueue } from "./operations/browserOperationQueue.js";
 import { BrowserPageDiagnostics } from "./diagnostics/pageDiagnostics.js";
 import { summarizeBrowserStreamMetrics } from "./diagnostics/streamMetrics.js";
+import { browserStreamQuality, jpegFrameSize, limitFrameSize } from "./transport/browserStreamQuality.js";
 import { BrowserRecording } from "./resources/browserRecording.js";
 import { installHtmlPreview, PREVIEW_ORIGINS } from "./resources/browserHtmlPreview.js";
 import {
@@ -167,6 +168,8 @@ export class BrowserSession extends EventEmitter {
     this.lastWebSocketActivityAtUnixMs = Date.parse(this.record.last_websocket_activity_at || "") || 0;
     this.resourceTransition = Promise.resolve();
     this.streamProfile = null;
+    this.streamQuality = "balanced";
+    this.followWindow = null;
     this.streamTransition = Promise.resolve();
     this.streamRequestedProfile = null;
     this.streamTransitionActiveProfile = null;
@@ -1551,6 +1554,8 @@ export class BrowserSession extends EventEmitter {
     const deviceState = this.effectiveDeviceState();
     return {
       ...this.record,
+      follow_window: this.followWindow,
+      stream_quality: this.streamQuality,
       ...(this.recording && { recording: this.recording.snapshot() }),
       preview_file: this.pageEntries.get(this.activePageId)?.htmlPreview?.entry || null,
       device_emulation: {
@@ -1728,6 +1733,13 @@ export class BrowserSession extends EventEmitter {
 
   transportAuthorized(client) {
     return this.transports.get(client)?.transportOwnerRevision === this.transportOwnerRevision;
+  }
+
+  viewportController() {
+    for (const client of this.clients) {
+      if (!client.frameDeliveryPaused && this.transportAuthorized(client)) return client;
+    }
+    return null;
   }
 
   assertReconciled() {
@@ -2119,7 +2131,9 @@ export class BrowserSession extends EventEmitter {
   async setClientFrameDelivery(client, enabled) {
     this.assertTransport(client);
     // 仅停止画面；连接仍承担资源保护，用户锁和页面执行均保持原状态。
+    const priorController = this.viewportController();
     client.setFrameDeliveryPaused(!enabled);
+    if (priorController !== this.viewportController()) this.emit("state", this.snapshot());
     const execution = this.streamTransition.then(async () => {
       this.assertTransport(client);
       if (!this.hasFrameConsumers()) {
@@ -2137,20 +2151,21 @@ export class BrowserSession extends EventEmitter {
     return await execution;
   }
 
-  async startScreencast(profile = "interactive") {
+  async startScreencast(profile = "interactive", quality = this.streamQuality) {
     this.assertRunning();
-    const settings = STREAM_PROFILES[profile];
-    if (!settings) throw new Error(`未知浏览器流配置: ${profile}`);
     if (!this.hasFrameConsumers()) return;
+    const settings = this.streamSettings(profile, quality);
+    const size = limitFrameSize(this.frameViewport(), settings.pixels);
     await this.sendResourceCommand({ pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.startScreencast", {
       format: "jpeg",
       quality: settings.quality,
       everyNthFrame: 1, // 静态页可能只重绘一次；只在现有连接流控中替换待发帧。
-      maxWidth: this.record.viewport?.width || DEFAULT_VIEWPORT.width,
-      maxHeight: this.record.viewport?.height || DEFAULT_VIEWPORT.height,
+      maxWidth: size.width,
+      maxHeight: size.height,
     });
     this.streaming = true;
     this.streamProfile = profile;
+    this.streamQuality = quality;
     this.record.stream_error = null;
     const entry = this.pageEntries.get(this.activePageId);
     if (entry) {
@@ -2158,6 +2173,18 @@ export class BrowserSession extends EventEmitter {
     }
     // 启动回执前可能已隐藏；保持最后一次订阅意图，不留下无人消费的流。
     if (!this.hasFrameConsumers()) await this.stopScreencast();
+  }
+
+  streamSettings(profile = this.streamProfile || "interactive", quality = this.streamQuality) {
+    const base = STREAM_PROFILES[profile];
+    if (!base) throw new Error(`未知浏览器流配置: ${profile}`);
+    const preset = browserStreamQuality(quality);
+    return {
+      pixels: preset.pixels,
+      quality: base.quality + preset.quality,
+      intervalMs: Math.round(base.intervalMs / preset.delivery),
+      bytesPerSecond: Math.round(base.bytesPerSecond * preset.delivery),
+    };
   }
 
   async stopScreencast() {
@@ -2224,7 +2251,7 @@ export class BrowserSession extends EventEmitter {
     }
     const documentRevision = entry.documentRevision;
     const frameViewport = this.frameViewport();
-    const screenshot = await this.captureFrameScreenshot(entry, 80);
+    const screenshot = await this.captureFrameScreenshot(entry, this.streamSettings().quality);
     if (entry.pageId !== this.activePageId || entry.documentRevision !== documentRevision) return;
     const frame = {
       frameId: ++this.frameSequence,
@@ -2250,14 +2277,15 @@ export class BrowserSession extends EventEmitter {
 
   publishFrame(entry, frame) {
     const newDocument = this.lastFrame?.pageId !== frame.pageId
-      || this.lastFrame.documentRevision !== frame.documentRevision;
+      || this.lastFrame.documentRevision !== frame.documentRevision
+      || this.lastFrame.width !== frame.width || this.lastFrame.height !== frame.height;
     entry.lastFrame = frame;
     this.lastFrame = frame;
     this.recordFrameObservation(frame.jpeg.byteLength);
     // 同一传输上先交付页面身份，再交付新文档首帧；静态页面不靠下一次重绘恢复。
     if (newDocument) this.emit("state", this.snapshot());
     this.recording?.offer(frame);
-    this.emit("frame", { ...frame, delivery: STREAM_PROFILES[this.streamProfile || "interactive"] });
+    this.emit("frame", { ...frame, delivery: this.streamSettings() });
   }
 
   receiveScreencastFrame(event, entry) {
@@ -2307,13 +2335,14 @@ export class BrowserSession extends EventEmitter {
     }
     const frameViewport = this.frameViewport();
     const documentRevision = entry.documentRevision;
-    const screenshot = frameViewport.pixelRatio > 1
-      ? await this.captureFrameScreenshot(entry, STREAM_PROFILES[this.streamProfile || "interactive"].quality)
-      : {
-        jpeg: Buffer.from(event.data, "base64"),
-        pixelWidth: frameViewport.width,
-        pixelHeight: frameViewport.height,
-      };
+    const settings = this.streamSettings();
+    const capped = limitFrameSize(frameViewport, settings.pixels);
+    const jpeg = frameViewport.pixelRatio === 1 ? Buffer.from(event.data, "base64") : null;
+    const screenshot = jpeg ? {
+      jpeg, ...(capped.scale < 1 ? jpegFrameSize(jpeg) : {
+        pixelWidth: frameViewport.width, pixelHeight: frameViewport.height,
+      }),
+    } : await this.captureFrameScreenshot(entry, settings.quality);
     if (entry.pageId === this.activePageId && entry.documentRevision === documentRevision) this.publishFrame(entry, {
       frameId: ++this.frameSequence,
       browserId: this.id,
@@ -2346,15 +2375,22 @@ export class BrowserSession extends EventEmitter {
 
   async captureFrameScreenshot(entry, quality) {
     const frameViewport = this.frameViewport();
+    const { width, height, pixelRatio } = frameViewport;
+    const size = limitFrameSize(frameViewport, this.streamSettings().pixels);
+    const capped = size.scale < pixelRatio;
+    // 截图会四舍五入；用已取整的传输尺寸限制两个轴，避免超过像素上限。
+    const clipScale = Math.min(size.width / width, size.height / height) / pixelRatio;
     const screenshot = await this.sendResourceCommand(entry, "Page.captureScreenshot", {
       format: "jpeg",
       quality,
       fromSurface: true,
+      ...(capped ? { clip: { x: 0, y: 0, width, height, scale: clipScale } } : {}),
     });
+    const jpeg = Buffer.from(screenshot.data, "base64");
     return {
-      jpeg: Buffer.from(screenshot.data, "base64"),
-      pixelWidth: Math.round(frameViewport.width * frameViewport.pixelRatio),
-      pixelHeight: Math.round(frameViewport.height * frameViewport.pixelRatio),
+      jpeg, ...(capped ? jpegFrameSize(jpeg) : {
+        pixelWidth: Math.round(width * pixelRatio), pixelHeight: Math.round(height * pixelRatio),
+      }),
     };
   }
 
@@ -2410,16 +2446,16 @@ export class BrowserSession extends EventEmitter {
     });
   }
 
-  async setViewport(width, height) {
-    return await this.setDeviceSettings({ width, height });
+  async setViewport(width, height, client) {
+    return await this.setDeviceSettings({ width, height }, { client });
   }
 
-  async setDeviceProfile(profileId, orientation = DEFAULT_BROWSER_DEVICE_ORIENTATION) {
+  async setDeviceProfile(profileId, orientation = DEFAULT_BROWSER_DEVICE_ORIENTATION, client) {
     return await this.setDeviceSettings({
       profileId,
       orientation,
       resetProfileSettings: true,
-    });
+    }, { client });
   }
 
   async reloadDevicePage(entry) {
@@ -2483,7 +2519,49 @@ export class BrowserSession extends EventEmitter {
     if (failure) throw failure;
   }
 
-  async setDeviceSettings(settings = {}) {
+  assertViewportController(client) {
+    if (this.viewportController() !== client) throw new Error("当前窗口只观看画面，不能调整共享视口或画质");
+  }
+
+  async changeViewportPresentation(client, { action, width, height, quality }) {
+    this.assertViewportController(client);
+    if (action === "quality") {
+      if (quality === this.streamQuality) return;
+      await this.streamTransition;
+      this.assertViewportController(client);
+      const profile = this.streamProfile || "interactive";
+      const previous = this.streamQuality;
+      if (this.streaming) await this.stopScreencast();
+      try {
+        await this.startScreencast(profile, quality);
+        await this.captureCurrentPageFrame(this.pageEntries.get(this.activePageId));
+      } catch (error) {
+        this.streamQuality = previous;
+        if (this.streaming) await this.stopScreencast();
+        await this.startScreencast(profile);
+        throw error;
+      }
+      this.emit("state", this.snapshot());
+      return;
+    }
+    if ((action === "initialize" && this.followWindow !== null)
+      || (action === "resize" && this.followWindow !== true)) return;
+    if (action === "fixed") {
+      this.followWindow = false;
+    } else {
+      if (this.record.device_profile !== DEFAULT_BROWSER_DEVICE_PROFILE) {
+        throw new Error("请先切回桌面设备，再开启跟随窗口");
+      }
+      const current = this.frameViewport();
+      if (current.width !== width || current.height !== height) {
+        return await this.setDeviceSettings({ width, height }, { followWindow: true, client });
+      }
+      this.followWindow = true;
+    }
+    this.emit("state", this.snapshot());
+  }
+
+  async setDeviceSettings(settings = {}, { followWindow, client } = {}) {
     this.assertRunning();
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
       throw new Error("浏览器设备设置必须是 object");
@@ -2523,14 +2601,13 @@ export class BrowserSession extends EventEmitter {
     const orientationChanged = previousSettings.device_orientation !== nextBaseState.orientation;
     const resetProfileSettings = settings.resetProfileSettings === true;
     const resetAll = settings.reset === true;
+    const previousFollowWindow = this.followWindow;
     const nextNetworkProfileId = resetAll || resetProfileSettings
       ? DEFAULT_BROWSER_NETWORK_PROFILE
       : (settings.networkProfileId ?? (profileChanged
         ? DEFAULT_BROWSER_NETWORK_PROFILE
         : previousSettings.network_profile_id));
     getBrowserNetworkProfile(nextNetworkProfileId);
-    this.record.device_profile = nextBaseState.id;
-    this.record.device_orientation = nextBaseState.orientation;
 
     let viewportOverride = previousSettings.viewport_override;
     if (resetAll || resetProfileSettings || profileChanged) {
@@ -2555,6 +2632,10 @@ export class BrowserSession extends EventEmitter {
         height,
       };
     }
+    await this.streamTransition;
+    if (client) this.assertViewportController(client);
+    this.record.device_profile = nextBaseState.id;
+    this.record.device_orientation = nextBaseState.orientation;
     this.record.viewport_override = viewportOverride;
     this.record.device_scale_factor_override = resetAll || resetProfileSettings
       ? null
@@ -2610,8 +2691,11 @@ export class BrowserSession extends EventEmitter {
           await this.reloadDevicePage(entry);
         }
       }
+      if (shouldStream) await this.startScreencast(previousStreamProfile);
+      if (followWindow !== undefined) this.followWindow = followWindow;
+      else if (settings.width !== undefined || settings.height !== undefined || settings.profileId !== undefined
+        || settings.orientation !== undefined || resetAll || resetProfileSettings) this.followWindow = false;
       if (shouldStream) {
-        await this.startScreencast();
         const activeEntry = this.pageEntries.get(this.activePageId);
         if (activeEntry) {
           await this.captureCurrentPageFrame(activeEntry);
@@ -2620,6 +2704,7 @@ export class BrowserSession extends EventEmitter {
       return await this.syncAndEmitState();
     } catch (error) {
       Object.assign(this.record, previousSettings);
+      this.followWindow = previousFollowWindow;
       this.syncDeviceStateRecord();
       const rollbackErrors = [];
       for (const entry of this.pageEntries.values()) {

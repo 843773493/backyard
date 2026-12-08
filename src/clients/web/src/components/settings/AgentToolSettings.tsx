@@ -400,7 +400,7 @@ export default function AgentToolSettings({
             </button>
           </div>
           {status && <small role="status">{status}</small>}
-          {!testDialog && error ? <div className="composer-tool-error failure-summary" role="alert">{failureSummary(error)}</div> : null}
+          {!testDialog && error ? <div className="composer-tool-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
           <AgentToolTree
             groups={groups}
             loading={loading}
@@ -423,7 +423,7 @@ export default function AgentToolSettings({
             onClose={() => setTestDialog(null)}>
               <strong>{t("composer.tools.testNamed", testDialog.name)}</strong>
               <p>{t("composer.tools.testCostNotice")}</p>
-              {error ? <div className="composer-tool-error failure-summary" role="alert">{failureSummary(error)}</div>
+              {error ? <div className="composer-tool-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div>
                 : !availableModels ? <small role="status">{t("composer.tools.loading")}</small>
                 : availableModels.length === 0 ? <small role="status">{t("configuration.plan.noModels")}</small> : null}
               {availableModels?.map((model) => <label key={JSON.stringify(model.model_ref)}>

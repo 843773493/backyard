@@ -35,10 +35,6 @@ from app.core.session_catalog_resolver import (
     SessionCatalogSessionProjection,
 )
 from app.core.session_catalog_store import SessionCreationPurpose, SessionCreationRecord
-from app.core.session_catalog_store.contracts import (
-    SessionGenerationOriginDTO,
-    SessionKind,
-)
 from app.core.session_catalog_store.workspace_copy import CopyCatalogEntry
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import (
@@ -71,6 +67,10 @@ from app.core.trace_middleware import (
 )
 from app.core.workspace_identity import validate_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.session_catalog import (
+    SessionGenerationOriginDTO,
+    SessionKind,
+)
 from app.schemas.internal_v2.common import CursorPage
 from app.schemas.internal_v2.session import (
     ArchiveOperationDTO,

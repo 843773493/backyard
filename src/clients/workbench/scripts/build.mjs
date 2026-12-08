@@ -172,6 +172,9 @@ for (const entry of workers) {
 }
 await build({ ...options, entryPoints: [join(root, 'src/search/openModelSearchWorker.ts')],
   outfile: join(dist, 'out/boxteam/openModelSearchWorker.js') });
+await build({ ...options, entryPoints: [join(root, 'src/theme/sceneRenderer.ts')],
+  outfile: join(dist, 'out/boxteam/sceneRenderer.js') });
+await cp(join(root, 'src/theme/sceneRenderer.html'), join(dist, 'out/boxteam/sceneRenderer.html'));
 const translationFile = parseUniqueJson(translationPath, translationSource.toString('utf8'));
 const extensionTranslations = {};
 for (const id of extensionIds) {

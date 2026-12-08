@@ -6,11 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.gateway.auth import (
-    GatewayAuthContext,
-    get_gateway_local_token,
-    verify_gateway_content_access,
-)
+from app.core.gateway_credentials import get_gateway_local_token
+from app.gateway.auth import GatewayAuthContext, verify_gateway_content_access
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.main import app
 from app.gateway.theme import import_ui_asset, resolve_ui_asset

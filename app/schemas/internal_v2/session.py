@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.core.session_catalog_store.contracts import (
+from app.domain.session_catalog import (
     SessionGenerationOriginDTO,
     SessionKind,
 )

@@ -1,4 +1,4 @@
-:root {
+:root[data-bt-attach] {
   color-scheme: light dark;
   --bt-reading-background: light-dark(#f8fafc, #171d26);
   --bt-reading-foreground: light-dark(#172033, #eef2f7);
@@ -25,7 +25,60 @@
   --bt-status-success: light-dark(#166534, #bbf7d0);
 }
 
-:where(button, input, select, summary, a):focus-visible {
+:root[data-bt-attach] :where(button, input, select, summary, a):focus-visible {
   outline: 2px solid var(--bt-focus-border);
+  outline-offset: 1px;
+}
+
+/* 错误表面不与壁纸混色；宿主和独立附着页共享同一套默认色。 */
+:where(.monaco-workbench, :root[data-bt-attach]) {
+  --bt-error-light-background: #fff1f0;
+  --bt-error-light-foreground: #6f1d1b;
+  --bt-error-dark-background: #391f23;
+  --bt-error-dark-foreground: #ffe2df;
+  --bt-error-background: var(--bt-error-palette-background, light-dark(var(--bt-error-light-background), var(--bt-error-dark-background)));
+  --bt-error-foreground: var(--bt-error-palette-foreground, light-dark(var(--bt-error-light-foreground), var(--bt-error-dark-foreground)));
+}
+
+.monaco-workbench:where(.vs) {
+  --bt-error-palette-background: var(--bt-error-light-background);
+  --bt-error-palette-foreground: var(--bt-error-light-foreground);
+}
+
+.monaco-workbench:where(.vs-dark) {
+  --bt-error-palette-background: var(--bt-error-dark-background);
+  --bt-error-palette-foreground: var(--bt-error-dark-foreground);
+}
+
+.monaco-workbench:where(.hc-light) {
+  --bt-error-palette-background: white;
+  --bt-error-palette-foreground: black;
+}
+
+.monaco-workbench:where(.hc-black) {
+  --bt-error-palette-background: black;
+  --bt-error-palette-foreground: white;
+}
+
+@media (forced-colors: active) {
+  :where(.monaco-workbench, :root[data-bt-attach]) {
+    --bt-error-background: Canvas;
+    --bt-error-foreground: CanvasText;
+  }
+}
+
+:is(button, a, summary).bt-error-action {
+  border-color: currentColor;
+  background-color: var(--bt-error-background);
+  color: var(--bt-error-foreground);
+}
+
+:is(button, a, summary).bt-error-action:not(:disabled):is(:hover, :active) {
+  background-color: var(--bt-error-foreground);
+  color: var(--bt-error-background);
+}
+
+:is(button, a, summary).bt-error-action:focus-visible {
+  outline: 2px solid var(--bt-error-foreground);
   outline-offset: 1px;
 }

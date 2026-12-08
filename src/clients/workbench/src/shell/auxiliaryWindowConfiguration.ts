@@ -1,6 +1,7 @@
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { watchConfigChanges } from '../../../web/src/api/configSources.js';
 import { gateway } from '../workspace/agentApi.js';
+import type { SceneSelection } from '../../../web/src/theme/appearance.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import type { AuxiliaryWindowIdentity } from './auxiliaryWindowState.js';
 
@@ -9,6 +10,7 @@ export const auxiliaryWindowsKey = 'auxiliary_windows';
 export interface AuxiliaryWindowConfiguration {
   name: string;
   background_asset_id?: string | null;
+  background_scene?: SceneSelection | null;
 }
 
 interface PublishedAuxiliaryWindows {

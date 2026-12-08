@@ -73,6 +73,7 @@ export class SettingsManagementView extends Disposable {
   private page?: keyof typeof pageCategory;
   private request: SettingsCategoryOptions = {};
   private restoreAppearance?: AppearanceReadingState;
+  private selectedAuxiliaryWindow?: string;
   private dialog?: 'ssh' | 'external-device';
   private revision = 0;
   private paneVisible = true;
@@ -83,6 +84,7 @@ export class SettingsManagementView extends Disposable {
   private readonly body = document.createElement('div');
   constructor(private readonly element: HTMLElement, private readonly visible: (active: boolean) => void,
     private readonly openGatewayConfiguration: (target: GatewayRequestTarget) => Promise<void>,
+    private readonly openBackgroundImages: () => void,
     private readonly layout: () => void,
     @ICommandService private readonly commands: ICommandService,
     @IConfigurationService private readonly configuration: IConfigurationService,
@@ -283,7 +285,12 @@ export class SettingsManagementView extends Disposable {
     if (this.page === 'auxiliaryWindows') {
       const check = () => this.lifetime.check();
       this.surface.render(location?.gateway_id === this.lifetime.entryGatewayId
-        ? auxiliaryWindowSettings(this.source!, check, this.notifications)
+        ? auxiliaryWindowSettings(this.source!, check, this.notifications, {
+          gatewayId: location.gateway_id,
+          selected: this.selectedAuxiliaryWindow,
+          select: id => { this.selectedAuxiliaryWindow = id; this.render(); },
+          openImageLibrary: this.openBackgroundImages,
+        })
         : <div className="settings-auxiliary-window-content">
           <p>{t('workbench.auxiliaryWindows.entryOnly')}</p>
           <button type="button" className="settings-auxiliary-window-button" onClick={() =>
@@ -359,7 +366,7 @@ export class SettingsManagementView extends Disposable {
     });
     this.surface.render(<AppearanceSettingsPage gatewayId={this.lifetime.entryGatewayId} settings={appearance}
       readingState={this.restoreAppearance}
-      revealAdvanced={this.request.revealAppearanceAdvanced}
+      reveal={this.request.revealAppearance}
       updateBackground={updateBackground}
       selectColorTheme={() => this.run(() => this.commands.executeCommand('workbench.action.selectTheme'))}
       selectTheme={selection => this.run(() => selectPluginTheme(this.configuration, selection))}

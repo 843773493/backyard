@@ -19,9 +19,9 @@ from app.core.path_utils import get_gateway_root
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.lifespan import lifespan
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.harness.python.run_context import TestRunContext
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (

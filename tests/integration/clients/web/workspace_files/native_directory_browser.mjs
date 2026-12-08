@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
-import { filePreviewEditor, pasteEditorText, readFilePreviewText, replaceFilePreviewText } from "../../../../support/workbench/file-preview.mjs";
+import { filePreviewEditor, pasteEditorText, readFilePreviewText } from "../../../../support/workbench/file-preview.mjs";
 
 import { configureChromiumTemporaryDirectory } from "./chromium-temporary-directory.mjs";
 
@@ -53,6 +53,8 @@ try {
   });
   const thread = page.locator(`section.boxteam-thread[data-session-id="${fixture.session_id}"]`);
   const selectSession = async () => {
+    // 等原生编辑区恢复完成，避免启动页切换活动编辑器时撤销文件验收的打开意图。
+    await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
     await page.locator(`button[data-session-id="${fixture.session_id}"]`).dblclick();
     await expect(thread).toBeVisible();
     const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
@@ -191,13 +193,24 @@ try {
     await editor.locator(".view-line").first().click();
     await expect(thread.getByRole("button", { name: "编辑文件", exact: true })).toBeVisible();
     const openNative = thread.getByRole("button", { name: "在右侧原生编辑器打开", exact: true });
-    await replaceFilePreviewText(page, thread, editor, fixture.quick_edit);
+    await thread.getByRole("button", { name: "编辑文件", exact: true }).click();
+    await editor.getByRole("textbox").press("ControlOrMeta+A");
+    await page.keyboard.insertText(fixture.quick_edit);
+    const previewLines = editor.locator(".view-line");
+    await expect.poll(() => previewLines.count()).toBeGreaterThan(1);
+    await expect.poll(async () => (await previewLines.allTextContents()).join("")).toBe(fixture.quick_edit);
     await expect(openNative).toBeDisabled();
     const saveResponse = page.waitForResponse((response) => response.request().method() === "PUT"
       && new URL(response.url()).pathname === "/api/v1/workspace/files/content");
     await thread.getByRole("button", { name: "保存", exact: true }).click();
     const saved = await saveResponse;
     assert.equal(saved.status(), 200, await saved.text());
+    assert.equal((await saved.json()).data.content, fixture.quick_edit, "软换行不能写入文件");
+    const previewBody = thread.locator(".workspace-preview-content").filter({
+      has: page.locator(".workspace-preview-text-editor-shell"),
+    });
+    await previewBody.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(previewBody.getByRole("button", { name: "编辑文件", exact: true })).toBeVisible();
     await openNative.click();
     const native = page.locator('.monaco-editor[data-uri^="boxteam-file:"]:visible');
     await expect(native).toBeVisible();
@@ -205,6 +218,10 @@ try {
     await expect(thread).toBeVisible();
     const [conversationBounds, fileBounds] = await Promise.all([thread.boundingBox(), native.boundingBox()]);
     assert.ok(fileBounds.x >= conversationBounds.x + conversationBounds.width - 1, "原生编辑器必须显示在会话右侧的独立分屏");
+    // 分屏后的只读预览仍展示完整的单行文件，外层不提供第二条正文滚动栏。
+    await expect.poll(() => previewLines.count()).toBeGreaterThan(1);
+    await expect.poll(async () => (await previewLines.allTextContents()).join("")).toBe(fixture.quick_edit);
+    await expect(previewBody).toHaveCSS("overflow", "hidden");
     await expect(editor.locator(".line-numbers").first()).toHaveText("1");
     const gutterWidth = target => target.locator(".margin").evaluate(node => node.getBoundingClientRect().width);
     await expect.poll(() => gutterWidth(editor), { message: "右栏短文件的行号应贴近正文" }).toBeLessThan(28);

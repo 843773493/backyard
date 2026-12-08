@@ -11,14 +11,14 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.testclient import TestClient
 
-from app.api.event_stream import encode_event
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.protocol.realtime import (
+from app.gateway.proxy_upstream import ProxyStreamingResponse
+from app.gateway.server import realtime as api
+from app.protocol.event_stream import encode_event
+from app.protocol.realtime import (
     REALTIME_MAX_ERROR_BYTES,
     REALTIME_MAX_LINE_BYTES,
 )
-from app.gateway.proxy_upstream import ProxyStreamingResponse
-from app.gateway.server import realtime as api
 
 
 @pytest.fixture

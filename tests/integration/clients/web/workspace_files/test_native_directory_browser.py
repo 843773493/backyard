@@ -91,7 +91,8 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     case = communication_case
     external = case.workspace.parent / "未注册 目录%"
     external.mkdir(exist_ok=True)
-    original, quick_edit, edited = "原生目录正文 Ω\n", "右栏轻量编辑 Ω\n", "原生编辑器修改 Ω\n"
+    original, edited = "原生目录正文 Ω\n", "原生编辑器修改 Ω\n"
+    quick_edit = "0123456789" * 24 + "END"
     file = external / "原生 文件%.txt"
     file.write_text(original, encoding="utf-8")
     title = "未注册目录浏览与编辑"

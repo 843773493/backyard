@@ -63,7 +63,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
         parent ? `${workspace.name} / ${folders.map(folder => folder.name).join(" / ")}` : workspace.name,
       )}>{t("navigation.fork.useFolder")}</button>}
     </div>
-    {error ? <p role="alert">{error} <button type="button" disabled={disabled} onClick={() => {
+    {error ? <p className="bt-error-notice" role="alert">{error} <button type="button" className="bt-error-action" disabled={disabled} onClick={() => {
       setError(undefined);
       setAttempt(value => value + 1);
     }}>{t("navigation.fork.retryTasksRead")}</button></p> : !page ? <p role="status">{t("navigation.fork.loadingDestinations")}</p> : <>

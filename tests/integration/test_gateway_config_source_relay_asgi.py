@@ -17,7 +17,6 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from starlette.types import Message
 
-from app.api.event_stream import EVENT_HEARTBEAT, encode_event
 from app.core.path_utils import get_gateway_root
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import (
@@ -31,11 +30,12 @@ from app.gateway.federation import (
     RemoteGatewayConnection,
     request_remote_gateway_management,
 )
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import health_config, workspaces_lifecycle
 from app.gateway.routes._shared import get_gateway_config_reload_service
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.protocol.event_stream import EVENT_HEARTBEAT, encode_event
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.config import (
     GatewayConfigEventsDTO,
     GatewayConfigPendingDiscardRequest,

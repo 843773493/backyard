@@ -15,11 +15,6 @@ from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.async_channel import run_channel
 from app.core.failures import HTTP_FAILURE_HEADER
 from app.core.shielded_cleanup import run_sync_shielded
@@ -35,7 +30,6 @@ from app.gateway.federation.policy import (
 from app.gateway.plugins.dependencies import compatible_package_target
 from app.gateway.plugins.sources import enabled_source, read_catalog, source_status
 from app.gateway.proxy_upstream import (
-    TARGET_GATEWAY_ID_HEADER,
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
     budgeted_realtime_response,
@@ -55,6 +49,12 @@ from app.gateway.server.service_plugin_proxy import (
     plugin_events_response,
     plugin_gateway_route,
 )
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.plugin_installation import (
     InstallPluginRequest,

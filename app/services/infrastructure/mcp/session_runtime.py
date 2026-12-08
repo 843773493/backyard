@@ -14,9 +14,9 @@ import httpx
 from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from langchain_core.tools import BaseTool
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import read_workspace_id
-from app.gateway.auth import get_gateway_local_token
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.mcp.config import McpServerConfig

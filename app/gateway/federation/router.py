@@ -21,9 +21,9 @@ from app.gateway.federation.endpoint import (
     FederationChannelServer,
     serve_federation_channel,
 )
-from app.gateway.federation.errors import FederationError
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.rpc import FederationRpcService
+from app.protocol.federation import FederationError
 from app.schemas.gateway.federation_targets import GrantTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import (

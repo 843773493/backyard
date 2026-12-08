@@ -29,7 +29,6 @@ from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from app.api.event_stream import EVENT_MEDIA_TYPE, EVENT_NO_CACHE_HEADERS, encode_event
 from app.core.async_channel import close_channel, run_channel
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.federation.policy import (
@@ -38,16 +37,8 @@ from app.gateway.federation.policy import (
     federation_capability_allowed,
     require_federation_capability,
 )
-from app.gateway.protocol.realtime import (
-    PLUGIN_REALTIME_MAX_LINE_BYTES,
-    REALTIME_STALL_SECONDS,
-    REALTIME_TERMINAL_EVENT,
-    RealtimeLines,
-    realtime_frame,
-)
 from app.gateway.proxy_upstream import (
     GATEWAY_PROXY_DROPPED_HEADERS,
-    TARGET_GATEWAY_ID_HEADER,
     ProxyStreamingResponse,
     UpstreamResponseBody,
     budgeted_realtime_response,
@@ -60,6 +51,19 @@ from app.gateway.proxy_upstream import (
     send_upstream_request,
 )
 from app.gateway.server.management_routes import management_gateway_route
+from app.protocol.event_stream import (
+    EVENT_MEDIA_TYPE,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.realtime import (
+    PLUGIN_REALTIME_MAX_LINE_BYTES,
+    REALTIME_STALL_SECONDS,
+    REALTIME_TERMINAL_EVENT,
+    RealtimeLines,
+    realtime_frame,
+)
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.service_plugin import PluginBinding, PluginTarget
 

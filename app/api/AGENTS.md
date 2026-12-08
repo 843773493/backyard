@@ -6,7 +6,7 @@
 
 - `deps.py`：所有路由共享的工作区服务依赖提供者与产品 `verify_local_token`；通过当前请求的挂载范围取得容器。请求身份依赖直接使用 `boxteam_plugin_sdk.http.get_request_id`，不在产品中重导出。
 - canonical `session_id` / `thread_id` 的 `Annotated` 校验类型由 `app.schemas.canonical_params` 唯一定义，并复用 `app.core.session_catalog_store` 的唯一校验器。
-- `stream_heartbeat.py`：事件源共用的空闲心跳与取消收尾；`event_stream.py` 编码常驻 NDJSON，`sse_heartbeat.py` 仅供有限搜索／模型测试 SSE。
+- 事件编码与心跳从 `app/protocol/` 读取；Gateway 和 Backend 不通过对方的 HTTP 路由模块访问这些规则。
 - Backend 与 Gateway 的进程级内部日志控制路由由 `boxteam_plugin_sdk.logging` 提供；不按工作区挂载，不依赖工作区容器，不按工作区复制共享 Backend 的日志设置。入口只接受无浏览器来源头的 loopback 请求，并核对原控制凭据；未显式配置凭据时拒绝管理，不接受固定开发 token。
 - `workspace_file_response.py`：复用 Starlette 文件响应的 Range 与头部实现，协调延迟 I/O 错误、发头时点和临时下载清理；普通 raw 完整 GET 按稳定 owner／规范 URI／stat 生成弱 ETag，当前读取权限通过后才可304，下载、临时及Range仍no-store。文件解析与归档准备仍归 Workspace 文件 owner，stat校验器不代替保存CAS。
 - 其余 `*.py`：按业务域（`sessions`、`messages`、`workspace`、`jobs`、`tools`、`mcp`、`node_debug`、`runtime` 等）拆分的路由实现。同层不再有前端 TS 文件；浏览器前端的 gateway API 客户端位于 `src/clients/web/src/gatewayApi.ts`，pending request 客户端位于 `src/clients/web/src/pendingRequestsApi.ts`，二者不属于本目录。
@@ -20,10 +20,7 @@
 app/api/
 ├── HTTP 公共边界
 │   ├── deps.py                 工作区服务依赖与产品认证
-│   ├── errors.py               统一错误响应
-│   ├── stream_heartbeat.py     共享空闲心跳与取消
-│   ├── event_stream.py         常驻 NDJSON 事件
-│   └── sse_heartbeat.py        有限 SSE 空闲心跳
+│   └── errors.py               统一错误响应
 ├── 会话与执行
 │   ├── sessions.py             会话创建、查询与生命周期
 │   ├── session_navigation.py   会话目录导航

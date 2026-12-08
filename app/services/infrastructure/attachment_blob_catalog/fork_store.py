@@ -18,7 +18,6 @@ from app.core.resource_uri import (
     resource_display_uri,
 )
 from app.core.session_catalog_store import SessionCreationRecord
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
 from app.core.session_control_store.copy_attachment_settlement import (
     prepare_copy_attachment_settlement,
@@ -26,6 +25,7 @@ from app.core.session_control_store.copy_attachment_settlement import (
     transition_copy_attachment_settlement,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.internal_v2.session import SessionForkResourceSourceDTO
 from app.services.infrastructure.attachment_blob_catalog.directories import (
     copy_directory_files,

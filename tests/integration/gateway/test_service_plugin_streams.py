@@ -12,7 +12,7 @@ import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
-from app.gateway.protocol.realtime import REALTIME_MAX_SUBSCRIPTIONS
+from app.protocol.realtime import REALTIME_MAX_SUBSCRIPTIONS
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.support.service_plugin_stream_probe import (
     OBSERVATION_BASE,

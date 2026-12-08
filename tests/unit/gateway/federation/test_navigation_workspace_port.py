@@ -11,7 +11,7 @@ from app.core.trace_middleware import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.gateway.federation.errors import (
+from app.protocol.federation import (
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
     FEDERATION_TARGET_OWNER_REJECTED,
     FederationError,

@@ -11,10 +11,7 @@ from typing import TYPE_CHECKING
 from app.core.identifier import create_uuid_hex, validate_session_id, validate_thread_id
 from app.core.session_catalog_store.contracts import (
     CatalogMaintenanceRequiredError,
-    ForkCapturedPoint,
-    ForkSourceCaptureRecord,
     SessionCreationRecord,
-    fork_source_capture_relative_locator,
 )
 from app.core.session_catalog_store.creation_record_rows import (
     fetch_session_creation_record_row,
@@ -24,6 +21,11 @@ from app.core.session_catalog_store.validators import (
     validate_operation_idempotency_key,
 )
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.domain.session_catalog import (
+    ForkCapturedPoint,
+    ForkSourceCaptureRecord,
+    fork_source_capture_relative_locator,
+)
 
 if TYPE_CHECKING:
     from app.core.session_control_store import ThreadCreationRecord

@@ -4,11 +4,12 @@ import { Color } from '../../upstream/src/vs/base/common/color.js';
 import { IWorkbenchThemeService, type IColorMap } from '../../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
 import { IWorkbenchLayoutService } from '../../upstream/src/vs/workbench/services/layout/browser/layoutService.js';
 import { IEditorGroupsService, type IAuxiliaryEditorPart } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
-import { getWindow } from '../../upstream/src/vs/base/browser/dom.js';
+import { getWindow, onWillUnregisterWindow } from '../../upstream/src/vs/base/browser/dom.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { TITLE_BAR_ACTIVE_FOREGROUND, TITLE_BAR_INACTIVE_FOREGROUND } from '../../upstream/src/vs/workbench/common/theme.js';
+import { installedThemes } from '../extensions/packages/pluginInventory.js';
 import { getPluginThemePreview, onDidChangePluginThemePreview, resolvePluginTheme, pluginThemeAssetUrl } from '../extensions/packages/pluginThemes.js';
 import { watchPluginInventory } from '../../../web/src/api/pluginInventory.js';
 import type { PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
@@ -28,7 +29,7 @@ import './productTheme.css';
 import { resolveColorOverlay } from './colors.js';
 import { readWorkbenchBackground } from './appearanceConfiguration.js';
 import { getTerminalTheme } from './terminalColors.js';
-import { SceneWallpaper, type SceneBackground, type SceneWallpaperStatus } from './sceneWallpaper.js';
+import { SceneWallpaper, publishMainSceneStatus, type SceneBackground, type SceneWallpaperStatus } from './sceneWallpaper.js';
 import { wallpaperAssetUrl } from './wallpaperLibrary.js';
 import { auxiliaryWindowConfiguration, onDidChangeAuxiliaryWindowConfiguration } from '../shell/auxiliaryWindowConfiguration.js';
 
@@ -58,6 +59,7 @@ class AppearanceContribution extends Disposable {
   private readonly forcedColors = matchMedia('(forced-colors: active)');
   private readonly reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   private readonly wallpaper: SceneWallpaper;
+  private readonly auxiliaryPlayers = new Map<HTMLElement, SceneWallpaper>();
   private inventory?: PluginInventoryResultDTO | null;
   private images: PreparedAppearanceImages = new Map();
   private readonly unavailableImages = new Set<string>();
@@ -79,8 +81,16 @@ class AppearanceContribution extends Disposable {
     this.wallpaper = this._register(new SceneWallpaper(this.layout.mainContainer, error => {
       this.log.warn(errorMessage(error));
       this.notifications.warn(t('appearance.sceneFailed', failureSummary(errorMessage(error))));
+    }, publishMainSceneStatus));
+    this._register(onWillUnregisterWindow(window => {
+      for (const container of this.auxiliaryPlayers.keys()) {
+        if (container.ownerDocument.defaultView === window) this.disposeAuxiliaryPlayer(container);
+      }
     }));
-    const motionChanged = () => this.syncScene();
+    const motionChanged = () => {
+      this.syncScene();
+      for (const container of this.auxiliaryPlayers.keys()) this.paint(container);
+    };
     this.reducedMotion.addEventListener('change', motionChanged);
     this._register(toDisposable(() => this.reducedMotion.removeEventListener('change', motionChanged)));
     this._register(this.configuration.onDidChangeConfiguration(event => {
@@ -89,10 +99,15 @@ class AppearanceContribution extends Disposable {
     this._register(onDidChangePluginThemePreview(() => this.apply()));
     this._register(onDidChangeAuxiliaryWindowConfiguration(() => {
       for (const container of this.layout.containers) if (container !== this.layout.mainContainer) this.paint(container);
+      this.apply();
     }));
     this._register(this.editorGroups.onDidCreateAuxiliaryEditorPart(part => {
       const container = [...this.layout.containers].find(candidate => getWindow(candidate).vscodeWindowId === part.windowId);
-      if (container) this.paint(container);
+      if (container) {
+        this.paint(container);
+        const scene = auxiliaryWindowConfiguration(part.boxteamIdentity)?.background_scene;
+        if (scene && !('source' in scene) && !this.inventoryWatch.value) this.apply();
+      }
     }));
     this._register(this.layout.onDidAddContainer(({ container }) => {
       this.paint(container);
@@ -158,6 +173,7 @@ class AppearanceContribution extends Disposable {
     this.windowImagesLoad = new AbortController();
     this.windowImages.clear();
     this.wallpaper.set();
+    for (const container of this.auxiliaryPlayers.keys()) this.disposeAuxiliaryPlayer(container);
     this.inventoryWatch.clear();
     this.inventory = undefined;
     const origin = this.layout.mainContainer.ownerDocument.location.origin;
@@ -248,7 +264,11 @@ class AppearanceContribution extends Disposable {
     let independent: ResolvedTheme | null = null;
     const warnings = new Set<string>();
     const gatewayId = this.gatewayId;
-    if (gatewayId && [selection, settings.theme, pluginScene].some(theme => theme?.gateway_id === gatewayId)) {
+    const auxiliaryTheme = this.editorGroups.parts.some(part => {
+      const scene = auxiliaryWindowConfiguration((part as IAuxiliaryEditorPart).boxteamIdentity)?.background_scene;
+      return scene && scene.gateway_id === gatewayId && !('source' in scene);
+    });
+    if (gatewayId && (auxiliaryTheme || [selection, settings.theme, pluginScene].some(theme => theme?.gateway_id === gatewayId))) {
       this.observeInventory(gatewayId);
     } else {
       this.inventoryWatch.clear(); this.inventory = undefined;
@@ -378,8 +398,8 @@ class AppearanceContribution extends Disposable {
     const active = appearance?.active;
     container.classList.toggle('boxteam-plugin-theme', Boolean(active));
     container.classList.toggle('boxteam-accessible-colors', this.accessible);
-    const background = this.accessible ? DEFAULT_BACKGROUND
-      : this.auxiliaryBackground(container) ?? appearance?.background ?? DEFAULT_BACKGROUND;
+    const auxiliary = container === this.layout.mainContainer ? undefined : this.auxiliaryBackground(container);
+    const background = this.accessible ? DEFAULT_BACKGROUND : auxiliary ?? appearance?.background ?? DEFAULT_BACKGROUND;
     applyBackground(background, container);
     if (background.image) container.classList.add('boxteam-theme-background');
     if (!active) {
@@ -398,17 +418,63 @@ class AppearanceContribution extends Disposable {
       }
     }
   }
+  private disposeAuxiliaryPlayer(container: HTMLElement): void {
+    const player = this.auxiliaryPlayers.get(container);
+    this.auxiliaryPlayers.delete(container);
+    player?.dispose();
+  }
   private auxiliaryBackground(container: HTMLElement): typeof DEFAULT_BACKGROUND | undefined {
-    if (container === this.layout.mainContainer) return;
     const windowId = getWindow(container).vscodeWindowId;
     const part = this.editorGroups.parts.find(candidate => candidate.windowId === windowId) as IAuxiliaryEditorPart | undefined;
-    const asset = auxiliaryWindowConfiguration(part?.boxteamIdentity)?.background_asset_id;
-    if (!asset) return;
-    const url = this.userAssetUrl(asset);
-    if (this.unavailableImages.has(url)) return;
+    const entry = auxiliaryWindowConfiguration(part?.boxteamIdentity);
+    const selection = entry?.background_scene;
+    if (!entry || !selection) {
+      this.disposeAuxiliaryPlayer(container);
+      const asset = entry?.background_asset_id;
+      return asset && !this.accessible && this.windowPreviewReady(this.userAssetUrl(asset))
+        ? { ...DEFAULT_BACKGROUND, image: this.userAssetUrl(asset) } : undefined;
+    }
+
+    let scene: SceneBackground | undefined;
+    let preview: string | undefined;
+    let pending = false;
+    if (selection.gateway_id === this.gatewayId) {
+      if ('source' in selection) {
+        scene = { url: wallpaperAssetUrl(selection), fit: 'cover' };
+        preview = wallpaperAssetUrl(selection, 'preview');
+      } else if (this.inventory) {
+        const candidate = installedThemes(this.inventory, selection.gateway_id).find(({ selection: item, theme }) =>
+          theme.background?.scene && item.package_id === selection.package_id && item.plugin_id === selection.plugin_id && item.theme_id === selection.theme_id);
+        if (candidate) {
+          scene = { url: pluginThemeAssetUrl(selection, candidate.version, 'scene'),
+            fit: candidate.theme.background?.size === 'contain' ? 'contain' : 'cover' };
+          preview = pluginThemeAssetUrl(selection, candidate.version, 'background');
+        }
+      } else pending = this.inventory === undefined;
+    }
+
+    let player = this.auxiliaryPlayers.get(container);
+    if (!player && !this.accessible) {
+      player = new SceneWallpaper(container, error => {
+        this.log.warn(errorMessage(error));
+        this.notifications.warn(t('workbench.auxiliaryWindows.sceneStatus', container.ownerDocument.title,
+          t('appearance.sceneFailed', failureSummary(errorMessage(error)))));
+      }, status => {
+        if (status === 'unavailable') this.notifications.warn(t('workbench.auxiliaryWindows.sceneStatus',
+          container.ownerDocument.title, t('appearance.sceneUnavailable')));
+      });
+      this.auxiliaryPlayers.set(container, player);
+    }
+    if (this.accessible || this.reducedMotion.matches) player?.set(undefined, 'reduced');
+    else if (scene) player?.set(scene);
+    else player?.set(undefined, pending ? 'loading' : 'unavailable');
+    return this.accessible || !preview || !this.windowPreviewReady(preview)
+      ? DEFAULT_BACKGROUND : { ...DEFAULT_BACKGROUND, size: scene?.fit ?? DEFAULT_BACKGROUND.size, image: preview };
+  }
+  private windowPreviewReady(url: string): boolean {
+    if (this.unavailableImages.has(url)) return false;
     const status = this.windowImages.get(url);
-    if (status === 'ready') return { ...DEFAULT_BACKGROUND, image: url };
-    if (status) return;
+    if (status) return status === 'ready';
     this.windowImages.set(url, 'loading');
     const signal = this.windowImagesLoad.signal;
     const read = createAppearanceAssetReader(this.images, this.unavailableImages, signal);
@@ -422,12 +488,12 @@ class AppearanceContribution extends Disposable {
       this.log.warn(errorMessage(error));
       this.notifications.warn(t('appearance.imageWarning', errorMessage(error)));
     });
+    return false;
   }
   override dispose(): void {
     this.load?.abort();
     this.windowImagesLoad.abort();
-    this.projection = undefined;
-    for (const container of this.layout.containers) this.paint(container);
+    for (const container of this.auxiliaryPlayers.keys()) this.disposeAuxiliaryPlayer(container);
     super.dispose();
   }
 }

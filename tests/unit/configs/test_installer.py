@@ -214,7 +214,7 @@ def test_development_templates_enable_development_capabilities_and_docker_gatewa
         "evaluate_expression",
     }
     assert debugging_tools <= _default_custom_tool_names(workspace)
-    assert debugging_tools <= _default_custom_tool_names(workspace_dev)
+    assert "default_agent" not in workspace_dev and "agents" not in workspace_dev
 
 
 def test_initialize_user_configuration_only_creates_missing_configs(

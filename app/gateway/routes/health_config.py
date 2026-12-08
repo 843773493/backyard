@@ -26,18 +26,12 @@ from fastapi import (
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.failures import failure_detail
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.logging_layout import get_runtime_log_root
 from app.gateway.auth import (
     LOCAL_TOKEN_COOKIE_NAME,
     GatewayAuthContext,
-    get_gateway_local_token,
     verify_gateway_access,
 )
 from app.gateway.config import (
@@ -51,7 +45,6 @@ from app.gateway.federation.policy import (
     require_federation_capability,
 )
 from app.gateway.proxy_upstream import (
-    TARGET_GATEWAY_ID_HEADER,
     ProxyStreamingResponse,
     UpstreamResponseBody,
     budgeted_realtime_response,
@@ -69,6 +62,13 @@ from app.gateway.runtime.development_restart import (
     start_development_restart,
 )
 from app.gateway.server.management_routes import management_gateway_route
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.config import (
     GatewayConfigEventDTO,
     GatewayConfigEventsDTO,
@@ -92,12 +92,12 @@ from app.services.infrastructure.config.policy import gateway_config_policy
 from app.services.infrastructure.config.source_document import (
     source_validation_error_detail,
 )
+from app.services.infrastructure.config.source_uri import (
+    release_inline_config_uri_for_file,
+)
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventCursorGoneError,
-)
-from app.services.infrastructure.config_service import (
-    release_inline_config_uri_for_file,
 )
 
 router = APIRouter()
@@ -399,6 +399,7 @@ async def gateway_config_sources(
 @router.get(
     "/api/gateway/config/auxiliary-windows",
     response_model=APIResponse[GatewayAuxiliaryWindowsDTO],
+    response_model_exclude_none=True,
     dependencies=[Depends(_require_native_gateway_config_target)],
 )
 def gateway_auxiliary_windows(

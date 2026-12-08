@@ -19,6 +19,8 @@ from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
+)
+from configs.maintenance.workspace_identity_receipt import (
     read_completed_client_recovery,
 )
 from tests.unit.configs.conftest import LegacyGateway

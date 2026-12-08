@@ -7,16 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
 from app.core.exceptions import ForbiddenError
-from app.core.failures import mark_public_failure
+from app.core.failures import file_access_error_detail, mark_public_failure
 from app.core.hashing import sha256_hex
 from app.core.path_utils import is_resource_uri_input, resolve_native_file_path
 from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.core.trace_middleware import get_current_gateway_id
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
-)
-from app.services.infrastructure.workspace_files.filesystem import (
-    file_access_error_detail,
 )
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,

@@ -16,6 +16,7 @@ from uuid import uuid4
 import httpx
 
 from app.core.backend_identity import load_or_create_backend_id, read_backend_id
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import (
     MountedWorkspace,
     mounted_workspace_manifest_digest,
@@ -23,7 +24,6 @@ from app.core.mounted_workspaces import (
 from app.core.path_utils import get_boxteam_home
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.runtime.logging_control import RuntimeLoggingProcessControl
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,

@@ -16,7 +16,7 @@ from app.abstractions.session_context import (
     WorkspaceSessionContextAccessError,
 )
 from app.core.trace_middleware import require_current_gateway_id
-from app.gateway.federation.errors import (
+from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_TARGET_OWNER_REJECTED,
 )

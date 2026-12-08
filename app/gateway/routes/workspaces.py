@@ -15,12 +15,6 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.path_utils import get_gateway_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import verify_gateway_token
@@ -28,6 +22,12 @@ from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import (
     _wait_for_managed_runtime_restore_tasks,
     get_registry,
+)
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.schemas.gateway.management_targets import (
     GatewayManagementDirectoryDTO,
@@ -39,7 +39,9 @@ from app.schemas.gateway.workspaces import (
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import event_responses
-from configs.maintenance.workspace_identity_commit import read_completed_client_recovery
+from configs.maintenance.workspace_identity_receipt import (
+    read_completed_client_recovery,
+)
 
 router = APIRouter()
 

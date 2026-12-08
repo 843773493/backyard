@@ -153,7 +153,8 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
-from app.core.path_utils import build_session_catalog_components, catalog_provider_scope
+from app.core.path_utils import catalog_provider_scope
+from app.core.session_catalog_components import build_session_catalog_components
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.attachment_blob_catalog.store import AttachmentBlobStore
 from app.services.infrastructure.external_resource_leases import ExternalResourceLeaseLedger

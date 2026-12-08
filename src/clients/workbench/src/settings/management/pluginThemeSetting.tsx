@@ -12,7 +12,7 @@ export function PluginThemeSetting({ gatewayId, settings, inventory, error, onCh
   error?: unknown;
   onChange(selection: PluginThemeSelection | null): void;
 }) {
-  if (error) return <p role="alert">{errorSummary(error)}</p>;
+  if (error) return <p className="bt-error-notice" role="alert">{errorSummary(error)}</p>;
   if (!inventory) return <p role="status">{t('gateway.control.loadingPage')}</p>;
   const themes = installedThemes(inventory, gatewayId);
   if (!themes.length && !settings.theme) return <p>{t('appearance.noInstalledThemes')}</p>;

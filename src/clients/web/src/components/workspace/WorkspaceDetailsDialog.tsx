@@ -81,9 +81,9 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
           </p>)}</dd></div>
         </> : null}
       </dl>
-      {!workspace ? <p className="workspace-dialog-error" role="alert">{t("gateway.workspaceDetails.unavailable")}</p> : null}
-      {workspace?.connection_error ? <p className="workspace-dialog-error failure-summary" role="alert">{failureSummary(workspace.connection_error)}</p> : null}
-      {error ? <p className="workspace-dialog-error failure-summary" role="alert">{errorSummary(error)}</p> : null}
+      {!workspace ? <p className="workspace-dialog-error bt-error-notice" role="alert">{t("gateway.workspaceDetails.unavailable")}</p> : null}
+      {workspace?.connection_error ? <p className="workspace-dialog-error failure-summary bt-error-notice" role="alert">{failureSummary(workspace.connection_error)}</p> : null}
+      {error ? <p className="workspace-dialog-error failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : null}
       <p className="workspace-action-dialog-description">{t("gateway.workspaceDetails.rootBinding")}</p>
       <p className="workspace-action-dialog-description">{t("gateway.workspaceDetails.removeBoundary")}</p>
       <p className="workspace-action-dialog-description">{t("gateway.storage.pathBoundary")}</p>

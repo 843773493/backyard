@@ -2,8 +2,8 @@ import { BROWSE_BROWSER_CAPTURES, CHOOSE_BROWSER_HTML, OPEN_BROWSER_EDITOR } fro
 import { gatewayWorkspaceKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
-import { useCallback, useEffect, useState } from 'react';
-import WorkspaceEditorHeader from '../../../web/src/components/workspace/WorkspaceEditorHeader.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import WorkspaceEditorHeader, { orderedWorkspaceTabs } from '../../../web/src/components/workspace/WorkspaceEditorHeader.js';
 import WorkspaceAuxiliaryPanel, { type WorkspaceAuxiliaryTab } from '../../../web/src/components/workspace/WorkspaceAuxiliaryPanel.js';
 import ResourcePanel from '../../../web/src/components/panels/resourceTree/ResourcePanel.js';
 import WorkspaceAttachmentPreview from '../../../web/src/components/workspace/preview/WorkspaceAttachmentPreview.js';
@@ -68,6 +68,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const { state, content } = runtime;
   const tab = resourceTab[input.resourceTab];
   const [order, setOrder] = useState<WorkspaceAuxiliaryTab[]>(['files', 'changes', 'goal', 'debug', 'resources', 'threads']);
+  const resourceTabs = useMemo(() => orderedWorkspaceTabs(order), [order]);
   const [search, setSearch] = useState(false);
   const [collapse, setCollapse] = useState(0);
   const [fileTreeSettingsVersion, setFileTreeSettingsVersion] = useState(0);
@@ -75,10 +76,16 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const persistExpanded = (paths: string[]) => { input.fileTreeExpandedPaths = paths; setExpanded(paths); };
   const [preview, setPreview] = useState<WorkspaceRuntimePreviewTab | null>(null);
   const [browserMaximized, setBrowserMaximized] = useState(false);
+  const focusResourceTab = useRef(false);
   const browser = tab === 'resources' && input.resourcesVisible && preview?.previewType === 'browser' ? preview : null;
   useEffect(() => {
+    if (!browser) focusResourceTab.current = false;
     onBrowserViewChange(browser ? browserMaximized ? 'maximized' : 'shown' : 'closed');
   }, [browser, browserMaximized, onBrowserViewChange]);
+  const selectTab = (value: WorkspaceAuxiliaryTab) => {
+    input.resourceTab = value === 'goal' ? 'tasks' : value === 'resources' ? 'connections' : value;
+    onUpdate();
+  };
   const thread = { session_id: owner.sessionId, thread_id: owner.threadId };
   const visible = input.resourcesVisible && active;
   const [markdownSource, setMarkdownSource] = useState(false);
@@ -119,9 +126,10 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   }, [tab, visible, owner.sessionId, input.selectedChangesetId, content.refreshSessionChanges]);
   useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'resources', workspaceId: owner.workspaceKey,
     sessionId: owner.sessionId, refresh: content.refreshSessionResources, onStatusChange: reportResourceStatus });
-  const openRuntime = (kind: 'terminal' | 'browser', id: string) => {
+  const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {
     const path = `${kind}://${id}`;
-    const base = { path, name: id, attachUrl: buildGatewayAttachUrl(kind, owner.workspaceKey, id, true, thread) };
+    const attachUrl = buildGatewayAttachUrl(kind, owner.workspaceKey, id, true, thread);
+    const base = { path, name: id, attachUrl: kind === 'browser' && created ? `${attachUrl}#follow-window` : attachUrl };
     setBrowserMaximized(false);
     setPreview(kind === 'terminal' ? { ...base, previewType: kind, terminalId: id } : { ...base, previewType: kind, browserId: id });
     input.resourceTab = 'connections'; onUpdate();
@@ -150,16 +158,18 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
       onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, thread, groupId)
         .then(opened => { if (opened) setPreview(current => current === browser ? null : current); })
         .catch((cause: unknown) => onError(String(cause)))}
-      browserView={{ maximized: browserMaximized, onAction: action => {
-        if (action === 'return') { setBrowserMaximized(false); setPreview(null); }
-        if (action === 'maximize') setBrowserMaximized(value => !value);
-      } }} /> : null}
+      browserView={{ maximized: browserMaximized, resourceTabs,
+        onToggleMaximized: () => setBrowserMaximized(value => !value),
+        onSelectResourceTab: value => {
+          focusResourceTab.current = true;
+          setBrowserMaximized(false);
+          if (value === 'resources') setPreview(null);
+          selectTab(value);
+        } }} /> : null}
   </div>;
   return <div className="native-thread-resources" hidden={!input.resourcesVisible} style={{ flexGrow: ratio }}>
-    <WorkspaceEditorHeader auxiliaryTab={tab} tabOrder={order} onReorderAuxiliaryTabs={setOrder} onSelectAuxiliaryTab={value => {
-      input.resourceTab = value === 'goal' ? 'tasks' : value === 'resources' ? 'connections' : value;
-      onUpdate();
-    }} />
+    <WorkspaceEditorHeader auxiliaryTab={tab} tabOrder={order} focusSelectedTab={focusResourceTab.current}
+      onReorderAuxiliaryTabs={setOrder} onSelectAuxiliaryTab={selectTab} />
     {filePreviewVisible ? <button type="button" className="native-file-tree-back" onClick={() => filePreview.setVisible(false)}>
       <span className="codicon codicon-arrow-left" aria-hidden="true" />{t('workspace.preview.backToTree')}
     </button> : null}
@@ -226,7 +236,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
           placeholder={t('thread.archive.searchThreads')} value={filter} maxLength={512}
           onChange={event => setFilter(event.currentTarget.value)} />
         {archive.error ? <div className="panel-feedback" role="alert">{archive.error}
-          <button type="button" onClick={() => void archive.read()}>{t('thread.archive.retry')}</button>
+          <button type="button" className="button-with-icon bt-error-action" onClick={() => void archive.read()}>{t('thread.archive.retry')}</button>
         </div> : null}
         {archive.items.length === 0 && !archive.loading && !archive.error ? <div className="empty-state">
           {t(archiveScope && !query ? 'thread.archive.noThreads' : 'thread.archive.noMatches')}
@@ -301,7 +311,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
           const created = await createSessionConnection(0, owner.workspaceKey, target, kind, { width: 1120, height: 900 });
           const result = await content.refreshSessionResources(owner.sessionId, { force: true });
           if (result !== 'loaded') throw new Error(t('thread.resources.connectionRefreshIncomplete'));
-          openRuntime(created.kind, created.resourceId);
+          openRuntime(created.kind, created.resourceId, true);
         }} />} />
     </div>
   </div>;

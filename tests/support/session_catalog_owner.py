@@ -8,9 +8,9 @@ from pathlib import Path
 
 from app.core.path_utils import (
     SessionCatalogComponents,
-    build_session_catalog_components,
     catalog_provider_scope,
 )
+from app.core.session_catalog_components import build_session_catalog_components
 
 
 class FixtureCatalogOwner:

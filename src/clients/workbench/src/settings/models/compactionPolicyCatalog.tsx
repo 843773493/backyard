@@ -134,7 +134,7 @@ export function CompactionPolicyCatalog({ target }: Props) {
     </div>
 
     {!status && !failure && <p role="status">{t('compaction.catalog.loading')}</p>}
-    {failure && <p role="alert">{failure}</p>}
+    {failure && <p className="bt-error-notice" role="alert">{failure}</p>}
     {status && <>
       <dl className="compaction-policy-catalog-status">
         <div><dt>{t('compaction.catalog.source')}</dt><dd>{t(status.state.source === 'builtin'

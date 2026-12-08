@@ -17,10 +17,6 @@ from typing import TYPE_CHECKING
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_message_attachment_uri, parse_resource_uri
 from app.core.session_catalog_store import SessionCreationRecord
-from app.core.session_catalog_store.contracts import (
-    ForkCapturedPoint,
-    ForkSourceCaptureRecord,
-)
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -32,6 +28,10 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.session_catalog import (
+    ForkCapturedPoint,
+    ForkSourceCaptureRecord,
+)
 from app.schemas.internal_v2.session import (
     ForkItemSelector,
     SessionForkResourceSourceDTO,

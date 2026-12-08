@@ -20,9 +20,10 @@ from app.gateway.control.workspace_discovery import (
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.diagnostics import collect_gateway_diagnostics
 from app.gateway.federation import request_remote_gateway_management
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER, parse_target_gateway_id
+from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry, get_workspace_navigation_store
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.diagnostics import GatewayDiagnosticsDTO
 from app.schemas.gateway.search import GatewayWorkspaceDiscoveryResultsDTO
 from app.schemas.gateway_control import (

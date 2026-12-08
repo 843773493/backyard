@@ -18,7 +18,7 @@ import pytest
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.ports import principal_ref_for_gateway
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
     read_http_observations,

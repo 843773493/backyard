@@ -29,7 +29,7 @@ from app.core.session_control_thread_catalog.search import (
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.trace_middleware import require_current_gateway_id
-from app.gateway.federation.errors import FederationError
+from app.protocol.federation import FederationError
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import (
     WorkspaceSearchCapabilitiesDTO,
@@ -49,7 +49,7 @@ from app.services.business.session_turn_history.workspace_search import (
     WorkspaceMessageSearchCursorError,
 )
 from app.services.infrastructure.llm_request_log_reader import LLMRequestLogError
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (

@@ -16,9 +16,11 @@ from app.services.business.search.service import (
     SearchContractError,
     WorkspaceSearchService,
 )
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    navigation_deadline,
+)
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
-    navigation_deadline,
 )
 
 

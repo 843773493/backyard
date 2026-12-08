@@ -60,7 +60,7 @@
 .gateway-channel-empty { display: flex; align-items: center; flex-direction: column; padding: 40px 20px; text-align: center; gap: 12px; }
 .gateway-channel-empty > .codicon { font-size: 32px; color: var(--bt-text-muted); }
 .gateway-channel-empty p { color: var(--bt-text-muted); margin: 0; }
-.gateway-channel-error { color: var(--bt-status-danger); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.gateway-channel-error { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .gateway-channel-account > .gateway-channel-error, .gateway-channel-provider > .gateway-channel-error { margin: 0 16px 12px; }
 .gateway-channels :is(input, select), .gateway-channel-registration :is(input, select), .gateway-channel-binding-search { box-sizing: border-box; min-width: 0; padding: 6px 8px; font: inherit; border: 1px solid var(--bt-input-border, transparent); background: var(--bt-input-background); color: var(--bt-input-foreground); }
 .gateway-channels :is(input, select, button, summary):focus-visible, .gateway-channel-binding :is(input, summary):focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }

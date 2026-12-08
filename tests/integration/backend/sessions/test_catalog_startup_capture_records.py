@@ -11,7 +11,7 @@ import pytest
 
 from app.container import AppContainer
 from app.core.session_catalog_store import CatalogMaintenanceRequiredError
-from app.core.session_catalog_store.contracts import (
+from app.domain.session_catalog import (
     ForkCapturedPoint,
     ForkSourceCaptureRecord,
 )

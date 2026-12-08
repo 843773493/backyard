@@ -11,9 +11,9 @@ from app.core.path_utils import get_gateway_root
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.runtime.managed_backend import ManagedBackendOwner
 from app.gateway.service_types import GatewayServiceName
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 
 from .core import (
     RemoteGatewayReference,

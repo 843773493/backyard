@@ -486,10 +486,6 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   color: var(--bt-text-muted);
 }
 
-.chat-user-raw-error {
-  color: var(--bt-status-danger);
-}
-
 .chat-user-raw-details {
   max-width: min(80vw, 760px);
   margin-top: 8px;
@@ -1017,8 +1013,9 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   align-items: center;
   gap: 7px;
   min-height: 26px;
-  color: var(--bt-text-muted);
 }
+
+.chat-working { color: var(--bt-text-muted); }
 
 .chat-inline-cancelled {
   padding: 7px 9px;
@@ -1035,20 +1032,16 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 
 .chat-inline-activity {
   padding: 7px 9px;
-  border-left: 3px solid var(--bt-text-muted);
+}
+
+.chat-inline-activity:not(.bt-error-notice) {
+  border-inline-start: 3px solid var(--bt-text-muted);
   background: color-mix(in srgb, var(--bt-text-muted) 7%, transparent);
   color: var(--bt-text-muted);
 }
 
-.chat-inline-activity.is-failed,
-.chat-inline-activity.is-unknown {
-  border-left-color: var(--bt-status-danger);
-  background: var(--bt-status-danger-background);
-  color: var(--bt-status-danger);
-}
-
 .chat-inline-activity.is-completed {
-  border-left-color: var(--bt-status-success);
+  border-inline-start-color: var(--bt-status-success);
   color: var(--bt-status-success);
 }
 
@@ -1166,9 +1159,6 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 
 .chat-inline-error {
   padding: 7px 9px;
-  border-left: 3px solid var(--bt-status-danger);
-  background: var(--bt-status-danger-background);
-  color: var(--bt-status-danger);
   min-width: 0;
   overflow: hidden;
 }

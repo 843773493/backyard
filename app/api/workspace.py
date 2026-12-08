@@ -23,18 +23,12 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import forbidden_http_error, state_conflict_http_error
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.api.workspace_file_response import (
     WorkspaceFileResponse,
     file_operation_http_error,
 )
 from app.core.exceptions import ForbiddenError
-from app.core.failures import failure_detail, report_failure
+from app.core.failures import failure_detail, file_access_error_detail, report_failure
 from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import get_current_navigation_actor
@@ -43,6 +37,12 @@ from app.protocol.codecs.workspace_events import (
     file_change_batch_to_proto,
     sse_error_to_json,
     sse_error_to_proto,
+)
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
@@ -83,9 +83,6 @@ from app.services.infrastructure.workspace_files.browser_captures import (
 from app.services.infrastructure.workspace_files.events import (
     file_events,
     file_operation_events,
-)
-from app.services.infrastructure.workspace_files.filesystem import (
-    file_access_error_detail,
 )
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,

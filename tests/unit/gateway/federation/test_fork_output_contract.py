@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from app.gateway.federation.errors import FEDERATION_MALFORMED_FRAME, FederationError
+from app.protocol.federation import FEDERATION_MALFORMED_FRAME, FederationError
 from tests.contracts.api.test_session_fork_uri_contract import (
     INVALID_ADDRESSES,
 )

@@ -70,8 +70,8 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
         onChange: value => setRetention(value as 'thread' | 'workspace') },
     ])}
     <div className="panel-feedback">
-      {controller.error || notice ? <p role="alert">{[controller.error, notice].filter(Boolean).join("\n")}</p> : null}
-      {selectedId && !selected && !controller.loading ? <p role="alert">{t("bottom.browser.selectedMissing", selectedId)}</p> : null}
+      {controller.error || notice ? <p className="bt-error-notice" role="alert">{[controller.error, notice].filter(Boolean).join("\n")}</p> : null}
+      {selectedId && !selected && !controller.loading ? <p className="bt-error-notice" role="alert">{t("bottom.browser.selectedMissing", selectedId)}</p> : null}
       {selected?.retention_scope === "thread" && selected.status === "running" && selected.reconciliation_status === "verified" && !preview
         ? <p role="status">{t("bottom.browser.threadOnlyNotice")}</p> : null}
     </div>

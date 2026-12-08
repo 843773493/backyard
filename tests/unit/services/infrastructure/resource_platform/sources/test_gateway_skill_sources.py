@@ -37,6 +37,9 @@ from app.schemas.gateway.skill_sources import (
 )
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    ResourceFileOperationError,
+)
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservationChannel,
 )
@@ -45,9 +48,6 @@ from app.services.infrastructure.resource_platform.observation.source_update_pol
 )
 from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
     GatewaySkillSources,
-)
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
-    ResourceFileOperationError,
 )
 from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
     gateway_skill_revision,

@@ -19,7 +19,6 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.core.session_catalog_store import SessionCreationRecord
-from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
 from app.core.session_catalog_store.creation_envelope import (
     compute_session_creation_preimage_hash,
 )
@@ -31,6 +30,7 @@ from app.core.sqlite_state import sqlite_file_uri
 from app.core.thread_creation import compute_thread_creation_preimage_hash
 from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.internal_v2.session import (
     SessionForkRequest,
     SessionForkResourceChoice,

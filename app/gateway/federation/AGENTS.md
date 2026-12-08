@@ -19,9 +19,10 @@ federation/
 ├── policy.py                      federation capability 策略快照
 ├── ports.py + workspace_port.py   RPC 依赖协议及本地工作区查询/执行端口
 ├── skill_sources.py               通过已登记 channel 读取 Workspace Skill owner
-├── store.py + schema.sql          replay registry、channel、route hint 持久化
-└── errors.py                      稳定联邦错误码与异常映射
+└── store.py + schema.sql          replay registry、channel、route hint 持久化
 ```
+
+稳定联邦错误码与关闭码使用 `app/protocol/federation.py`；Backend 客户端不导入联邦运行时。
 
 `rpc.py` 是共享 channel 与授权状态的协调 owner；hub/spoke 的路径差异留在同一
 dispatch 流程中，纯帧、载荷、grant 和策略规则分别归上面的专用模块。不要按

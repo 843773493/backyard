@@ -10,10 +10,6 @@ from dataclasses import fields
 from pathlib import Path
 
 from app.core.file_permissions import restrict_private_path_access
-from app.core.session_catalog_store.contracts import (
-    ForkCapturedPoint,
-    ForkSourceCaptureRecord,
-)
 from app.core.session_catalog_store.fork_source_capture import (
     _validate_capture_identity,
 )
@@ -23,6 +19,10 @@ from app.core.session_catalog_store.sqlite_integrity import (
     verify_catalog_sqlite_integrity,
 )
 from app.core.sqlite_state import load_sql, sqlite_file_uri
+from app.domain.session_catalog import (
+    ForkCapturedPoint,
+    ForkSourceCaptureRecord,
+)
 
 
 def _freeze_old_point(request_json: str, preimage_hash: str, snapshot_hash: str | None, marker_hash: str | None) -> str:

@@ -20,11 +20,6 @@ from fastapi.responses import StreamingResponse
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.async_channel import run_channel
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.federation.policy import (
@@ -46,6 +41,11 @@ from app.gateway.server.service_plugin_proxy import (
     _watch_access,
     plugin_events_response,
     plugin_gateway_route,
+)
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    encode_event,
+    stream_events_with_heartbeat,
 )
 from app.schemas.gateway.plugin_commands import (
     PluginCommandCallRequest,

@@ -6,7 +6,7 @@ from functools import partial
 
 from pydantic import BaseModel
 
-from app.api.stream_heartbeat import stream_with_heartbeat
+from app.protocol.stream_heartbeat import stream_with_heartbeat
 
 EVENT_MEDIA_TYPE = "application/x-ndjson"
 EVENT_HEARTBEAT_INTERVAL_SECONDS = 15.0

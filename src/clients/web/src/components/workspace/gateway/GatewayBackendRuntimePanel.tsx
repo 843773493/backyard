@@ -69,7 +69,7 @@ export default function GatewayBackendRuntimePanel({
     finally { setActionBusy(false); }
   };
   return <section aria-label={t("gateway.runtime.section")}>
-    {actionError ? <div className="gateway-console-alert failure-summary" role="alert">{failureSummary(actionError)}</div> : null}
+    {actionError ? <div className="gateway-console-alert failure-summary bt-error-notice" role="alert">{failureSummary(actionError)}</div> : null}
     {visibleGroups.map((runtimeGroup) => {
       const {
         groupKey,

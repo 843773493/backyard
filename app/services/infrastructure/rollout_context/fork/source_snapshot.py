@@ -14,9 +14,9 @@ from pathlib import Path
 
 from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.file_permissions import restrict_private_path_access
-from app.core.session_catalog_store.contracts import ForkCapturedPoint
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.sqlite_state import sqlite_file_uri
+from app.domain.session_catalog import ForkCapturedPoint
 from app.services.infrastructure.attachment_blob_catalog.records import (
     ForkAttachmentDirectorySnapshot,
     ForkAttachmentSnapshot,

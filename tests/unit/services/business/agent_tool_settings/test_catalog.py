@@ -12,10 +12,10 @@ from langchain_core.tools import StructuredTool
 
 from app.agents.model_tool_schema import export_model_tool_json_schema
 from app.agents.policy.tool_capability import metadata_for_tool
-from app.agents.policy.tool_groups import DEBUGGING_TOOL_NAMES
 from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
 )
+from app.domain.tool_ids import DEBUGGING_TOOL_NAMES
 from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
 from app.services.infrastructure.mcp.catalog_owner import McpCatalogPublication
 from app.services.infrastructure.mcp.tool_definitions import definition_from_tool

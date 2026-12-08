@@ -343,7 +343,7 @@ export default function NodeDebugPanel({
       </div>
       <div className="node-debug-action-notice-slot" aria-live="polite">
         {localNotice ? (
-          <div className="debug-error" role="alert" title={localNotice}>{localNotice}</div>
+          <div className="debug-error bt-error-notice" role="alert" title={localNotice}>{localNotice}</div>
         ) : null}
       </div>
 
@@ -461,13 +461,13 @@ export default function NodeDebugPanel({
         />
       ) : null}
 
-      {state?.error_message ? <div className="debug-error failure-summary" role="alert">{failureSummary(state.error_message)}</div> : null}
+      {state?.error_message ? <div className="debug-error failure-summary bt-error-notice" role="alert">{failureSummary(state.error_message)}</div> : null}
       {state?.requires_restart ? (
         <div className="debug-warning" role="status">
             {t("debug.panel.sourceChanged", (state.source_changed_paths ?? []).join(", "))}
         </div>
       ) : null}
-      {error ? <div className="debug-error failure-summary" role="alert">{failureSummary(error)}</div> : null}
+      {error ? <div className="debug-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
     </section>
   );
 }

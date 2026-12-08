@@ -62,7 +62,8 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from app.core.path_utils import build_session_catalog_components, catalog_provider_scope
+from app.core.path_utils import catalog_provider_scope
+from app.core.session_catalog_components import build_session_catalog_components
 from app.core.phase_observer import bind_phase_observer
 from app.core.session_control_store import SessionControlStore
 from app.core.workspace_identity import read_workspace_id

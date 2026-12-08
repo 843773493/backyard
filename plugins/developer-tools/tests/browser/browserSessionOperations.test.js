@@ -484,6 +484,33 @@ describe("浏览器资源生命周期错误归属", () => {
 });
 
 describe("浏览器统一操作队列", () => {
+  test("只有当前观看连接可以跟随容器，交接后拒绝旧连接与迟到尺寸", async () => {
+    const { browser, cdpCalls } = liveSession();
+    const first = { frameDeliveryPaused: false };
+    const second = { frameDeliveryPaused: false };
+    for (const client of [first, second]) {
+      browser.clients.add(client);
+      browser.transports.set(client, { transportOwnerRevision: 1 });
+    }
+    // 本用例验证共享视口的 owner 与真实设备设置，不发起 mock 帧编码。
+    browser.captureCurrentPageFrame = async () => undefined;
+
+    expect(browser.snapshot().follow_window).toBeNull();
+    await expect(browser.changeViewportPresentation(second, { action: "initialize", width: 700, height: 800 }))
+      .rejects.toThrow("只观看画面");
+    await browser.changeViewportPresentation(first, { action: "initialize", width: 900, height: 650 });
+    expect(browser.snapshot()).toMatchObject({ follow_window: true, viewport: { width: 900, height: 650 } });
+    await browser.detachClient(first);
+    await expect(browser.changeViewportPresentation(first, { action: "resize", width: 700, height: 800 }))
+      .rejects.toThrow("只观看画面");
+    await browser.changeViewportPresentation(second, { action: "resize", width: 1000, height: 600 });
+    expect(cdpCalls.filter(call => call.method === "Emulation.setDeviceMetricsOverride").at(-1).params)
+      .toMatchObject({ width: 1000, height: 600 });
+    await browser.setViewport(1120, 900, second);
+    await browser.changeViewportPresentation(second, { action: "resize", width: 800, height: 700 });
+    expect(browser.snapshot()).toMatchObject({ follow_window: false, viewport: { width: 1120, height: 900 } });
+  });
+
   test.each([false, true])("冻结中途失败只有已核实恢复才能保留 verified: rollback_failed=%s", async (rollbackFailed) => {
     const { browser, persisted, states } = transitionSession((pageId, method, params) => {
       if (pageId === "page_second" && method === "Emulation.setScriptExecutionDisabled" && params.value) {

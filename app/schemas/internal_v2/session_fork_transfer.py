@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.resource_uri import parse_resource_uri
-from app.core.session_catalog_store.contracts import (
+from app.domain.session_catalog import (
     ForkCapturedPoint,
     ForkSourceCaptureRecord,
     SessionGenerationOriginDTO,

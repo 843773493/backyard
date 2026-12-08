@@ -1,6 +1,6 @@
 from functools import partial
 
-from app.api.stream_heartbeat import stream_with_heartbeat
+from app.protocol.stream_heartbeat import stream_with_heartbeat
 
 # 有限搜索／模型测试流的 SSE 心跳；常驻事件使用 event_stream。
 SSE_HEARTBEAT_INTERVAL_SECONDS = 15.0

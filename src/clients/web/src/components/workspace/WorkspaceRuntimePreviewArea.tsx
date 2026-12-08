@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { WorkspacePreviewTab } from "./WorkspaceFilePreviewArea";
+import type { WorkspaceAuxiliaryTab } from "./WorkspaceAuxiliaryPanel";
 import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
 
@@ -9,14 +10,17 @@ export type WorkspaceRuntimePreviewTab = Extract<
   { previewType: "terminal" | "browser" }
 >;
 
-export type BrowserViewAction = "return" | "maximize";
-
 interface WorkspaceRuntimePreviewAreaProps {
   tab: WorkspaceRuntimePreviewTab | null;
   onClose: () => Promise<void>;
   extensionWindow?: boolean;
   browserChrome?: "editor";
-  browserView?: { maximized: boolean; onAction: (action: BrowserViewAction) => void };
+  browserView?: {
+    maximized: boolean;
+    resourceTabs: ReadonlyArray<{ tab: WorkspaceAuxiliaryTab; label: string; icon: string }>;
+    onSelectResourceTab: (tab: WorkspaceAuxiliaryTab) => void;
+    onToggleMaximized: () => void;
+  };
   onOpenBrowserEditor?: () => void;
   onBrowseBrowserCaptures?: () => void;
   onChooseBrowserHtml?: () => Promise<string | undefined>;
@@ -49,15 +53,15 @@ export default function WorkspaceRuntimePreviewArea({
     frame.current.contentWindow?.postMessage({
       type: "boxteam.browser.presentation",
       browserId,
-      session: Boolean(view),
       maximized: view?.maximized,
+      resourceMenu: view ? { label: t("thread.host.toggleResources"), tabs: view.resourceTabs } : undefined,
       canOpenEditor: Boolean(hostActions.current.onOpenBrowserEditor),
       canOpenHtml: Boolean(hostActions.current.onChooseBrowserHtml),
       canBrowseCaptures: Boolean(hostActions.current.onBrowseBrowserCaptures),
     }, target.origin);
   };
   useResourceAppearance(frame, expanded ? tab?.attachUrl ?? null : null, tab?.previewType ?? "terminal", sendPresentation);
-  useEffect(sendPresentation, [expanded, browserView?.maximized, browserId, tab?.attachUrl, Boolean(onOpenBrowserEditor), Boolean(onChooseBrowserHtml), Boolean(onBrowseBrowserCaptures)]);
+  useEffect(sendPresentation, [expanded, browserView?.maximized, browserView?.resourceTabs, browserId, tab?.attachUrl, Boolean(onOpenBrowserEditor), Boolean(onChooseBrowserHtml), Boolean(onBrowseBrowserCaptures)]);
   useEffect(() => {
     const node = frame.current;
     const host = node?.ownerDocument.defaultView;
@@ -65,7 +69,7 @@ export default function WorkspaceRuntimePreviewArea({
     const origin = new URL(tab.attachUrl, node.ownerDocument.baseURI).origin;
     const receive = (event: MessageEvent) => {
       if (event.source !== node.contentWindow || event.origin !== origin || frame.current !== node) return;
-      const { type, browserId: targetId, action } = event.data ?? {};
+      const { type, browserId: targetId, action, resourceTab } = event.data ?? {};
       if (type !== "boxteam.browser.presentation.action" || targetId !== browserId) return;
       if (action === "chooseHtml" && hostActions.current.onChooseBrowserHtml) {
         const reply = (data: { uri?: string; error?: string }) => {
@@ -76,7 +80,12 @@ export default function WorkspaceRuntimePreviewArea({
         void hostActions.current.onChooseBrowserHtml().then(uri => reply({ uri }), (error: unknown) => reply({ error: String(error) }));
         return;
       }
-      if (action === "return" || action === "maximize") browserViewRef.current?.onAction(action);
+      if (action === "selectResourceTab") {
+        const view = browserViewRef.current;
+        const option = view?.resourceTabs.find(option => option.tab === resourceTab);
+        if (option) view?.onSelectResourceTab(option.tab);
+      }
+      else if (action === "maximize") browserViewRef.current?.onToggleMaximized();
       else if (action === "openEditor") hostActions.current.onOpenBrowserEditor?.();
       else if (action === "browseCaptures") hostActions.current.onBrowseBrowserCaptures?.();
     };

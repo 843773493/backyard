@@ -150,6 +150,18 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
 			// code that does "instanceof HTMLElement" etc.
 			throw new Error('Not allowed to create elements in child window JavaScript context. Always use the main window so that "xyz instanceof HTMLElement" continues to work.');
 		};`, 'auxiliaryWindow.document.createElement = mainWindow.document.createElement.bind(mainWindow.document);');
+      // 原生窗口类仍从宿主同步；外观由当前窗口投影，不能被主窗口下一次切焦或切主题冲掉。
+      contents = replaceOnce(contents, "disposables.add(trackAttributes(this.layoutService.mainContainer, container, ['class'])); // only class attribute", `
+        const mainContainer = this.layoutService.mainContainer;
+        const ownsAppearance = (name: string) => name.startsWith('boxteam-theme-') ||
+          name === 'boxteam-plugin-theme' || name === 'boxteam-accessible-colors';
+        const syncClasses = () => {
+          const next = [...Array.from(mainContainer.classList).filter(name => !ownsAppearance(name)),
+            ...Array.from(container.classList).filter(ownsAppearance)].join(' ');
+          if (container.className !== next) container.className = next;
+        };
+        syncClasses();
+        disposables.add(sharedMutationObserver.observe(mainContainer, disposables, { attributes: true, attributeFilter: ['class'] })(syncClasses));`);
     }
     if (path === join(upstream, 'src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts')) {
       // 原生控制区所在的扩展窗口也需要共享标题栏承载背景并避让按钮。

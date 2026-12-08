@@ -70,12 +70,12 @@ export default function AgentStatePanel({
         </div>
       ) : null}
       {invalidLines.length > 0 ? (
-        <div className="agent-state-invalid-lines" role="alert">
+        <div className="agent-state-invalid-lines bt-error-notice" role="alert">
           <strong>
             {t("inspection.state.invalidLines", formatNumber(invalidLines.length))}
           </strong>
           <details>
-            <summary>{t("inspection.state.invalidDetails")}</summary>
+            <summary className="bt-error-action">{t("inspection.state.invalidDetails")}</summary>
             {invalidLines.map((line) => (
               <code key={line.lineNumber}>{agentStateInvalidLineNote(line)}</code>
             ))}

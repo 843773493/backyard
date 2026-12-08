@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, cast
 import httpx
 from boxteam_plugin_sdk.logging import RuntimeLoggingApply, RuntimeLoggingStatus
 
-from app.gateway.auth import get_gateway_local_token
+from app.core.gateway_credentials import get_gateway_local_token
 from app.gateway.config.values import GatewayConfig
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.registry import GatewayWorkspaceRegistry

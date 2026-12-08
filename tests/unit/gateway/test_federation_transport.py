@@ -6,15 +6,15 @@ import pytest
 from websockets.exceptions import ConnectionClosed
 
 from app.gateway.federation.channel import ChannelHandshake, FederationChannelSession
-from app.gateway.federation.errors import (
-    FEDERATION_CHANNEL_CLOSED,
-    FEDERATION_MALFORMED_FRAME,
-    FederationError,
-)
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.transport import (
     FastApiWebSocketTransport,
     WebSocketsClientTransport,
+)
+from app.protocol.federation import (
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_MALFORMED_FRAME,
+    FederationError,
 )
 
 

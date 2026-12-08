@@ -221,7 +221,6 @@
 .child-thread-turn,
 .child-thread-report { padding: 8px 0; border-bottom: var(--bt-surface-border); }
 .child-thread-user { margin-bottom: 10px; }
-.child-thread-error { color: var(--bt-status-danger); overflow-wrap: anywhere; }
 .child-thread-conversation form { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .child-thread-conversation textarea {
   box-sizing: border-box;

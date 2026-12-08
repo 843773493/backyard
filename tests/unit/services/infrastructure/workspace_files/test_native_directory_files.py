@@ -25,11 +25,11 @@ from app.api.deps import get_workspace_service, verify_local_token
 from app.api.workspace_file_transfers import router as file_transfer_router
 from app.core import failures
 from app.core.exceptions import ForbiddenError
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes import native_directories

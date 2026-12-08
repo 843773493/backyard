@@ -205,11 +205,11 @@ export default function GoalManagerCard({
       ) : null}
 
       {operationError ? (
-        <div className="goal-manager-error" role="alert">
+        <div className="goal-manager-error bt-error-notice" role="alert">
           {t("goal.manager.failed", operationError)}
         </div>
       ) : error ? (
-        <div className="goal-manager-error" role="alert">
+        <div className="goal-manager-error bt-error-notice" role="alert">
           {t("goal.manager.syncFailed", error)}
         </div>
       ) : null}

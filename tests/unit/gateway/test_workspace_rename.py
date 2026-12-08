@@ -6,8 +6,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.config import GatewayConfig
 from app.gateway.main import app
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget

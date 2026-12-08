@@ -49,8 +49,8 @@ if TYPE_CHECKING:
 
     from app.abstractions.session_context import SessionForkTransportProtocol
     from app.core.session_catalog_store import SessionCreationRecord
-    from app.core.session_catalog_store.contracts import ForkSourceCaptureRecord
     from app.core.session_catalog_store.workspace_copy import CopyCatalogEntry
+    from app.domain.session_catalog import ForkSourceCaptureRecord
     from app.services.business.session_service import SessionService
     from app.services.infrastructure.rollout_context.checkpoint.fork_owner import (
         CheckpointForkOwner,

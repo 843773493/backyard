@@ -244,15 +244,10 @@
   font: inherit;
 }
 
-.session-resource-state,
-.session-resource-error {
+.session-resource-state {
   padding: 5px 12px 5px 30px;
   color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
-}
-
-.session-resource-error {
-  color: var(--bt-status-danger);
 }
 
 .session-resource-workspace-meta {
@@ -280,10 +275,7 @@
   gap: 4px;
   margin: 3px 8px 6px 30px;
   padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--bt-status-danger) 24%, transparent);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--bt-status-danger) 6%, transparent);
-  color: var(--bt-text-primary);
   font-size: var(--bt-font-size);
   line-height: var(--bt-line-height);
 }
@@ -292,36 +284,11 @@
   margin-left: 8px;
 }
 
-.session-resource-error-card > strong {
-  color: var(--bt-status-danger);
-  font-size: var(--bt-font-size);
-}
-
-.session-resource-error-card > span {
-  color: var(--bt-text-muted);
-}
-
 .session-resource-error-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
   margin-top: 2px;
-}
-
-.session-resource-error-actions button {
-  min-height: 24px;
-  padding: 2px 7px;
-  border: 1px solid var(--bt-button-border);
-  border-radius: 4px;
-  background: var(--bt-button-secondary-background);
-  color: var(--bt-button-secondary-foreground);
-  cursor: pointer;
-  font: inherit;
-}
-
-.session-resource-error-actions button:disabled {
-  cursor: wait;
-  opacity: 0.6;
 }
 
 .session-resource-load-more {

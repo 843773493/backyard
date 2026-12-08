@@ -228,7 +228,7 @@ export default function GatewayDirectoryPicker({
         </label>
       </div>
 
-      {error ? <div className="workspace-dialog-error workspace-add-error" role="alert">
+      {error ? <div className="workspace-dialog-error workspace-add-error bt-error-notice" role="alert">
         {errorSummary(error)}
       </div> : null}
 

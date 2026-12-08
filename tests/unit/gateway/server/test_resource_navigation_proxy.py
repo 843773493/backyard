@@ -13,14 +13,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_gateway_root
 from app.core.resource_uri import parse_resource_uri
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.federation.errors import FederationError
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
     WorkspaceIdentityConflictError,
@@ -29,12 +27,12 @@ from app.gateway.registry import (
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.resource_navigation import router as navigation_router
 from app.gateway.server.workspace_proxy import router
+from app.protocol.federation import FederationError
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationResultDTO
-from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
-    qualify_navigation_result,
-)
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
+    qualify_navigation_result,
 )
 
 WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"

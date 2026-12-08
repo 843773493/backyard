@@ -19,7 +19,7 @@
 .service-plugin-package-list .extension-list-item > .details > .header-container { flex: 0 0 20px; }
 .service-plugin-package-list .extension-list-item > .details > .description { flex: 0 0 18px; line-height: 18px; }
 .service-plugin-package-list .extension-list-item > .details > .footer { flex: 0 0 24px; padding-top: 0; }
-.service-plugin-package-list [data-plugin-runtime-error]:not([hidden]) { display: block; flex: 0 0 18px; line-height: 18px; padding-inline: 6px 8px; border-inline-start: 2px solid var(--bt-status-danger); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.service-plugin-package-list [data-plugin-runtime-error]:not([hidden]) { display: block; flex: 0 0 18px; line-height: 18px; padding-inline: 6px 8px; background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .service-plugin-package-list .publisher-name { font-size: 12px; color: var(--vscode-descriptionForeground); }
 .service-plugin-editor {
   container-type: inline-size;
@@ -41,10 +41,8 @@
 .service-plugin-document pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bt-code-background); padding: 12px; }
 .service-plugin-owner { color: var(--bt-reading-muted); overflow-wrap: anywhere; }
 .service-plugin-document .monaco-button { width: fit-content; }
-.service-plugin-document [role=alert] { border-inline-start: 2px solid var(--bt-status-danger); padding-inline-start: 8px; }
+.service-plugin-document [role=alert] { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding-inline-start: 8px; }
 
-.service-plugin-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 40%; overflow: auto; padding: 6px 8px; background: var(--bt-reading-background); border: 1px solid var(--bt-overlay-border); border-inline-start: 2px solid var(--bt-status-danger); color: var(--bt-reading-foreground); font-size: 12px; overflow-wrap: anywhere; }
+.service-plugin-feedback { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 40%; overflow: auto; padding: 6px 8px; background: var(--bt-error-background); border: 1px solid currentColor; border-inline-start: 2px solid currentColor; color: var(--bt-error-foreground); font-size: 12px; overflow-wrap: anywhere; }
 .service-plugin-feedback > span { display: block; }
-.service-plugin-feedback > button { margin: 4px 6px 0 0; padding: 3px 6px; border: 1px solid var(--bt-button-secondary-border); color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background); font: inherit; cursor: pointer; }
-.service-plugin-feedback > button:hover { background: var(--bt-button-secondary-hover-background); }
-.service-plugin-feedback > button:focus-visible { outline: 1px solid var(--bt-focus-border); }
+.service-plugin-feedback > button { margin: 4px 6px 0 0; padding: 3px 6px; border: 1px solid currentColor; font: inherit; cursor: pointer; }

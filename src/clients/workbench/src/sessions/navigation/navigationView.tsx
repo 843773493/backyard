@@ -362,7 +362,7 @@ function ArchivedSessionList({ target, revision, onOpen, onRestore, onDelete }: 
       placeholder={t('thread.archive.searchSessions')} value={archiveFilter} maxLength={512}
       onChange={event => setArchiveFilter(event.currentTarget.value)} />
     {archive.loading && archive.items.length === 0 ? <p role="status">{t('thread.archive.loadingSessions')}</p> : null}
-    {archive.error ? <p role="alert">{archive.error} <button type="button" onClick={() => void archive.read()}>{t('thread.archive.retry')}</button></p> : null}
+    {archive.error ? <p className="bt-error-notice" role="alert">{archive.error} <button type="button" className="button-with-icon bt-error-action" onClick={() => void archive.read()}>{t('thread.archive.retry')}</button></p> : null}
     {!archive.loading && !archive.error && archive.items.length === 0 ? <p>{t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')}</p> : null}
     {archive.items.map(item => <div className="archive-session-row row-with-actions" key={item.node_id}>
       <button type="button" className="button-with-icon" title={[

@@ -7,14 +7,12 @@ import base64
 import codecs
 import hashlib
 import json
-import math
 import mimetypes
 import os
 import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
-from contextvars import ContextVar
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -27,7 +25,7 @@ from app.abstractions.resource_file_content import ResourceFileReader
 from app.core.atomic_fs import native_io_path
 from app.core.distribution_identity import load_distribution_id
 from app.core.exceptions import ForbiddenError
-from app.core.failures import public_failure_message
+from app.core.failures import file_access, public_failure_message
 from app.core.fuzzy import is_subsequence
 from app.core.path_utils import is_resource_uri_input
 from app.core.resource_uri import (
@@ -49,6 +47,12 @@ from app.schemas.internal_v2.skill_sources import (
     LocalSkillMetadataDTO,
     LocalSkillsMetadataDTO,
 )
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    ResourceFileOperationError,
+    _navigation_cancelled,
+    check_navigation_deadline,
+    navigation_deadline,
+)
 from app.services.infrastructure.resource_platform.sources.resource_search_ignore import (
     IgnorePatternError,
     IgnoreScope,
@@ -61,8 +65,6 @@ from app.services.infrastructure.resource_platform.virtual_resources.resolver im
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
     ResolutionContext,
 )
-from app.services.infrastructure.workspace_files.filesystem import file_access
-from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 
 if TYPE_CHECKING:
     from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
@@ -71,6 +73,7 @@ if TYPE_CHECKING:
     from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
         GatewaySkillSources,
     )
+    from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 
 
 # 保留既有 read_file 媒体集合；未知扩展名仍是严格文本，不猜测非 UTF-8 数据。
@@ -81,7 +84,6 @@ _MEDIA_EXTENSIONS = {
     **dict.fromkeys((".pdf", ".ppt", ".pptx"), "file"),
 }
 _DEFAULT_SEARCH_OPTIONS = ResourceNavigationSearchOptions()
-_navigation_cancelled: ContextVar[Event | None] = ContextVar("resource_navigation_cancelled", default=None)
 
 
 class FileObservation(NamedTuple):
@@ -109,45 +111,6 @@ def _resolve_path(path: Path) -> Path:
         return path.resolve()
     except RuntimeError as error:
         raise ResourceUriResolveError("capability_denied", "资源路径包含符号链接循环") from error
-
-
-class ResourceFileOperationError(ValueError):
-    """文件执行失败与 URI grammar/归属解析失败保持独立错误域。"""
-
-    def __init__(self, code: str, message: str, *, reason: str) -> None:
-        super().__init__(message)
-        self.code, self.reason = code, reason
-
-    def detail(self) -> dict[str, object]:
-        return {"owner": "resource_file_operations", "code": self.code,
-                "reason": self.reason, "message": str(self)}
-
-
-NAVIGATION_DEADLINE_HEADER = "X-BoxTeam-Resource-Navigation-Deadline"
-
-
-def navigation_deadline(
-    request: ResourceNavigationBudget, *, deadline: float | None = None,
-    deadline_at: str | float | None = None,
-) -> float:
-    """查询限制不随路由改变；执行期限只能扣减，跨进程复用联邦 UTC 期限语义。"""
-    now = time.monotonic()
-    effective = min(now + request.timeout_ms / 1000, deadline) if deadline is not None else now + request.timeout_ms / 1000
-    if deadline_at is not None:
-        try:
-            timestamp = float(deadline_at)
-            if not math.isfinite(timestamp):
-                raise ValueError
-        except (ValueError, TypeError) as error:
-            raise ResourceFileOperationError("execution_failed", "文件导航执行期限无效", reason="invalid_deadline") from error
-        effective = min(effective, now + (timestamp - time.time()))
-    ResourceNavigation._check_deadline(effective)
-    return effective
-
-
-def navigation_deadline_at(deadline: float) -> float:
-    ResourceNavigation._check_deadline(deadline)
-    return time.time() + (deadline - time.monotonic())
 
 
 class ResourceNavigation:
@@ -195,7 +158,7 @@ class ResourceNavigation:
             raise ResourceFileOperationError("output_limit_exceeded", "文件导航超过本次总期限", reason="deadline") from error
 
     def _local_skill_metadata(self, budget: ResourceNavigationBudget, deadline: float) -> LocalSkillsMetadataDTO:
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         if self._workspace_root is None or self._workspace_id is None:
             raise ResourceUriResolveError("unknown_resource", "此 owner 未公布工作区本地 Skill 根")
         collection = self._skill_collection("workspace")
@@ -209,7 +172,7 @@ class ResourceNavigation:
         result_bytes = len(result.model_dump_json().encode("utf-8"))
         with os.scandir(collection) as children:
             for scanned, child in enumerate(children, 1):
-                self._check_deadline(deadline)
+                check_navigation_deadline(deadline)
                 if scanned > budget.scan_limit:
                     raise ResourceFileOperationError("output_limit_exceeded", "目录扫描达到本次节点上限", reason="scan_limit")
                 package = collection / child.name
@@ -237,7 +200,7 @@ class ResourceNavigation:
         self._skill_collection("workspace")
         if self._stat(collection) != before:
             raise ResourceFileOperationError("execution_failed", "目录在枚举期间改变，请重新读取", reason="directory_changed")
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result.model_copy(update={"entries": tuple(sorted(entries, key=lambda entry: entry.name))})
 
     def input_uri(self, value: str) -> str:
@@ -343,7 +306,7 @@ class ResourceNavigation:
         gateway_id: str, deadline: float,
         artifact_reader: ResourceFileReader | None = None,
     ) -> ResourceNavigationResultDTO:
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         options = request.search_options or _DEFAULT_SEARCH_OPTIONS
         if (options.excluded_resource_uris or options.excluded_subtree_uris) and (
             parsed.session_artifact_kind is not None or (parsed.kind == "skills" and parsed.tail_segments[0].startswith("http_"))
@@ -456,7 +419,7 @@ class ResourceNavigation:
             if (message := public_failure_message(error)) is None:
                 raise
             raise ResourceUriResolveError("capability_denied", message) from error
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         if request.operation == "describe":
             return self._response(ResourceNavigationResultDTO(node=node), request, deadline)
         mime_type = owned.content_type
@@ -492,7 +455,7 @@ class ResourceNavigation:
         query_parts, query_entry = _entry_identity(root.joinpath(*parsed.tail_segments[1:]), query_path)
         excluded: set[FileEntryIdentity] = set()
         for uri in uris:
-            ResourceNavigation._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             target = parse_resource_uri(uri, local_gateway_id=gateway_id)
             if (target.scope, target.scope_id, target.kind, target.gateway_authority) != (
                 parsed.scope, parsed.scope_id, parsed.kind, parsed.gateway_authority,
@@ -520,7 +483,7 @@ class ResourceNavigation:
         index = 0
         fuzzy_query = request.query.casefold() if request.search_mode == "fuzzy" and request.query is not None else ""
         for child, child_path, metadata, identity in candidates:
-            self._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             is_file = stat.S_ISREG(metadata.stat[2])
             if request.search_options is not None and request.search_options.files_only and not is_file:
                 continue
@@ -565,7 +528,7 @@ class ResourceNavigation:
         observed = before if before is not None else self._stat(path)
         with path.open("rb") as stream:
             data = stream.read(maximum + 1)
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         if self._stat(path) != observed:
             raise ResourceFileOperationError("execution_failed", "文件在读取期间改变，请重新读取", reason="file_changed")
         return data
@@ -574,7 +537,7 @@ class ResourceNavigation:
         self, data: bytes, node: ResourceNavigationNodeDTO, request: ResourceNavigationRequest, deadline: float,
         *, media_type: str | None, mime_type: str,
     ) -> ResourceNavigationResultDTO:
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         truncated = len(data) > request.max_bytes
         if media_type is not None:
             if truncated:
@@ -609,7 +572,7 @@ class ResourceNavigation:
             # JSON 转义计入总响应，只裁完整字符并披露截断。
             low, high = 0, len(content)
             while low < high:
-                self._check_deadline(deadline)
+                check_navigation_deadline(deadline)
                 middle = (low + high + 1) // 2
                 candidate = result.model_copy(update={"content": content[:middle], "truncated": True,
                                                      "truncation_reason": "response_byte_limit"})
@@ -636,7 +599,7 @@ class ResourceNavigation:
             candidate = root.joinpath(*parts)
             if not candidate.exists() and not candidate.is_symlink():
                 return None
-            self._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             file = self._contained(root, parts, parsed, is_private)
             before = self._stat(file)
             if not stat.S_ISREG(before[2]):
@@ -651,7 +614,7 @@ class ResourceNavigation:
                 raise ResourceFileOperationError("invalid_encoding", "ignore 规则不是有效 UTF-8", reason="ignore_utf8") from error
 
         while pending:
-            self._check_deadline(deadline)
+            check_navigation_deadline(deadline)
             relative, scope = pending.pop()
             directory = self._contained(root, relative, parsed, is_private)
             if directory in visited:
@@ -667,7 +630,7 @@ class ResourceNavigation:
             # Path.iterdir 在部分 Python 版本会先调用 listdir；scandir 才真正逐项消费。
             with os.scandir(directory) as children_stream:
                 for child in children_stream:
-                    self._check_deadline(deadline)
+                    check_navigation_deadline(deadline)
                     scanned += 1
                     if scanned > request.scan_limit:
                         raise ResourceFileOperationError("output_limit_exceeded", "目录扫描达到本次节点上限，请缩小目标范围", reason="scan_limit")
@@ -675,7 +638,7 @@ class ResourceNavigation:
             if directory.stat().st_mtime_ns != before:
                 raise ResourceFileOperationError("execution_failed", "目录在枚举期间改变，请重新读取", reason="directory_changed")
             for child in sorted(bounded_children, key=lambda item: item.name):
-                self._check_deadline(deadline)
+                check_navigation_deadline(deadline)
                 child_parts = (*relative, child.name)
                 uri = resource_display_uri(
                     scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
@@ -716,25 +679,17 @@ class ResourceNavigation:
                     pending.append((child_parts, scope))
 
     @staticmethod
-    def _check_deadline(deadline: float) -> None:
-        if time.monotonic() >= deadline:
-            raise ResourceFileOperationError("output_limit_exceeded", "文件导航超过本次总期限", reason="deadline")
-        cancelled = _navigation_cancelled.get()
-        if cancelled is not None and cancelled.is_set():
-            raise asyncio.CancelledError
-
-    @staticmethod
     def _size(result: ResourceNavigationResultDTO) -> int:
         return len(result.model_dump_json().encode("utf-8"))
 
     def _response(self, result: ResourceNavigationResultDTO, request: ResourceNavigationRequest,
                   deadline: float) -> ResourceNavigationResultDTO:
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         if result.truncated and result.coverage != "partial":
             result = result.model_copy(update={"coverage": "partial"})
         if self._size(result) > request.max_response_bytes:
             raise ResourceFileOperationError("output_limit_exceeded", "资源导航响应超过总字节上限", reason="response_byte_limit")
-        self._check_deadline(deadline)
+        check_navigation_deadline(deadline)
         return result
 
     @staticmethod

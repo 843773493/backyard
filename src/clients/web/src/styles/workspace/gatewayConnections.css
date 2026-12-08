@@ -319,15 +319,6 @@
   line-height: 1.5;
 }
 
-.gateway-connection-error {
-  margin: 0 19px 11px;
-  padding: 9px 11px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--bt-status-danger) 9%, transparent);
-  color: var(--bt-status-danger);
-  font-size: var(--bt-font-size);
-}
-
 .gateway-connection-dialog-content {
   max-height: calc(100vh - 145px);
   overflow: auto;

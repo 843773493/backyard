@@ -6,11 +6,6 @@ from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from app.api.sse_heartbeat import (
-    SSE_HEARTBEAT_INTERVAL_SECONDS,
-    SSE_NO_CACHE_HEADERS,
-    stream_sse_with_heartbeat,
-)
 from app.gateway.auth import verify_gateway_token
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -19,6 +14,11 @@ from app.gateway.search.scope import SearchScopeError, resolve_search_scope
 from app.gateway.search.service import GatewaySearchService
 from app.gateway.server.workspace_proxy import (
     _http_client,
+)
+from app.protocol.sse_heartbeat import (
+    SSE_HEARTBEAT_INTERVAL_SECONDS,
+    SSE_NO_CACHE_HEADERS,
+    stream_sse_with_heartbeat,
 )
 from app.schemas.gateway.search import (
     GatewaySearchScopeRequest,

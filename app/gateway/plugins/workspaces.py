@@ -10,8 +10,8 @@ import httpx
 from boxteam_plugin_sdk.request_context import get_current_request_id
 from pydantic import JsonValue
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
-from app.gateway.auth import get_gateway_local_token
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.schemas.gateway.plugin_private_inputs import (

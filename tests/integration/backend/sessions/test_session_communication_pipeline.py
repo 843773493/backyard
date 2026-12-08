@@ -21,8 +21,8 @@ from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
-from app.gateway.federation.errors import FEDERATION_CAPABILITY_DENIED
 from app.gateway.federation.ports import principal_ref_for_gateway
+from app.protocol.federation import FEDERATION_CAPABILITY_DENIED
 from app.services.business.session_context_query.resources import (
     session_resource_identity,
     session_resource_uri,

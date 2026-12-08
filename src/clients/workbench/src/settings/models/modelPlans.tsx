@@ -106,7 +106,7 @@ export function ModelPlanSettings({ document, draft, selectedId, error, dirty, o
     });
   };
   return <section className={`configuration-entity-content configuration-plans${selected && detail ? ' configuration-plans-detail' : ''}`}>
-    {error ? <p role="alert">{error}</p> : null}
+    {error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
     {dirty || document.status?.restart_required ? <small role="status">{t(dirty ? 'configuration.plan.unsaved' : 'configuration.plan.pending')}</small> : null}
     <div className="configuration-entity-columns">
       <div className="configuration-agent-sidebar">

@@ -40,12 +40,6 @@ from app.api.errors import (
     state_conflict_error,
     state_conflict_http_error,
 )
-from app.api.event_stream import (
-    EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    EVENT_NO_CACHE_HEADERS,
-    encode_event,
-    stream_events_with_heartbeat,
-)
 from app.core.exceptions import NotFoundError
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.session_control_thread_catalog.search import (
@@ -56,6 +50,12 @@ from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.codecs.workspace_events import trace_to_json, trace_to_proto
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.schemas.internal_v2.goal import (

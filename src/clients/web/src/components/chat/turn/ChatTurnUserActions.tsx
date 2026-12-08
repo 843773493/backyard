@@ -182,7 +182,7 @@ export function ChatTurnUserSection({
           <div className="chat-user-raw-status" role="status">{t("chat.turn.loadingRaw")}</div>
         ) : null}
         {canInspectRawMessage && rawMessageError ? (
-          <div className="chat-user-raw-error failure-summary" role="alert">{failureSummary(rawMessageError)}</div>
+          <div className="chat-user-raw-error failure-summary bt-error-notice" role="alert">{failureSummary(rawMessageError)}</div>
         ) : null}
         {canInspectRawMessage && rawMessageContent !== null ? (
           <div className="chat-user-raw-details">

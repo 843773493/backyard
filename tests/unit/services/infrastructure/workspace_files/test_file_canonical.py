@@ -18,7 +18,7 @@ from app.core.resource_uri import file_uri_child
 from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.resource_platform.sources.gateway_resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     qualify_navigation_result,
 )
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (

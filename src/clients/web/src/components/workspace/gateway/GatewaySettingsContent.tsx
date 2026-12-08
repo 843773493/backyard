@@ -58,7 +58,7 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
           <strong>{t('workbench.managementTarget.local')}</strong>
           <span>{health?.error ? t('gateway.control.errorStatus') : health?.data ? t('gateway.control.available') : t('gateway.control.loadingPage')}</span>
         </div>
-        {health?.error ? <p className="failure-summary" role="alert">{errorSummary(health.error)}</p> : null}
+        {health?.error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(health.error)}</p> : null}
         <Connections apiPort={0} gatewayId={props.entryGatewayId} workspaces={props.workspaces} revision={props.revision} reveal={props.revealConnection}
           adding={props.dialog === 'ssh'} onCloseAdd={props.onCloseDialog} onShowActions={props.onShowConnectionActions}
           onAddRemoteGatewayConnection={props.onAddRemoteGatewayConnection} onRefresh={props.onRefresh} onRemoteGatewayReconnected={props.onRemoteGatewayReconnected}

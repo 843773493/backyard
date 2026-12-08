@@ -18,12 +18,12 @@ from app.core.session_catalog_store import (
     SessionCatalogNode,
     SessionCatalogStore,
 )
-from app.core.session_catalog_store.contracts import (
+from app.core.session_control_store import SessionControlStore, ThreadGraphBindingRecord
+from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.session_catalog import (
     SessionGenerationOriginDTO,
     SessionKind,
 )
-from app.core.session_control_store import SessionControlStore, ThreadGraphBindingRecord
-from app.core.workspace_identity import load_or_create_workspace_id
 from tests.support.canonical_id_at import thread_id_at, thread_id_for_name_at
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 

@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from app.core.atomic_fs import atomic_write_bytes, fsync_directory, native_io_path
-from app.core.path_utils import build_session_catalog_components
+from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_resolver import (
     SessionCatalogPathResolver,
     SessionCatalogSessionProjection,

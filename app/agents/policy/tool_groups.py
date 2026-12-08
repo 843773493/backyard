@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.domain.tool_ids import DEBUGGING_TOOL_NAMES
+
 if TYPE_CHECKING:
     from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
 
@@ -38,31 +40,6 @@ DEBUGGING_TOOL_GROUP = ToolGroupDefinition(
 )
 TERMINAL_EXTENSION_TOOL_IDS = ("list_terminal_sessions", "kill_terminal")
 TERMINAL_TOOL_NAMES = frozenset(("exec_command", "write_stdin", *TERMINAL_EXTENSION_TOOL_IDS))
-
-DEBUGGING_TOOL_NAMES = frozenset(
-    {
-        "list_debug_configurations",
-        "create_debug_configuration",
-        "activate_debug_configuration",
-        "delete_debug_configuration",
-        "start_debugging",
-        "stop_debugging",
-        "step_over",
-        "step_into",
-        "step_out",
-        "continue_execution",
-        "pause_execution",
-        "restart_debugging",
-        "add_breakpoint",
-        "add_logpoint",
-        "remove_breakpoint",
-        "clear_all_breakpoints",
-        "list_breakpoints",
-        "list_variable_names",
-        "get_variables_values",
-        "evaluate_expression",
-    }
-)
 
 DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
     {

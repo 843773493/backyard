@@ -170,7 +170,7 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
       <details><summary>{t('gateway.connections.sshAdvanced')}</summary>{field('port', t('gateway.connection.sshPort'))}</details></> : null}
     {field('remoteGatewayPort', t('gateway.connection.remoteGatewayPort'))}
     <small>{t('gateway.connections.authenticationHint')}</small>
-    {error ? <p className="failure-summary" role="alert">{errorSummary(error)}</p> : null}
+    {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : null}
     {busy ? <p role="status">{t(busy === 'save' ? 'gateway.connections.saving' : 'gateway.connections.testing')}</p> : null}
     {result ? <div className="gateway-connection-test" role="status"><dl>{result.stages.map(stage => <div key={stage.stage}>
       <dt>{t(`gateway.connections.stage.${stage.stage}`)}</dt><dd><span className={`codicon codicon-${stage.status === 'passed' ? 'pass' : stage.status === 'failed' ? 'error' : 'circle-slash'}`} aria-hidden="true" /> {stage.detail} <small>{stage.elapsed_ms} ms</small></dd>

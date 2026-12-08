@@ -7,12 +7,6 @@ import time
 from typing import TYPE_CHECKING
 
 from app.core.resource_uri import ResourceUriGrammarError
-from app.gateway.federation.errors import (
-    FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_UNKNOWN_PEER,
-    FederationError,
-)
 from app.gateway.federation.messages import (
     FEDERATION_DEADLINE_SECONDS,
     remaining_deadline,
@@ -21,13 +15,19 @@ from app.gateway.federation.ports import new_origin_nonce
 from app.gateway.federation.protocol import METHOD_SKILL_SOURCES, require_str
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.protocol.federation import (
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
+)
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationRequest,
     GatewaySkillSourceMetadataDTO,
     GatewaySkillSourcesMetadataDTO,
 )
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
-from app.services.infrastructure.resource_platform.sources.resource_navigation import (
+from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
     navigation_deadline,
 )

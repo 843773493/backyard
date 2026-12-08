@@ -20,13 +20,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.core.sqlite_state import SQLiteStateDatabase, load_sql, utc_now_text
-from app.gateway.federation.errors import (
+from app.gateway.federation.grants import GRANT_CLOCK_SKEW_SECONDS
+from app.protocol.federation import (
     FEDERATION_CHANNEL_EPOCH_STALE,
     FEDERATION_GRANT_REPLAY,
     FEDERATION_GRANT_REPLAY_CONFLICT,
     FederationError,
 )
-from app.gateway.federation.grants import GRANT_CLOCK_SKEW_SECONDS
 
 # transport 重放余量：网络重试可能把已在途的 grant 送达得更晚。
 TRANSPORT_REPLAY_MARGIN_SECONDS = 30.0

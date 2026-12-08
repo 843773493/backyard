@@ -10,13 +10,13 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.proxy_upstream import TARGET_GATEWAY_ID_HEADER
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
     WorkspaceTarget,
 )
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import _proxy_workspace_request
+from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 
 WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"
 

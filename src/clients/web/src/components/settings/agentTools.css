@@ -88,12 +88,8 @@
 
 .composer-tool-error {
   padding: 7px 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bt-status-danger) 24%, transparent);
-  color: var(--bt-status-danger);
-  background: color-mix(in srgb, var(--bt-status-danger) 8%, transparent);
   font-size: var(--bt-font-size);
   line-height: var(--bt-line-height);
-  overflow-wrap: anywhere;
 }
 
 .composer-tool-tree {

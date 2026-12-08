@@ -19,15 +19,6 @@ from pydantic import ValidationError
 
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.channel import ChannelHandshake, FederationChannelSession
-from app.gateway.federation.errors import (
-    FEDERATION_AUTHORIZATION_REVOKED,
-    FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_GRANT_REPLAY,
-    FEDERATION_MALFORMED_FRAME,
-    FEDERATION_TARGET_AMBIGUOUS,
-    FEDERATION_UNKNOWN_PEER,
-    FederationError,
-)
 from app.gateway.federation.identity import FederationPeerIdentity
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.ports import FederationSpoke
@@ -48,6 +39,15 @@ from app.gateway.federation.workspace_port import (
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes.skill_sources import _snapshot_response
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.protocol.federation import (
+    FEDERATION_AUTHORIZATION_REVOKED,
+    FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_GRANT_REPLAY,
+    FEDERATION_MALFORMED_FRAME,
+    FEDERATION_TARGET_AMBIGUOUS,
+    FEDERATION_UNKNOWN_PEER,
+    FederationError,
+)
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillSourcesDTO,

@@ -15,7 +15,9 @@ from app.gateway.federation.channel import (
     ChannelHandshake,
     FederationChannelSession,
 )
-from app.gateway.federation.errors import (
+from app.gateway.federation.identity import FederationPeerIdentity
+from app.gateway.federation.protocol import FRAME_RESPONSE, FederationFrame
+from app.protocol.federation import (
     CLOSE_CODE_INTERNAL_ERROR,
     CLOSE_CODE_POLICY_VIOLATION,
     CLOSE_CODE_PROTOCOL_ERROR,
@@ -25,8 +27,6 @@ from app.gateway.federation.errors import (
     FederationError,
     close_code_for,
 )
-from app.gateway.federation.identity import FederationPeerIdentity
-from app.gateway.federation.protocol import FRAME_RESPONSE, FederationFrame
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     RESOURCE_URI_RESOLVE_REASON_CODES,
     ResourceUriResolveError,

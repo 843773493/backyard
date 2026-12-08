@@ -61,7 +61,7 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
   const problem = configurationProblem(draft);
   busy = busy || resolving;
   const { trigger, condition, context, action, policies } = draft;
-  if (problem || !trigger || !condition || !context || !action || !policies) return <div role="alert">{problem ?? t("tasks.editor.missingPolicies")}<button onClick={onCancel}>{t("tasks.editor.close")}</button></div>;
+  if (problem || !trigger || !condition || !context || !action || !policies) return <div className="bt-error-notice" role="alert">{problem ?? t("tasks.editor.missingPolicies")}<button type="button" className="button-with-icon bt-error-action" onClick={onCancel}>{t("tasks.editor.close")}</button></div>;
 
   const changeCondition = (typeId: string) => {
     if (typeId === "builtin.rule") setRuleValue("true");
@@ -159,7 +159,7 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
         <label>{t("tasks.editor.outputLimit")}<input aria-label={t("tasks.editor.outputLimit")} required type="number" min={1} value={condition.script.output_limit_bytes} onChange={(event) => setDraft({ ...draft, condition: { ...condition, script: { ...condition.script!, output_limit_bytes: Number(event.target.value) } } })} /></label>
       </> : null}
     </fieldset></details>
-    {error ? <div className="failure-summary" role="alert">{failureSummary(error)}</div> : null}
+    {error ? <div className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
     <div className="persistent-task-actions persistent-task-editor-actions"><button className="persistent-task-primary" disabled={busy || resolving} type="submit">{t("tasks.action.update")}</button><button disabled={busy} type="button" onClick={onCancel}>{t("tasks.editor.cancel")}</button></div>
   </form>;
 }

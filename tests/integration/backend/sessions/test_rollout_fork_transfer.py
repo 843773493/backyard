@@ -24,7 +24,7 @@ from app.core.resource_uri import (
     resource_display_uri,
     thread_resource_uri,
 )
-from app.core.session_catalog_store.contracts import ForkCapturedPoint
+from app.domain.session_catalog import ForkCapturedPoint
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_fork_transfer import FORK_TRANSFER_CHUNK_BYTES
 from app.services.business.session_context_query.resources import (
@@ -1673,7 +1673,10 @@ async def test_real_fork_delivery_trace_survives_owner_failure(
             released = _capture_record(source, key)
             assert released is not None
             assert released["state"] == "materialized"
-            assert not (source.workspace / ".boxteam/sessions" / released["snapshot_relative_locator"]).exists()
+            capture_root = source.workspace / ".boxteam/navigation" / released["snapshot_relative_locator"]
+            assert not capture_root.exists() and not capture_root.is_symlink()
+            (released_claim,) = _attachment_claims(source, key)
+            assert (released_claim["state"], released_claim["export_released"]) == ("prepared", 1)
             (artifacts / "source-release-before-lost-reply.json").write_text(json.dumps(released, ensure_ascii=False, indent=2) + "\n")
             deadline.set_stage("kill_source_backend_after_release")
             lifecycle["source_kill_after_release"] = source.restart_backend("kill")
@@ -1765,9 +1768,17 @@ async def test_real_fork_delivery_trace_survives_owner_failure(
     target_file_id = attachment_result["target_uri"]
     target_file = parse_resource_uri(target_file_id)
     assert (target_file.scope_id, target_file.kind, target_file.tail_segments[1:]) == (target.workspace_id, "attachments", ("original", "content"))
-    assert _attachment_claims(source, key) == []
+    (source_claim,) = _attachment_claims(source, key)
+    # 回执仍可用于幂等恢复，但来源端的这一笔导出不再保活附件。
+    assert (source_claim["state"], source_claim["export_released"]) == ("prepared", 1)
     target_claims = _attachment_claims(target, key)
     assert len(target_claims) == 1 and target_claims[0]["state"] == "committed"
+    frozen_claim_fields = source_claim.keys() - {"state", "export_released", "created_at", "updated_at"}
+    assert {field: source_claim[field] for field in frozen_claim_fields} == {
+        field: target_claims[0][field] for field in frozen_claim_fields
+    }
+    if failure_window == "source_release_reply_lost":
+        assert source_claim == {**released_claim, "updated_at": source_claim["updated_at"]}
     assert (target_claims[0]["target_session_id"], target_claims[0]["target_thread_id"]) == (
         target_session_id, published["thread_id"],
     )

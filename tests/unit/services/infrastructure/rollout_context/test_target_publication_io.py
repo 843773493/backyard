@@ -29,6 +29,7 @@ def publication_fault(monkeypatch):
         rename, exists = Path.rename, Path.exists
         remove, sync = snapshot_copy.shutil.rmtree, snapshot_copy.fsync_directory
         syncs = 0
+        install_sync = 2 if target.exists() else 1
 
         def move(value, destination):
             selected = (
@@ -55,7 +56,7 @@ def publication_fault(monkeypatch):
             nonlocal syncs
             if value == target.parent:
                 syncs += 1
-                selected = 2 if fault == "install_sync" else 1
+                selected = install_sync if fault == "install_sync" else 1
                 if fault in {"backup_sync", "install_sync", "recovery_sync", "finalize_sync"} and syncs == selected:
                     fail(value)
             return sync(value)

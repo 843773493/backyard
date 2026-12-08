@@ -617,7 +617,7 @@ export function useSessionResourceExplorer({
           return { key, requestId, parentNodeId, page: null, error };
         }
       }));
-      const causes = results.flatMap((result) => result.error === null ? [] : [result.error]);
+      const causes = results.flatMap<unknown>((result) => result.error === null ? [] : [result.error]);
       const errors = results.flatMap((result) => result.error === null ? [] : [`${result.parentNodeId ?? "root"}: ${errorMessage(result.error)}`]);
       let superseded = results.some((result) => result.error instanceof CatalogReadSupersededError);
       let failed = results.some((result) => result.error !== null && !(result.error instanceof CatalogReadSupersededError));

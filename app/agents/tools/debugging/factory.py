@@ -13,8 +13,10 @@ from app.agents.tool_invocation_context import (
 )
 from app.agents.tools.debug_redaction import redact_variable_value
 from app.core.failures import execution_failure_message, report_failure
+from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.internal_v2.node_debug import (
     ExtensionCatalogBindingAuditDTO,
+    NodeDebugActionRequest,
     NodeDebugClearBreakpointActionRequest,
     NodeDebugClearBreakpointParams,
     NodeDebugConfigurationCreateRequest,
@@ -25,6 +27,7 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
     NodeDebugStateDTO,
+    NodeDebugWorkspaceStateDTO,
 )
 from app.services.infrastructure.node_debug.service import NodeDebugService
 
@@ -39,6 +42,14 @@ from .payloads import (
     contains_redaction,
 )
 from .registration import build_debugging_tool, build_debugging_tools
+
+DebugState = NodeDebugStateDTO | NodeDebugWorkspaceStateDTO
+_RUN_TOOLS = frozenset({
+    "stop_debugging", "restart_debugging", "continue_execution", "pause_execution",
+    "step_over", "step_into", "step_out", "add_breakpoint", "add_logpoint",
+    "remove_breakpoint", "clear_all_breakpoints", "list_breakpoints", "evaluate_expression",
+    "list_variable_names", "get_variables_values",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,18 +96,26 @@ class DebuggingToolFactory:
     async def _invoke(
         self,
         tool_name: str,
-        operation: Callable[[str], Awaitable[NodeDebugStateDTO]],
+        operation: Callable[[str], Awaitable[DebugState]],
+        *,
+        targeted_selection: bool | None = None,
     ) -> str:
+        if targeted_selection is None:
+            targeted_selection = self._targets_selection(tool_name)
         tool_call_id = self._tool_call_id()
         try:
             state = await operation(tool_call_id)
-            await self._record_action(
-                tool_name,
-                "success",
-                f"工具调用成功: {tool_name}",
-                tool_call_id=tool_call_id,
-            )
-            state = await self._safe_state() or state
+            if tool_name == "stop_debugging" and state.status == "reconcile_required":
+                return _failure(
+                    "DEBUG_STOP_RESULT_UNKNOWN",
+                    state.error_message or "未能核实原调试进程退出；不要自动重试",
+                    state,
+                )
+            if not targeted_selection:
+                await self._record_action(
+                    tool_name, "success", f"工具调用成功: {tool_name}", tool_call_id=tool_call_id,
+                )
+                state = await self._safe_state() or state
             return _success(
                 f"{tool_name} 执行成功",
                 state,
@@ -109,7 +128,7 @@ class DebuggingToolFactory:
             return await self._failure_from_error(
                 tool_name,
                 error,
-                tool_call_id=tool_call_id,
+                tool_call_id=tool_call_id, targeted_selection=targeted_selection,
             )
 
     async def _record_action(
@@ -146,7 +165,7 @@ class DebuggingToolFactory:
                 message=message,
             )
         except RuntimeError:
-            # 启动前的断点没有 runtime，断点本身仍由 session pending 状态承载。
+            # 动作审计不可掩盖调试器已经返回的原错误。
             if result == "error":
                 return
 
@@ -167,13 +186,16 @@ class DebuggingToolFactory:
         error: Exception,
         *,
         tool_call_id: str | None = None,
+        targeted_selection: bool | None = None,
     ) -> str:
+        if targeted_selection is None:
+            targeted_selection = self._targets_selection(tool_name)
         message = report_failure(error, detail=execution_failure_message(error))
-        state = await self._safe_state()
-        await self._record_action(
-            tool_name, "error", message, tool_call_id=tool_call_id
-        )
-        state = await self._safe_state() or state
+        state = None
+        if not targeted_selection:
+            state = await self._safe_state()
+            await self._record_action(tool_name, "error", message, tool_call_id=tool_call_id)
+            state = await self._safe_state() or state
         return _failure(
             self._error_code(error),
             message,
@@ -457,11 +479,58 @@ class DebuggingToolFactory:
             ),
         )
 
+    @property
+    def _gateway(self) -> str:
+        return require_current_gateway_id("Agent 源码调试")
+
+    def _targets_selection(self, tool_name: str) -> bool:
+        return tool_name in _RUN_TOOLS and self._node_debug_service.has_debug_run_selection(self._owner) is True
+
+    async def list_debug_runs(self) -> str:
+        try:
+            runs = await self._node_debug_service.list_debug_runs(self._owner, self._gateway)
+            return _json_result({"ok": True, "runs": [self._run_payload(item) for item in runs]})
+        except (ValueError, RuntimeError, KeyError) as error:
+            return _failure(self._error_code(error), str(error), None)
+
+    async def select_debug_run(self, runReference: str | None) -> str:
+        try:
+            selected = await self._node_debug_service.select_debug_run(self._owner, self._gateway, runReference)
+            return _json_result({"ok": True, "selected": self._run_payload(selected) if selected else None})
+        except (ValueError, RuntimeError, KeyError) as error:
+            return _failure(self._error_code(error), str(error), None)
+
+    @staticmethod
+    def _run_payload(run) -> dict[str, object]:
+        return {"runReference": run.run_id, "source": "thread" if run.session_id else "workspace",
+                "configuration_id": run.configuration_id, "script_path": run.script_path,
+                "status": run.status}
+
+    async def _apply_target_command(
+        self, *, command: NodeDebugActionRequest, actor: Literal["ai"],
+        tool_name: str, tool_call_id: str,
+    ) -> DebugState:
+        if self._targets_selection(tool_name):
+            return await self._node_debug_service.act_on_selected_debug_run(
+                self._owner, self._gateway, command, tool_name=tool_name, tool_call_id=tool_call_id,
+            )
+        return await self._node_debug_service.apply_action(
+            command=command, actor=actor, tool_name=tool_name, tool_call_id=tool_call_id,
+        )
+
+    async def _target_state(self, tool_name: str, *, record: bool = False) -> DebugState:
+        if self._targets_selection(tool_name):
+            return await self._node_debug_service.read_selected_debug_state(
+                self._owner, self._gateway, tool_name=tool_name if record else None,
+                tool_call_id=self._tool_call_id() if record else None,
+            )
+        return await self._node_debug_service.get_state(*self._owner)
+
     async def stop_debugging(self) -> str:
         session_id, thread_id = self._owner
         return await self._invoke(
             "stop_debugging",
-            lambda tool_call_id: self._node_debug_service.apply_action(
+            lambda tool_call_id: self._apply_target_command(
                 command=NodeDebugControlActionRequest(
                     session_id=session_id,
                     thread_id=thread_id,
@@ -474,6 +543,8 @@ class DebuggingToolFactory:
         )
 
     async def restart_debugging(self) -> str:
+        if self._targets_selection("restart_debugging"):
+            return _failure("DEBUG_ACTION_NOT_SUPPORTED", "已附加运行不能由 Agent 隐式换绑；请在原入口重启后重新选择运行。", None)
         session_id, thread_id = self._owner
         return await self._invoke(
             "restart_debugging",
@@ -509,7 +580,7 @@ class DebuggingToolFactory:
         session_id, thread_id = self._owner
         return await self._invoke(
             tool_name,
-            lambda tool_call_id: self._node_debug_service.apply_action(
+            lambda tool_call_id: self._apply_target_command(
                 command=NodeDebugControlActionRequest(
                     session_id=session_id,
                     thread_id=thread_id,
@@ -535,7 +606,7 @@ class DebuggingToolFactory:
             )
             return await self._invoke(
                 "add_breakpoint",
-                lambda tool_call_id: self._node_debug_service.apply_action(
+                lambda tool_call_id: self._apply_target_command(
                     command=NodeDebugSetBreakpointActionRequest(
                         session_id=session_id,
                         thread_id=thread_id,
@@ -570,7 +641,7 @@ class DebuggingToolFactory:
             )
             return await self._invoke(
                 "add_logpoint",
-                lambda tool_call_id: self._node_debug_service.apply_action(
+                lambda tool_call_id: self._apply_target_command(
                     command=NodeDebugSetBreakpointActionRequest(
                         session_id=session_id,
                         thread_id=thread_id,
@@ -593,41 +664,41 @@ class DebuggingToolFactory:
 
     async def remove_breakpoint(self, fileFullPath: str, line: int) -> str:
         session_id, thread_id = self._owner
+        targeted_selection = self._targets_selection("remove_breakpoint")
         try:
-            path = self._node_debug_service.workspace_relative_path(
-                fileFullPath, "fileFullPath"
-            )
+            path = self._node_debug_service.workspace_relative_path(fileFullPath, "fileFullPath")
+            if targeted_selection:
+                return await self._invoke(
+                    "remove_breakpoint", lambda tool_call_id: self._node_debug_service.act_on_selected_debug_run(
+                        self._owner, self._gateway, "remove_by_location",
+                        tool_name="remove_breakpoint", tool_call_id=tool_call_id, breakpoint_location=(path, line),
+                    ),
+                    targeted_selection=True,
+                )
             state = await self._node_debug_service.get_state(session_id, thread_id)
-            breakpoint = next(
-                (
-                    item
-                    for item in state.breakpoints
-                    if item.path == path and item.line == line
-                ),
-                None,
-            )
+            breakpoint = next((item for item in state.breakpoints if item.path == path and item.line == line), None)
             if breakpoint is None:
                 raise ValueError(f"源码断点不存在: {path}:{line}")
             return await self._invoke(
                 "remove_breakpoint",
                 lambda tool_call_id: self._node_debug_service.apply_action(
                     command=NodeDebugClearBreakpointActionRequest(
-                        session_id=session_id,
-                        thread_id=thread_id,
-                        action="clear_breakpoint",
-                        params=NodeDebugClearBreakpointParams(
-                            breakpoint_id=breakpoint.breakpoint_id,
-                        ),
+                        session_id=session_id, thread_id=thread_id, action="clear_breakpoint",
+                        params=NodeDebugClearBreakpointParams(breakpoint_id=breakpoint.breakpoint_id),
                     ),
-                    actor="ai",
-                    tool_name="remove_breakpoint",
-                    tool_call_id=tool_call_id,
+                    actor="ai", tool_name="remove_breakpoint", tool_call_id=tool_call_id,
                 ),
+                targeted_selection=False,
             )
         except Exception as error:  # noqa: BLE001 - 参数错误也必须返回可审计的工具结果
-            return await self._failure_from_error("remove_breakpoint", error)
+            return await self._failure_from_error("remove_breakpoint", error, targeted_selection=targeted_selection)
 
     async def clear_all_breakpoints(self) -> str:
+        if self._targets_selection("clear_all_breakpoints"):
+            return await self._invoke("clear_all_breakpoints", lambda tool_call_id:
+                self._node_debug_service.act_on_selected_debug_run(
+                    self._owner, self._gateway, "clear_all", tool_name="clear_all_breakpoints", tool_call_id=tool_call_id,
+                ))
         session_id, thread_id = self._owner
         return await self._invoke(
             "clear_all_breakpoints",
@@ -641,31 +712,34 @@ class DebuggingToolFactory:
         )
 
     async def list_breakpoints(self) -> str:
-        session_id, thread_id = self._owner
         return await self._invoke(
-            "list_breakpoints",
-            lambda _tool_call_id: self._node_debug_service.get_state(
-                session_id,
-                thread_id,
-            ),
+            "list_breakpoints", lambda _: self._target_state("list_breakpoints", record=True),
         )
+
+    async def _selected_variables(self, tool_name: str, scope: DebugScope, names: list[str] | None = None):
+        state = await self._target_state(tool_name, record=True)
+        return self._node_debug_service.variables_from_snapshot(state, scope=scope, variable_names=names), state
 
     async def list_variable_names(self, scope: DebugScope | None = None) -> str:
         session_id, thread_id = self._owner
         selected_scope = scope or "all"
+        targeted_selection = self._targets_selection("list_variable_names")
         try:
-            variables = await self._node_debug_service.get_variables(
-                session_id=session_id,
-                thread_id=thread_id,
-                scope=selected_scope,
-            )
-            state = await self._safe_state()
-            await self._record_action(
-                "list_variable_names",
-                "success",
-                "已列出暂停上下文变量名",
-            )
-            state = await self._safe_state() or state
+            if targeted_selection:
+                variables, state = await self._selected_variables("list_variable_names", selected_scope)
+            else:
+                variables = await self._node_debug_service.get_variables(
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    scope=selected_scope,
+                )
+                state = await self._safe_state()
+                await self._record_action(
+                    "list_variable_names",
+                    "success",
+                    "已列出暂停上下文变量名",
+                )
+                state = await self._safe_state() or state
             return _json_result(
                 {
                     "ok": True,
@@ -678,7 +752,7 @@ class DebuggingToolFactory:
                 }
             )
         except Exception as error:  # noqa: BLE001 - 调试适配器错误必须原样返回给 Agent
-            return await self._failure_from_error("list_variable_names", error)
+            return await self._failure_from_error("list_variable_names", error, targeted_selection=targeted_selection)
 
     async def get_variables_values(
         self,
@@ -687,20 +761,24 @@ class DebuggingToolFactory:
     ) -> str:
         session_id, thread_id = self._owner
         selected_scope = scope or "all"
+        targeted_selection = self._targets_selection("get_variables_values")
         try:
-            variables = await self._node_debug_service.get_variables(
-                session_id=session_id,
-                thread_id=thread_id,
-                variable_names=variableNames,
-                scope=selected_scope,
-            )
-            state = await self._safe_state()
-            await self._record_action(
-                "get_variables_values",
-                "success",
-                "已读取暂停上下文变量值",
-            )
-            state = await self._safe_state() or state
+            if targeted_selection:
+                variables, state = await self._selected_variables("get_variables_values", selected_scope, variableNames)
+            else:
+                variables = await self._node_debug_service.get_variables(
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    variable_names=variableNames,
+                    scope=selected_scope,
+                )
+                state = await self._safe_state()
+                await self._record_action(
+                    "get_variables_values",
+                    "success",
+                    "已读取暂停上下文变量值",
+                )
+                state = await self._safe_state() or state
             redacted = False
             variable_payloads: list[dict[str, object]] = []
             for item in variables:
@@ -720,13 +798,13 @@ class DebuggingToolFactory:
                 payload["redaction_notice"] = REDACTION_NOTICE
             return _json_result(payload)
         except Exception as error:  # noqa: BLE001 - 调试适配器错误必须原样返回给 Agent
-            return await self._failure_from_error("get_variables_values", error)
+            return await self._failure_from_error("get_variables_values", error, targeted_selection=targeted_selection)
 
     async def evaluate_expression(self, expression: str) -> str:
         session_id, thread_id = self._owner
         return await self._invoke(
             "evaluate_expression",
-            lambda tool_call_id: self._node_debug_service.apply_action(
+            lambda tool_call_id: self._apply_target_command(
                 command=NodeDebugEvaluateActionRequest(
                     session_id=session_id,
                     thread_id=thread_id,

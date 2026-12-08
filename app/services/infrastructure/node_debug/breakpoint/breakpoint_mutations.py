@@ -1,262 +1,117 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal
 
 from app.core.path_utils import safe_join
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
-    NodeDebugClearBreakpointParams,
+    NodeDebugBreakpointPatchRequest,
     NodeDebugSetBreakpointParams,
-    NodeDebugUpdateBreakpointParams,
 )
 from app.services.infrastructure.node_debug.breakpoint.breakpoint_expressions import (
     inspector_breakpoint_condition,
+)
+from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
+    portable_breakpoint,
 )
 from app.services.infrastructure.node_debug.configuration.configuration_factory import (
     NodeDebugConfigurationFactory,
 )
 from app.services.infrastructure.node_debug.runtime_state import (
-    NodeDebugActionAppender,
     NodeDebugCommandSender,
-    NodeDebugPendingActionAppender,
     NodeDebugRuntime,
 )
-from app.services.infrastructure.node_debug.session.session_state import (
-    NodeDebugSessionState,
-)
-from app.services.infrastructure.node_debug.session.thread_owner import NodeDebugOwner
 
 
 class NodeDebugBreakpointMutations:
-    """编排源码断点的 pending、运行时 mutation 和 Inspector 安装。"""
+    """编辑权威断点并将其投影到适用的 Inspector 运行。"""
 
     def __init__(
         self,
         *,
-        workspace_root: Path,
         configuration_factory: NodeDebugConfigurationFactory,
-        session_state: NodeDebugSessionState,
         command: NodeDebugCommandSender,
-        append_action: NodeDebugActionAppender,
-        append_pending_action: NodeDebugPendingActionAppender,
     ) -> None:
-        self._workspace_root = workspace_root
         self._configuration_factory = configuration_factory
-        self._session_state = session_state
         self._command = command
-        self._append_action = append_action
-        self._append_pending_action = append_pending_action
 
-    async def set_breakpoint(
+    def patched(
         self,
-        owner: NodeDebugOwner,
-        runtime: NodeDebugRuntime | None,
-        params: NodeDebugSetBreakpointParams,
+        breakpoints: list[NodeDebugBreakpointDTO],
+        patch: NodeDebugBreakpointPatchRequest,
         *,
-        actor: Literal["human", "ai", "system"],
-        tool_name: str | None,
-        tool_call_id: str | None,
-    ) -> None:
-        line = params.line
-        column = params.column
-        breakpoint = self._configuration_factory.create_breakpoints([params])[0]
-        script_path = safe_join(self._workspace_root, breakpoint.path)
-        if runtime is None:
-            session_id, thread_id = owner
-            pending = self._session_state.pending_breakpoints(owner)
-            if self._matching_breakpoint(pending, breakpoint) is not None:
-                raise ValueError(f"源码断点已存在: {breakpoint.path}:{line}:{column}")
-            self._session_state.append_pending_breakpoint(owner, breakpoint)
-            self._append_pending_action(
-                session_id,
-                thread_id,
-                "set_breakpoint",
-                f"已设置源码断点 {breakpoint.path}:{line}",
-                actor=actor,
-                tool_name=tool_name,
-                tool_call_id=tool_call_id,
-            )
-            return
-        async with runtime.state_lock:
-            if self._matching_breakpoint(runtime.breakpoints.values(), breakpoint) is not None:
-                raise ValueError(f"源码断点已存在: {breakpoint.path}:{line}:{column}")
-            runtime.breakpoints[breakpoint.breakpoint_id] = breakpoint
-        if runtime.inspector.socket is not None and runtime.status in {"running", "paused"}:
-            await self.install_breakpoint(runtime, breakpoint, script_path=script_path)
-        async with runtime.state_lock:
-            self._append_action(
-                runtime,
-                "set_breakpoint",
-                f"已设置源码断点 {breakpoint.path}:{line}",
-                actor=actor,
-                tool_name=tool_name,
-                tool_call_id=tool_call_id,
-            )
+        require_source_version: bool,
+    ) -> list[NodeDebugBreakpointDTO]:
+        by_id = {item.breakpoint_id: item for item in breakpoints}
+        affected = [*patch.remove, *(item.breakpoint_id for item in patch.update)]
+        if len(set(affected)) != len(affected):
+            raise ValueError("同一断点不能重复编辑")
+        if missing := set(affected).difference(by_id):
+            raise ValueError(f"源码断点不存在: {', '.join(sorted(missing))}")
+        for key in patch.remove:
+            del by_id[key]
+        anchors = list(patch.add)
+        targets: list[NodeDebugBreakpointDTO] = []
+        for edit in patch.update:
+            current = by_id[edit.breakpoint_id]
+            fields = edit.model_dump(exclude_unset=True, exclude={"breakpoint_id"})
+            candidate = {**current.model_dump(include=set(NodeDebugSetBreakpointParams.model_fields)), **fields}
+            params = NodeDebugSetBreakpointParams.model_validate(candidate)
+            if not set(fields).difference({"enabled"}):
+                by_id[edit.breakpoint_id] = current.model_copy(update=fields)
+            else:
+                anchors.append(params)
+                targets.append(current)
+        if require_source_version and anchors and patch.source_digest is None:
+            raise ValueError("设置或编辑源码断点必须提供所见源码版本")
+        anchored = self._configuration_factory.create_breakpoints(anchors, source_digest=patch.source_digest)
+        by_id.update((item.breakpoint_id, item) for item in anchored[:len(patch.add)])
+        for previous, replacement in zip(targets, anchored[len(patch.add):], strict=True):
+            by_id[previous.breakpoint_id] = replacement.model_copy(update={
+                "breakpoint_id": previous.breakpoint_id, "created_at": previous.created_at,
+            })
+        locations = set()
+        for item in by_id.values():
+            location = (item.path, item.line, item.column)
+            if location in locations:
+                raise ValueError(f"源码断点已存在: {item.path}:{item.line}:{item.column}")
+            locations.add(location)
+        return list(by_id.values())
 
-    async def update_breakpoint(
+    async def synchronize(
         self,
-        owner: NodeDebugOwner,
-        runtime: NodeDebugRuntime | None,
-        params: NodeDebugUpdateBreakpointParams,
-        *,
-        actor: Literal["human", "ai", "system"],
-        tool_name: str | None,
-        tool_call_id: str | None,
+        runtime: NodeDebugRuntime,
+        desired: list[NodeDebugBreakpointDTO],
     ) -> None:
-        breakpoint_id = params.breakpoint_id
-        session_id, thread_id = owner
-        breakpoints: Iterable[NodeDebugBreakpointDTO] = (
-            runtime.breakpoints.values()
-            if runtime is not None
-            else self._session_state.pending_breakpoints(owner)
-        )
-        current = next(
-            (
-                breakpoint
-                for breakpoint in breakpoints
-                if breakpoint.breakpoint_id == breakpoint_id
-            ),
-            None,
-        )
-        if current is None:
-            raise ValueError(f"源码断点不存在: {breakpoint_id}")
-
-        raw_path = params.path if "path" in params.model_fields_set else current.path
-        line = params.line if "line" in params.model_fields_set else current.line
-        column = (
-            params.column if "column" in params.model_fields_set else current.column
-        )
-        condition = (
-            params.condition
-            if "condition" in params.model_fields_set
-            else current.condition
-        )
-        hit_condition = (
-            params.hit_condition
-            if "hit_condition" in params.model_fields_set
-            else current.hit_condition
-        )
-        log_message = (
-            params.log_message
-            if "log_message" in params.model_fields_set
-            else current.log_message
-        )
-        if raw_path is None or line is None or column is None:
-            raise ValueError("编辑源码断点的 path、line、column 不能为 null")
-        updated = self._configuration_factory.create_breakpoints([NodeDebugSetBreakpointParams(
-            path=raw_path,
-            line=line,
-            column=column,
-            condition=condition,
-            hit_condition=hit_condition,
-            log_message=log_message,
-        )])[0].model_copy(
-            update={
-                "breakpoint_id": current.breakpoint_id,
-                "created_at": current.created_at,
-            }
-        )
-        conflict = self._matching_breakpoint(
-            (
-                breakpoint
-                for breakpoint in breakpoints
-                if breakpoint.breakpoint_id != breakpoint_id
-            ),
-            updated,
-        )
-        if conflict is not None:
-            raise ValueError(f"源码断点位置已被占用: {updated.path}:{line}:{column}")
-
-        if runtime is None:
-            self._session_state.replace_pending_breakpoint(
-                owner, breakpoint_id, updated
-            )
-            self._append_pending_action(
-                session_id,
-                thread_id,
-                "update_breakpoint",
-                f"已更新源码断点 {updated.path}:{updated.line}",
-                actor=actor,
-                tool_name=tool_name,
-                tool_call_id=tool_call_id,
-            )
-            return
-
-        previous_inspector_id = runtime.inspector_breakpoint_ids.get(breakpoint_id)
-        if runtime.inspector.socket is not None and runtime.status in {"running", "paused"}:
-            await self.install_breakpoint(
-                runtime,
-                updated,
-                script_path=safe_join(self._workspace_root, updated.path),
-            )
-            if previous_inspector_id is not None:
-                await self._command(
-                    runtime,
-                    "Debugger.removeBreakpoint",
-                    {"breakpointId": previous_inspector_id},
-                )
-        else:
+        """运行只投影已提交方案；运行验证与重新定位不反写启动选项。"""
+        desired_by_id = {}
+        for point in desired:
+            if (point.relocation_status == "current" and point.path in runtime.loaded_source_digests
+                    and runtime.loaded_source_digests[point.path] != point.source_digest):
+                point = point.model_copy(update={
+                    "relocation_status": "pending_update",
+                    "relocation_message": "运行加载的源码已变化；重启进程后应用新断点",
+                })
+            desired_by_id[point.breakpoint_id] = point
+        for key, previous in list(runtime.breakpoints.items()):
+            point = desired_by_id.get(key)
+            if point is not None and portable_breakpoint(previous) == portable_breakpoint(point):
+                continue
+            inspector_id = runtime.inspector_breakpoint_ids.get(key)
+            if inspector_id and runtime.inspector.socket is not None:
+                await self._command(runtime, "Debugger.removeBreakpoint", {"breakpointId": inspector_id})
             async with runtime.state_lock:
-                runtime.breakpoints[breakpoint_id] = updated
-                runtime.inspector_breakpoint_ids.pop(breakpoint_id, None)
-        async with runtime.state_lock:
-            self._append_action(
-                runtime,
-                "update_breakpoint",
-                f"已更新源码断点 {updated.path}:{updated.line}",
-                actor=actor,
-                tool_name=tool_name,
-                tool_call_id=tool_call_id,
-            )
-
-    async def clear_breakpoint(
-        self,
-        owner: NodeDebugOwner,
-        runtime: NodeDebugRuntime | None,
-        params: NodeDebugClearBreakpointParams,
-        *,
-        actor: Literal["human", "ai", "system"],
-        tool_name: str | None,
-        tool_call_id: str | None,
-    ) -> None:
-        breakpoint_id = params.breakpoint_id
-        if runtime is None:
-            session_id, thread_id = owner
-            breakpoint = self._session_state.remove_pending_breakpoint(
-                owner, breakpoint_id
-            )
-            self._append_pending_action(
-                session_id,
-                thread_id,
-                "clear_breakpoint",
-                f"已清除源码断点 {breakpoint.path}:{breakpoint.line}",
-                actor=actor,
-                tool_name=tool_name,
-                tool_call_id=tool_call_id,
-            )
-            return
-        inspector_id = runtime.inspector_breakpoint_ids.get(breakpoint_id)
-        if inspector_id and runtime.inspector.socket is not None:
-            await self._command(
-                runtime,
-                "Debugger.removeBreakpoint",
-                {"breakpointId": inspector_id},
-            )
-        async with runtime.state_lock:
-            if breakpoint_id not in runtime.breakpoints:
-                raise ValueError(f"源码断点不存在: {breakpoint_id}")
-            breakpoint = runtime.breakpoints.pop(breakpoint_id)
-            runtime.inspector_breakpoint_ids.pop(breakpoint_id, None)
-            self._append_action(
-                runtime,
-                "clear_breakpoint",
-                f"已清除源码断点 {breakpoint.path}:{breakpoint.line}",
-                actor=actor,
-                tool_name=tool_name,
-                tool_call_id=tool_call_id,
-            )
+                runtime.inspector_breakpoint_ids.pop(key, None)
+                runtime.breakpoints.pop(key, None)
+        for point in desired_by_id.values():
+            if point.breakpoint_id in runtime.breakpoints:
+                continue
+            if (point.enabled and point.relocation_status == "current"
+                    and runtime.status in {"running", "paused"} and runtime.inspector.socket is not None):
+                await self.install_breakpoint(runtime, point)
+            else:
+                async with runtime.state_lock:
+                    runtime.breakpoints[point.breakpoint_id] = point
 
     async def install_breakpoint(
         self,
@@ -303,17 +158,3 @@ class NodeDebugBreakpointMutations:
                     "relocation_message": None,
                 }
             )
-
-    @staticmethod
-    def _matching_breakpoint(
-        breakpoints: Iterable[NodeDebugBreakpointDTO],
-        target: NodeDebugBreakpointDTO,
-    ) -> NodeDebugBreakpointDTO | None:
-        for breakpoint in breakpoints:
-            if (
-                breakpoint.path == target.path
-                and breakpoint.line == target.line
-                and breakpoint.column == target.column
-            ):
-                return breakpoint
-        return None

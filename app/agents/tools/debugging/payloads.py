@@ -8,7 +8,10 @@ from app.agents.tools.debug_redaction import (
     redact_expression_value,
     redact_free_text,
 )
-from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
+from app.schemas.internal_v2.node_debug import (
+    NodeDebugStateDTO,
+    NodeDebugWorkspaceStateDTO,
+)
 
 _ENDING_DEBUG_TOOLS = frozenset(
     {
@@ -26,7 +29,7 @@ _FINAL_DEBUG_RUNTIME_STATUSES = frozenset({"exited", "failed"})
 
 def _include_invalid_breakpoints(
     tool_name: str,
-    state: NodeDebugStateDTO | None,
+    state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None,
 ) -> bool:
     """start_debugging 始终附失效断点清单；其余结束类工具仅在进程已到 exited/failed 时附带。"""
     if tool_name == "start_debugging":
@@ -42,7 +45,7 @@ def _json_result(payload: dict[str, object]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-def _state_payload(state: NodeDebugStateDTO | None) -> dict[str, object] | None:
+def _state_payload(state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None) -> dict[str, object] | None:
     if state is None:
         return None
     payload = state.model_dump(mode="json")
@@ -140,7 +143,7 @@ def _invalid_breakpoint_payload(
 
 def _success(
     message: str,
-    state: NodeDebugStateDTO | None,
+    state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None,
     *,
     include_invalid_breakpoints: bool = False,
 ) -> str:
@@ -160,7 +163,7 @@ def _success(
 def _failure(
     code: str,
     message: str,
-    state: NodeDebugStateDTO | None = None,
+    state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None = None,
     *,
     include_invalid_breakpoints: bool = False,
     error_details: dict[str, object] | None = None,

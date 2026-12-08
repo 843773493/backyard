@@ -50,7 +50,7 @@ body.is-layout-resizing {
 }
 
 .workspace-editor-header {
-  container: resource-tabs / inline-size;
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -74,10 +74,20 @@ body.is-layout-resizing {
   flex-wrap: nowrap;
   gap: 0;
   align-content: flex-end;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-color: var(--bt-scrollbar-background) transparent;
-  scrollbar-width: thin;
+  overflow: clip;
+}
+
+.workspace-component-tab-measures {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.workspace-component-tab-measures > .workspace-component-tabs {
+  width: max-content;
+  max-width: none;
 }
 
 .workspace-component-tab {
@@ -121,10 +131,8 @@ body.is-layout-resizing {
 
 .workspace-component-tab:focus-visible { outline-offset: -2px; }
 
-@container resource-tabs (width < 420px) {
-  .workspace-component-tab { padding-inline: 9px; }
-  .workspace-component-tab > .button-label { display: none; }
-}
+.workspace-component-tabs:is(.icons, .menu) .workspace-component-tab { padding-inline: 9px; }
+.workspace-component-tabs.icons .button-label { display: none; }
 
 .workspace-editor-body {
   display: flex;
@@ -482,52 +490,6 @@ body.is-layout-resizing {
   min-width: 0;
   color: var(--bt-text-primary);
   white-space: pre;
-}
-
-.workspace-debug-editor-table {
-  --preview-line-number-width: 4ch;
-}
-
-.workspace-debug-editor-line {
-  position: relative;
-  grid-template-columns: 20px var(--preview-line-number-width) max-content;
-  column-gap: 6px;
-  padding-left: 6px;
-}
-
-.workspace-debug-editor-line.current {
-  background: color-mix(in srgb, var(--bt-status-warning) 13%, transparent);
-  box-shadow: inset 2px 0 var(--bt-status-warning);
-}
-
-.workspace-debug-editor-gutter {
-  position: relative;
-  display: inline-grid;
-  width: 20px;
-  height: 20px;
-  border: 0;
-  padding: 0;
-  place-items: center;
-  color: var(--bt-status-warning);
-  background: transparent;
-  cursor: pointer;
-}
-
-.workspace-debug-editor-gutter > span:not(.codicon) {
-  width: 8px;
-  height: 8px;
-  border: 1px solid color-mix(in srgb, var(--bt-text-muted) 66%, transparent);
-  border-radius: 50%;
-  opacity: 0;
-}
-
-.workspace-debug-editor-line:hover .workspace-debug-editor-gutter > span,
-.workspace-debug-editor-gutter:focus-visible > span {
-  opacity: 1;
-}
-
-.workspace-debug-editor-gutter .codicon {
-  font-size: 16px;
 }
 
 .workspace-preview-empty {

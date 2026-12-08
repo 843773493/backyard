@@ -7,6 +7,7 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { captureSearchOwner } from '../search/target.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { breakpointSelectionLabel, onBreakpointSelectionChanged } from '../debug/breakpoints.js';
 import { ThreadInput } from '../sessions/threadInput.js';
 import { AutomationInput } from '../automation/input.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
@@ -16,6 +17,7 @@ class HarnessStatusbar extends Disposable {
   private readonly target = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
   private readonly workspace = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
   private readonly thread = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
+  private readonly debugBreakpoints = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
   private readonly editorLabel = this._register(new MutableDisposable());
 
   constructor(
@@ -23,6 +25,8 @@ class HarnessStatusbar extends Disposable {
     @IEditorService private readonly editors: IEditorService,
   ) {
     super();
+    this._register(onBreakpointSelectionChanged(() => this.updateDebugBreakpoints()));
+    this.updateDebugBreakpoints();
     this._register(toDisposable(workspaceContext.subscribe(() => this.update())));
     this._register(editors.onDidActiveEditorChange(() => {
       this.editorLabel.value = editors.activeEditor?.onDidChangeLabel(() => this.update());
@@ -30,6 +34,22 @@ class HarnessStatusbar extends Disposable {
     }));
     this.editorLabel.value = editors.activeEditor?.onDidChangeLabel(() => this.update());
     this.update();
+  }
+
+  private updateDebugBreakpoints(): void {
+    const selection = breakpointSelectionLabel();
+    if (!selection) { this.debugBreakpoints.clear(); return; }
+    const scope = t(selection.scope === 'thread' ? 'workbench.debug.threadConfigurations' : 'workbench.debug.workspace');
+    const label = t('workbench.debug.breakpointScopeLabel', selection.name);
+    const detail = t(selection.ready ? 'workbench.debug.breakpointScopeHint' : 'workbench.debug.breakpointScopeUnavailable',
+      scope, selection.owner);
+    const entry = {
+      name: t('workbench.debug.breakpointScope'), text: `$(debug-breakpoint) ${truncate(label, 30)}`,
+      ariaLabel: `${label} · ${detail}`, tooltip: `${label}
+${detail}`, command: 'boxteam.debug.manage',
+    };
+    if (this.debugBreakpoints.value) this.debugBreakpoints.value.update(entry);
+    else this.debugBreakpoints.value = this.statusbar.addEntry(entry, 'boxteam.status.debugBreakpoints', StatusbarAlignment.RIGHT, 20);
   }
 
   private update(): void {

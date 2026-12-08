@@ -41,6 +41,7 @@ import { BrowserPageDiagnostics } from "./diagnostics/pageDiagnostics.js";
 import { summarizeBrowserStreamMetrics } from "./diagnostics/streamMetrics.js";
 import { browserStreamQuality, jpegFrameSize, limitFrameSize } from "./transport/browserStreamQuality.js";
 import { BrowserRecording } from "./resources/browserRecording.js";
+import { launchPersistentWindow } from "./resources/persistentWindow.js";
 import { installHtmlPreview, PREVIEW_ORIGINS } from "./resources/browserHtmlPreview.js";
 import {
   captureBrowserCheckpoint,
@@ -120,6 +121,10 @@ export class BrowserSession extends EventEmitter {
       ? this.record.device_presets
       : [];
     this.syncDeviceStateRecord();
+    if (this.persistent) {
+      this.record.recent_activity = (this.record.recent_activity ?? []).slice(-200).map(item =>
+        item.status === "running" ? { ...item, status: "unknown" } : item);
+    }
     this.browser = null;
     this.browserHandle = null;
     this.context = null;
@@ -192,6 +197,10 @@ export class BrowserSession extends EventEmitter {
     return this.record.status;
   }
 
+  get persistent() {
+    return this.record.persistent === true;
+  }
+
   deviceStateOverrides() {
     return {
       ...(this.record.viewport_override ? { viewport: this.record.viewport_override } : {}),
@@ -248,7 +257,7 @@ export class BrowserSession extends EventEmitter {
     try {
       await this.wake({ reason: `operation:${actor}` });
       this.assertReconciled();
-      if (this.browser || this.context || this.page || this.pageEntries.size > 0) {
+      if (!this.persistent && (this.browser || this.context || this.page || this.pageEntries.size > 0)) {
         await this.ensureActivePage();
       }
     } catch (error) {
@@ -549,6 +558,7 @@ export class BrowserSession extends EventEmitter {
     allowSoftProtection = false,
     allowHardProtection = false,
   } = {}) {
+    if (this.persistent) throw new Error("持久浏览器不使用临时页面冻结及检查点");
     return await this.runResourceTransition(async () => {
       this.assertReconciled();
       if (this.record.resource_state === "frozen") return this.snapshot();
@@ -732,6 +742,7 @@ export class BrowserSession extends EventEmitter {
     allowSoftProtection = false,
     allowHardProtection = false,
   } = {}) {
+    if (this.persistent) throw new Error("持久浏览器只允许显式停止，不执行页面冷回收");
     return await this.runResourceTransition(async () => {
       this.assertReconciled();
       if (this.record.resource_state === "discarded") return this.snapshot();
@@ -939,6 +950,19 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
+  async reopenPersistent() {
+    this.record.status = "created";
+    this.record.reconciliation_status = "unknown";
+    this.record.error_message = null;
+    this.record.ended_at = null;
+    this.record.started_at = null;
+    this.closingRequested = false;
+    this.startupCancellationRequested = false;
+    this.startupCancellationPromise = null;
+    await this.manager.persist();
+    return await this.start();
+  }
+
   assertStartupNotCancelled() {
     if (!this.startupCancellationRequested) return;
     const error = new Error(`Browser创建已由管理操作取消: browser_id=${this.id}`);
@@ -992,9 +1016,11 @@ export class BrowserSession extends EventEmitter {
         ignoreHTTPSErrors: true,
       });
       this.assertStartupNotCancelled();
-      const initialPage = await this.createRuntimePage(this.id);
-      await this.registerPage(initialPage, { pageId: this.id, activate: true });
-      if (!deviceOptions.isMobile) {
+      const restored = this.persistent ? this.context.pages().filter(page => this.isWebPage(page)) : [];
+      const initialPage = restored[0] ?? await this.createRuntimePage(this.id);
+      const initial = await this.registerPage(initialPage, this.persistent ? {} : { pageId: this.id, activate: true });
+      for (const page of restored.slice(1)) await this.registerPage(page, { activate: false });
+      if (!this.persistent && !deviceOptions.isMobile) {
         let browserDefaults;
         try {
           browserDefaults = await initialPage.evaluate(() => ({
@@ -1007,15 +1033,27 @@ export class BrowserSession extends EventEmitter {
         this.baseUserAgent = browserDefaults.userAgent;
         this.basePlatform = browserDefaults.platform;
       }
-      this.deviceEmulationApplied = true;
-      await this.applyDeviceEmulation(this.pageEntries.get(this.id));
+      if (!this.persistent) {
+        this.deviceEmulationApplied = true;
+        await this.applyDeviceEmulation(initial);
+      }
       this.assertStartupNotCancelled();
       this.bindContextPageEvents();
       this.record.status = "running";
       this.record.resource_state = "background";
       this.record.runtime_generation = this.chromiumInstanceGeneration;
       this.record.started_at = this.record.started_at || nowIso();
-      await this.goto(this.record.url || "about:blank");
+      if (!this.persistent) await this.goto(this.record.url || "about:blank");
+      else {
+        if (!this.browser.isConnected() || this.nativeWindow.displayExited()) {
+          throw new Error("持久 Chromium 未能保持运行");
+        }
+        this.record.reconciliation_status = "verified";
+        await this.syncAndEmitState();
+        if (!this.browser?.isConnected() || this.nativeWindow?.displayExited()) {
+          throw new Error("持久 Chromium 在启动完成前已退出");
+        }
+      }
       this.assertStartupNotCancelled();
       this.record.reconciliation_status = "verified";
       return this.snapshot();
@@ -1044,7 +1082,27 @@ export class BrowserSession extends EventEmitter {
   async acquireRuntime(options) {
     let runtime;
     try {
-      runtime = await this.manager.runtimePool.acquireContext(options);
+      if (this.persistent) {
+        const window = await launchPersistentWindow(this.manager.stateStore.profilePath(this.id));
+        this.nativeWindow = window;
+        const browser = window.context.browser();
+        runtime = {
+          context: window.context, browser, browserHandle: browser,
+          chromiumInstanceGeneration: randomUUID(),
+        };
+        const unexpectedExit = () => {
+          if (this.nativeWindow !== window || this.closingRequested || this.status !== "running") return;
+          void this.close({ reason: "persistent_chromium_exited" }).catch(error => {
+            logger.error("持久 Chromium 意外退出后未能核实资源释放", { browser_id: this.id }, error);
+          }).finally(() => {
+            this.manager.notifyWorkspaceChange(this.id);
+          });
+        };
+        window.context.once("close", unexpectedExit);
+        void window.exited.then(unexpectedExit);
+      } else {
+        runtime = await this.manager.runtimePool.acquireContext(options);
+      }
     } catch (cause) {
       throw browserRuntimeFailure({ browserId: this.id, stage: "acquire_context", cause });
     }
@@ -1071,7 +1129,7 @@ export class BrowserSession extends EventEmitter {
       if ([...this.pageEntries.values()].some((entry) => entry.page === page)) {
         return;
       }
-      const registration = this.registerPage(page, { activate: true });
+      const registration = this.registerPage(page, { activate: !this.persistent });
       void registration.catch((error) => {
         if (this.context !== context || !this.browser) return;
         this.record.error_message = error.message;
@@ -1106,7 +1164,12 @@ export class BrowserSession extends EventEmitter {
       stage = "reset_pointer";
       await this.pointerController.reset();
       stage = "release_context";
-      if (context) await this.manager.runtimePool.releaseContext(context);
+      if (this.nativeWindow) {
+        await this.nativeWindow.close();
+        this.nativeWindow = null;
+      } else if (context && !this.persistent) {
+        await this.manager.runtimePool.releaseContext(context);
+      }
     } catch (cause) {
       const error = browserRuntimeFailure({ browserId: this.id, stage, cause });
       this.record.reconciliation_status = "unknown";
@@ -1176,6 +1239,7 @@ export class BrowserSession extends EventEmitter {
       navigationError: null,
       createdAt: nowIso(),
       webSockets: new Set(),
+      ...(this.persistent ? { pointerController: new BrowserPointerController() } : {}),
     };
     if (this.deviceEmulationApplied) {
       await this.applyDeviceEmulation(entry);
@@ -1185,6 +1249,7 @@ export class BrowserSession extends EventEmitter {
     }
     entry.diagnostics = new BrowserPageDiagnostics(page);
     this.pageEntries.set(pageId, entry);
+    if (this.persistent && this.isWebPage(page)) this.noteNativePageChange(entry, "page_opened");
     cdpSession.on("Page.screencastFrame", (event) => {
       this.receiveScreencastFrame(event, entry);
     });
@@ -1208,6 +1273,11 @@ export class BrowserSession extends EventEmitter {
       entry.documentRevision += 1;
       entry.lastFrame = null;
       entry.refSelectors.clear();
+      if (this.persistent && this.isWebPage(page)) this.noteNativePageChange(entry, "page_navigation");
+      if (this.persistent) void this.refreshPageStreams().catch(error => logger.error("更新标签页画面源失败", error));
+      if (this.persistent && this.activePageId !== pageId) {
+        void this.syncAndEmitState({ entry, persist: false }).catch(error => logger.error("读取标签页变化失败", error));
+      }
       if (this.activePageId === pageId) {
         this.lastFrame = null;
         this.documentRevision = entry.documentRevision;
@@ -1267,24 +1337,30 @@ export class BrowserSession extends EventEmitter {
       reportNavigationFailure(requestedUrl, request.failure()?.errorText || "未知网络错误", "request_failed");
     });
     page.on("domcontentloaded", () => {
-      if (this.activePageId === pageId) {
+      if (this.persistent && this.activePageId !== pageId) {
+        void this.syncAndEmitState({ entry, persist: false }).catch(error => logger.error("读取标签页变化失败", error));
+      } else if (this.activePageId === pageId) {
         void this.syncAndEmitState({ persist: false }).then(() => this.manager.schedulePersist());
       }
     });
     page.on("load", () => {
-      if (this.activePageId === pageId) {
+      if (this.persistent && this.activePageId !== pageId) {
+        void this.syncAndEmitState({ entry, persist: false }).catch(error => logger.error("读取标签页变化失败", error));
+      } else if (this.activePageId === pageId) {
         void this.syncAndEmitState({ persist: false }).then(() => this.manager.schedulePersist());
       }
     });
     page.on("dialog", (dialog) => {
-      this.pendingDialog = {
+      const modal = this.persistent ? entry : this;
+      modal.pendingDialog = {
         type: dialog.type(),
         message: dialog.message(),
         defaultValue: dialog.defaultValue(),
         pageId,
         dialog,
       };
-      this.emit("browser-modal", { kind: "dialog" });
+      this.emit("browser-modal", { kind: "dialog", pageId });
+      if (this.persistent) { this.emit("state", this.snapshot()); return; }
       void this.activatePage(pageId).catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
         this.record.resource_transition_error = `激活浏览器对话框标签页失败: page_id=${pageId}, error=${message}`;
@@ -1293,8 +1369,10 @@ export class BrowserSession extends EventEmitter {
       });
     });
     page.on("filechooser", (fileChooser) => {
-      this.pendingFileChooser = fileChooser;
-      this.emit("browser-modal", { kind: "filechooser" });
+      const modal = this.persistent ? entry : this;
+      modal.pendingFileChooser = fileChooser;
+      this.emit("browser-modal", { kind: "filechooser", pageId });
+      if (this.persistent) { this.emit("state", this.snapshot()); return; }
       void this.activatePage(pageId).catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
         this.record.resource_transition_error = `激活文件选择器标签页失败: page_id=${pageId}, error=${message}`;
@@ -1317,6 +1395,8 @@ export class BrowserSession extends EventEmitter {
     });
     if (activate) {
       await this.activatePage(pageId);
+    } else if (this.persistent && this.record.status === "running") {
+      await this.syncAndEmitState({ entry, persist: false });
     }
     return entry;
   }
@@ -1329,7 +1409,7 @@ export class BrowserSession extends EventEmitter {
     if (this.activePageId === pageId) {
       return this.snapshot();
     }
-    await this.finishRecording({ reason: "page_changed" });
+    if (!this.persistent) await this.finishRecording({ reason: "page_changed" });
     if (this.streaming && this.cdpSession) {
       await this.stopScreencast();
     }
@@ -1350,7 +1430,7 @@ export class BrowserSession extends EventEmitter {
     this.lastFrame = entry.lastFrame;
     this.record.page_id = pageId;
     this.record.document_revision = this.documentRevision;
-    if (this.record.status === "running") {
+    if (!this.persistent && this.record.status === "running") {
       await this.startScreencast();
     }
     if (this.record.status === "running") {
@@ -1370,6 +1450,7 @@ export class BrowserSession extends EventEmitter {
       return;
     }
     this.pageEntries.delete(pageId);
+    if (this.persistent && this.isWebPage(entry.page) && !this.closingRequested) this.noteNativePageChange(entry, "page_closed");
     await this.clearHtmlPreview(entry);
     if (this.recording?.pageId === pageId) await this.finishRecording({ reason: "page_closed" });
     if (this.closingRequested) {
@@ -1381,11 +1462,18 @@ export class BrowserSession extends EventEmitter {
     }
     this.streaming = false;
     entry.streaming = false;
-    const replacement = [...this.pageEntries.keys()].at(-1);
+    const replacement = this.persistent ? this.presentationEntry()?.pageId : [...this.pageEntries.keys()].at(-1);
     if (replacement) {
       this.activePageId = null;
       await this.activatePage(replacement);
       return;
+    }
+    if (this.persistent) {
+      this.activePageId = null;
+      this.page = null;
+      this.cdpSession = null;
+      this.emit("state", this.snapshot());
+      return; // 没有可控网页不等于原生窗口和资料已停止。
     }
     if (this.record.status === "running" || this.record.status === "created") {
       this.record.status = "closed";
@@ -1397,20 +1485,19 @@ export class BrowserSession extends EventEmitter {
   }
 
   async createPage(url = "about:blank") {
-    this.assertRunning();
+    this.assertRunning({ requirePage: !this.persistent });
     const page = await this.createRuntimePage();
     const registration = this.pageRegistrationPromises.get(page);
     const entry = registration
       ? await registration
       : await this.registerPage(page, { activate: true });
-    if (url && url !== "about:blank") {
-      await this.goto(url);
-    }
-    return { ...(await this.syncAndEmitState()), created_page_id: entry.pageId };
+    if (this.persistent && !this.activePageId) await this.activatePage(entry.pageId);
+    if (url && url !== "about:blank") await this.goto(url, this.persistent ? entry : undefined);
+    return { ...(await this.syncAndEmitState({ entry: this.persistent ? entry : undefined })), created_page_id: entry.pageId };
   }
 
   async closePage(pageId) {
-    this.assertRunning();
+    this.assertRunning({ requirePage: !this.persistent });
     const entry = this.pageEntries.get(pageId);
     if (!entry) {
       throw new Error(`浏览器标签页不存在: ${pageId}`);
@@ -1466,8 +1553,24 @@ export class BrowserSession extends EventEmitter {
     return record;
   }
 
-  assertRunning() {
-    if (!this.browser || !this.context || !this.page || !this.cdpSession) {
+  requireTab(pageId, generation) {
+    const entry = this.pageEntries.get(pageId);
+    if (generation !== this.chromiumInstanceGeneration || !entry || entry.retiring || entry.page.isClosed()
+      || !this.isWebPage(entry.page)) {
+      const error = new Error("浏览器标签页不存在、已关闭或运行代次已变化；请从标签列表重新选择");
+      error.code = "browser_tab_stale";
+      error.statusCode = 409;
+      throw error;
+    }
+    return entry;
+  }
+
+  isWebPage(page) {
+    return /^(?:about:blank$|https?:|data:|file:|blob:)/.test(page.url());
+  }
+
+  assertRunning({ requirePage = true } = {}) {
+    if (!this.browser || !this.context || (requirePage && (!this.page || !this.cdpSession))) {
       throw new Error(`浏览器页面尚未启动: ${this.id}`);
     }
     if (this.record.status !== "running") {
@@ -1486,6 +1589,7 @@ export class BrowserSession extends EventEmitter {
       agent_lock_owner_id: this.record.agent_lock_owner_id,
       agent_lock_updated_at: this.record.agent_lock_updated_at,
       browser_id: this.record.browser_id,
+      ...(this.persistent ? { persistent: true, recent_activity: this.record.recent_activity } : {}),
       checkpoint: this.record.checkpoint,
       created_at: this.record.created_at,
       device_orientation: this.record.device_orientation,
@@ -1537,6 +1641,55 @@ export class BrowserSession extends EventEmitter {
       viewport: this.record.viewport,
       viewport_override: this.record.viewport_override,
       workspace_id: this.record.workspace_id,
+    };
+  }
+
+  noteNativePageChange(entry, action) {
+    const occurredAt = nowIso();
+    this.record.recent_activity = [
+      ...this.record.recent_activity.slice(-199),
+      { operation_id: `observation_${randomUUID()}`, action, source: { kind: "unknown" },
+        page_id: entry.pageId, runtime_generation: this.chromiumInstanceGeneration,
+        occurred_at: occurredAt, completed_at: occurredAt, status: "observed" },
+    ];
+    this.manager.schedulePersist();
+    this.manager.notifyWorkspaceChange(this.id);
+  }
+
+  confirmPageCreation(pageId, source) {
+    const entry = this.pageEntries.get(pageId);
+    if (!entry) return;
+    entry.createdSource = source;
+    // 回执已经证明同一个 Page 的创建归属，收敛为一个操作，不另记未知来源。
+    this.record.recent_activity = this.record.recent_activity.filter(item =>
+      item.page_id !== pageId || item.action !== "page_opened" || item.status !== "observed");
+    this.emit("state", this.snapshot());
+  }
+
+  presentationEntry() {
+    const active = this.pageEntries.get(this.activePageId);
+    if (active && this.isWebPage(active.page)) return active;
+    return [...this.pageEntries.values()].find(entry => this.isWebPage(entry.page));
+  }
+
+  viewSnapshot(state, selectedPageId, generation = this.chromiumInstanceGeneration) {
+    if (!this.persistent) return state;
+    const entry = this.pageEntries.get(selectedPageId);
+    const available = generation === this.chromiumInstanceGeneration && entry && !entry.retiring && this.isWebPage(entry.page);
+    const selected = available ? entry : null;
+    const dialog = selected?.pendingDialog;
+    return {
+      ...state, page_id: selectedPageId, active_page_id: selectedPageId,
+      pages: state.pages.map(page => ({ ...page, active: page.page_id === selectedPageId })),
+      url: selected?.url ?? "",
+      title: selected?.title ?? "",
+      document_revision: selected?.documentRevision ?? null,
+      navigation_error: selected?.navigationError ?? null,
+      preview_file: selected?.htmlPreview?.entry ?? null,
+      preview_reopen: null,
+      pending_dialog: dialog ? { type: dialog.type, message: dialog.message, defaultValue: dialog.defaultValue } : null,
+      pending_file_chooser: Boolean(selected?.pendingFileChooser),
+      selected_tab_available: Boolean(selected),
     };
   }
 
@@ -1602,10 +1755,12 @@ export class BrowserSession extends EventEmitter {
         lastAttachFirstFrameMs: this.record.last_attach_first_frame_ms,
       }),
       runtime_generation: this.chromiumInstanceGeneration ?? this.record.runtime_generation ?? null,
-      active_page_id: this.activePageId || this.record.discarded_pages?.find((page) => page.active)?.page_id || null,
+      active_page_id: this.persistent
+        ? this.presentationEntry()?.pageId ?? null
+        : this.activePageId || this.record.discarded_pages?.find((page) => page.active)?.page_id || null,
       pages: this.record.resource_state === "discarded"
         ? (this.record.discarded_pages || [])
-        : [...this.pageEntries.values()].map((entry) => ({
+        : [...this.pageEntries.values()].filter(entry => !this.persistent || this.isWebPage(entry.page)).map((entry) => ({
         page_id: entry.pageId,
         title: entry.title || "无标题",
         url: entry.url || "about:blank",
@@ -1613,6 +1768,7 @@ export class BrowserSession extends EventEmitter {
         navigation_error: entry.navigationError,
         active: entry.pageId === this.activePageId,
         created_at: entry.createdAt,
+        ...(this.persistent ? { created_source: entry.createdSource ?? { kind: "unknown" } } : {}),
           })),
       participants: [...this.clients].map((client) => ({
         participant_id: client.participantId || "unknown_user",
@@ -1736,6 +1892,7 @@ export class BrowserSession extends EventEmitter {
   }
 
   viewportController() {
+    if (this.persistent) return null;
     for (const client of this.clients) {
       if (!client.frameDeliveryPaused && this.transportAuthorized(client)) return client;
     }
@@ -1759,36 +1916,42 @@ export class BrowserSession extends EventEmitter {
     this.assertReconciled();
   }
 
-  async enqueueOperation({ actor, action, visible = true, transportOwnerRevision = this.transportOwnerRevision }, callback) {
-    return await this.operationQueue.enqueue({ actor, action, visible, transportOwnerRevision }, callback);
+  async enqueueOperation({ actor, action, visible = true, activity, transportOwnerRevision = this.transportOwnerRevision }, callback) {
+    return await this.operationQueue.enqueue({ actor, action, visible, activity, transportOwnerRevision }, callback);
   }
 
-  async runInteractiveOperation({ actor, action, transportOwnerRevision = this.transportOwnerRevision }, callback) {
+  async runInteractiveOperation({ actor, action, activity, transportOwnerRevision = this.transportOwnerRevision }, callback) {
     return await this.operationQueue.runConcurrent(
-      { actor, action, transportOwnerRevision, visible: false, interactive: true }, callback,
+      { actor, action, activity, transportOwnerRevision, visible: false, interactive: true }, callback,
     );
   }
 
-  async syncPageState({ persist = true } = {}) {
-    this.assertRunning();
-    const page = this.page;
-    const activeEntry = this.pageEntries.get(this.activePageId);
-    const documentRevision = this.documentRevision;
+  async syncPageState({ persist = true, entry } = {}) {
+    this.assertRunning({ requirePage: !entry });
+    const page = entry?.page ?? this.page;
+    const activeEntry = entry ?? this.pageEntries.get(this.activePageId);
+    const pageId = entry?.pageId ?? this.activePageId;
+    const documentRevision = entry?.documentRevision ?? this.documentRevision;
     let actualUrl;
     let title;
     try {
       actualUrl = page.url();
       title = await page.title();
     } catch (cause) {
-      throw browserRuntimeFailure({ browserId: this.id, pageId: this.activePageId, stage: "sync_page", cause });
+      if (entry && this.pageEntries.get(pageId) !== entry) return this.snapshot();
+      throw browserRuntimeFailure({ browserId: this.id, pageId, stage: "sync_page", cause });
     }
-    if (this.page !== page || this.documentRevision !== documentRevision) return this.snapshot();
-    this.record.url = visiblePageUrl(activeEntry, actualUrl);
-    this.record.actual_url = actualUrl;
-    this.record.navigation_error = activeEntry?.navigationError || null;
-    this.record.title = title;
+    if (entry && (this.pageEntries.get(pageId) !== entry || entry.documentRevision !== documentRevision)) return this.snapshot();
+    if (!entry && (this.page !== page || this.documentRevision !== documentRevision)) return this.snapshot();
+    const url = visiblePageUrl(activeEntry, actualUrl);
+    if (pageId === this.activePageId) {
+      this.record.url = url;
+      this.record.actual_url = actualUrl;
+      this.record.navigation_error = activeEntry?.navigationError || null;
+      this.record.title = title;
+    }
     if (activeEntry) {
-      activeEntry.url = this.record.url;
+      activeEntry.url = url;
       activeEntry.actualUrl = actualUrl;
       activeEntry.title = title;
     }
@@ -1807,23 +1970,25 @@ export class BrowserSession extends EventEmitter {
     return state;
   }
 
-  async goto(rawUrl) {
-    this.assertRunning();
+  async goto(rawUrl, entry) {
+    this.assertRunning({ requirePage: !entry });
     const url = normalizeBrowserUrl(rawUrl);
-    const page = this.page;
-    const pageId = this.activePageId;
-    const activeEntry = this.pageEntries.get(pageId);
+    const page = entry?.page ?? this.page;
+    const pageId = entry?.pageId ?? this.activePageId;
+    const activeEntry = entry ?? this.pageEntries.get(pageId);
     if (url !== activeEntry?.htmlPreview?.url) {
       await this.clearHtmlPreview(activeEntry);
       if (activeEntry) activeEntry.reopenHtml = null;
-      this.record.preview_reopen = null;
+      if (pageId === this.activePageId) this.record.preview_reopen = null;
     }
     if (activeEntry) {
       activeEntry.requestedUrl = url;
       activeEntry.navigationError = null;
     }
-    this.record.url = url;
-    this.record.navigation_error = null;
+    if (pageId === this.activePageId) {
+      this.record.url = url;
+      this.record.navigation_error = null;
+    }
     try {
       if (url === "about:blank") {
         await page.goto(url);
@@ -1842,7 +2007,7 @@ export class BrowserSession extends EventEmitter {
     if (activeEntry) {
       activeEntry.navigationError = null;
     }
-    const state = await this.syncAndEmitState();
+    const state = await this.syncAndEmitState({ entry });
     if (activeEntry) {
       await this.captureCurrentPageFrame(activeEntry);
     }
@@ -1856,16 +2021,16 @@ export class BrowserSession extends EventEmitter {
     await preview.close();
   }
 
-  async openHtml(payload) {
+  async openHtml(payload, target) {
     await this.wake({ reason: "open_html" });
-    this.assertRunning();
-    const entry = this.pageEntries.get(this.activePageId);
+    this.assertRunning({ requirePage: !target });
+    const entry = target ?? this.pageEntries.get(this.activePageId);
     await this.clearHtmlPreview(entry);
     entry.reopenHtml = null;
-    this.record.preview_reopen = null;
+    if (entry.pageId === this.activePageId) this.record.preview_reopen = null;
     entry.htmlPreview = await installHtmlPreview(entry.page, payload);
     try {
-      await this.goto(entry.htmlPreview.url);
+      await this.goto(entry.htmlPreview.url, target);
       return { preview_file: entry.htmlPreview?.entry };
     } catch (error) {
       await this.clearHtmlPreview(entry);
@@ -1886,7 +2051,7 @@ export class BrowserSession extends EventEmitter {
       if (entry) entry.navigationError = failure;
       if (this.activePageId === pageId) this.record.navigation_error = failure;
       reportingStage = "sync_navigation_state";
-      await this.syncAndEmitState();
+      await this.syncAndEmitState({ entry: this.persistent ? entry : undefined });
       if (entry) {
         reportingStage = "capture_navigation_frame";
         await this.captureCurrentPageFrame(entry);
@@ -1904,14 +2069,14 @@ export class BrowserSession extends EventEmitter {
     throw error;
   }
 
-  async navigate(type = "url", url = null) {
-    this.assertRunning();
+  async navigate(type = "url", url = null, target) {
+    this.assertRunning({ requirePage: !target });
     await this.runPageActionWithModalDetection(async () => {
       if (["reload", "back", "forward"].includes(type)) {
         const method = { reload: "reload", back: "goBack", forward: "goForward" }[type];
-        const page = this.page;
-        const pageId = this.activePageId;
-        const entry = this.pageEntries.get(pageId);
+        const page = target?.page ?? this.page;
+        const pageId = target?.pageId ?? this.activePageId;
+        const entry = target ?? this.pageEntries.get(pageId);
         try {
           await page[method]({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
         } catch (cause) {
@@ -1921,18 +2086,18 @@ export class BrowserSession extends EventEmitter {
         if (!url) {
           throw new Error("navigate type=url 需要 url");
         }
-        await this.goto(url);
+        await this.goto(url, target);
       } else {
         throw new Error(`未知 navigate type: ${type}`);
       }
-    });
-    return await this.syncAndEmitState();
+    }, target);
+    return await this.syncAndEmitState({ entry: target });
   }
 
-  async stopLoading() {
-    this.assertRunning();
-    await this.sendResourceCommand({ pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.stopLoading");
-    return await this.syncAndEmitState();
+  async stopLoading(entry) {
+    this.assertRunning({ requirePage: !entry });
+    await this.sendResourceCommand(entry ?? { pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.stopLoading");
+    return await this.syncAndEmitState({ entry });
   }
 
   async close({ status = "closed", reason = "browser_closed",
@@ -1960,13 +2125,14 @@ export class BrowserSession extends EventEmitter {
           error.statusCode = 408;
           throw error;
         }
+        if (this.persistent) await this.manager.settlePersistentProfile(this.id, status === "deleted");
         this.record.status = status;
         this.record.reconciliation_status = "verified";
         this.record.release_reason = reason;
         this.record.ended_at = this.record.ended_at || nowIso();
         this.record.updated_at = nowIso();
         this.clients.clear();
-        await this.manager.stateStore.deleteCheckpoint(this.id);
+        if (!this.persistent) await this.manager.stateStore.deleteCheckpoint(this.id);
         this.record.checkpoint = null;
         this.record.discarded_pages = null;
         await this.manager.persist();
@@ -1996,7 +2162,7 @@ export class BrowserSession extends EventEmitter {
     return snapshot;
   }
 
-  async attachClient(client) {
+  async attachClient(client, requestedPageId, generation) {
     this.assertTransport(client);
     if (this.closingRequested) {
       const error = new Error(`浏览器正在关闭，不能 attach: browser_id=${this.id}`);
@@ -2010,8 +2176,13 @@ export class BrowserSession extends EventEmitter {
       this.assertTransport(client);
       await this.wake({ reason: "user_attach" });
       this.assertTransport(client);
-      this.assertRunning();
+      this.assertRunning({ requirePage: !this.persistent });
       clearedExpiredLock = this.clearExpiredAgentLock();
+      if (this.persistent) {
+        // 重连保留旧选择，即使它已经失效；只有首次进入可以取得当前默认标签。
+        client.pageId = requestedPageId ?? this.presentationEntry()?.pageId ?? null;
+        client.runtimeGeneration = requestedPageId ? generation : this.chromiumInstanceGeneration;
+      }
       this.clients.add(client);
     } finally {
       this.pendingAttachRequests = Math.max(0, this.pendingAttachRequests - 1);
@@ -2019,6 +2190,12 @@ export class BrowserSession extends EventEmitter {
     this.record.resource_state = "active";
     this.record.last_attach_at = nowIso();
     this.record.last_user_interaction_at = this.record.last_attach_at;
+    if (this.persistent) {
+      await this.refreshPageStreams();
+      this.assertTransport(client);
+      this.emit("state", this.snapshot());
+      return this.snapshot();
+    }
     if (!this.streaming) {
       this.assertTransport(client);
       await this.startScreencast("interactive");
@@ -2033,8 +2210,10 @@ export class BrowserSession extends EventEmitter {
 
   async sendCurrentFrame(client) {
     this.assertTransport(client);
-    if (this.lastFrame) client.sendFrame(this.lastFrame);
-    else await this.captureCurrentPageFrame(this.pageEntries.get(this.activePageId), client);
+    const entry = this.pageEntries.get(this.persistent ? client.pageId : this.activePageId);
+    if (!entry || (this.persistent && !this.clientTargetsEntry(client, entry))) return;
+    if (entry.lastFrame) client.sendFrame(entry.lastFrame);
+    else await this.captureCurrentPageFrame(entry, client);
   }
 
   async detachClient(client) {
@@ -2046,6 +2225,17 @@ export class BrowserSession extends EventEmitter {
     if (startLockGrace) {
       // 连接在时直接保有锁，最后一个获准查看退出才开始原有的短暂重连宽限。
       this.record.agent_lock_expires_at = new Date(Date.now() + AGENT_LOCK_LEASE_MS).toISOString();
+    }
+    if (this.persistent) {
+      if (this.clients.size === 0 && this.record.status === "running") {
+        this.record.resource_state = "background";
+        this.record.last_detach_at = nowIso();
+      }
+      await this.refreshPageStreams();
+      if (startLockGrace) await this.manager.persist();
+      const state = this.snapshot();
+      this.emit("state", state);
+      return state;
     }
     if (this.record.status !== "running" || !this.browser || !this.cdpSession) {
       this.streaming = false;
@@ -2064,20 +2254,57 @@ export class BrowserSession extends EventEmitter {
     return await this.syncAndEmitState({ persist: startLockGrace });
   }
 
-  hasFrameConsumers() {
+  clientTargetsEntry(client, entry) {
+    return client.pageId === entry.pageId && client.runtimeGeneration === this.chromiumInstanceGeneration
+      && !entry.retiring && !entry.page.isClosed() && this.isWebPage(entry.page);
+  }
+
+  async selectClientPage(client, pageId, generation) {
+    this.assertTransport(client);
+    const entry = this.requireTab(pageId, generation);
+    client.pageId = entry.pageId;
+    client.runtimeGeneration = generation;
+    client.resetFrameFlow();
+    await this.refreshPageStreams();
+    this.assertTransport(client);
+    this.emit("state", this.snapshot());
+    await this.sendCurrentFrame(client);
+    return this.snapshot();
+  }
+
+  async refreshPageStreams() {
+    const execution = this.streamTransition.then(async () => {
+      if (!this.browser || this.closingRequested || this.record.status !== "running") return;
+      for (const entry of this.pageEntries.values()) {
+        if (entry.retiring || entry.page.isClosed()) continue;
+        const shouldStream = this.isWebPage(entry.page) && this.hasFrameConsumers(entry);
+        if (shouldStream && !entry.streaming) await this.startScreencast("interactive", this.streamQuality, entry);
+        else if (!shouldStream && entry.streaming) await this.stopScreencast(entry);
+      }
+    });
+    this.streamTransition = execution.then(() => undefined, () => undefined);
+    return await execution;
+  }
+
+  hasFrameConsumers(entry) {
+    if (this.persistent && entry) {
+      return (this.recording?.phase === "recording" && this.recording.pageId === entry.pageId)
+        || [...this.clients].some(client => !client.frameDeliveryPaused && this.clientTargetsEntry(client, entry));
+    }
     return this.recording?.phase === "recording"
       || [...this.clients].some((client) => !client.frameDeliveryPaused);
   }
 
-  async controlRecording(command, maxBytes) {
+  async controlRecording(command, maxBytes, target) {
+    const entry = target ?? this.pageEntries.get(this.persistent ? this.recording?.pageId : this.activePageId);
     if (command === "start") {
       if (this.recording && !["saved", "failed"].includes(this.recording.phase)) throw new Error("当前 Browser 已有录制");
       await this.wake({ reason: "recording_start" });
-      this.assertRunning();
+      this.assertRunning({ requirePage: !target });
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 262_144) throw new Error("浏览器录制的字节上限无效");
       const recording = new BrowserRecording({
-        pool: this.manager.runtimePool, store: this.manager.stateStore, pageId: this.activePageId,
-        ...this.record.viewport, maxBytes, onStop: outcome => {
+        pool: this.manager.runtimePool, store: this.manager.stateStore, pageId: entry?.pageId ?? this.activePageId,
+        ...(target ? await this.nativeFrameViewport(target) : this.record.viewport), maxBytes, onStop: outcome => {
           void this.finishRecording(outcome).catch(error => logger.error("浏览器录制结束后无法更新帧源", { browser_id: this.id }, error));
         },
       });
@@ -2086,19 +2313,22 @@ export class BrowserSession extends EventEmitter {
       try {
         await recording.start();
         if (recording.phase !== "recording") throw new Error("录制启动在运行时释放前未完成");
-        if (!this.streaming) await this.startScreencast();
-        await this.captureCurrentPageFrame(this.pageEntries.get(this.activePageId));
+        if (this.persistent) await this.refreshPageStreams();
+        else if (!this.streaming) await this.startScreencast();
+        await this.captureCurrentPageFrame(entry);
       } catch (failure) {
         await this.finishRecording({ failure });
         throw failure;
       }
     } else if (command === "pause" && this.recording?.phase === "recording") {
       this.recording.pause();
-      if (!this.hasFrameConsumers() && this.streaming) await this.stopScreencast();
-    } else if (command === "resume" && this.recording?.phase === "paused" && this.recording.pageId === this.activePageId) {
+      if (this.persistent) await this.refreshPageStreams();
+      else if (!this.hasFrameConsumers() && this.streaming) await this.stopScreencast();
+    } else if (command === "resume" && this.recording?.phase === "paused" && this.recording.pageId === (entry?.pageId ?? this.activePageId)) {
       this.recording.resume();
-      if (!this.streaming) await this.startScreencast();
-      await this.captureCurrentPageFrame(this.pageEntries.get(this.activePageId));
+      if (this.persistent) await this.refreshPageStreams();
+      else if (!this.streaming) await this.startScreencast();
+      await this.captureCurrentPageFrame(entry);
     } else if (command === "stop" && this.recording && ["recording", "paused"].includes(this.recording.phase)) {
       await this.finishRecording();
       if (this.recording.failure) throw this.recording.failure;
@@ -2123,7 +2353,8 @@ export class BrowserSession extends EventEmitter {
     } catch (error) {
       logger.error("浏览器录制未发布", { browser_id: this.id, page_id: recording.pageId }, error);
     } finally {
-      if (!this.hasFrameConsumers() && this.streaming && this.browser) await this.stopScreencast();
+      if (this.persistent) await this.refreshPageStreams();
+      else if (!this.hasFrameConsumers() && this.streaming && this.browser) await this.stopScreencast();
       this.emit("state", this.snapshot());
     }
   }
@@ -2133,6 +2364,11 @@ export class BrowserSession extends EventEmitter {
     // 仅停止画面；连接仍承担资源保护，用户锁和页面执行均保持原状态。
     const priorController = this.viewportController();
     client.setFrameDeliveryPaused(!enabled);
+    if (this.persistent) {
+      await this.refreshPageStreams();
+      if (enabled && !client.frameDeliveryPaused) await this.sendCurrentFrame(client);
+      return;
+    }
     if (priorController !== this.viewportController()) this.emit("state", this.snapshot());
     const execution = this.streamTransition.then(async () => {
       this.assertTransport(client);
@@ -2151,18 +2387,19 @@ export class BrowserSession extends EventEmitter {
     return await execution;
   }
 
-  async startScreencast(profile = "interactive", quality = this.streamQuality) {
-    this.assertRunning();
-    if (!this.hasFrameConsumers()) return;
+  async startScreencast(profile = "interactive", quality = this.streamQuality, target) {
+    this.assertRunning({ requirePage: !target });
+    if (!this.hasFrameConsumers(target)) return;
     const settings = this.streamSettings(profile, quality);
-    const size = limitFrameSize(this.frameViewport(), settings.pixels);
-    await this.sendResourceCommand({ pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.startScreencast", {
+    const size = limitFrameSize(target ? await this.nativeFrameViewport(target) : this.frameViewport(), settings.pixels);
+    await this.sendResourceCommand(target ?? { pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.startScreencast", {
       format: "jpeg",
       quality: settings.quality,
       everyNthFrame: 1, // 静态页可能只重绘一次；只在现有连接流控中替换待发帧。
       maxWidth: size.width,
       maxHeight: size.height,
     });
+    if (target) { target.streaming = true; return; }
     this.streaming = true;
     this.streamProfile = profile;
     this.streamQuality = quality;
@@ -2187,9 +2424,10 @@ export class BrowserSession extends EventEmitter {
     };
   }
 
-  async stopScreencast() {
-    this.assertRunning();
-    await this.sendResourceCommand({ pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.stopScreencast");
+  async stopScreencast(target) {
+    this.assertRunning({ requirePage: !target });
+    await this.sendResourceCommand(target ?? { pageId: this.activePageId, cdpSession: this.cdpSession }, "Page.stopScreencast");
+    if (target) { target.streaming = false; return; }
     this.streaming = false;
     this.streamProfile = null;
     const entry = this.pageEntries.get(this.activePageId);
@@ -2246,13 +2484,15 @@ export class BrowserSession extends EventEmitter {
   }
 
   async captureCurrentPageFrame(entry, client = null) {
-    if (!this.hasFrameConsumers() || !entry || entry.page.isClosed() || entry.pageId !== this.activePageId) {
+    if (!entry || !this.hasFrameConsumers(entry) || entry.page.isClosed()
+      || (!this.persistent && entry.pageId !== this.activePageId)) {
       return;
     }
     const documentRevision = entry.documentRevision;
-    const frameViewport = this.frameViewport();
-    const screenshot = await this.captureFrameScreenshot(entry, this.streamSettings().quality);
-    if (entry.pageId !== this.activePageId || entry.documentRevision !== documentRevision) return;
+    const frameViewport = this.persistent ? await this.nativeFrameViewport(entry) : this.frameViewport();
+    const screenshot = await this.captureFrameScreenshot(entry, this.streamSettings().quality, frameViewport);
+    if ((this.persistent ? this.pageEntries.get(entry.pageId) !== entry : entry.pageId !== this.activePageId)
+      || entry.documentRevision !== documentRevision) return;
     const frame = {
       frameId: ++this.frameSequence,
       browserId: this.id,
@@ -2268,6 +2508,7 @@ export class BrowserSession extends EventEmitter {
       timestamp: Date.now() / 1000,
     };
     if (client) {
+      if (this.persistent && !this.clientTargetsEntry(client, entry)) return;
       this.recordFrameObservation(frame.jpeg.byteLength);
       client.sendFrame(frame);
       return;
@@ -2276,11 +2517,11 @@ export class BrowserSession extends EventEmitter {
   }
 
   publishFrame(entry, frame) {
-    const newDocument = this.lastFrame?.pageId !== frame.pageId
-      || this.lastFrame.documentRevision !== frame.documentRevision
-      || this.lastFrame.width !== frame.width || this.lastFrame.height !== frame.height;
+    const last = this.persistent ? entry.lastFrame : this.lastFrame;
+    const newDocument = last?.pageId !== frame.pageId || last.documentRevision !== frame.documentRevision
+      || last.width !== frame.width || last.height !== frame.height;
     entry.lastFrame = frame;
-    this.lastFrame = frame;
+    if (!this.persistent) this.lastFrame = frame;
     this.recordFrameObservation(frame.jpeg.byteLength);
     // 同一传输上先交付页面身份，再交付新文档首帧；静态页面不靠下一次重绘恢复。
     if (newDocument) this.emit("state", this.snapshot());
@@ -2333,17 +2574,20 @@ export class BrowserSession extends EventEmitter {
     if (!entry || entry.page.isClosed()) {
       return;
     }
-    const frameViewport = this.frameViewport();
     const documentRevision = entry.documentRevision;
+    const frameViewport = this.persistent
+      ? { width: event.metadata.deviceWidth, height: event.metadata.deviceHeight, pixelRatio: 1 }
+      : this.frameViewport();
     const settings = this.streamSettings();
     const capped = limitFrameSize(frameViewport, settings.pixels);
     const jpeg = frameViewport.pixelRatio === 1 ? Buffer.from(event.data, "base64") : null;
     const screenshot = jpeg ? {
-      jpeg, ...(capped.scale < 1 ? jpegFrameSize(jpeg) : {
+      jpeg, ...(this.persistent || capped.scale < 1 ? jpegFrameSize(jpeg) : {
         pixelWidth: frameViewport.width, pixelHeight: frameViewport.height,
       }),
     } : await this.captureFrameScreenshot(entry, settings.quality);
-    if (entry.pageId === this.activePageId && entry.documentRevision === documentRevision) this.publishFrame(entry, {
+    if ((this.persistent ? this.clientOrRecordingCanSee(entry) : entry.pageId === this.activePageId)
+      && entry.documentRevision === documentRevision) this.publishFrame(entry, {
       frameId: ++this.frameSequence,
       browserId: this.id,
       pageId: entry.pageId,
@@ -2362,6 +2606,15 @@ export class BrowserSession extends EventEmitter {
     });
   }
 
+  clientOrRecordingCanSee(entry) {
+    return this.pageEntries.get(entry.pageId) === entry && this.isWebPage(entry.page) && this.hasFrameConsumers(entry);
+  }
+
+  async nativeFrameViewport(entry) {
+    const { cssVisualViewport } = await this.sendResourceCommand(entry, "Page.getLayoutMetrics");
+    return { width: Math.round(cssVisualViewport.clientWidth), height: Math.round(cssVisualViewport.clientHeight), pixelRatio: 1 };
+  }
+
   frameViewport() {
     const deviceState = this.effectiveDeviceState();
     const width = deviceState.viewport.width || DEFAULT_VIEWPORT.width;
@@ -2373,8 +2626,7 @@ export class BrowserSession extends EventEmitter {
     };
   }
 
-  async captureFrameScreenshot(entry, quality) {
-    const frameViewport = this.frameViewport();
+  async captureFrameScreenshot(entry, quality, frameViewport = this.frameViewport()) {
     const { width, height, pixelRatio } = frameViewport;
     const size = limitFrameSize(frameViewport, this.streamSettings().pixels);
     const capped = size.scale < pixelRatio;
@@ -2388,7 +2640,7 @@ export class BrowserSession extends EventEmitter {
     });
     const jpeg = Buffer.from(screenshot.data, "base64");
     return {
-      jpeg, ...(capped ? jpegFrameSize(jpeg) : {
+      jpeg, ...(this.persistent || capped ? jpegFrameSize(jpeg) : {
         pixelWidth: Math.round(width * pixelRatio), pixelHeight: Math.round(height * pixelRatio),
       }),
     };
@@ -2562,6 +2814,7 @@ export class BrowserSession extends EventEmitter {
   }
 
   async setDeviceSettings(settings = {}, { followWindow, client } = {}) {
+    if (this.persistent) throw new Error("完整 Chromium 使用原生窗口视口，不支持设备仿真");
     this.assertRunning();
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
       throw new Error("浏览器设备设置必须是 object");
@@ -2756,28 +3009,27 @@ export class BrowserSession extends EventEmitter {
     return await this.syncAndEmitState();
   }
 
-  async dispatchPointer(message) {
-    this.assertRunning();
+  async dispatchPointer(message, entry) {
+    this.assertRunning({ requirePage: !entry });
     await this.runPageActionWithModalDetection(
-      () => this.pointerController.dispatch(this.cdpSession, message),
-    );
+      () => (entry?.pointerController ?? this.pointerController).dispatch((entry?.cdpSession ?? this.cdpSession), message), entry);
   }
 
-  async dispatchKey(message) {
-    this.assertRunning();
-    await this.runPageActionWithModalDetection(() => dispatchKey(this.cdpSession, message));
+  async dispatchKey(message, entry) {
+    this.assertRunning({ requirePage: !entry });
+    await this.runPageActionWithModalDetection(() => dispatchKey((entry?.cdpSession ?? this.cdpSession), message), entry);
   }
 
-  async insertText(text) {
-    this.assertRunning();
-    await insertText(this.cdpSession, text);
+  async insertText(text, entry) {
+    this.assertRunning({ requirePage: !entry });
+    await insertText((entry?.cdpSession ?? this.cdpSession), text);
   }
 
-  async readClipboardText() {
-    this.assertRunning();
-    const pageId = this.activePageId;
+  async readClipboardText(entry) {
+    this.assertRunning({ requirePage: !entry });
+    const pageId = (entry?.pageId ?? this.activePageId);
     try {
-      return await this.page.evaluate(() => {
+      return await (entry?.page ?? this.page).evaluate(() => {
         const active = document.activeElement;
         if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
           const start = active.selectionStart;
@@ -2793,13 +3045,13 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
-  async findText(query, backwards = false) {
-    this.assertRunning();
-    const pageId = this.activePageId;
+  async findText(query, backwards = false, entry) {
+    this.assertRunning({ requirePage: !entry });
+    const pageId = (entry?.pageId ?? this.activePageId);
     let found;
     try {
       // TODO: window.find 是 Chromium 集成浏览器的兼容接口，未来替换为可返回匹配计数的查找实现。
-      found = await this.page.evaluate(
+      found = await (entry?.page ?? this.page).evaluate(
         ({ text, searchBackwards }) => window.find(text, false, searchBackwards, true, false, false, false),
         { text: query, searchBackwards: backwards },
       );
@@ -2809,22 +3061,22 @@ export class BrowserSession extends EventEmitter {
     return { ...this.snapshot(), find_found: found, find_query: query };
   }
 
-  async inspectElement(point) {
-    this.assertRunning();
-    return await inspectPageElement(this.page, this.refSelectors, point, this.documentRevision);
+  async inspectElement(point, entry) {
+    this.assertRunning({ requirePage: !entry });
+    return await inspectPageElement((entry?.page ?? this.page), (entry?.refSelectors ?? this.refSelectors), point, (entry?.documentRevision ?? this.documentRevision));
   }
 
-  async readSummary({ timeoutMs = TOOL_TIMEOUT_MS } = {}) {
-    this.assertRunning();
+  async readSummary({ timeoutMs = TOOL_TIMEOUT_MS } = {}, entry) {
+    this.assertRunning({ requirePage: !entry });
     const execution = {
-      page: this.page,
-      pageId: this.activePageId,
+      page: entry?.page ?? this.page,
+      pageId: entry?.pageId ?? this.activePageId,
       recovery: null,
     };
     let result;
     try {
       result = await withTimeout(
-        readBrowserSummary(execution.page, this.refSelectors, this.documentRevision),
+        readBrowserSummary(execution.page, entry?.refSelectors ?? this.refSelectors, entry?.documentRevision ?? this.documentRevision),
         timeoutMs,
         "浏览器页面读取",
         {
@@ -2836,30 +3088,36 @@ export class BrowserSession extends EventEmitter {
       if (cause instanceof BrowserToolTimeoutError) throw cause;
       throw browserRuntimeFailure({ browserId: this.id, pageId: execution.pageId, stage: "read_summary", cause });
     }
-    this.record.url = result.url;
-    this.record.title = result.title;
-    const activeEntry = this.pageEntries.get(this.activePageId);
+    if (!entry || entry.pageId === this.activePageId) {
+      this.record.url = result.url;
+      this.record.title = result.title;
+    }
+    const activeEntry = entry ?? this.pageEntries.get(this.activePageId);
     if (activeEntry) {
       activeEntry.url = result.url;
       activeEntry.title = result.title;
     }
-    const state = this.snapshot();
+    const state = this.viewSnapshot(this.snapshot(), entry?.pageId);
     return {
       ...result,
+      ...(entry ? { runtime_generation: this.chromiumInstanceGeneration } : {}),
       active_page_id: state.active_page_id,
       pages: state.pages,
     };
   }
 
-  async runPageActionWithModalDetection(action) {
-    if (this.pendingDialog || this.pendingFileChooser) {
+  async runPageActionWithModalDetection(action, entry) {
+    const modal = entry ?? this;
+    if (modal.pendingDialog || modal.pendingFileChooser) {
       throw new Error("当前页面已有待处理浏览器对话框，请先调用 handleDialog。");
     }
 
     let onModal = null;
     let timer = null;
     const modalPromise = new Promise((resolve) => {
-      onModal = (event) => resolve({ source: "modal", kind: event.kind });
+      onModal = (event) => {
+        if (!entry || entry.pageId === event.pageId) resolve({ source: "modal", kind: event.kind });
+      };
       this.on("browser-modal", onModal);
       timer = setTimeout(
         () => resolve({ source: "timeout", kind: null }),
@@ -2874,7 +3132,7 @@ export class BrowserSession extends EventEmitter {
       ]);
       if (winner.source === "modal") {
         actionPromise.catch(() => undefined);
-        await this.syncAndEmitState();
+        await this.syncAndEmitState({ entry });
         return winner.kind;
       }
       await actionPromise;
@@ -2890,74 +3148,74 @@ export class BrowserSession extends EventEmitter {
 
   }
 
-  async click(args) {
-    this.assertRunning();
+  async click(args, entry) {
+    this.assertRunning({ requirePage: !entry });
     await this.runPageActionWithModalDetection(() => runWithStaleSelectorRecovery(
-      this.page,
-      this.refSelectors,
+      (entry?.page ?? this.page),
+      (entry?.refSelectors ?? this.refSelectors),
       args,
-      () => clickElement(this.page, this.refSelectors, args),
-      () => this.readSummary(),
-    ));
-    return await this.syncAndEmitState();
+      () => clickElement((entry?.page ?? this.page), (entry?.refSelectors ?? this.refSelectors), args),
+      () => this.readSummary(undefined, entry),
+    ), entry);
+    return await this.syncAndEmitState({ entry });
   }
 
-  async hover(args) {
-    this.assertRunning();
+  async hover(args, entry) {
+    this.assertRunning({ requirePage: !entry });
     await this.runPageActionWithModalDetection(() => runWithStaleSelectorRecovery(
-      this.page,
-      this.refSelectors,
+      (entry?.page ?? this.page),
+      (entry?.refSelectors ?? this.refSelectors),
       args,
-      () => hoverElement(this.page, this.refSelectors, args),
-      () => this.readSummary(),
-    ));
-    return await this.syncAndEmitState();
+      () => hoverElement((entry?.page ?? this.page), (entry?.refSelectors ?? this.refSelectors), args),
+      () => this.readSummary(undefined, entry),
+    ), entry);
+    return await this.syncAndEmitState({ entry });
   }
 
-  async typeInPage(args) {
-    this.assertRunning();
+  async typeInPage(args, entry) {
+    this.assertRunning({ requirePage: !entry });
     await this.runPageActionWithModalDetection(() => runWithStaleSelectorRecovery(
-      this.page,
-      this.refSelectors,
+      (entry?.page ?? this.page),
+      (entry?.refSelectors ?? this.refSelectors),
       args,
-      () => typeInPage(this.page, this.refSelectors, args),
-      () => this.readSummary(),
-    ));
-    return await this.syncAndEmitState();
+      () => typeInPage((entry?.page ?? this.page), (entry?.refSelectors ?? this.refSelectors), args),
+      () => this.readSummary(undefined, entry),
+    ), entry);
+    return await this.syncAndEmitState({ entry });
   }
 
-  async drag(args) {
-    this.assertRunning();
+  async drag(args, entry) {
+    this.assertRunning({ requirePage: !entry });
     await this.runPageActionWithModalDetection(() => runWithStaleSelectorRecovery(
-      this.page,
-      this.refSelectors,
+      (entry?.page ?? this.page),
+      (entry?.refSelectors ?? this.refSelectors),
       args,
-      () => dragElement(this.page, this.refSelectors, args),
-      () => this.readSummary(),
-    ));
-    return await this.syncAndEmitState();
+      () => dragElement((entry?.page ?? this.page), (entry?.refSelectors ?? this.refSelectors), args),
+      () => this.readSummary(undefined, entry),
+    ), entry);
+    return await this.syncAndEmitState({ entry });
   }
 
-  async handleDialog(args) {
-    this.assertRunning();
-    const result = await handleDialog(this, args);
-    return { ...result, state: await this.syncAndEmitState() };
+  async handleDialog(args, entry) {
+    this.assertRunning({ requirePage: !entry });
+    const result = await handleDialog(this, args, entry ?? this);
+    return { ...result, state: await this.syncAndEmitState({ entry }) };
   }
 
-  async screenshot(args, { timeoutMs = TOOL_TIMEOUT_MS } = {}) {
-    this.assertRunning();
+  async screenshot(args, { timeoutMs = TOOL_TIMEOUT_MS } = {}, entry) {
+    this.assertRunning({ requirePage: !entry });
     const execution = {
-      page: this.page,
-      pageId: this.activePageId,
+      page: (entry?.page ?? this.page),
+      pageId: (entry?.pageId ?? this.activePageId),
       recovery: null,
     };
     const buffer = await withTimeout(
       runWithStaleSelectorRecovery(
-        this.page,
-        this.refSelectors,
+        (entry?.page ?? this.page),
+        (entry?.refSelectors ?? this.refSelectors),
         args,
-        () => screenshotPage(this.page, this.refSelectors, args),
-        () => this.readSummary(),
+        () => screenshotPage((entry?.page ?? this.page), (entry?.refSelectors ?? this.refSelectors), args),
+        () => this.readSummary(undefined, entry),
       ),
       timeoutMs,
       "浏览器截图",
@@ -2966,7 +3224,7 @@ export class BrowserSession extends EventEmitter {
       },
     );
     const written = await this.manager.writeScreenshot(this.id, buffer);
-    await this.syncAndEmitState();
+    await this.syncAndEmitState({ entry });
     return {
       screenshot_id: written.screenshot_id,
       screenshot_url: `/api/browsers/${this.id}/screenshots/${written.screenshot_id}`,
@@ -2975,17 +3233,17 @@ export class BrowserSession extends EventEmitter {
     };
   }
 
-  async saveDisplayScreenshot(frame) {
-    this.assertRunning();
-    if (!frame || frame.pageId !== this.activePageId || frame.documentRevision !== this.documentRevision) {
+  async saveDisplayScreenshot(frame, entry) {
+    this.assertRunning({ requirePage: !entry });
+    if (!frame || frame.pageId !== (entry?.pageId ?? this.activePageId) || frame.documentRevision !== (entry?.documentRevision ?? this.documentRevision)) {
       throw new Error("画面已切换或未确认，截图未保存");
     }
     return await this.manager.stateStore.saveDisplayScreenshot(frame);
   }
 
-  async debugSnapshot() {
-    this.assertRunning();
-    const entry = this.pageEntries.get(this.activePageId);
+  async debugSnapshot(entry) {
+    this.assertRunning({ requirePage: !entry });
+    entry ??= this.pageEntries.get(this.activePageId);
     if (!entry) {
       throw new Error(`当前没有活动浏览器标签页: browser_id=${this.id}`);
     }
@@ -3071,27 +3329,27 @@ export class BrowserSession extends EventEmitter {
     };
   }
 
-  async clearNetworkRequests() {
-    this.assertRunning();
-    const activeEntry = this.pageEntries.get(this.activePageId);
+  async clearNetworkRequests(entry) {
+    this.assertRunning({ requirePage: !entry });
+    const activeEntry = entry ?? this.pageEntries.get(this.activePageId);
     if (activeEntry) {
       activeEntry.diagnostics.clearNetworkRequests();
     }
-    return await this.syncAndEmitState({ persist: false });
+    return await this.syncAndEmitState({ persist: false, entry });
   }
 
-  async runPlaywrightCode(args) {
-    this.assertRunning();
+  async runPlaywrightCode(args, entry) {
+    this.assertRunning({ requirePage: !entry });
     const execution = {
-      page: this.page,
-      pageId: this.activePageId,
+      page: (entry?.page ?? this.page),
+      pageId: (entry?.pageId ?? this.activePageId),
       recovery: null,
     };
     let result = null;
     const modalKind = await this.runPageActionWithModalDetection(async () => {
       try {
         result = await runPlaywrightCode(
-          { page: this.page, context: this.context, browser: this.browserHandle,
+          { page: (entry?.page ?? this.page), context: this.context, browser: this.browserHandle,
             trackExecution: (promise) => this.operationQueue.track(promise) },
           args,
           {
@@ -3107,8 +3365,8 @@ export class BrowserSession extends EventEmitter {
         if (!nodeFailure && (typeof cause?.errno !== "number" || typeof cause?.syscall !== "string")) throw cause;
         throw browserRuntimeFailure({ browserId: this.id, pageId: execution.pageId, stage: "run_code", cause });
       }
-    });
-    await this.syncAndEmitState();
+    }, entry);
+    await this.syncAndEmitState({ entry });
     if (modalKind) {
       return {
         result: null,
@@ -3122,6 +3380,13 @@ export class BrowserSession extends EventEmitter {
   async recoverAfterPlaywrightTimeout(execution) {
     if (execution.recovery) return await execution.recovery;
     execution.recovery = this.operationQueue.track((async () => {
+      if (this.persistent) {
+        // 超时脚本可能仍持有旧页面，不按地址或焦点把它重定向到另一个标签。
+        if (this.pageEntries.get(execution.pageId)?.page === execution.page && !execution.page.isClosed()) {
+          await execution.page.close();
+        }
+        return;
+      }
       if (this.page !== execution.page || this.record.status !== "running") {
         return;
       }

@@ -254,7 +254,8 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, { gatewayId: result.target_gateway_id, workspaceId: result.session.workspace_id });
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
         sessionId: result.session.session_id, threadId: result.thread_id,
-        title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }), { pinned: true });
+        title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }),
+        { pinned: true, boxteamSession: result.session } satisfies ThreadEditorOptions);
     },
   });
   const copySession = useSessionInformationClipboard(0);

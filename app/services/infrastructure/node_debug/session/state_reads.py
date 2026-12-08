@@ -3,7 +3,7 @@
 承载 get_state/get_variables 两条只读入口：冷读取时按持久 claim 核实旧实例、
 对账 source、并组装脱敏快照。由 NodeDebugService 继承（宿主必须提供
 _runtimes、_session_state、_configuration_registry、_claim_runtime、
-_admit_mutation、_reconcile_session_sources 与快照装配），
+_admit_mutation、_reconcile_run_sources 与快照装配），
 不反向依赖顶层 service.py。
 """
 
@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from app.schemas.internal_v2.node_debug import (
     NodeDebugStateDTO,
+    NodeDebugThreadSummaryDTO,
     NodeDebugVariableDTO,
+    NodeDebugWorkspaceStateDTO,
 )
 from app.services.infrastructure.node_debug.session.snapshot import (
     build_node_debug_snapshot,
@@ -24,7 +26,7 @@ class NodeDebugStateReadMixin:
     async def get_state(
         self, session_id: str, thread_id: str | None = None
     ) -> NodeDebugStateDTO:
-        async with self._admit_mutation(session_id, thread_id) as owner:
+        async with self._admit_mutation(session_id, thread_id) as owner, self._owner_lock(owner):
             return await self._get_state_admitted(*owner)
 
     async def _get_state_admitted(
@@ -35,7 +37,7 @@ class NodeDebugStateReadMixin:
         self._session_state.ensure_loaded(session_id, thread_id)
         self._configuration_registry.refresh_new_files(session_id, thread_id)
         runtime = self._runtimes.get(owner)
-        await self._reconcile_session_sources(session_id, thread_id, runtime)
+        await self._reconcile_run_sources(owner, runtime)
         return await self._snapshot_state(session_id, thread_id)
 
     async def stream_state(self, session_id: str, thread_id: str):
@@ -46,6 +48,39 @@ class NodeDebugStateReadMixin:
                 yield await self.get_state(session_id, thread_id)
             else:
                 yield await self._snapshot_state(session_id, thread_id)
+
+    async def stream_thread_summary(self, session_id: str, thread_id: str):
+        previous = None
+        async for _ in self._session_state.changes(session_id, thread_id):
+            # 只消费当前运行投影，不读源码、堆栈详情、变量或动作历史。
+            owner = self._resolve_owner(session_id, thread_id)
+            self._session_state.ensure_loaded(*owner)
+            registry = self._configuration_registry
+            runtime = self._runtimes.get(owner)
+            if runtime is None:
+                claim = self._claim_runtime.active_claim(*owner)
+                if claim is not None:
+                    status = "execution_lost" if claim.phase == "execution_lost" else "reconcile_required"
+                else:
+                    status = "idle"
+                summary = NodeDebugThreadSummaryDTO(
+                    session_id=session_id, thread_id=thread_id, status=status,
+                    configuration_name=registry.active_name(*owner), script_path=registry.selection(*owner).script_path,
+                    error_message=claim.reconcile_reason if claim is not None else None,
+                )
+            else:
+                async with runtime.state_lock:
+                    frame = runtime.call_stack[0] if runtime.status == "paused" and runtime.call_stack else None
+                    summary = NodeDebugThreadSummaryDTO(
+                        session_id=session_id, thread_id=thread_id, status=runtime.status,
+                        configuration_name=registry.active_name(*owner), script_path=runtime.relative_script_path,
+                        paused_path=frame.path if frame is not None else None,
+                        paused_line=frame.line if frame is not None else None,
+                        run_id=runtime.run_id, error_message=runtime.error_message,
+                    )
+            if summary != previous:
+                previous = summary
+                yield summary
 
     async def _snapshot_state(self, session_id: str, thread_id: str) -> NodeDebugStateDTO:
         owner = session_id, thread_id
@@ -79,10 +114,7 @@ class NodeDebugStateReadMixin:
                 working_directory=selection.working_directory,
                 launch_profile_name=selection.launch_profile_name,
                 args=list(selection.args),
-                breakpoints=[
-                    breakpoint.model_copy(deep=True)
-                    for breakpoint in self._session_state.pending_breakpoints(owner)
-                ],
+                breakpoints=self._configuration_registry.active_breakpoints(*owner),
                 actions=[
                     action.model_copy(deep=True)
                     for action in self._session_state.pending_actions(owner)
@@ -105,8 +137,15 @@ class NodeDebugStateReadMixin:
         variable_names: list[str] | None = None,
         scope: str = "all",
     ) -> list[NodeDebugVariableDTO]:
-        async with self._admit_mutation(session_id, thread_id) as owner:
+        async with self._admit_mutation(session_id, thread_id) as owner, self._owner_lock(owner):
             state = await self._get_state_admitted(*owner)
+        return self.variables_from_snapshot(state, scope=scope, variable_names=variable_names)
+
+    @staticmethod
+    def variables_from_snapshot(
+        state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO,
+        *, scope: str, variable_names: list[str] | None = None,
+    ) -> list[NodeDebugVariableDTO]:
         if state.status != "paused" or not state.call_stack:
             raise RuntimeError("只有暂停在源码断点时才能检查变量")
         if scope not in {"local", "global", "all"}:

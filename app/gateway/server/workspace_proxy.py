@@ -984,8 +984,9 @@ async def proxy_node_debug_dap(
     run_id: str,
     gateway_id: str,
     workspace_id: CanonicalWorkspaceId,
-    session_id: CanonicalSessionId,
-    thread_id: CanonicalThreadId,
+    session_id: CanonicalSessionId | None = None,
+    thread_id: CanonicalThreadId | None = None,
+    configuration_id: str | None = None,
 ) -> None:
     """把冻结的 Debug run DAP 连接送到其 Workspace route owner。"""
     registry = _registry(websocket)
@@ -1004,6 +1005,13 @@ async def proxy_node_debug_dap(
         require_federation_capability(websocket, auth, "send")
         require_federation_capability(websocket, auth, "read")
 
+        owner_parameters: dict[str, str]
+        if session_id is not None and thread_id is not None and configuration_id is None:
+            owner_parameters = {"session_id": session_id, "thread_id": thread_id}
+        elif session_id is None and thread_id is None and configuration_id is not None:
+            owner_parameters = {"configuration_id": configuration_id}
+        else:
+            raise ValueError("Debug DAP 需要精确 Thread 或 Workspace 方案")
         requested_gateway_id = parse_target_gateway_id(gateway_id)
         header_gateway_id = parse_target_gateway_id(websocket.headers.get(TARGET_GATEWAY_ID_HEADER))
         if requested_gateway_id is None or (
@@ -1042,12 +1050,10 @@ async def proxy_node_debug_dap(
             ("api", "v1") if target.connection_kind == "local" else (),
             f"debug/node/runs/{run_id}/dap" if target.connection_kind == "local"
             else f"api/v1/debug/node/runs/{run_id}/dap",
-        ).copy_merge_params((
-            ("gateway_id", target.gateway_id),
-            ("workspace_id", target.workspace_id),
-            ("session_id", session_id),
-            ("thread_id", thread_id),
-        ))
+        ).copy_merge_params({
+            "gateway_id": target.gateway_id, "workspace_id": target.workspace_id,
+            **owner_parameters,
+        })
         upstream_url = str(upstream_http_url.copy_with(
             scheme="wss" if upstream_http_url.scheme == "https" else "ws",
         ))

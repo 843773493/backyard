@@ -296,8 +296,8 @@ class CheckpointForkSource:
                         owner_session_id=capture_record.target_session_id, owner_thread_id=capture_record.target_thread_id,
                     )
                     choices = {choice["resource_uri"]: choice["action"] for choice in request["resources"]}
-                    self._storage.storage.check_fork_target_resources(
-                        connection, source, target, choices=choices, selected_only=False,
+                    self._storage.storage.check_fork_canonical_snapshot(
+                        connection, source, target, choice=choices.get(source.resource_uri),
                     )
                     self._storage.assemblies.check_fork_target_resources(
                         connection, source, target, choices=choices, selected_only=False,

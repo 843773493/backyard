@@ -1,8 +1,7 @@
 """原 Gateway 日志管理的具名正文查询与原行定位入口。"""
 
-from contextlib import ExitStack, aclosing
+from contextlib import aclosing
 from typing import Annotated
-from urllib.parse import urlencode
 
 import httpx
 from boxteam_plugin_sdk.http import get_request_id
@@ -28,18 +27,14 @@ from app.gateway.federation.policy import (
     federation_capability_allowed,
     require_federation_capability,
 )
-from app.gateway.proxy_upstream import (
-    ProxyStreamingResponse,
-    UpstreamResponseBody,
-    budgeted_realtime_response,
-    forward_realtime_body,
-    parse_target_gateway_id,
-    send_upstream_request,
-)
+from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.log_query import RuntimeLogQueryError
-from app.gateway.server.management_routes import management_gateway_route
+from app.gateway.server.management_routes import (
+    management_gateway_route,
+    remote_management_stream,
+)
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
@@ -106,27 +101,11 @@ async def stream_log(
     gateway_id = parse_target_gateway_id(target_gateway_id) or registry.gateway_id
     require_federation_capability(request, auth, "read")
 
-    with ExitStack() as references:
-        route = references.enter_context(management_gateway_route(request, gateway_id=gateway_id,
-            gateway_connection_id=gateway_connection_id, auth=auth))
-        if route is not None:
-            params = urlencode({key: value for key, value in request.query_params.items() if key != "gateway_connection_id"})
-            client = request.app.state.streaming_http_client
-            response = await send_upstream_request(client,
-                client.build_request("GET", route.base_url + request.url.path + "?" + params,
-                                     headers={**route.headers, "Accept-Encoding": "identity"}))
-            body = UpstreamResponseBody(response, on_close=references.pop_all().close)
-            try:
-                response = await budgeted_realtime_response(response)
-                if not response.is_success:
-                    raise HTTPException(response.status_code, "目标 Gateway 拒绝或无法提供运行日志流")
-                if response.headers.get("content-type", "").partition(";")[0] != "application/x-ndjson":
-                    raise HTTPException(422, "运行日志上游必须返回 NDJSON")
-                return ProxyStreamingResponse(forward_realtime_body(body), media_type="application/x-ndjson",
-                    headers=EVENT_NO_CACHE_HEADERS, stopped=route.stopped, close=body.aclose)
-            except BaseException:
-                await body.aclose()
-                raise
+    remote = await remote_management_stream(
+        request, gateway_id=gateway_id, gateway_connection_id=gateway_connection_id, auth=auth,
+    )
+    if remote is not None:
+        return remote
 
     async def events():
         candidates, descriptors = await collect_gateway_log_catalog(registry, workspace_id=workspace_id, log_id=log_id)

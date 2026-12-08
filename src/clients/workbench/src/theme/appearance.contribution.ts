@@ -32,6 +32,7 @@ import { getTerminalTheme } from './terminalColors.js';
 import { SceneWallpaper, publishMainSceneStatus, type SceneBackground, type SceneWallpaperStatus } from './sceneWallpaper.js';
 import { wallpaperAssetUrl } from './wallpaperLibrary.js';
 import { auxiliaryWindowConfiguration, onDidChangeAuxiliaryWindowConfiguration } from '../shell/auxiliaryWindowConfiguration.js';
+import { resolveWorkbenchBackground } from './workbenchBackground.js';
 
 declare global {
   interface Window {
@@ -219,25 +220,8 @@ class AppearanceContribution extends Disposable {
       if (!resolved) throw new Error('主题图片缺少已安装主题身份');
       return pluginThemeAssetUrl(resolved.selection, resolved.version, kind, path);
     };
-    const { scene: sceneSelection, playback, ...image } = settings.overrides.background ?? {};
-    const source = sceneSelection ? independent : resolved;
-    const declared = source?.theme.background;
-    const local = sceneSelection && 'source' in sceneSelection && sceneSelection.gateway_id === this.gatewayId ? sceneSelection : undefined;
-    const sceneUrl = local ? wallpaperAssetUrl(local)
-      : source && declared?.scene && image.image === undefined ? pluginThemeAssetUrl(source.selection, source.version, 'scene') : undefined;
-    const scene: SceneBackground | undefined = sceneUrl ? {
-      url: sceneUrl, fit: playback?.fit ?? (declared?.size === 'contain' ? 'contain' : 'cover'),
-    } : undefined;
-    const background = readWorkbenchBackground({
-      ...DEFAULT_BACKGROUND,
-      ...(source && declared ? { image: pluginThemeAssetUrl(source.selection, source.version, 'background'),
-        position: declared.position ?? DEFAULT_BACKGROUND.position,
-        size: declared.size ?? DEFAULT_BACKGROUND.size,
-        overlay: declared.overlay ?? DEFAULT_BACKGROUND.overlay } : {}),
-      ...(local ? { image: wallpaperAssetUrl(local, 'preview') } : {}),
-      ...image,
-      ...(scene ? { size: scene.fit, position: 'center', repeat: 'no-repeat' } : {}),
-    });
+    const { background: values, scene, still } = resolveWorkbenchBackground(this.gatewayId, settings.overrides.background, resolved, independent);
+    const background = readWorkbenchBackground(values);
     const packageOrnament = theme?.surfaces.composer?.ornament;
     const userOrnament = settings.overrides.surfaces?.composer?.ornament;
     const ornaments = userOrnament ?? (packageOrnament && Object.fromEntries(Object.keys(packageOrnament).map(role => [role, assetUrl('ornament', role)])));
@@ -250,9 +234,9 @@ class AppearanceContribution extends Disposable {
           error: asset.kind === 'user' && asset.gatewayId !== this.gatewayId ? t('appearance.themeGatewayChanged') : undefined,
         }] as const;
       }));
-    const input: AppearanceAssetInputs = { background, independentBackground: Boolean(sceneSelection),
+    const input: AppearanceAssetInputs = { background, independentBackground: Boolean(settings.overrides.background?.scene),
       ornaments, packageOrnaments: userOrnament === undefined && Boolean(packageOrnament), textures };
-    return { input, scene, still: playback?.mode === 'still' };
+    return { input, scene, still };
   }
   private async applyCurrent(signal: AbortSignal): Promise<void> {
     const settings = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));

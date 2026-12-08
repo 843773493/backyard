@@ -253,7 +253,7 @@ async def test_container_startup_rejects_storage_identity_drift_without_repair(
     # 通过产品创建入口生成 catalog、manifest、main 和完整控制库。
     source = await service.create(SessionCreateRequest(title="启动身份核验"))
     if owner == "preparing":
-        _, record = await service.prepare_context_fork(
+        record = await service.prepare_context_fork(
             idempotency_key="startup-identity-prepared", title="未发布副本",
             agent_id=source.initial_thread_selection.agent_id, parent_session_id=None,
             context_source_session_id=source.session_id,
@@ -267,6 +267,7 @@ async def test_container_startup_rejects_storage_identity_drift_without_repair(
         table, identity_column = "nodes", "node_id"
     store = service.path_resolver.catalog_store
     path = store.database_path
+    await container.summarization_compactor.close()
     container.workspace_activity_service.store.close()
     container.session_catalog.close()
     # 人工损坏是测试输入，启动恢复不得替测试修复它或移动目录。
@@ -309,7 +310,7 @@ async def test_container_startup_accepts_original_preparing_storage_identity(
 ) -> None:
     container = startup_container
     source = await container.session_service.create(SessionCreateRequest(title="保留原创建意图"))
-    _, record = await container.session_service.prepare_context_fork(
+    record = await container.session_service.prepare_context_fork(
         idempotency_key="healthy-prepared", title="仍待发布的副本",
         agent_id=source.initial_thread_selection.agent_id, parent_session_id=None,
         context_source_session_id=source.session_id,
@@ -318,6 +319,7 @@ async def test_container_startup_accepts_original_preparing_storage_identity(
         creation = container.session_catalog.creation_service
         creation._rename_staging_to_target(record, creation.read_prepared_session_metadata(record))
     path = container.session_service.path_resolver.catalog_store.database_path
+    await container.summarization_compactor.close()
     container.workspace_activity_service.store.close()
     container.session_catalog.close()
     before = _catalog_dump(path)

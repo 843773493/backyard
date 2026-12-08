@@ -40,6 +40,35 @@ def read_state_value(
     return serializer, blob
 
 
+def require_checkpoint_state_values(
+    connection: sqlite3.Connection, *, checkpoint_id: str | None = None,
+    channels: frozenset[str] | None = None,
+) -> frozenset[str]:
+    """核对冻结引用；整份精简制品按相同引用去重，单个 seed 按主键定位。"""
+    condition = "" if checkpoint_id is None else "AND channel.checkpoint_id=?"
+    parameters = () if checkpoint_id is None else (checkpoint_id,)
+    present: set[str] = set()
+    for value, session, thread, namespace, channel, version, kind, state, view in connection.execute(
+        "SELECT DISTINCT channel.value_id,channel.value_session_id,channel.value_thread_id,"
+        "checkpoint.checkpoint_ns,channel.channel_name,channel.channel_version,channel.storage_kind,"
+        "channel.value_state,channel.context_view_id "
+        "FROM checkpoint_channels channel JOIN checkpoints checkpoint USING(checkpoint_id) "
+        "WHERE channel.channel_name<>'messages' " + condition,
+        parameters,
+    ):
+        if channels is not None and channel not in channels:
+            continue
+        if kind == "sqlite_value" and state == "absent" and (value, session, thread, view) == (None,) * 4:
+            continue
+        if kind != "sqlite_value" or state != "present" or view is not None:
+            raise RuntimeError(f"checkpoint channel BLOB 校验失败: {channel}/{version}")
+        read_state_value(connection, value, channel=channel, version=version,
+                         checkpoint_ns=namespace, session_id=session, thread_id=thread)
+        if channels is not None:
+            present.add(channel)
+    return frozenset(present)
+
+
 def _builtin_equal(left: object, right: object) -> bool | None:
     """只对精确内置类型作结构比较；不信任扩展类型可能自定义的 __eq__。"""
     if type(left) is not type(right):

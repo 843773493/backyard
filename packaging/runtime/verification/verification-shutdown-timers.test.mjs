@@ -127,6 +127,9 @@ function makeBaseContext(platform, timers, child) {
     clearTimeout: timers.clearTimeout,
     queueMicrotask,
     waitForGatewayStopped: async () => {},
+    verifyFileTransferProduct: async (_requestJson, { workspaceId }) => {
+      expect(workspaceId).toBe("workspace-fixture");
+    },
     verifyBrowserResource: async (_requestJson, options) => {
       expect(options.workspaceId).toBe("workspace-fixture");
       return { resource_id: "browser-fixture", page_id: "page-fixture" };
@@ -221,6 +224,7 @@ describe("产品验证关闭计时器", () => {
       child,
       () => "",
       "/fixture/developer-tools.zip",
+      "fixture-token",
     );
 
     expect(child.signals).toEqual(["SIGINT"]);

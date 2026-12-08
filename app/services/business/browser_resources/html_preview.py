@@ -14,6 +14,9 @@ from pydantic import BaseModel, ValidationError
 from app.core.exceptions import ForbiddenError
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.trace_middleware import get_current_gateway_id
+from app.services.infrastructure.resource_platform.navigation_contract import (
+    ResourceFileOperationError,
+)
 from app.services.infrastructure.workspace_files.filesystem import PreparedFileDownload
 from app.services.infrastructure.workspace_service import WorkspaceService
 
@@ -79,5 +82,5 @@ def prepare_preview_file(workspace: WorkspaceService, scope: PreviewScope, segme
     if not download.path.is_relative_to(directory):
         raise ForbiddenError("HTML 预览文件越出选中文档的目录")
     if download.metadata.st_size > MAX_PREVIEW_FILE_BYTES:
-        raise ValueError("单个 HTML 预览文件超过 16 MiB")
+        raise ResourceFileOperationError("output_limit_exceeded", "单个 HTML 预览文件超过 16 MiB", reason="preview_file_size")
     return download

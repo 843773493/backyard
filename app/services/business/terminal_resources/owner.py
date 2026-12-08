@@ -56,10 +56,6 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         self._file_paths = file_paths
         self._working_directories = working_directories
 
-    async def _list_runtime_resources(self, resource_ids: frozenset[str] | None = None) -> list[TerminalSnapshot]:
-        return (await self._transport.list_resources() if resource_ids is None else
-                await self._transport.list_resources(resource_ids=resource_ids))
-
     async def _sync_owner_revision(
         self, record: OwnedResourceRecord, *, for_stop: bool,
         retained_associations: list[str | None] | None,

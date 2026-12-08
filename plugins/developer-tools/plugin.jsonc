@@ -356,6 +356,12 @@
                     }
                   }
                 },
+                "list_debug_runs": {
+                  "activity": { "running": { "zh-cn": "正在查找调试运行", "en": "Finding debug runs" } }
+                },
+                "select_debug_run": {
+                  "activity": { "running": { "zh-cn": "正在选择调试运行", "en": "Selecting debug run" } }
+                },
                 "list_debug_configurations": {
                   "activity": {
                     "running": {
@@ -502,6 +508,14 @@
               },
               {
                 "tool_id": "list_breakpoints",
+                "contract_version": 1
+              },
+              {
+                "tool_id": "list_debug_runs",
+                "contract_version": 1
+              },
+              {
+                "tool_id": "select_debug_run",
                 "contract_version": 1
               },
               {

@@ -145,11 +145,11 @@ def test_whitespace_name_keeps_existing_business_rejection_without_write(
         if operation == "create":
             registry.create(NodeDebugConfigurationCreateRequest(
                 session_id=SESSION_ID, thread_id=TEST_THREAD_ID, name=" ",
-            ))
+            ), session_id=SESSION_ID, thread_id=TEST_THREAD_ID)
         else:
             registry.update(CONFIGURATION_ID, NodeDebugConfigurationUpdateRequest(
                 session_id=SESSION_ID, thread_id=TEST_THREAD_ID, name=" ",
-            ))
+            ), session_id=SESSION_ID, thread_id=TEST_THREAD_ID)
     assert not isinstance(captured.value, ValidationError)
     store.write_configuration.assert_not_called()
     assert registry.list(SESSION_ID, TEST_THREAD_ID) == before

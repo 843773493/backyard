@@ -24,6 +24,27 @@ function serializedBytes(checkpoint) {
 }
 
 describe("浏览器恢复记录错误归属", () => {
+  test("持久 Browser 采用旧插件会拒绝的版本，普通记录不需要升级", async () => {
+    const store = await createBrowserStateStoreForTest();
+    const ordinary = { browser_id: "browser_" + "a".repeat(32), workspace_id: store.workspaceId,
+      transport_owner_revision: 1, reconciliation_status: "verified" };
+    await store.write({ browsers: [ordinary] });
+    expect(JSON.parse(await fs.readFile(store.stateFile, "utf8")).schema_version).toBe(2);
+    expect(await store.readRecords()).toEqual([ordinary]);
+
+    const persistent = { ...ordinary, browser_id: "browser_" + "b".repeat(32), persistent: true };
+    await store.write({ browsers: [ordinary, persistent] });
+    const payload = JSON.parse(await fs.readFile(store.stateFile, "utf8"));
+    expect(payload.schema_version).toBe(3);
+    expect(await store.readRecords()).toEqual([ordinary, persistent]);
+
+    const incorrectlyVersioned = JSON.stringify({ ...payload, schema_version: 2 });
+    await writeFile(store.stateFile, incorrectlyVersioned);
+    spyOn(process.stderr, "write").mockImplementation(() => {});
+    await expect(store.readRecords()).rejects.toThrow("stage=记录核验");
+    expect(await fs.readFile(store.stateFile, "utf8")).toBe(incorrectlyVersioned);
+  });
+
   test.each(["正文解析", "记录核验", "正文读取"])("%s失败保留原因且不复制原生存储位置", async (stage) => {
     const store = await createBrowserStateStoreForTest();
     const diagnostics = spyOn(process.stderr, "write").mockImplementation(() => {});

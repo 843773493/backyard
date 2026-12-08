@@ -1,5 +1,5 @@
 import type { RenderPanelToolbar } from "./PanelToolbar";
-import { t } from "../../../../../shared/core/i18n/index.js";
+import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import { useMemo, useState } from "react";
 import type { ResourceAction, ResourceThreadRef, WorkspaceResourceDTO } from "../../../api/workspaceResources";
 import type { WorkspaceResourcesController } from "../../../hooks/workspace/useWorkspaceResources";
@@ -9,6 +9,7 @@ import { copyTextToClipboard } from "../../../utils/clipboard";
 import { errorMessage } from "../../../utils/errorMessage";
 import ResourceTreeRow from "../resourceTree/ResourceTreeRow";
 import WorkspaceRuntimePreviewArea from "../../workspace/WorkspaceRuntimePreviewArea";
+import { BrowserActivityList } from "../../workspace/BrowserActivity";
 import { useWarmConfirm } from "../../shell/WarmConfirmProvider";
 
 /** 工作区 Browser 入口；资源行、预览与权威控制器均和现有产品共用。 */
@@ -29,6 +30,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
   const [notice, setNotice] = useState<string | null>(null);
   const [retention, setRetention] = useState<"thread" | "workspace">("workspace");
   const selected = controller.items.find(item => item.resource_id === selectedId);
+  const activity = selected?.metadata?.recent_activity;
   const thread = selected?.retention_scope === "thread"
     ? selected.thread_associations.find(ref => ref.session_id === currentThread?.session_id && ref.thread_id === currentThread.thread_id)
     : undefined;
@@ -43,7 +45,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
   const control = async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
     if (action === "delete" && !await confirm({
       title: t("bottom.browser.deleteTitle"),
-      message: t("bottom.browser.deleteMessage", String(resource.metadata?.title ?? resource.resource_id)),
+      message: t(resource.source_thread ? "bottom.browser.deleteMessage" : "bottom.browser.deleteProfile", String(resource.metadata?.title ?? resource.resource_id)),
       confirmText: t("bottom.browser.deleteConfirm"),
       danger: true,
     })) return;
@@ -58,10 +60,18 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
     catch { /* 控制器已显示创建错误并重读清单。 */ }
   };
 
+  const openPersistent = async () => {
+    setNotice(null);
+    try { onSelect((await controller.openPersistentBrowser()).resource_id); }
+    catch { /* 控制器已显示操作错误并重读清单。 */ }
+  };
+
   return <section className="workspace-browser-panel native-workspace-panel-product panel-feedback-host" aria-busy={controller.loading} aria-label={t("bottom.browser.region")}>
     {renderToolbar([
       { id: 'create', kind: 'action', primary: true, label: t("bottom.browser.create"), icon: 'add',
         disabled: !currentThread || controller.mutating, run: create },
+      { id: 'persistent', kind: 'action', primary: true, label: t("bottom.browser.openPersistent"), icon: 'browser',
+        disabled: controller.mutating, run: openPersistent },
       { id: 'refresh', kind: 'action', primary: true, label: t("bottom.browser.refreshWorkspace"), icon: 'refresh',
         disabled: controller.loading, run: () => controller.refresh() },
       { id: 'captures', kind: 'action', label: '截图与录制…', icon: 'folder-opened', run: onBrowseCaptures },
@@ -89,10 +99,16 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
             && (resource.retention_scope === "workspace" || (resource.source_thread?.session_id === currentThread.session_id && resource.source_thread.thread_id === currentThread.thread_id)))}
           onCopy={id => { void copyTextToClipboard(id).catch(cause => setNotice(errorMessage(cause))); }}
           onOpenBrowser={onSelect} onOpenTerminal={() => { throw new Error(t("bottom.browser.cannotOpenTerminal")); }}
-          onReplaceBrowser={currentThread ? () => void create() : undefined} />)}
+          onReplaceBrowser={!resource.source_thread && resource.status !== "running" ? openPersistent
+            : resource.source_thread && currentThread ? () => void create() : undefined} />)}
+        {selected && !preview && Array.isArray(activity) ? <details className="resource-details" key={selectedId}>
+          <summary>{t("bottom.browser.recentActivity", formatNumber(activity.length))}</summary>
+          <BrowserActivityList resource={selected} />
+        </details> : null}
         {!controller.loading && !controller.items.length ? <p>{t("bottom.browser.empty")}</p> : null}
       </div>
       {active && preview ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => onSelect(null)}
+        browserWorkspaceId={workspaceId} onBrowseBrowserCaptures={onBrowseCaptures}
         onChooseBrowserHtml={onChooseHtml} onOpenBrowserEditor={() => onOpenEditor(preview.browserId, thread)} /> : null}
     </div>
   </section>;

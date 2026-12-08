@@ -55,6 +55,9 @@ class NodeDebugRuntimeObserver:
                 continue
             if event != "process.exited":
                 continue
+            if runtime.closing:
+                # 主动停止由原请求核实并结算，观察者不把信号退出另报成程序失败。
+                return
             exit_code = payload.get("exit_code")
             confirm_target_exit(runtime, exit_code if type(exit_code) is int else None)
             plugin.exit_code = runtime.target_exit_code

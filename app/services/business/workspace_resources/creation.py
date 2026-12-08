@@ -77,7 +77,7 @@ async def create_resource(
         resource_id=f"{prefix}_{create_uuid_hex()}",
         workspace_id=owner.workspace_id, source_thread=ref,
         retention_scope=retention_scope, title=title,
-        created_at=stamp, updated_at=stamp, thread_associations=[ref],
+        created_at=stamp, updated_at=stamp, thread_associations=[] if ref is None else [ref],
     )
     lock = asyncio.Lock()
     owner._resource_locks[record.resource_id] = lock

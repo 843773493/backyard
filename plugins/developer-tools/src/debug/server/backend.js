@@ -415,7 +415,8 @@ async function main() {
                 inspector_url: run.inspectorUrl ?? null,
                 inspector_state: run.inspectorState };
             } else if (request.operation === "stop") {
-              result = { run_id: run.runId, exit_code: await stopRun(run), status: run.status };
+              result = { run_id: run.runId, process_instance_id: run.processInstanceId ?? null,
+                exit_code: await stopRun(run), status: run.status };
               run.inspectorSocket?.close();
             } else {
               const { command_id: commandId, method, params } = request.payload;

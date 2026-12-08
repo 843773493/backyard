@@ -101,16 +101,3 @@ export {
 } from "./api/session/sessionResources";
 export { streamWorkspaceFileEvents } from "./api/stream/workspaceFileEvents";
 export { getJob } from "./api/jobs";
-export {
-  activateNodeDebugConfiguration,
-  applyNodeDebugAction,
-  copyNodeDebugConfiguration,
-  createNodeDebugConfiguration,
-  deleteNodeDebugConfiguration,
-  getNodeDebugCapabilities,
-  getNodeDebugConfiguration,
-  getNodeDebugState,
-  importNodeDebugConfiguration,
-  startNodeDebug,
-  updateNodeDebugConfiguration,
-} from "./api/nodeDebug";

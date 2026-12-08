@@ -1,7 +1,9 @@
+import { openRealtimeObservation } from "@boxteam/plugin-sdk/realtime";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readlink, rm } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import { formatFailureDiagnostic } from "@boxteam/plugin-sdk/failures";
 import { startMaintenance } from "@boxteam/plugin-sdk/maintenance";
 import { validateWorkspaceId } from "./workspaceIdentity.js";
@@ -94,6 +96,7 @@ export class BrowserManager {
     this.stateStore = new BrowserStateStore({ workspaceRoot: this.workspaceRoot, workspaceId: this.workspaceId });
     /** @type {Map<string, BrowserSession>} 以browser_id定位浏览器资源实例，不是聊天Session集合。 */
     this.browsersById = new Map();
+    this.stateObservers = new Set();
     /** @type {Map<string, BrowserTransportGrant>} */
     this.transportGrants = new Map();
     this.stateWriteRequested = false;
@@ -195,7 +198,7 @@ export class BrowserManager {
         record.agent_lock_expires_at = null;
       }
       // TODO: Browser Manager 在无客户端的后台会话重启时可能先标记 lost；只要检查点仍在，就应允许后续唤醒恢复。
-      const canRecoverFromCheckpoint = (
+      const canRecoverFromCheckpoint = !record.persistent && (
         record.status === "running"
         || record.status === "lost"
       ) && (
@@ -231,6 +234,19 @@ export class BrowserManager {
         record.updated_at = nowIso();
         record.release_reason = "browser_manager_startup_cleanup";
         record.client_count = 0;
+      }
+      if (record.persistent && record.status === "lost") {
+        try {
+          await this.settlePersistentProfile(record.browser_id, false);
+          // 原进程已不持有资料；只确认运行已结束，不确认正常保存或重放旧操作。
+          record.status = "failed";
+          record.reconciliation_status = "verified";
+          record.release_reason = "persistent_runtime_lost_on_restart";
+          record.error_message = "持久 Chromium 的原运行已退出；资料保留，可显式重开";
+        } catch (error) {
+          if (error.code !== "browser_persistent_profile_in_use") throw error;
+          record.error_message = error.message;
+        }
       }
       const session = new BrowserSession({ manager: this, record });
       this.browsersById.set(session.id, session);
@@ -306,8 +322,24 @@ export class BrowserManager {
     }, delayMs);
   }
 
-  list() {
-    return [...this.browsersById.values()]
+  notifyWorkspaceChange(resourceId) {
+    for (const notify of this.stateObservers) notify([resourceId]);
+  }
+
+  observe(response) {
+    const event = "resources_changed";
+    const notify = resourceIds => stream.send(event, { resource_ids: resourceIds }, { event, data: { resource_ids: null } });
+    const stream = openRealtimeObservation(response, () => this.stateObservers.delete(notify));
+    this.stateObservers.add(notify);
+    notify(null);
+    return stream.close;
+  }
+
+  list(resourceIds = []) {
+    const selected = resourceIds.length
+      ? [...new Set(resourceIds)].flatMap(id => this.browsersById.has(id) ? [this.browsersById.get(id)] : [])
+      : [...this.browsersById.values()];
+    return selected
       .map((session) => session.snapshot())
       .sort((left, right) => String(right.updated_at || "").localeCompare(String(left.updated_at || "")));
   }
@@ -418,6 +450,7 @@ export class BrowserManager {
     browserId,
     ownerRevision,
     title = "Browser Page",
+    persistent = false,
     url = "about:blank",
     viewport = null,
     deviceProfile = DEFAULT_BROWSER_DEVICE_PROFILE,
@@ -449,19 +482,22 @@ export class BrowserManager {
             error.code = "browser_workspace_logical_limit_exceeded";
             throw error;
           }
-          const budget = await this.stateStore.checkpointBudgetSnapshot();
+          if (persistent && [...this.browsersById.values()].some(session => session.persistent && session.status !== "deleted")) {
+            throw new Error("当前工作区已有持久 Chromium 资料");
+          }
+          const budget = persistent ? null : await this.stateStore.checkpointBudgetSnapshot();
           let uncheckpointedManagedBrowserCount = 0;
           for (const session of this.browsersById.values()) {
             if (
               (session.status === "created" || session.status === "running")
-              && !session.record.checkpoint
+              && !session.persistent && !session.record.checkpoint
             ) {
               uncheckpointedManagedBrowserCount += 1;
             }
           }
-          const projectedReservedBytes = budget.used_bytes
+          const projectedReservedBytes = budget === null ? 0 : budget.used_bytes
             + (uncheckpointedManagedBrowserCount + 1) * this.checkpointReservationBytes;
-          if (projectedReservedBytes > budget.max_bytes) {
+          if (budget !== null && projectedReservedBytes > budget.max_bytes) {
             const error = new Error(
               `工作区浏览器检查点预留预算不足: used=${budget.used_bytes}, uncheckpointed=${uncheckpointedManagedBrowserCount}, reservation=${this.checkpointReservationBytes}, max=${budget.max_bytes}`,
             );
@@ -478,6 +514,7 @@ export class BrowserManager {
             manager: this,
             record: {
               browser_id: id,
+              ...(persistent ? { persistent: true } : {}),
               page_id: id,
               workspace_id: workspaceId,
               transport_owner_revision: ownerRevision,
@@ -549,6 +586,14 @@ export class BrowserManager {
     return await session.close({ status: "closed", reason: "browser_closed_by_user" });
   }
 
+  async reopenPersistent(id) {
+    const session = this.get(id);
+    if (!session.persistent || !["closed", "failed"].includes(session.status) || this.closingRequested) {
+      throw new Error("仅可显式重开已经核实停止的持久浏览器");
+    }
+    return await session.reopenPersistent();
+  }
+
   async setAgentAccessLocked(id, locked, ownerId) {
     return await this.get(id).setAgentAccessLocked(locked, ownerId);
   }
@@ -562,6 +607,32 @@ export class BrowserManager {
 
   async discard(id, reason = "browser_discarded_by_user") {
     return await this.get(id).discard({ reason });
+  }
+
+  async settlePersistentProfile(id, deleteProfile) {
+    const profile = this.stateStore.profilePath(id);
+    const occupied = Object.assign(new Error("Chromium 资料仍有原生使用锁；无法核实停止，不会删除或换用空资料"), {
+      code: "browser_persistent_profile_in_use",
+    });
+    let lock;
+    try {
+      lock = await readlink(path.join(profile, "SingletonLock"));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (lock !== undefined) {
+      const sameHost = `${hostname()}-`;
+      const pid = lock.startsWith(sameHost) ? lock.slice(sameHost.length) : "";
+      if (!/^[1-9]\d*$/.test(pid)) throw occupied;
+      try {
+        process.kill(Number(pid), 0);
+        throw occupied;
+      } catch (error) {
+        // 保留残锁供 Chromium 自己结算，不把外部或仍存活的进程当成残锁。
+        if (error.code !== "ESRCH") throw occupied;
+      }
+    }
+    if (deleteProfile) await rm(profile, { recursive: true, force: true });
   }
 
   async shutdown(reason = "browser_manager_shutdown", {
@@ -640,12 +711,14 @@ export class BrowserManager {
     let canShutdownRuntime = true;
     const results = await Promise.allSettled(sessions.map(async (session) => {
       try {
-        await session.checkpointForManagerShutdown(reason, {
+        const options = {
           operationDrainTimeoutMs: Math.max(0, drainDeadline - performance.now()),
-        });
+        };
+        if (session.persistent) await session.close({ ...options, reason });
+        else await session.checkpointForManagerShutdown(reason, options);
       } catch (error) {
         let failure = error;
-        if (error.code === "browser_shutdown_operation_drain_timeout") {
+        if (session.persistent || error.code === "browser_shutdown_operation_drain_timeout") {
           canShutdownRuntime = false;
         } else {
           try {

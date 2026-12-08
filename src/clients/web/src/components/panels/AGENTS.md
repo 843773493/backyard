@@ -7,7 +7,7 @@
 - `components/chat/`：聊天回合内部的渲染单元（ChatTurn、虚拟滚动等），本目录的 ChatPanel 只做列表容器与分页编排。
 - `components/agentSessions/`：Agent 会话树与筛选菜单内部实现，本目录的 AgentSessionsPanel 只做面板级组合。
 - `components/workspace/`：工作区文件与端口等面板实现，工作台的 `workspacePanelView.tsx` 直接挂载端口面板，不再保留底部标签包装组件。
-- `components/eventQueue/`、`components/contextInspection/`、`components/nodeDebug/`、`components/gatewayExtensions/`：各自专属面板的进一步拆分子包。
+- `components/eventQueue/`、`components/contextInspection/`、`components/gatewayExtensions/`：各自专属面板的进一步拆分子包。
 - `components/panels/resourceTree/`：会话与 Gateway 可重连资源树的面板、行组件及其测试。
 - `components/panels/bottomPanel/`：原版工作区面板复用的终端、服务输出与 Browser 内容；标签和外壳由 Workbench 提供。
 - `components/panels/sessionPanels/`：会话导航、Session 内的 Thread 列表与选定报告展示。

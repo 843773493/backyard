@@ -16,6 +16,7 @@
         "@electron/get": "^5.1.0",
         "@electron/packager": "^20.3.0",
         "@lickle/lock": "0.0.1",
+        "@novnc/novnc": "1.7.0",
         "@vscode/ripgrep-universal": "1.18.0",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/addon-search": "^0.16.0",
@@ -48,7 +49,7 @@
     },
     "sdk/node": {
       "name": "@boxteam/plugin-sdk",
-      "version": "0.0.44",
+      "version": "0.0.57",
       "dependencies": {
         "@bufbuild/protobuf": "^2.14.0",
         "ajv": "^8.20.0",
@@ -178,6 +179,8 @@
     "@lickle/lock-win32-x64-msvc": ["@lickle/lock-win32-x64-msvc@0.0.1", "", { "os": "win32", "cpu": "x64" }, "sha512-3rdhYJuTFx7w21rwyPokVPEm1aGA63iA5Gp8C/WkOqmi1fGdpu3VGtXbvrH1SoDvPzHi9Iccm3CrUXtj/Hcq3A=="],
 
     "@malept/cross-spawn-promise": ["@malept/cross-spawn-promise@2.0.0", "", { "dependencies": { "cross-spawn": "^7.0.1" } }, "sha512-1DpKU0Z5ThltBwjNySMC14g0CkbyhCaz9FkhxqNsZI6uAPJXFS8cMXlBKo26FJ8ZuW6S9GCMcR9IO5k2X5/9Fg=="],
+
+    "@novnc/novnc": ["@novnc/novnc@1.7.0", "", {}, "sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA=="],
 
     "@npmcli/agent": ["@npmcli/agent@2.2.2", "", { "dependencies": { "agent-base": "^7.1.0", "http-proxy-agent": "^7.0.0", "https-proxy-agent": "^7.0.1", "lru-cache": "^10.0.1", "socks-proxy-agent": "^8.0.3" } }, "sha512-OrcNPXdpSl9UX7qPVRWbmWMCSXrcDa2M9DvrbOTj7ao1S4PlqVFYv9/yLKMkrJKZ/V5A/kDBC690or307i26Og=="],
 

@@ -50,8 +50,8 @@ export function transformEditorGroups(root, path, source, replaceOnce) {
 		disposables.add(addDisposableListener(modalElement, EventType.KEY_DOWN, e => {
 			const event = new StandardKeyboardEvent(e);`;
     return replaceOnce(source, capture, `${capture}
-			// 内层菜单先处理 Escape；composedPath 同时覆盖 Shadow DOM 中的原生筛选菜单。
-			if (event.equals(KeyCode.Escape) && e.composedPath().some(node => isHTMLElement(node) && node.getAttribute('role') === 'menu')) {
+			// 内层菜单和原生模态框先处理 Escape；composedPath 同时覆盖 Shadow DOM。
+			if (event.equals(KeyCode.Escape) && e.composedPath().some(node => isHTMLElement(node) && node.matches('[role="menu"], dialog[open]'))) {
 				return;
 			}`);
   }

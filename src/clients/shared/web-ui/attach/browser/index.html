@@ -126,6 +126,9 @@
             <button id="element-picker-toggle" class="icon-button" type="button" title="选择页面元素" aria-label="选择页面元素" aria-pressed="false">
               <span class="codicon codicon-inspect" aria-hidden="true"></span>
             </button>
+            <button id="native-browser-toggle" type="button" class="icon-button" aria-label="完整 Chromium 窗口" aria-pressed="false" hidden>
+              <span class="codicon codicon-browser" aria-hidden="true"></span>
+            </button>
             <button id="maximize-browser" class="icon-button" type="button" title="放大浏览器" aria-label="放大浏览器" aria-pressed="false" hidden>
               <span class="codicon codicon-screen-full" aria-hidden="true"></span>
             </button>
@@ -155,6 +158,9 @@
               </button>
               <button id="browse-browser-captures" type="button" class="icon-button" hidden>
                 <span class="codicon codicon-folder-opened" aria-hidden="true"></span> 截图与录制…
+              </button>
+              <button id="view-browser-activity" type="button" class="icon-button" hidden>
+                <span class="codicon codicon-history" aria-hidden="true"></span> 最近活动…
               </button>
               <button id="open-browser-find" class="icon-button" type="button" aria-label="在页面中查找">
                 <span class="codicon codicon-search" aria-hidden="true"></span> 在页面中查找
@@ -287,6 +293,7 @@
           </form>
 
           <section id="screen-stage" class="screen-stage" aria-label="浏览器远程画面">
+            <div id="native-browser-screen" hidden aria-label="完整 Chromium 窗口"></div>
             <div id="screen-scroll" class="screen-scroll">
               <div id="screen-content" class="screen-content">
                 <canvas id="screen-canvas" class="screen-canvas" tabindex="0"></canvas>

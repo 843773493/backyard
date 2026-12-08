@@ -43,6 +43,7 @@ class TerminalOperations(ResourceOperations):
 
     async def list_resources(self) -> list[TerminalSnapshot]:
         self._assert_open()
+        assert self._thread is not None
         return await self._owner.list_resources(
             session_id=self._thread.session_id, thread_id=self._thread.thread_id,
         )

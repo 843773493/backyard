@@ -2,16 +2,30 @@
 
 from __future__ import annotations
 
-from asyncio import timeout
+import asyncio
+import logging
+from asyncio import Lock, timeout
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
 
-from app.abstractions.browser_resources import BrowserAction, BrowserTransport
-from app.abstractions.workspace_resources import ResourceSnapshot, RetentionScope
+from app.abstractions.browser_resources import (
+    BrowserAction,
+    BrowserPluginDisabled,
+    BrowserTransport,
+)
+from app.abstractions.workspace_resources import (
+    ResourceChanges,
+    ResourceSnapshot,
+    RetentionScope,
+)
 from app.core.exceptions import ForbiddenError
 from app.services.business.browser_resources.html_preview import PreviewSource
 from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.business.workspace_resources.creation import create_resource
+from app.services.business.workspace_resources.facts import (
+    observe_resource,
+    resource_projection,
+)
 from app.services.business.workspace_resources.operations import (
     OPERATION_ADMISSION_WAIT_SECONDS,
 )
@@ -21,11 +35,87 @@ from app.services.business.workspace_resources.owner import (
 )
 from app.services.business.workspace_resources.records import ThreadRef
 
+logger = logging.getLogger(__name__)
+
 
 class BrowserResourceOwner(WorkspaceResourceOwner):
     kind = "browser"
     lease_kind = "browser_context"
     _transport: BrowserTransport
+    _runtime_observers = 0
+    _runtime_changes_task: asyncio.Task[None] | None = None
+
+    async def changes(self) -> AsyncIterator[ResourceChanges]:
+        self._runtime_observers += 1
+        if self._runtime_changes_task is None:
+            self._runtime_changes_task = asyncio.create_task(self._watch_runtime())
+        try:
+            async with aclosing(super().changes()) as source:
+                async for change in source:
+                    yield change
+        finally:
+            self._runtime_observers -= 1
+            if self._runtime_observers == 0:
+                task, self._runtime_changes_task = self._runtime_changes_task, None
+                assert task is not None
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    async def _watch_runtime(self) -> None:
+        # 一条目标插件观察随 Backend 订阅者共享；重连只在确有观察者时进行。
+        delay = 1
+        while True:
+            try:
+                async with aclosing(self._transport.changes()) as source:
+                    async for change in source:
+                        delay = 1
+                        self.notify_changed(change)
+                raise ConnectionError("Browser 插件观察已结束")
+            except BrowserPluginDisabled:
+                # 插件关闭没有外部运行状态；显式配置变动后才可能重新接入。
+                delay = 10
+            except Exception:
+                logger.warning("Browser 插件观察中断: workspace_id=%s", self.workspace_id, exc_info=True)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 10)
+
+    async def open_persistent(self, *, holder_id: str, operation_id: str) -> ResourceSnapshot:
+        # 首次创建与显式打开串行；已有资源的停止／删除仍由同一资源锁排他。
+        async with self._resource_locks.setdefault("persistent-browser", Lock()):
+            candidates = tuple(
+                record.resource_id for record in self._store.all()
+                if record.source_thread is None and (
+                    record.status != "deleted" or record.reconciliation_status != "verified"
+                )
+            )
+            if len(candidates) > 1:
+                raise ResourceConflict("工作区有多个未结清的持久浏览器，拒绝选择资料")
+            if candidates:
+                resource_id, = candidates
+                await self.recover((resource_id,))
+                async with self._resource_lock(resource_id):
+                    record = self._require_owned_resource_record(resource_id)
+                    runtime = await self._transport.get_resource(resource_id)
+                    observe_resource(record, runtime, self.kind)
+                    await self._store.save(record)
+                    await self._sync_ledger(record)
+                    self._verified(record)
+                    if record.status == "running":
+                        return resource_projection(record, runtime, self.kind)
+                    if record.status in {"closed", "failed"}:
+                        async with self._management_lease(record, None, holder_id, operation_id) as lease_id:
+                            result = await BrowserOperations.call_locked(
+                                self, record, "start", {}, actor="user:http", lease_id=lease_id, operation=None,
+                            )
+                        return result["browser"]
+                    if record.status != "deleted":
+                        raise ResourceConflict("持久浏览器前次运行尚未核实停止")
+            await self.recover(())
+            async with AsyncExitStack() as admission, BrowserOperations(
+                self, None, holder_id, operation_id, None, admission=admission,
+            ) as operation:
+                return await operation.create_browser(retention_scope="workspace", title="Chromium", url="about:blank")
 
     async def create_browser(
         self, *, session_id: str, holder_id: str, operation_id: str,
@@ -54,6 +144,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
                 browser_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, url=url, viewport=viewport, device_profile=device_profile,
                 device_orientation=device_orientation,
+                **({"persistent": True} if record.source_thread is None else {}),
             ),
         )
 
@@ -61,6 +152,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     async def operation(
         self, *, session_id: str, thread_id: str | None, holder_id: str,
         operation_id: str, created_by_turn_id: str | None = None,
+        activity_source: dict[str, str] | None = None,
     ) -> AsyncIterator[BrowserOperations]:
         async with AsyncExitStack() as admission:
             ref = await admission.enter_async_context(self.admit_thread(session_id, thread_id))
@@ -68,6 +160,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
             async with BrowserOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,
             ) as operations:
+                operations.activity_source = activity_source
                 yield operations
 
     async def perform(
@@ -108,7 +201,10 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
             if action == "open-html":
                 if prepare_html is None:
                     raise ValueError("未提供工作区 HTML 预览来源")
-                payload = (await prepare_html()).transport_payload()
+                payload = {
+                    **{key: payload[key] for key in ("tab_id", "runtime_generation") if key in payload},
+                    **(await prepare_html()).transport_payload(),
+                }
             return await BrowserOperations.call_locked(
                 self, record, action, payload, actor="user:http", lease_id=lease_id, operation=None,
             )

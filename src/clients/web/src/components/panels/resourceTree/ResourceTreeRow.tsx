@@ -1,7 +1,6 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { useState } from "react";
 import type {
-  SessionResource,
   SessionResourceAction,
   SessionResourceKind,
 } from "../../../types/backend";
@@ -11,6 +10,7 @@ import { resourceThreadAssociations } from "../../../state/display/workspaceReso
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import {
   actionLabel,
+  type ResourceDisplay,
   kindLabel,
   resourceMetadataRows,
   resourceTreeDescription,
@@ -42,7 +42,7 @@ export default function ResourceTreeRow({
   previewContext,
   canAttachCurrent = false,
 }: {
-  resource: SessionResource;
+  resource: ResourceDisplay;
   selected: boolean;
   busy: boolean;
   onControl: (

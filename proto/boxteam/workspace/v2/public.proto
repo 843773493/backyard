@@ -1302,6 +1302,7 @@ message NodeDebugSetBreakpointParams {
   optional string condition = 4;
   optional int64 hit_condition = 5;
   optional string log_message = 6;
+  optional bool enabled = 7;
 }
 
 message NodeDebugUpdateBreakpointParams {
@@ -1312,6 +1313,15 @@ message NodeDebugUpdateBreakpointParams {
   optional string condition = 5;
   optional int64 hit_condition = 6;
   optional string log_message = 7;
+  optional bool enabled = 8;
+}
+
+message NodeDebugBreakpointPatchRequest {
+  int64 expected_revision = 1;
+  optional string source_digest = 2;
+  repeated NodeDebugSetBreakpointParams add = 3;
+  repeated NodeDebugUpdateBreakpointParams update = 4;
+  repeated string remove = 5;
 }
 
 message NodeDebugClearBreakpointParams {
@@ -1361,6 +1371,7 @@ message NodeDebugBreakpointDTO {
   optional string relocation_status = 16;
   optional string relocation_message = 17;
   google.protobuf.Timestamp created_at = 18;
+  optional bool enabled = 19;
 }
 
 message NodeDebugBreakpointRequest {
@@ -1370,6 +1381,7 @@ message NodeDebugBreakpointRequest {
   optional string condition = 4;
   optional int64 hit_condition = 5;
   optional string log_message = 6;
+  optional bool enabled = 7;
 }
 
 message NodeDebugCapabilitiesDTO {
@@ -1441,6 +1453,7 @@ message NodeDebugConfigurationBreakpointDTO {
   optional string relocation_status = 13;
   optional string relocation_message = 14;
   google.protobuf.Timestamp created_at = 15;
+  optional bool enabled = 16;
 }
 
 message NodeDebugConfigurationCopyRequest {
@@ -1476,6 +1489,15 @@ message NodeDebugConfigurationDTO {
   repeated NodeDebugConfigurationBreakpointDTO breakpoints = 9;
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
+}
+
+message NodeDebugConfigurationDraftRequest {
+  string name = 1;
+  optional string script_path = 2;
+  optional string working_directory = 3;
+  optional string launch_profile_name = 4;
+  repeated string args = 5;
+  repeated NodeDebugBreakpointRequest breakpoints = 6;
 }
 
 message NodeDebugConfigurationImportRequest {
@@ -1556,7 +1578,32 @@ message NodeDebugStartRequest {
   repeated NodeDebugBreakpointRequest breakpoints = 7;
   string thread_id = 8;
   optional string debugger_registration_id = 9;
-  bool defer_configuration_done = 10;
+  reserved 10;
+  reserved "defer_configuration_done";
+}
+
+message NodeDebugThreadSummaryDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string status = 3;
+  optional string configuration_name = 4;
+  optional string script_path = 5;
+  optional string paused_path = 6;
+  optional int64 paused_line = 7;
+  optional string run_id = 8;
+  optional string error_message = 9;
+}
+
+message NodeDebugRunReferenceDTO {
+  string run_id = 1;
+  string configuration_id = 2;
+  optional string session_id = 3;
+  optional string thread_id = 4;
+  NodeDebugBindingSnapshotDTO debugger_binding = 5;
+  string script_path = 6;
+  string status = 7;
+  optional int64 pause_generation = 8;
+  optional string error_message = 9;
 }
 
 message NodeDebugStateDTO {

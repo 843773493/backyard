@@ -72,7 +72,9 @@ async def debug_launch_context(tmp_path: Path) -> AsyncIterator[DebugLaunchConte
         install_workspace_configuration(workspace_root=workspace.workspace_root)
         session_id = await workspace.create_session("启动错误边界")
         (workspace.workspace_root / "entry.mjs").write_text("console.log(42);\n")
-        store = NodeDebugSessionStore(workspace.resolver)
+        store = NodeDebugSessionStore(
+            workspace.resolver, workspace_debug_directory=workspace.workspace_root / ".boxteam/debug/node",
+        )
         fixture = DebugLaunchContext(
             workspace, store, session_id, workspace.resolver.main_thread_id(session_id),
         )
@@ -449,7 +451,7 @@ async def test_plugin_stop_rejection_keeps_run_claim_and_lease_until_exit_is_con
         async def stop(self) -> dict[str, object]:
             if self.rejection is not None:
                 raise self.rejection
-            return {"run_id": claim.run_id, "status": "exited", "exit_code": 0}
+            return {"run_id": claim.run_id, "process_instance_id": claim.process_instance_id, "status": "exited", "exit_code": 0}
 
         async def close(self) -> None:
             return None

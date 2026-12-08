@@ -58,7 +58,7 @@ export function AppearanceSettingsPage({ gatewayId, settings, readingState, reve
     <section className="appearance-settings-group" aria-label={t('appearance.backgroundSection')}>
       <h3>{t('appearance.backgroundSection')}</h3>
       <BackgroundSettings gatewayId={gatewayId} settings={settings} inventory={inventory}
-        inventoryError={inventoryError} initialExpanded={readingState?.expanded} update={updateBackground} />
+        inventoryError={inventoryError} initialExpanded={readingState?.expanded} update={updateBackground} openJson={openJson} />
     </section>
     <details className="appearance-section appearance-advanced" data-appearance-anchor="advanced"
       open={advancedOpen} onToggle={event => setAdvancedOpen(event.currentTarget.open)}>

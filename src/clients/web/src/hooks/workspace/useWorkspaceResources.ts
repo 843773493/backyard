@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources } from "../../api/workspaceResources";
+import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources, openPersistentWorkspaceBrowser } from "../../api/workspaceResources";
 import type { ResourceAction, ResourceThreadRef, WorkspaceConnectionKind, WorkspaceResourceDTO } from "../../api/workspaceResources";
 import { errorMessage } from "../../utils/errorMessage";
 import { HttpRequestError } from "../../api/http";
@@ -118,7 +118,9 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
   }, [apiPort, dispatchControl, mutate, workspaceId]);
   const create = useCallback((thread: ResourceThreadRef, retentionScope: "thread" | "workspace") =>
     mutate(() => (kind === "terminal" ? createWorkspaceTerminal : createWorkspaceBrowser)(apiPort, workspaceId!, thread, retentionScope)), [apiPort, mutate, workspaceId, kind]);
-  return { items, loading, mutating, error: [operationError, readError].filter(Boolean).join("；") || null, refresh, control, create };
+  const openPersistentBrowser = useCallback(() => mutate(() => openPersistentWorkspaceBrowser(apiPort, workspaceId!)),
+    [apiPort, mutate, workspaceId]);
+  return { openPersistentBrowser, items, loading, mutating, error: [operationError, readError].filter(Boolean).join("；") || null, refresh, control, create };
 }
 
 export type WorkspaceResourcesController = ReturnType<typeof useWorkspaceResources>;

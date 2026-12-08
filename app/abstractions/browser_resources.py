@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Literal, Protocol
 
 from app.abstractions.workspace_resources import (
+    ResourceChanges,
     ResourceRequestError,
     ResourceSnapshot,
     ResourceTransport,
@@ -12,7 +14,7 @@ from app.abstractions.workspace_resources import (
 
 BrowserAction = Literal[
     "read", "navigate", "click", "hover", "type", "drag", "dialog", "screenshot", "run",
-    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock", "recording", "open-html",
+    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock", "recording", "open-html", "start",
 ]
 
 
@@ -66,10 +68,12 @@ class BrowserRequestError(ResourceRequestError):
 
 
 class BrowserTransport(ResourceTransport, Protocol):
+    def changes(self) -> AsyncIterator[ResourceChanges]: ...
+
     async def create_browser(
         self, *, browser_id: str, owner_revision: int, title: str, url: str,
         viewport: dict[str, int] | None = None, device_profile: str | None = None,
-        device_orientation: str | None = None,
+        device_orientation: str | None = None, persistent: bool = False,
     ) -> ResourceSnapshot: ...
 
     async def perform(

@@ -14,7 +14,7 @@ from app.core.atomic_fs import native_io_path
 from app.core.file_permissions import restrict_private_path_access
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.sqlite_state import load_sql, sqlite_file_uri
-from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
+from app.domain.itemized.hashing import canonical_json_bytes
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     freeze_snapshot_nodes,
     read_snapshot_manifest,
@@ -35,6 +35,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     COLUMNS,
+    require_member_block_hash,
     store_block,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
@@ -337,16 +338,15 @@ def _write_memberships(connection: sqlite3.Connection) -> None:
     )
     for block_id, view_refs in groupby(refs, key=lambda row: row[0]):
         rows = connection.execute(
-            f"SELECT {','.join('member.' + name for name in COLUMNS.split(','))},chosen.item_id IS NOT NULL "
+            f"SELECT member.member_index,{','.join('member.' + name for name in COLUMNS.split(','))},chosen.item_id IS NOT NULL "
             "FROM context_membership_items member LEFT JOIN fork_selected_items chosen USING(item_id) "
             "WHERE member.block_id=? ORDER BY member.member_index", (block_id,),
         ).fetchall()
         digest = connection.execute(
             "SELECT content_hash FROM context_membership_blocks WHERE block_id=?", (block_id,),
         ).fetchone()
-        if digest is None or sha256_jcs([list(row[:-1]) for row in rows]) != digest[0]:
-            raise ValueError(f"source-mismatch: 冻结 view member block hash 不一致: {block_id}")
-        frozen_block = store_block(connection, [row[:-1] for row in rows if row[-1]], database="frozen")
+        require_member_block_hash(block_id, digest[0] if digest else None, [row[:-1] for row in rows])
+        frozen_block = store_block(connection, [row[1:-1] for row in rows if row[-1]], database="frozen")
         connection.executemany(
             "INSERT INTO frozen.context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
             ((view_id, ordinal, frozen_block) for _, view_id, ordinal in view_refs),

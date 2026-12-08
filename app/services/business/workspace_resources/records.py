@@ -66,7 +66,7 @@ class OwnedResourceRecord:
     resource_id: str
     workspace_id: str
     # 资源创建时记录的来源 Thread，是起源事实，不随显式关联的增删而改变。
-    source_thread: ThreadRef
+    source_thread: ThreadRef | None
     retention_scope: RetentionScope
     title: str
     created_at: str
@@ -98,6 +98,8 @@ class OwnedResourceRecord:
             raise ValueError(f"资源 记录身份或版本无效: {self.resource_id}")
         if self.retention_scope not in {"thread", "workspace"}:
             raise ValueError(f"资源 保留范围无效: {self.retention_scope}")
+        if self.source_thread is None and (kind != "browser" or self.retention_scope != "workspace"):
+            raise ValueError("只有显式创建的工作区持久浏览器可以没有来源 Thread")
         if self.reconciliation_status not in {"verified", "unknown", "reconcile_required"}:
             raise ValueError(f"资源 恢复事实无效: {self.resource_id}")
         if len(set(self.thread_associations)) != len(self.thread_associations):

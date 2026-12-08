@@ -18,6 +18,8 @@ from app.services.infrastructure.node_debug.runtime_state import (
     NodeDebugActionAppender,
     NodeDebugRuntime,
     NodeDebugStopSnapshotClearer,
+    dap_breakpoint_state,
+    dap_stopped_body,
     publish_dap_event,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
@@ -254,31 +256,19 @@ class NodeDebugInspector:
                     frame = frames[0]
                     runtime.last_stopped_frame = frame.model_copy(deep=True)
                     for breakpoint_id, breakpoint in runtime.breakpoints.items():
-                        if (
-                            breakpoint.path != frame.path
-                            or breakpoint.line != frame.line
-                        ):
-                            continue
-                        runtime.breakpoints[breakpoint_id] = breakpoint.model_copy(
-                            update={
-                                "verified": True,
-                                "actual_line": frame.line,
-                            }
-                        )
+                        if (runtime.inspector_breakpoint_ids.get(breakpoint_id) in runtime.paused_breakpoint_ids
+                                and breakpoint.enabled and breakpoint.relocation_status == "current"
+                                and not breakpoint.verified):
+                            bound = breakpoint.model_copy(update={"verified": True, "actual_line": frame.line})
+                            runtime.breakpoints[breakpoint_id] = bound
+                            if runtime.configuration_done:
+                                publish_dap_event(runtime, "breakpoint", {"reason": "changed", **dap_breakpoint_state(bound)})
             if frames:
                 runtime.inspector.variable_hydration_task = asyncio.create_task(
                     self._hydrate_frame_variables_safe(runtime, frames[0]),
                 )
-            if runtime.configuration_done and runtime.paused_breakpoint_ids:
-                publish_dap_event(runtime, "stopped", {
-                    "reason": "breakpoint",
-                    "threadId": 1,
-                    "allThreadsStopped": True,
-                })
-            elif runtime.configuration_done and runtime.status == "paused":
-                publish_dap_event(runtime, "stopped", {
-                    "reason": "step", "threadId": 1, "allThreadsStopped": True,
-                })
+            if runtime.configuration_done and runtime.status == "paused":
+                publish_dap_event(runtime, "stopped", dap_stopped_body(runtime))
         elif method == "Debugger.resumed":
             async with runtime.state_lock:
                 runtime.pause_generation += 1

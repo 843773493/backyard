@@ -244,7 +244,7 @@ async function main() {
 
   const applicationRoot = path.join(runtimePackageRoot, "application");
   mkdirSync(applicationRoot, { recursive: true });
-  copyApplicationSources(projectRoot, applicationRoot);
+  copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow: !isMac });
   // 内建 SQLite 不导出 C 符号；探针只使用连接注入的 SQLite extension API。
   run("cc", [
     isMac ? "-dynamiclib" : "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",

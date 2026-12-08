@@ -729,7 +729,7 @@ async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
     monkeypatch.setattr(service._lifecycle, "stop_runtime", stop_runtime)
     monkeypatch.setattr(
         service._session_state,
-        "persist_runtime_state",
+        "write_session_manifest",
         lambda *args: None,
     )
     monkeypatch.setattr(service._lifecycle, "reconcile_persisted_claim", reconcile)

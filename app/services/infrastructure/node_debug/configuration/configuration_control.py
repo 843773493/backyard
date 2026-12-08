@@ -10,11 +10,14 @@ _append_action、_assert_no_unsettled_claim、_get_typed_debug_runtime_config
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Literal
 
 from app.schemas.internal_v2.node_debug import (
     NodeDebugCapabilitiesDTO,
     NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugConfigurationDTO,
     NodeDebugConfigurationInput,
     NodeDebugConfigurationUpdateRequest,
@@ -39,6 +42,68 @@ class NodeDebugConfigurationControlMixin:
     def workspace_relative_path(self, raw_path: str, field_name: str = "path") -> str:
         """工具参数与启动配置共享目标文件 owner，不自行读取工作区身份。"""
         return self._configuration_factory.workspace_relative_path(raw_path, field_name)
+
+    def list_workspace_configurations(self) -> list[NodeDebugConfigurationDTO]:
+        registry = self._configuration_registry
+        registry.ensure_loaded(None, None)
+        return registry.list(None, None)
+
+    def get_workspace_configuration(self, configuration_id: str) -> NodeDebugConfigurationDTO:
+        registry = self._configuration_registry
+        registry.ensure_loaded(None, None)
+        return registry.get(None, None, configuration_id).model_copy(deep=True)
+
+    def create_workspace_configuration(self, draft: NodeDebugConfigurationDraftRequest) -> NodeDebugConfigurationDTO:
+        self._require_configuration_writer()
+        return self._configuration_registry.create(draft, session_id=None, thread_id=None)
+
+    async def update_workspace_configuration(
+        self, configuration_id: str, draft: NodeDebugConfigurationDraftRequest, expected_revision: int,
+    ) -> NodeDebugConfigurationDTO:
+        owner = (None, configuration_id)
+        async with self._admit_run(owner), self._owner_lock(owner):
+            return self._configuration_registry.update(
+                configuration_id, draft, session_id=None, thread_id=None, expected_revision=expected_revision,
+            )
+
+    def copy_workspace_configuration(self, configuration_id: str, name: str) -> NodeDebugConfigurationDTO:
+        self._require_configuration_writer()
+        return self._configuration_registry.copy_configuration(
+            source_configuration=self.get_workspace_configuration(configuration_id),
+            target_session_id=None, target_thread_id=None, name=name,
+        )
+
+    async def delete_workspace_configuration(self, configuration_id: str, expected_revision: int) -> NodeDebugConfigurationDTO:
+        owner = (None, configuration_id)
+        async with self._admit_run(owner), self._owner_lock(owner):
+            current = self.get_workspace_configuration(configuration_id)
+            if current.revision != expected_revision:
+                raise RuntimeError("调试方案已被修改；请重新加载后再删除")
+            runtime = self._runtimes.get(owner)
+            claim = self._claim_runtime.read_run_claim(owner)
+            if ((runtime is not None and not runtime.target_exited)
+                    or (claim is not None and claim.phase != "settled")):
+                raise RuntimeError("调试运行尚未结清；请先停止再删除方案")
+            return self._configuration_registry.remove(None, configuration_id, None)
+
+    def _require_configuration_writer(self) -> None:
+        if self._closing:
+            raise RuntimeError("工作区调试服务正在关闭，不能修改方案")
+
+    async def observe_configuration(
+        self, session_id: str | None, thread_id: str | None, configuration_id: str,
+    ) -> AsyncIterator[NodeDebugConfigurationDTO | None]:
+        registry = self._configuration_registry
+        async with aclosing(registry.changes(session_id, thread_id, configuration_id)) as changes:
+            async for _ in changes:
+                if session_id is not None:
+                    self._resolve_owner(session_id, thread_id)
+                registry.ensure_loaded(session_id, thread_id)
+                try:
+                    yield registry.get(session_id, thread_id, configuration_id)
+                except FileNotFoundError:
+                    yield None
+                    return
 
     def get_capabilities(self) -> NodeDebugCapabilitiesDTO:
         """返回供客户端选择的启动配置，文件引用只发布目标 URI。"""
@@ -115,18 +180,15 @@ class NodeDebugConfigurationControlMixin:
     ) -> NodeDebugStateDTO:
         async with self._admit_mutation(
             request.session_id, request.thread_id
-        ) as admitted_owner:
+        ) as admitted_owner, self._owner_lock(admitted_owner):
             session_id, thread_id = admitted_owner
             self._session_state.ensure_loaded(session_id, thread_id)
             if request.activate:
                 self._assert_no_running_target(session_id, thread_id)
             configuration = self._configuration_registry.create(
-                request.model_copy(
-                    update={"session_id": session_id, "thread_id": thread_id}
-                ),
+                request, session_id=session_id, thread_id=thread_id, activate=request.activate,
             )
             if request.activate:
-                self._session_state.sync_active_configuration(session_id, thread_id)
                 self._drop_inactive_runtime((session_id, thread_id))
             self._record_session_action(
                 session_id,
@@ -145,13 +207,14 @@ class NodeDebugConfigurationControlMixin:
         configuration_id: str,
         request: NodeDebugConfigurationUpdateRequest,
         *,
+        expected_revision: int | None = None,
         actor: Literal["human", "ai", "system"] = "human",
         tool_name: str | None = None,
         tool_call_id: str | None = None,
     ) -> NodeDebugStateDTO:
         async with self._admit_mutation(
             request.session_id, request.thread_id
-        ) as admitted_owner:
+        ) as admitted_owner, self._owner_lock(admitted_owner):
             session_id, thread_id = admitted_owner
             self._session_state.ensure_loaded(session_id, thread_id)
             self._configuration_registry.get(session_id, thread_id, configuration_id)
@@ -159,12 +222,9 @@ class NodeDebugConfigurationControlMixin:
                 session_id, thread_id, configuration_id
             )
             replacement = self._configuration_registry.update(
-                configuration_id,
-                request.model_copy(
-                    update={"session_id": session_id, "thread_id": thread_id}
-                ),
+                configuration_id, request, session_id=session_id, thread_id=thread_id,
+                expected_revision=expected_revision,
             )
-            self._session_state.sync_active_configuration(session_id, thread_id)
             self._record_session_action(
                 session_id,
                 "update_configuration",
@@ -187,7 +247,7 @@ class NodeDebugConfigurationControlMixin:
         tool_name: str | None = None,
         tool_call_id: str | None = None,
     ) -> NodeDebugStateDTO:
-        async with self._admit_mutation(session_id, thread_id) as admitted_owner:
+        async with self._admit_mutation(session_id, thread_id) as admitted_owner, self._owner_lock(admitted_owner):
             session_id, thread_id = admitted_owner
             self._session_state.ensure_loaded(session_id, thread_id)
             configuration = self._configuration_registry.get(
@@ -199,7 +259,6 @@ class NodeDebugConfigurationControlMixin:
                 configuration_id,
                 thread_id=thread_id,
             )
-            self._session_state.sync_active_configuration(session_id, thread_id)
             self._drop_inactive_runtime((session_id, thread_id))
             self._record_session_action(
                 session_id,
@@ -219,16 +278,19 @@ class NodeDebugConfigurationControlMixin:
         configuration_id: str,
         *,
         thread_id: str | None = None,
+        expected_revision: int | None = None,
         actor: Literal["human", "ai", "system"] = "human",
         tool_name: str | None = None,
         tool_call_id: str | None = None,
     ) -> NodeDebugStateDTO:
-        async with self._admit_mutation(session_id, thread_id) as admitted_owner:
+        async with self._admit_mutation(session_id, thread_id) as admitted_owner, self._owner_lock(admitted_owner):
             session_id, thread_id = admitted_owner
             self._session_state.ensure_loaded(session_id, thread_id)
             configuration = self._configuration_registry.get(
                 session_id, thread_id, configuration_id
             )
+            if expected_revision is not None and configuration.revision != expected_revision:
+                raise RuntimeError("调试方案已被修改；请重新加载后再删除")
             self._assert_configuration_not_running(
                 session_id, thread_id, configuration_id
             )
@@ -242,7 +304,6 @@ class NodeDebugConfigurationControlMixin:
                 thread_id,
             )
             if was_active:
-                self._session_state.clear_pending_breakpoints((session_id, thread_id))
                 self._drop_inactive_runtime((session_id, thread_id))
             self._record_session_action(
                 session_id,
@@ -265,7 +326,7 @@ class NodeDebugConfigurationControlMixin:
         activate: bool = False,
         actor: Literal["human", "ai", "system"] = "human",
     ) -> NodeDebugStateDTO:
-        async with self._admit_mutation(session_id, thread_id) as admitted_owner:
+        async with self._admit_mutation(session_id, thread_id) as admitted_owner, self._owner_lock(admitted_owner):
             session_id, thread_id = admitted_owner
             self._session_state.ensure_loaded(session_id, thread_id)
             if activate:
@@ -277,7 +338,6 @@ class NodeDebugConfigurationControlMixin:
                 activate=activate,
             )
             if activate:
-                self._session_state.sync_active_configuration(session_id, thread_id)
                 self._drop_inactive_runtime((session_id, thread_id))
             self._record_session_action(
                 session_id,
@@ -316,13 +376,10 @@ class NodeDebugConfigurationControlMixin:
                 )
                 if target_owner != source_owner:
                     await self._lifecycle.reconcile_persisted_claim(target_owner)
-                return self._copy_configuration_snapshot_admitted(
-                    source_owner,
-                    target_owner,
-                    source,
-                    name=name,
-                    activate=activate,
-                )
+                async with self._owner_lock(target_owner):
+                    return self._copy_configuration_snapshot_admitted(
+                        source_owner, target_owner, source, name=name, activate=activate,
+                    )
 
         async with self._admit_mutation(
             source_session_id, source_thread_id
@@ -332,7 +389,7 @@ class NodeDebugConfigurationControlMixin:
             )
         async with self._admit_mutation(
             target_session_id, target_thread_id
-        ) as target_owner:
+        ) as target_owner, self._owner_lock(target_owner):
             return self._copy_configuration_snapshot_admitted(
                 source_owner,
                 target_owner,
@@ -363,9 +420,6 @@ class NodeDebugConfigurationControlMixin:
             activate=activate,
         )
         if activate:
-            self._session_state.sync_active_configuration(
-                target_session_id, target_thread_id
-            )
             self._drop_inactive_runtime((target_session_id, target_thread_id))
         self._record_session_action(
             target_session_id,

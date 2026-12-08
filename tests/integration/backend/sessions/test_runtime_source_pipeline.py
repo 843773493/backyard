@@ -2226,8 +2226,8 @@ with fixture_catalog_scope(), RolloutCheckpointSaver(sessions) as saver:
             assert phase == 'resume'
             frozen = json.loads(capture.request_json)
         if phase == 'publication_crash':
-            from app.services.infrastructure.rollout_context.checkpoint import fork_copy
-            publish = fork_copy.publish_target_snapshot
+            from app.services.infrastructure.rollout_context.fork import snapshot_copy
+            publish = snapshot_copy.publish_target_snapshot
             def crash_after_publication(*args, **kwargs):
                 publish(*args, **kwargs)
                 with storage.storage._connect(target_thread, '',
@@ -2240,7 +2240,7 @@ with fixture_catalog_scope(), RolloutCheckpointSaver(sessions) as saver:
                 print(json.dumps({'pid': os.getpid(), 'phase': phase,
                                   'journals': journals}), flush=True)
                 os._exit(73)
-            fork_copy.publish_target_snapshot = crash_after_publication
+            snapshot_copy.publish_target_snapshot = crash_after_publication
         if phase == 'finish_crash':
             def crash_before_completion(*, materialization_id, target_session_id,
                                         target_thread_id, checkpoint_ns):

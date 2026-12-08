@@ -130,7 +130,6 @@ async def test_start_endpoint_forwards_profile_and_working_directory(
         launch_profile_name="node-test",
         working_directory="fixtures",
         debugger_registration_id=None,
-        defer_configuration_done=False,
         gateway_id="gateway_789f146c159aa74461af8dacca7341ca",
         request_id="req_start",
     )

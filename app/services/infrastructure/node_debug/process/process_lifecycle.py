@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Literal
 
 from app.core.shielded_cleanup import run_sync_shielded
+from app.schemas.internal_v2.node_debug import NodeDebugRunClaim
 from app.services.infrastructure.node_debug.process.launch_claim import (
     NodeDebugClaimRecoveryDecision,
     claim_marked,
@@ -22,9 +23,11 @@ from app.services.infrastructure.node_debug.runtime_state import (
     NodeDebugStopSnapshotClearer,
     confirm_target_exit,
 )
-from app.services.infrastructure.node_debug.session.thread_owner import NodeDebugOwner
+from app.services.infrastructure.node_debug.session.thread_owner import (
+    NodeDebugRunOwner,
+)
 
-RecoverNodeDebugRun = Callable[[object], Awaitable[NodeDebugClaimRecoveryDecision]]
+RecoverNodeDebugRun = Callable[[NodeDebugRunClaim], Awaitable[NodeDebugClaimRecoveryDecision]]
 
 
 class NodeDebugProcessLifecycle:
@@ -33,7 +36,7 @@ class NodeDebugProcessLifecycle:
     def __init__(
         self,
         *,
-        runtimes: Mapping[NodeDebugOwner, NodeDebugRuntime],
+        runtimes: Mapping[NodeDebugRunOwner, NodeDebugRuntime],
         read_launch_claim: NodeDebugLaunchClaimReader,
         write_launch_claim: NodeDebugLaunchClaimWriter,
         mark_claim_phase: NodeDebugClaimPhaseMarker,
@@ -55,7 +58,7 @@ class NodeDebugProcessLifecycle:
         self._clear_stop_snapshot = clear_stop_snapshot
         self._recover_run = recover_run
 
-    async def assert_claim_recoverable(self, owner: NodeDebugOwner) -> None:
+    async def assert_claim_recoverable(self, owner: NodeDebugRunOwner) -> None:
         decision = await self.reconcile_persisted_claim(owner)
         if decision is not None and decision.outcome == "execution_lost":
             raise RuntimeError(
@@ -64,12 +67,11 @@ class NodeDebugProcessLifecycle:
             )
 
     async def reconcile_persisted_claim(
-        self, owner: NodeDebugOwner,
+        self, owner: NodeDebugRunOwner,
     ) -> NodeDebugClaimRecoveryDecision | None:
         if self._runtimes.get(owner) is not None:
             return None
-        session_id, thread_id = owner
-        claim = await run_sync_shielded(self._read_launch_claim, session_id, thread_id)
+        claim = await run_sync_shielded(self._read_launch_claim, owner)
         if claim is None or claim.phase == "settled":
             return None
         if claim.phase == "execution_lost":
@@ -85,8 +87,7 @@ class NodeDebugProcessLifecycle:
             return decision
         if decision.outcome == "settled":
             await self._settle_process_lease(
-                session_id=claim.session_id,
-                thread_id=claim.thread_id,
+                owner=owner,
                 process_instance_id=claim.process_instance_id,
             )
             await self._write_launch_claim(claim_marked(claim, phase="settled"))
@@ -102,13 +103,15 @@ class NodeDebugProcessLifecycle:
 
     async def _record_claim_action(
         self,
-        owner: NodeDebugOwner,
+        owner: NodeDebugRunOwner,
         action: str,
         message: str,
         *,
         result: Literal["success", "error"] = "success",
     ) -> None:
         session_id, thread_id = owner
+        if session_id is None:
+            return  # Workspace 的恢复结果由配置下冻结的 claim 表达，不写 Thread manifest。
         await run_sync_shielded(
             self._append_pending_action,
             session_id,
@@ -131,7 +134,7 @@ class NodeDebugProcessLifecycle:
         already_settled = runtime.plugin_runtime is None and runtime.target_exited
         if not already_settled and runtime.plugin_runtime is None:
             claim = await run_sync_shielded(
-                self._read_launch_claim, runtime.session_id, runtime.thread_id,
+                self._read_launch_claim, runtime.owner,
             )
             already_settled = (
                 claim is not None
@@ -193,7 +196,8 @@ class NodeDebugProcessLifecycle:
                     "停止结果未知，且无法通过原Debug插件查询run状态: "
                     f"stop={type(error).__name__}, status={type(status_error).__name__}"
                 )
-        if result.get("run_id") != runtime.run_id:
+        if (result.get("run_id") != runtime.run_id
+                or result.get("process_instance_id") != runtime.process_instance_id):
             return "Debug插件状态回执不属于原run"
         if result.get("status") != "exited":
             return f"Debug插件未确认目标进程退出: status={result.get('status')!r}"

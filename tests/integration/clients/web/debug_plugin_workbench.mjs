@@ -6,6 +6,16 @@ import { expect } from 'playwright/test';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 import { installPlugin } from '../../../support/plugin_package.mjs';
 import { newOperationId } from '../../../support/operation_ids.mjs';
+import { inspectSharedRuns } from './debug_native_shared_runs.mjs';
+
+async function showModuleVariables(page) {
+  const scope = page.locator('.debug-variables .monaco-list-row').filter({
+    has: page.getByText('Module', { exact: true }),
+  });
+  await expect(scope).toBeVisible();
+  if (await scope.getAttribute('aria-expanded') === 'false') await scope.locator('.monaco-tl-twistie').click();
+  await expect(page.locator('.debug-variables')).toContainText('state');
+}
 
 const input = JSON.parse(process.env.BOXTEAM_DEBUG_UI_INPUT);
 const result = { phase: 'initialization', pageErrors: [], dap: [] };
@@ -77,6 +87,9 @@ try {
   const active = result.initialization[1].data.active_workspace;
   const owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id };
   result.owner = owner;
+  const workspaceName = result.initialization[1].data.items.find(item =>
+    item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId)?.name;
+  assert(workspaceName, '活动工作区必须有可在 UI 中选择的登记名称');
   const bindDebugger = async (target, version, idempotencyKey) => {
     const path = `/api/v1/workspaces/${target.workspaceId}/config/sources/workspace_root_mutable_override`;
     const source = await api(path, {}, target), document = JSON.parse(source.jsonc);
@@ -103,9 +116,19 @@ try {
     return ready?.state;
   }, { timeout: 45_000 }).toBe('ready');
   result.instance = ready.instance;
+  if (input.scenario === 'native-ux') {
+    const { inspectNativeDebugUX } = await import('./debug_native_ux.mjs');
+    await inspectNativeDebugUX({ page, api, owner, result, artifacts: input.artifacts,
+      workspaceName });
+  } else {
   const session = await api('/api/v1/sessions', { method: 'POST', body: { title: 'Debug UI shared run' } }, owner);
   const thread = await api(`/api/v1/sessions/${session.session_id}/main-thread`, {}, owner);
   Object.assign(owner, { sessionId: session.session_id, threadId: thread.thread_id });
+  if (input.scenario === 'native-collaboration') {
+    await inspectSharedRuns({ api, browser, baseUrl: input.baseUrl, page, result, owner, workspaceName,
+      sessionsRow: `catalog-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}-${owner.sessionId}`,
+      replay: input.collaborationInteractions });
+  } else {
   const registered = await api('/api/gateway/managed-workspaces', { method: 'POST', body: {
     root_path: input.siblingWorkspace, name: 'Debug sibling workspace', create_directory: false,
   } });
@@ -128,6 +151,16 @@ try {
     name: 'UI shared Node', script_path: 'debug-ui.mjs', working_directory: '.', args: [], breakpoints: [] } }, owner);
   await api('/api/v1/debug/node/configurations', { method: 'POST', body: { session_id: otherOwner.sessionId, thread_id: otherOwner.threadId,
     name: 'Other Thread Node', script_path: 'debug-ui.mjs', working_directory: '.', args: [], breakpoints: [] } }, otherOwner);
+  const threadScope = target => new URLSearchParams({ session_id: target.sessionId, thread_id: target.threadId });
+  const configFor = async (target, name) => (await api(`/api/v1/debug/node/configurations?${threadScope(target)}`, {}, target))
+    .find(item => item.name === name);
+  const openScope = (target, title) => ({ ...target, title,
+    workspaceKey: JSON.stringify([target.gatewayId, target.workspaceId]) });
+  const isConfiguredStart = url => /^\/api\/v1\/debug\/node\/configurations\/[^/]+\/start$/.test(url.pathname);
+  const mutations = [];
+  page.on('request', request => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname.endsWith('/breakpoints')) mutations.push(request);
+  });
   const state = () => api(`/api/v1/debug/node?${new URLSearchParams({ session_id: owner.sessionId, thread_id: owner.threadId })}`, {}, owner);
   const otherState = () => api(`/api/v1/debug/node?${new URLSearchParams({ session_id: otherOwner.sessionId,
     thread_id: otherOwner.threadId })}`, {}, otherOwner);
@@ -167,19 +200,27 @@ try {
   await quick.locator('input').first().fill(':2'); await quick.locator('input').first().press('Enter');
   await expect(quick).not.toBeVisible();
   await expect(page.getByRole('button', { name: /^行 2，列 \d+$/ })).toBeVisible();
+  await page.keyboard.press('F9');
+  assert.equal((await configFor(owner, 'UI shared Node')).breakpoints.length, 0);
+  assert.equal(mutations.length, 0, '未选择配置时 F9 不发送写请求');
+  const selecting = command('boxteam.debug.threadConfiguration', openScope(owner, 'Debug UI shared run'));
+  await quick.getByText('UI shared Node', { exact: true }).click();
+  await quick.getByText('选中以编辑断点', { exact: true }).click();
+  await selecting;
+  const patchReply = page.waitForResponse(response => response.request().method() === 'PATCH'
+    && new URL(response.url()).pathname.endsWith('/breakpoints'));
   await command('editor.debug.action.toggleBreakpoint');
+  const patched = await patchReply;
+  assert.equal(patched.status(), 200, await patched.text());
+  const patchResult = await patched.json();
+  assert.equal(patchResult.request_id, patched.headers()['x-request-id']);
+  assert.equal(patchResult.data.breakpoints[0].line, 2);
   await expect(page.locator('.glyph-margin-widgets [class*="codicon-debug-breakpoint"]')).toHaveCount(1);
-  const siblingRoots = await api('/api/v1/workspace/files/roots', {}, otherOwner);
-  await command('workbench.action.quickOpen', siblingRoots.workspace_uri + '/debug-ui.mjs');
-  await quick.getByText('打开链接', { exact: true }).click();
-  await expect(page.locator('.editor-instance .monaco-editor').filter({ visible: true }).locator('.view-lines')).toContainText('const state = { counter: 1 }');
-  await page.locator('.editor-instance .monaco-editor').filter({ visible: true }).click();
-  await command('workbench.action.gotoLine');
-  await quick.locator('input').first().fill(':2'); await quick.locator('input').first().press('Enter');
-  await expect(quick).not.toBeVisible();
-  await expect(page.getByRole('button', { name: /^行 2，列 \d+$/ })).toBeVisible();
-  await command('editor.debug.action.toggleBreakpoint');
-  await expect(page.locator('.glyph-margin-widgets [class*="codicon-debug-breakpoint"]')).toHaveCount(1);
+  const siblingConfig = await configFor(otherOwner, 'Other Thread Node');
+  await api(`/api/v1/debug/node/configurations/${siblingConfig.configuration_id}?${threadScope(otherOwner)}&expected_revision=${siblingConfig.revision}`, {
+    method: 'PUT', body: { session_id: otherOwner.sessionId, thread_id: otherOwner.threadId, name: siblingConfig.name,
+      script_path: siblingConfig.script_path, breakpoints: [{ path: 'debug-ui.mjs', line: 2 }] },
+  }, otherOwner);
   await command('workbench.action.focusFirstEditorGroup');
   await sessionRow(owner).dblclick();
   await expect(threadPane.getByTestId('composer-input')).toBeVisible();
@@ -217,23 +258,19 @@ try {
     assert.equal(siblingDeclaration.package_version, input.installedVersion); assert.equal(siblingDeclaration.label, 'Node.js');
     assert.equal(siblingDeclaration.configuration_schema.properties.v2Only, undefined);
     result.targetDeclarations = { current: currentDeclaration, sibling: siblingDeclaration };
-    const rejected = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/debug/node/start');
+    const rejected = page.waitForResponse(response => isConfiguredStart(new URL(response.url())));
     releaseStaleConfiguration();
     await expect(quick.getByText('UI shared Node', { exact: true })).toBeVisible();
     await quick.getByText('UI shared Node', { exact: true }).click();
     const response = await rejected;
     assert.equal(response.status(), 400);
-    const sent = response.request().postDataJSON(), failure = await response.json();
+    const sent = Object.fromEntries(new URL(response.url()).searchParams), failure = await response.json();
     assert.equal(sent.debugger_registration_id, originalDeclaration.registration_id);
     assert.equal(sent.session_id, owner.sessionId); assert.equal(sent.thread_id, owner.threadId);
     assert.equal(failure.request_id, response.headers()['x-request-id']);
     assert(JSON.stringify(failure).includes('冻结的 Node Debug 插件注册已失效'));
-    const launchError = page.locator('.monaco-dialog-box');
-    await expect(launchError).toContainText('冻结的 Node Debug 插件注册已失效');
-    await launchError.getByRole('button', { name: '取消', exact: true }).click();
-    await expect(launchError).not.toBeVisible();
     const outcome = await staleLaunching;
-    assert.equal(outcome.error, undefined, '用户关闭错误对话框后，原命令应正常结清');
+    assert.match(outcome.error, /冻结的 Node Debug 插件注册已失效/);
     const unchanged = await state();
     assert.equal(unchanged.status, 'idle'); assert.equal(unchanged.run_id ?? null, null);
     assert.equal((await otherState()).status, 'idle');
@@ -283,32 +320,61 @@ try {
   await expect.poll(() => result.dap.some(item => item.direction === 'in' && item.value.command === 'stackTrace' && item.value.success)).toBe(true);
   const stack = result.dap.findLast(item => item.direction === 'in' && item.value.command === 'stackTrace').value.body.stackFrames;
   assert(stack[0].source.path.startsWith('boxteam://'));
+  result.phase = 'fresh-workbench-attach';
+  const fresh = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const attachTraffic = { requests: [], frames: [] };
+  fresh.on('pageerror', error => result.pageErrors.push(error.message));
+  fresh.on('request', request => {
+    if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(request.method())) attachTraffic.requests.push(new URL(request.url()).pathname);
+  });
+  fresh.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== `/api/v1/debug/node/runs/${result.runId}/dap`) return;
+    socket.on('framesent', ({ payload }) => attachTraffic.frames.push({ direction: 'out', value: JSON.parse(payload.toString()) }));
+    socket.on('framereceived', ({ payload }) => attachTraffic.frames.push({ direction: 'in', value: JSON.parse(payload.toString()) }));
+  });
+  const beforeAttach = await state();
+  const originalStops = result.dap.filter(item => item.direction === 'in' && item.value.event === 'stopped').length;
+  try {
+    await fresh.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
+    await fresh.getByTestId(`catalog-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}-${owner.sessionId}`)
+      .locator(`button[data-session-id="${owner.sessionId}"]`).dblclick();
+    await fresh.getByTestId('composer-input').click();
+    await fresh.keyboard.press('F1');
+    const palette = fresh.locator('.quick-input-widget');
+    await palette.locator('input').first().fill('>附加到 Thread 调试运行');
+    await palette.getByText('附加到 Thread 调试运行…', { exact: true }).click();
+    await palette.getByText('UI shared Node', { exact: true }).click();
+    await showModuleVariables(fresh);
+    await expect.poll(() => attachTraffic.frames.some(item => item.direction === 'in' && item.value.event === 'stopped')).toBe(true);
+  } finally {
+    await fresh.close();
+  }
+  const afterAttach = await state();
+  assert(!attachTraffic.requests.some(path => path.startsWith('/api/v1/debug/node/') && !path.endsWith('/events')));
+  assert(attachTraffic.frames.some(item => item.direction === 'out' && item.value.command === 'attach'));
+  assert(!attachTraffic.frames.some(item => item.direction === 'out' && ['continue', 'launch', 'terminate'].includes(item.value.command)));
+  assert.equal(result.dap.filter(item => item.direction === 'in' && item.value.event === 'stopped').length, originalStops);
+  assert.equal(afterAttach.run_id, beforeAttach.run_id);
+  assert.equal(afterAttach.pid, beforeAttach.pid);
+  assert.equal(afterAttach.status, 'paused');
+  assert.equal(afterAttach.configuration_revision, beforeAttach.configuration_revision);
+  assert.deepEqual(afterAttach.breakpoints, beforeAttach.breakpoints);
+  result.readOnlyAttach = { runId: afterAttach.run_id, paused: true, ...attachTraffic };
   await command('workbench.action.focusFirstEditorGroup');
   await command('workbench.view.explorer');
   await sessionRow(owner).dblclick();
   const toggleResources = threadPane.getByRole('button', { name: '切换会话资源' });
   if (await toggleResources.getAttribute('aria-expanded') !== 'true') await toggleResources.click();
   await threadPane.getByRole('tab', { name: '调试', exact: true }).click();
-  const gutter = threadPane.locator('.node-debug-code-line.current .node-debug-gutter');
-  const breakpointMenu = page.getByRole('menu', { name: '第 2 行断点菜单' });
-  await gutter.click({ button: 'right' });
-  await expect(breakpointMenu).toBeInViewport({ ratio: 1 });
-  const menuColors = await breakpointMenu.evaluate(node => {
-    const { backgroundColor, color } = getComputedStyle(node);
-    return [backgroundColor, color];
-  });
-  assert.notEqual(menuColors[0], 'rgba(0, 0, 0, 0)');
-  assert.notEqual(menuColors[0], menuColors[1]);
-  await breakpointMenu.getByRole('menuitem', { name: '添加条件断点…' }).click();
-  await expect(page.getByRole('dialog', { name: '编辑特殊断点' }).getByRole('textbox')).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(gutter).toBeFocused();
-  await gutter.press('Shift+F10');
-  await expect(breakpointMenu).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(gutter).toBeFocused();
-  await toggleResources.click();
-  result.breakpointMenu = { menuColors, pointerAndKeyboard: true, focusRestored: true };
+  const summary = threadPane.getByRole('region', { name: 'Node 源码调试' });
+  await expect(summary).toContainText('已暂停');
+  await expect(summary).toContainText('debug-ui.mjs:2');
+  await expect(summary.getByRole('button')).toHaveCount(1);
+  const beforeSummaryOpen = mutations.length;
+  await summary.getByRole('button', { name: '在运行和调试中打开' }).click();
+  await expect(page.locator('.debug-call-stack')).toBeVisible();
+  assert.equal(mutations.length, beforeSummaryOpen);
+  result.threadSummary = { paused: true, opensNative: true };
   // 第二个真实 DAP 消费者保留旧引用，用后续新暂停验证代际失效。
   result.referenceProbe = await page.evaluate(async ({ owner, runId }) => {
     globalThis.openDebugDapProbe = async ({ owner, runId }) => {
@@ -318,9 +384,11 @@ try {
       for (const [key, value] of Object.entries({ token: credential.data.token, gateway_id: owner.gatewayId,
         workspace_id: owner.workspaceId, session_id: owner.sessionId, thread_id: owner.threadId })) url.searchParams.set(key, value);
       const socket = new WebSocket(url), pending = new Map();
-      let sequence = 0;
+      let sequence = 0, pauseGeneration;
       socket.addEventListener('message', event => {
         const message = JSON.parse(event.data);
+        if (message.event === 'stopped') pauseGeneration = message.body.boxteamPauseGeneration;
+        if (message.event === 'continued') pauseGeneration = undefined;
         if (message.type !== 'response') return;
         const entry = pending.get(message.request_seq);
         if (entry) { pending.delete(message.request_seq); clearTimeout(entry.timer); entry.resolve(message); }
@@ -335,6 +403,7 @@ try {
       const probe = {
         socket,
         request(command, args = {}) {
+          if (['continue', 'next', 'stepIn', 'stepOut', 'evaluate'].includes(command)) args = { ...args, boxteamPauseGeneration: pauseGeneration };
           const seq = ++sequence;
           return new Promise((resolve, reject) => {
             const timer = setTimeout(() => { pending.delete(seq); reject(new Error(`DAP probe timeout: ${command}`)); }, 10_000);
@@ -344,11 +413,13 @@ try {
         },
       };
       await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error('DAP probe connection failed')); });
+      probe.capabilities = await probe.request('initialize', { adapterID: 'boxteam-debug-probe' });
+      const attached = await probe.request('attach');
+      const configured = await probe.request('configurationDone');
+      for (const reply of [probe.capabilities, attached, configured]) if (!reply.success) throw new Error(reply.message);
       return probe;
     };
     globalThis.debugDapProbe = await globalThis.openDebugDapProbe({ owner, runId });
-    const initialized = await globalThis.debugDapProbe.request('initialize', { adapterID: 'boxteam-debug-probe' });
-    if (!initialized.success) throw new Error(initialized.message);
     const stack = await globalThis.debugDapProbe.request('stackTrace', { threadId: 1 });
     const frameId = stack.body.stackFrames[0].id;
     const scopes = await globalThis.debugDapProbe.request('scopes', { frameId });
@@ -391,12 +462,7 @@ try {
   assert.equal(result.staleReferences.variables.success, false);
   assert.equal(result.staleReferences.evaluated.success, false);
   await command('workbench.view.debug');
-  const moduleScope = page.locator('.debug-variables .monaco-list-row').filter({
-    has: page.getByText('Module', { exact: true }),
-  });
-  await expect(moduleScope).toBeVisible();
-  if (await moduleScope.getAttribute('aria-expanded') === 'false') await moduleScope.locator('.monaco-tl-twistie').click();
-  await expect(page.locator('.debug-variables')).toContainText('state');
+  await showModuleVariables(page);
   await expect.poll(() => result.dap.some(item => item.direction === 'in' && item.value.command === 'variables'
     && item.value.success && item.value.body.variables.some(variable => variable.name === 'state' && variable.type === 'object'))).toBe(true);
   result.phase = 'parallel-thread-run';
@@ -421,7 +487,7 @@ try {
   const otherDebugSession = debugSessionName('Other Thread Node · Debug focus destination');
   await otherDebugSession.click();
   await expect.poll(selectedDebugSessionName).toBe('Other Thread Node · Debug focus destination');
-  await expect(page.locator('.debug-variables')).toContainText('state');
+  await showModuleVariables(page);
   await command('workbench.action.debug.stop');
   await expect.poll(async () => (await otherState()).status, { timeout: 15_000 }).toBe('exited');
   await expect(otherDebugSession).not.toBeVisible();
@@ -566,6 +632,7 @@ try {
     .plugins.find(item => item.binding.workspace_id === otherOwner.workspaceId && item.binding.plugin_id === 'debugging');
   assert.equal(remaining.state, 'ready');
   assert.equal(remaining.instance.instance_id, siblingReady.instance.instance_id);
+  await groups.nth(1).getByRole('tab', { name: /Debug focus destination/ }).click();
   await otherPane.getByTestId('composer-input').click();
   const siblingLaunching = command('boxteam.debug.start');
   await expect(quick.getByText('Other Thread Node', { exact: true })).toBeVisible();
@@ -582,8 +649,6 @@ try {
   result.disconnect = await page.evaluate(async ({ owner, runId }) => {
     const probe = await globalThis.openDebugDapProbe({ owner, runId });
     try {
-      const initialized = await probe.request('initialize');
-      if (!initialized.success) throw new Error(initialized.message);
       const disconnected = await probe.request('disconnect', { terminateDebuggee: false });
       if (!disconnected.success) throw new Error(disconnected.message);
       return disconnected;
@@ -604,7 +669,17 @@ try {
     if (!scopes.success) throw new Error(scopes.message);
     return { frameId, variablesReference: scopes.body.scopes.find(scope => scope.presentationHint !== 'global').variablesReference };
   }, { owner: otherOwner, runId: beforeRestart.run_id });
-  await command('workbench.action.debug.restart');
+  const restartOperation = command('boxteam.debug.threadConfiguration', openScope(otherOwner, 'Debug focus destination'));
+  const restartInput = quick.locator('input:visible').first();
+  await expect(quick).toContainText('Thread 调试配置 · Debug focus destination');
+  await restartInput.fill('Other Thread Node');
+  await expect(quick.getByRole('option', { name: /Other Thread Node/ })).toBeVisible();
+  await restartInput.press('Enter');
+  await expect(quick).toContainText('Other Thread Node');
+  await restartInput.fill('重启当前运行');
+  await expect(quick.getByRole('option', { name: /重启当前运行/ })).toBeVisible();
+  await restartInput.press('Enter');
+  await restartOperation;
   await expect.poll(async () => {
     siblingPaused = await otherState();
     return [siblingPaused.run_id !== beforeRestart.run_id, siblingPaused.status, siblingPaused.call_stack[0]?.line];
@@ -627,7 +702,7 @@ try {
   result.siblingRestart = { oldRun: beforeRestart.run_id, oldPid: beforeRestart.pid, newRun: siblingPaused.run_id,
     newPid: siblingPaused.pid, samePluginInstance: siblingReady.instance.instance_id };
   // 仅剩一个真实会话时，原版调用栈会省略 session 行；由新 run 的变量回执确认已聚焦。
-  await expect(page.locator('.debug-variables')).toContainText('state');
+  await showModuleVariables(page);
   await expect.poll(() => result.dap.some(item => item.channel === `/api/v1/debug/node/runs/${siblingPaused.run_id}/dap`
     && item.direction === 'in' && item.value.command === 'variables' && item.value.success)).toBe(true);
   await command('workbench.action.debug.stepOver');
@@ -635,22 +710,34 @@ try {
   assert.equal(result.dap.findLast(item => item.direction === 'out' && item.value.command === 'next').channel,
     `/api/v1/debug/node/runs/${siblingPaused.run_id}/dap`);
   result.phase = 'sibling-logpoint-and-natural-exit';
+  const beforeLogpoint = await otherState();
+  const siblingRoots = await api('/api/v1/workspace/files/roots', {}, otherOwner);
   result.logpoint = await page.evaluate(async ({ owner, runId, source }) => {
     const probe = await globalThis.openDebugDapProbe({ owner, runId });
     try {
-      const initialized = await probe.request('initialize', { adapterID: 'boxteam-logpoint-probe' });
+      const initialized = probe.capabilities;
       if (!initialized.success || !initialized.body.supportsLogPoints || !initialized.body.supportsHitConditionalBreakpoints) {
         throw new Error('实际断点能力未在initialize中声明');
       }
       const cleared = await probe.request('setBreakpoints', { source: { path: source }, breakpoints: [] });
-      if (!cleared.success || cleared.body.breakpoints.length !== 0) throw new Error('按源清除断点未返回空集合');
+      if (!cleared.success || cleared.body.breakpoints.length !== 0) throw new Error('空断点投影未返回空集合');
       const replaced = await probe.request('setBreakpoints', { source: { path: source }, breakpoints: [
         { line: 4, condition: 'state.counter === 6', hitCondition: '1', logMessage: 'sibling-log={state.counter}' },
       ] });
-      if (!replaced.success) throw new Error(replaced.message);
+      if (!replaced.success || replaced.body.breakpoints[0].verified) throw new Error('附加时不能安装日志点');
       return { initialized, cleared, replaced };
     } finally { probe.socket.close(); }
   }, { owner: otherOwner, runId: siblingPaused.run_id, source: siblingRoots.workspace_uri + '/debug-ui.mjs' });
+  const siblingAction = (action, params) => api('/api/v1/debug/node/action', { method: 'POST', body: {
+    session_id: otherOwner.sessionId, thread_id: otherOwner.threadId, action, params,
+  } }, otherOwner);
+  assert.deepEqual((await otherState()).breakpoints, beforeLogpoint.breakpoints);
+  for (const breakpoint of beforeLogpoint.breakpoints) {
+    await siblingAction('clear_breakpoint', { breakpoint_id: breakpoint.breakpoint_id });
+  }
+  await siblingAction('set_breakpoint', {
+    path: 'debug-ui.mjs', line: 4, condition: 'state.counter === 6', hit_condition: 1, log_message: 'sibling-log={state.counter}',
+  });
   const logpointState = await otherState();
   assert.equal(logpointState.breakpoints.length, 1);
   assert.equal(logpointState.breakpoints[0].line, 4);
@@ -668,9 +755,9 @@ try {
   result.siblingAfterUnbind = { pid: siblingPaused.pid, pluginPid: siblingReady.instance.process_id, originalInstanceKept: true };
   result.phase = 'lost-launch-response';
   let launchRequests = 0;
-  const lostLaunchPattern = url => url.pathname === '/api/v1/debug/node/start';
+  const lostLaunchPattern = isConfiguredStart;
   const dropLaunchResponse = async route => {
-    const sent = route.request().postDataJSON();
+    const sent = Object.fromEntries(new URL(route.request().url()).searchParams);
     assert.equal(sent.session_id, otherOwner.sessionId);
     assert.equal(sent.thread_id, otherOwner.threadId);
     launchRequests++;
@@ -678,22 +765,22 @@ try {
     const body = await response.json();
     assert.equal(response.status(), 200);
     assert.equal(body.request_id, response.headers()['x-request-id']);
-    assert(body.data.run_id && body.data.pid);
+    assert(body.data.run_id);
+    const observed = await otherState();
+    assert.equal(observed.run_id, body.data.run_id);
+    assert(observed.pid);
     result.launchResponseLoss = { requestCount: launchRequests, requestId: body.request_id,
-      runId: body.data.run_id, pid: body.data.pid };
+      runId: body.data.run_id, pid: observed.pid };
     await route.abort('failed');
   };
   await page.route(lostLaunchPattern, dropLaunchResponse);
   try {
+    await groups.nth(1).getByRole('tab', { name: /Debug focus destination/ }).click();
     await otherPane.getByTestId('composer-input').click();
-    const unknownLaunching = command('boxteam.debug.start');
+    const unknownLaunching = command('boxteam.debug.start').then(value => ({ value }), error => ({ error: String(error) }));
     await expect(quick.getByText('Other Thread Node', { exact: true })).toBeVisible();
     await quick.getByText('Other Thread Node', { exact: true }).click();
-    const launchError = page.locator('.monaco-dialog-box');
-    await expect(launchError).toBeVisible();
-    await expect(launchError).toContainText(/fetch|network|网络|请求/i);
-    await launchError.getByRole('button', { name: '取消', exact: true }).click();
-    await unknownLaunching;
+    assert.match((await unknownLaunching).error, /fetch|network|网络|请求/i);
     const retained = await otherState();
     assert.equal(retained.run_id, result.launchResponseLoss.runId);
     assert.equal(retained.pid, result.launchResponseLoss.pid);
@@ -716,6 +803,8 @@ try {
     } });
     assert.deepEqual(removed, { package_id: 'boxteam.developer-tools', package_version: version, uninstalled: true });
     result.uninstalled.push(removed);
+  }
+  }
   }
   assert.equal(result.pageErrors.length, 0, result.pageErrors.join('\n'));
   result.phase = 'complete';

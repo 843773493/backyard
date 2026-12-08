@@ -4,6 +4,7 @@ import type { WorkspacePreviewTab } from "./WorkspaceFilePreviewArea";
 import type { WorkspaceAuxiliaryTab } from "./WorkspaceAuxiliaryPanel";
 import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
+import { BrowserActivityDialog } from "./BrowserActivity";
 
 export type WorkspaceRuntimePreviewTab = Extract<
   WorkspacePreviewTab,
@@ -15,6 +16,7 @@ interface WorkspaceRuntimePreviewAreaProps {
   onClose: () => Promise<void>;
   extensionWindow?: boolean;
   browserChrome?: "editor";
+  browserWorkspaceId?: string;
   browserView?: {
     maximized: boolean;
     resourceTabs: ReadonlyArray<{ tab: WorkspaceAuxiliaryTab; label: string; icon: string }>;
@@ -33,12 +35,14 @@ export default function WorkspaceRuntimePreviewArea({
   extensionWindow = false,
   browserView,
   browserChrome,
+  browserWorkspaceId,
   onOpenBrowserEditor,
   onBrowseBrowserCaptures,
   onChooseBrowserHtml,
   onExitExtensionWindow,
 }: WorkspaceRuntimePreviewAreaProps) {
   const [expanded, setExpanded] = useState(true);
+  const [activityBrowserId, setActivityBrowserId] = useState<string>();
   const frame = useRef<HTMLIFrameElement>(null);
   useTerminalFrameObservation(frame, expanded && tab?.previewType === "terminal" ? tab.attachUrl : null);
   const browserViewRef = useRef(browserView);
@@ -58,10 +62,11 @@ export default function WorkspaceRuntimePreviewArea({
       canOpenEditor: Boolean(hostActions.current.onOpenBrowserEditor),
       canOpenHtml: Boolean(hostActions.current.onChooseBrowserHtml),
       canBrowseCaptures: Boolean(hostActions.current.onBrowseBrowserCaptures),
+      canViewActivity: Boolean(browserWorkspaceId),
     }, target.origin);
   };
   useResourceAppearance(frame, expanded ? tab?.attachUrl ?? null : null, tab?.previewType ?? "terminal", sendPresentation);
-  useEffect(sendPresentation, [expanded, browserView?.maximized, browserView?.resourceTabs, browserId, tab?.attachUrl, Boolean(onOpenBrowserEditor), Boolean(onChooseBrowserHtml), Boolean(onBrowseBrowserCaptures)]);
+  useEffect(sendPresentation, [expanded, browserView?.maximized, browserView?.resourceTabs, browserId, tab?.attachUrl, browserWorkspaceId, Boolean(onOpenBrowserEditor), Boolean(onChooseBrowserHtml), Boolean(onBrowseBrowserCaptures)]);
   useEffect(() => {
     const node = frame.current;
     const host = node?.ownerDocument.defaultView;
@@ -88,13 +93,15 @@ export default function WorkspaceRuntimePreviewArea({
       else if (action === "maximize") browserViewRef.current?.onToggleMaximized();
       else if (action === "openEditor") hostActions.current.onOpenBrowserEditor?.();
       else if (action === "browseCaptures") hostActions.current.onBrowseBrowserCaptures?.();
+      else if (action === "viewActivity" && browserWorkspaceId) setActivityBrowserId(browserId);
     };
     host.addEventListener("message", receive);
     return () => host.removeEventListener("message", receive);
-  }, [expanded, browserId, tab?.attachUrl]);
+  }, [expanded, browserId, tab?.attachUrl, browserWorkspaceId]);
 
   useEffect(() => {
     setExpanded(true);
+    setActivityBrowserId(undefined);
   }, [tab?.path]);
 
   if (!tab) {
@@ -161,6 +168,8 @@ export default function WorkspaceRuntimePreviewArea({
           title={`${isBrowser ? t("workspace.runtime.browser") : t("workspace.runtime.terminal")} ${tab.name}`}
         />
       ) : null}
+      {expanded && browserWorkspaceId && browserId && activityBrowserId === browserId ? <BrowserActivityDialog
+        workspaceId={browserWorkspaceId} browserId={browserId} onClose={() => setActivityBrowserId(undefined)} /> : null}
     </section>
   );
 }

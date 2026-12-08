@@ -13,6 +13,7 @@ import {
 import { errorDiagnostic, errorSummary } from "../../../utils/errorMessage";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import GatewayRuntimeObservation from "./GatewayRuntimeObservation";
+import GatewayInstanceResourcesView from "./GatewayInstanceResourcesView";
 
 interface GatewayDiagnosticsPanelProps {
   apiPort: number;
@@ -46,6 +47,7 @@ export default function GatewayDiagnosticsPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const [observeResources, setObserveResources] = useState(false);
   // 诊断范围可被连续切换；只有最后一次发起的响应才允许写入展示态，否则先发后到的
   // 旧范围响应会覆盖新范围，用户看到与当前选择不符的工作区/日志。
   const requestRef = useRef<AbortController | null>(null);
@@ -202,9 +204,14 @@ export default function GatewayDiagnosticsPanel({
             ))}
           </details>
 
-          <details className="gateway-diagnostics-runtime">
+          <details className="gateway-diagnostics-runtime" onToggle={event => setObserveResources(event.currentTarget.open)}>
             <summary>{t("gateway.observation.title")}</summary>
             <p>{t("gateway.observation.scope", diagnostics.gateway_id)}</p>
+            {observeResources ? <GatewayInstanceResourcesView
+              key={JSON.stringify([apiPort, diagnostics.gateway_id, diagnostics.gateway_connection_id])}
+              port={apiPort} gatewayId={diagnostics.gateway_id}
+              connectionId={diagnostics.gateway_connection_id ?? undefined}
+            /> : null}
             {diagnostics.observation ? <GatewayRuntimeObservation observation={diagnostics.observation} />
               : <p>{t("gateway.observation.unavailable")}</p>}
             {diagnostics.plugin_observations.map((plugin, index) => <div key={plugin.instance?.instance_id ?? index}>

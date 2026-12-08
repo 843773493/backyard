@@ -2,15 +2,11 @@ import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type {
-  NodeDebugBreakpoint,
   SessionFileChange,
   WorkspaceFileContent,
 } from "../../types/backend";
 import type { WorkspaceFileSelection } from "../../utils/workspaceFileReferences";
 import { formatByteSize } from "../../utils/format";
-import NodeDebugBreakpointGutter, {
-  type NodeDebugBreakpointDefinition,
-} from "../nodeDebug/NodeDebugBreakpointGutter";
 import WorkspaceMarkdownPreview from "./preview/WorkspaceMarkdownPreview";
 import WorkspaceCodePreview from "./preview/WorkspaceCodePreview";
 import TooltipButton from "../overlays/TooltipButton";
@@ -77,28 +73,11 @@ interface WorkspaceFilePreviewAreaProps {
   onOpenWorkspacePath: (path: string, fragment?: string) => Promise<void>;
   onOpenInEditor?: (path: string, selection: WorkspaceFileSelection | null) => void;
   onClose?: () => void;
-  debugMode?: boolean;
-  debugExecutionPath?: string | null;
-  debugExecutionLine?: number | null;
-  debugBreakpoints?: NodeDebugBreakpoint[];
-  debugActionBusy?: boolean;
-  onChangeDebugBreakpoint?: (
-    path: string,
-    line: number,
-    breakpointId: string | null,
-    definition: NodeDebugBreakpointDefinition | null,
-  ) => void;
 }
 
 // 会话 diff 可能包含数万行；一次渲染全部行会让主线程长时间阻塞。超过阈值时
 // 只渲染前 N 行，并显式提示剩余行数与展开入口，绝不静默截断。
 const MAX_RENDERED_DIFF_LINES = 2000;
-const EMPTY_DEBUG_BREAKPOINTS: NodeDebugBreakpoint[] = [];
-
-function lineRows(content: string): string[] {
-  const normalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  return normalized.split("\n");
-}
 
 function projectDiffLines(
   content: string,
@@ -169,14 +148,7 @@ export default function WorkspaceFilePreviewArea({
   onOpenWorkspacePath,
   onOpenInEditor,
   onClose,
-  debugMode = false,
-  debugExecutionPath = null,
-  debugExecutionLine = null,
-  debugBreakpoints = EMPTY_DEBUG_BREAKPOINTS,
-  debugActionBusy = false,
-  onChangeDebugBreakpoint,
 }: WorkspaceFilePreviewAreaProps) {
-  const debugExecutionLineRef = useRef<HTMLDivElement | null>(null);
   const activeTab = useMemo(
     () => tabs.find((tab) => tab.path === activePath) ?? tabs[0] ?? null,
     [activePath, tabs],
@@ -218,28 +190,6 @@ export default function WorkspaceFilePreviewArea({
     : "";
   const markdownActiveFile = activeTab?.previewType === "file" &&
     activeTab.language === "markdown";
-  const debugActiveFile = debugMode && activeTab?.previewType === "file";
-  const activeEditorLines = useMemo(
-    () => debugActiveFile && !editingActiveFile ? lineRows(activeEditorContent) : [],
-    [activeEditorContent, debugActiveFile, editingActiveFile],
-  );
-  const activeDebugLine = debugActiveFile && activeTab.path === debugExecutionPath
-    ? debugExecutionLine
-    : null;
-  const debugBreakpointByLine = useMemo(
-    () => new Map(
-      debugBreakpoints
-        .filter((breakpoint) => breakpoint.path === activeTab?.path)
-        .map((breakpoint) => [breakpoint.actual_line ?? breakpoint.line, breakpoint]),
-    ),
-    [activeTab?.path, debugBreakpoints],
-  );
-
-  useEffect(() => {
-    if (!activeDebugLine) return;
-    debugExecutionLineRef.current?.scrollIntoView({ block: "center", inline: "nearest" });
-  }, [activeDebugLine, activeTab?.path]);
-
   return (
     <section
       className={`workspace-preview-panel${visible ? "" : " preserve-mounted-hidden"}`}
@@ -340,45 +290,7 @@ export default function WorkspaceFilePreviewArea({
         ) : null}
         {activeTab?.previewType === "file" ? (
           <>
-            {debugActiveFile && !editingActiveFile ? (
-              <div className="workspace-preview-code-scroll workspace-debug-editor-scroll">
-                <div className="workspace-preview-code-table workspace-debug-editor-table">
-                  {activeEditorLines.map((line, index) => {
-                    const lineNumber = index + 1;
-                    const breakpoint = debugBreakpointByLine.get(lineNumber) ?? null;
-                    const current = lineNumber === activeDebugLine;
-                    return (
-                      <div
-                        ref={current ? debugExecutionLineRef : undefined}
-                        className={`workspace-preview-line workspace-debug-editor-line${current ? " current" : ""}`}
-                        key={lineNumber}
-                      >
-                        <NodeDebugBreakpointGutter
-                          className="workspace-debug-editor-gutter"
-                          path={activeTab.path}
-                          line={lineNumber}
-                          breakpoint={breakpoint}
-                          current={current}
-                          disabled={debugActionBusy || !onChangeDebugBreakpoint}
-                          onChange={(targetPath, targetLine, breakpointId, definition) => {
-                            onChangeDebugBreakpoint?.(
-                              targetPath,
-                              targetLine,
-                              breakpointId,
-                              definition,
-                            );
-                          }}
-                        />
-                        <span className="workspace-preview-line-number">{lineNumber}</span>
-                        <code className="workspace-preview-line-code">
-                          {line.length > 0 ? line : "\u00A0"}
-                        </code>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : markdownActiveFile && !markdownSourceVisible && !editingActiveFile ? (
+            {markdownActiveFile && !markdownSourceVisible && !editingActiveFile ? (
               <WorkspaceMarkdownPreview
                 apiPort={apiPort}
                 workspaceId={workspaceId}

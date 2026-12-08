@@ -17,6 +17,7 @@ import {
 } from "./browserElementContext.js";
 
 import { createBrowserViewportPresentation } from "./browserViewportPresentation.js";
+import { attachNativeWindow } from "./browserNativeWindow.js";
 
 const params = new URLSearchParams(window.location.search);
 const browserId = params.get("browserId");
@@ -88,6 +89,8 @@ const downloadShelf = document.querySelector("#download-shelf");
 const downloadSummary = document.querySelector("#download-summary");
 const downloadList = document.querySelector("#download-list");
 const screenStage = document.querySelector("#screen-stage");
+const nativeToggle = document.querySelector("#native-browser-toggle");
+const nativeScreen = document.querySelector("#native-browser-screen");
 const screenScroll = document.querySelector("#screen-scroll");
 const screenContent = document.querySelector("#screen-content");
 const canvas = document.querySelector("#screen-canvas");
@@ -133,6 +136,12 @@ let reconnectTimer = null;
 let reconnectAttempt = 0;
 let currentStatus = null;
 let visible = false;
+let nativeMode = false;
+let persistentBrowser = false;
+let runtimeGeneration = null;
+let retainedTab = null;
+let selectedTabAvailable = true;
+let nativeConnection = null;
 // 当前 attach 页面的解码序号；切页也递增以废弃旧结果，不是后端 frameId。
 let frameDecodeSequence = 0;
 let pendingFrame = null;
@@ -359,19 +368,19 @@ function setAttachButtonMode(mode) {
 function updateControls() {
   const hasBrowserId = Boolean(browserId);
   const running = currentStatus === "running" && ownerResource?.reconciliation_status === "verified";
-  const addressAvailable = hasBrowserId
+  const addressAvailable = (!persistentBrowser || selectedTabAvailable) && !nativeMode && hasBrowserId
     && !deleted
     && !["closed", "failed", "lost", "deleted", "invalid"].includes(currentStatus);
   attachToggle.disabled = !hasBrowserId || deleted;
   refreshStateButton.disabled = !hasBrowserId || deleted;
   closeBrowserButton.disabled = !hasBrowserId || deleted || !running;
   deleteBrowserButton.disabled = !hasBrowserId || deleted;
-  backButton.disabled = !hasBrowserId || !attached || deleted || !running;
-  forwardButton.disabled = !hasBrowserId || !attached || deleted || !running;
-  reloadButton.disabled = !hasBrowserId || !attached || deleted || !running;
+  backButton.disabled = forwardButton.disabled = reloadButton.disabled = !attached || !addressAvailable || !running;
   addressInput.disabled = !addressAvailable;
   goButton.disabled = !addressAvailable || !addressInput.value.trim();
   const deviceUnavailable = !viewportPresentation.canControl || !attached || !running;
+  document.querySelector(".device-toolbar").hidden = persistentBrowser;
+  attachToggle.disabled ||= nativeMode;
   deviceProfileSelect.disabled = deviceUnavailable;
   deviceWidthInput.disabled = deviceUnavailable;
   deviceHeightInput.disabled = deviceUnavailable;
@@ -382,18 +391,19 @@ function updateControls() {
   deviceSavePresetButton.disabled = !hasBrowserId || !attached || deleted || !running;
   deviceUaInput.disabled = deviceUnavailable;
   deviceTouchInput.disabled = deviceUnavailable;
-  deviceScreenshotButton.disabled = !hasBrowserId || !attached || deleted || !running;
-  for (const button of recordingButtons) button.disabled = !attached || !running || recordingRequestInFlight;
+  deviceScreenshotButton.disabled = !attached || !running || !selectedTabAvailable;
+  for (const button of recordingButtons) button.disabled = !attached || !running || recordingRequestInFlight
+    || (button.dataset.recordingAction === "start" && !selectedTabAvailable);
   deviceResetButton.disabled = deviceUnavailable;
   deviceRotateButton.disabled = deviceUnavailable || currentDeviceProfile?.is_mobile !== true;
-  elementPickerToggle.disabled = !hasBrowserId || !attached || deleted || !running;
+  elementPickerToggle.disabled = !hasBrowserId || !attached || deleted || !running || !selectedTabAvailable;
   copyBrowserLogsButton.disabled = !hasBrowserId || deleted;
   agentLockToggle.disabled = !hasBrowserId
     || deleted
     || !running
     || (agentAccessLocked && agentLockOwnerId !== participantId);
   newTabButton.disabled = !hasBrowserId || !attached || deleted || !running;
-  canvas.classList.toggle("is-disabled", !hasBrowserId || deleted || !running);
+  canvas.classList.toggle("is-disabled", !hasBrowserId || deleted || !running || !selectedTabAvailable);
   deviceSizeApplyButton.disabled = deviceUnavailable;
 }
 
@@ -701,10 +711,17 @@ function overlayLabelForSnapshot(snapshot) {
 }
 
 function applyState(snapshot) {
+  persistentBrowser = snapshot.persistent === true;
+  runtimeGeneration = snapshot.runtime_generation ?? null;
+  selectedTabAvailable = !persistentBrowser || snapshot.selected_tab_available === true;
+  if (attached && persistentBrowser && selectedTabAvailable) {
+    retainedTab = { tabId: snapshot.active_page_id, runtimeGeneration };
+  }
   currentStatus = snapshot.status;
-  currentBlockingMessage = snapshot.navigation_error?.message
+  currentBlockingMessage = (attached && !selectedTabAvailable ? "当前标签已失效或未选择，请从标签列表打开现有网页" : "")
+    || snapshot.navigation_error?.message
     || (snapshot.preview_reopen && !snapshot.preview_file ? `请重新打开 HTML：${snapshot.preview_reopen}` : "");
-  const nextActivePageId = snapshot.active_page_id || snapshot.page_id || null;
+  const nextActivePageId = persistentBrowser ? snapshot.active_page_id : snapshot.active_page_id || snapshot.page_id || null;
   const pageChanged = currentActivePageId !== null
     && (nextActivePageId !== currentActivePageId
       || (currentDocumentRevision !== null && snapshot.document_revision !== currentDocumentRevision));
@@ -744,7 +761,7 @@ function applyState(snapshot) {
   if (snapshot.recording?.phase === "failed") setStatus(`录制失败：${snapshot.recording.message}`, true);
   else if (snapshot.preview_reopen && !snapshot.preview_file) setStatus(`请重新打开 HTML：${snapshot.preview_reopen}`);
   renderDeviceState(snapshot);
-  if (attached) viewportPresentation.sync(snapshot);
+  if (attached && !persistentBrowser) viewportPresentation.sync(snapshot);
   browserModalUi.sync(snapshot);
   updateControls();
 }
@@ -857,7 +874,11 @@ function sendIfAttached(message) {
   const needsAck = message.type !== "inspectElement"
     && !(message.type === "pointer" && message.action === "move");
   const clientOperationId = needsAck ? `${participantId}:${++clientOperationSequence}` : undefined;
-  send({ browserId, ...message, ...(clientOperationId ? { clientOperationId } : {}) });
+  const tab = persistentBrowser ? {
+    targetTabId: message.pageId ?? currentActivePageId,
+    runtimeGeneration: message.pageId ? runtimeGeneration : retainedTab?.runtimeGeneration,
+  } : {};
+  send({ browserId, ...tab, ...message, ...(clientOperationId ? { clientOperationId } : {}) });
   return clientOperationId;
 }
 
@@ -892,10 +913,14 @@ async function ownerRequest(suffix = "", body = undefined, signal = undefined) {
 
 function acceptOwnerResource(resource) {
   if (resource.resource_id !== browserId || resource.kind !== "browser"
-    || !resource.source_thread || !Number.isInteger(resource.owner_revision)) {
+    || (!resource.source_thread && resource.retention_scope !== "workspace")
+    || !Number.isInteger(resource.owner_revision)) {
     throw new Error("Browser owner 完整投影格式错误");
   }
   ownerResource = resource;
+  persistentBrowser = resource.source_thread == null;
+  nativeToggle.hidden = !persistentBrowser;
+  browserHostActions.viewActivity.hidden = !persistentBrowser || !canViewActivity;
   const snapshot = { ...resource.metadata, ...resource, browser_id: resource.resource_id };
   if (resource.status === "deleted") markDeleted("浏览器页面已删除", snapshot);
   // 连接期间画面、文档代次和录制仅消费专用传输；HTTP 读只更新权限版本。
@@ -958,7 +983,7 @@ function cancelReconnect() {
 }
 
 function scheduleReconnect(reason) {
-  if (!visible || manualDetach || deleted || currentStatus !== "running" || reconnectTimer !== null) {
+  if (nativeMode || !visible || manualDetach || deleted || currentStatus !== "running" || reconnectTimer !== null) {
     return;
   }
   const delay = Math.min(250 * (2 ** reconnectAttempt), 3000);
@@ -1033,13 +1058,13 @@ async function renderLatestFrame() {
         continue;
       }
       // 设备与文档身份吻合即可显示静态帧；亮度或后续重绘不是就绪信号。
-      if (remoteViewportInitialized && (message.width !== remoteViewport.width
+      if (!persistentBrowser && remoteViewportInitialized && (message.width !== remoteViewport.width
         || message.height !== remoteViewport.height)) {
         bitmap.close();
         acknowledgeFrame(message, { decodeMs });
         continue;
       }
-      if (!remoteViewportInitialized) {
+      if (persistentBrowser || !remoteViewportInitialized) {
         setRemoteViewport({ width: message.width, height: message.height });
       }
       if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
@@ -1068,6 +1093,7 @@ async function renderLatestFrame() {
 }
 
 async function attach() {
+  if (nativeMode) return;
   if (!browserId) {
     setStatus("URL 缺少 browserId 参数", true);
     return;
@@ -1113,8 +1139,13 @@ async function attach() {
   } finally {
     if (attachRequest === controller) attachRequest = null;
   }
-  if (manualDetach || !visible) return;
-  const currentSocket = new WebSocket(backendWsUrl(grant.service));
+  if (manualDetach || !visible || nativeMode) return;
+  const url = new URL(backendWsUrl(grant.service));
+  if (persistentBrowser && retainedTab) {
+    url.searchParams.set("tab_id", retainedTab.tabId);
+    url.searchParams.set("runtime_generation", retainedTab.runtimeGeneration);
+  }
+  const currentSocket = new WebSocket(url);
   socket = currentSocket;
   socket.binaryType = "arraybuffer";
   setAttachButtonMode("attaching");
@@ -1369,6 +1400,10 @@ function renderRecording(snapshot) {
   savedRecordingButton.hidden = !snapshot?.capture;
 }
 
+function browserTabTarget() {
+  return persistentBrowser ? { tab_id: currentActivePageId, runtime_generation: retainedTab?.runtimeGeneration } : {};
+}
+
 async function requestRecording(button) {
   if (!attached || !ownerResource || recordingRequestInFlight) return;
   recordingRequestInFlight = true;
@@ -1376,7 +1411,10 @@ async function requestRecording(button) {
   try {
     const result = await ownerRequest("/browser-operation", {
       expected_revision: ownerResource.owner_revision, thread: transportThread(),
-      action: "recording", payload: { command: button.dataset.recordingAction },
+      action: "recording", payload: {
+        command: button.dataset.recordingAction,
+        ...browserTabTarget(),
+      },
     });
     if (button.dataset.recordingAction === "start") browserTools.open = false;
     if (result.recording?.phase === "saved") setStatus("录制已保存到目标工作区");
@@ -1455,6 +1493,9 @@ bindBrowserToolbarEvents({
   urlForm,
   closeBrowserButton,
   deleteBrowserButton,
+  confirmDelete: () => window.confirm(persistentBrowser
+    ? "确认删除此工作区的 Chromium 资料？已保存的登录状态、密码和扩展将被删除。"
+    : `确认删除浏览器页面 ${browserId}？删除后不可再连接。`),
   isAttached: () => attached,
   attach,
   detach,
@@ -1664,7 +1705,10 @@ const browserHostActions = {
   openEditor: document.querySelector("#open-browser-editor"),
   chooseHtml: document.querySelector("#choose-browser-html"),
   browseCaptures: document.querySelector("#browse-browser-captures"),
+  viewActivity: document.querySelector("#view-browser-activity"),
 };
+let canViewActivity = false;
+let pendingHtmlTarget;
 function postPresentationAction(action, fields) {
   window.parent.postMessage({ type: "boxteam.browser.presentation.action", browserId, action, ...fields }, window.location.origin);
 }
@@ -1673,6 +1717,7 @@ for (const [action, button] of Object.entries(browserHostActions)) {
     if (action === "chooseHtml") {
       if (selectingHtml || !attached) return;
       selectingHtml = true;
+      pendingHtmlTarget = browserTabTarget();
     }
     if (action !== "maximize") browserTools.open = false;
     postPresentationAction(action);
@@ -1708,7 +1753,7 @@ window.addEventListener("message", (event) => {
     else if (typeof presentation.uri === "string" && attached && ownerResource) {
       void ownerRequest("/browser-operation", {
         expected_revision: ownerResource.owner_revision,
-        thread: transportThread(), action: "open-html", payload: { uri: presentation.uri },
+        thread: transportThread(), action: "open-html", payload: { uri: presentation.uri, ...pendingHtmlTarget },
       }).catch(refreshAfterFailure);
     }
     return;
@@ -1726,6 +1771,8 @@ window.addEventListener("message", (event) => {
   browserHostActions.openEditor.hidden = presentation.canOpenEditor !== true;
   browserHostActions.chooseHtml.hidden = presentation.canOpenHtml !== true;
   browserHostActions.browseCaptures.hidden = presentation.canBrowseCaptures !== true;
+  canViewActivity = presentation.canViewActivity === true;
+  browserHostActions.viewActivity.hidden = !persistentBrowser || !canViewActivity;
 });
 
 const narrowToolbar = window.matchMedia("(max-width: 400px)");
@@ -1858,8 +1905,67 @@ newTabButton.addEventListener("click", () => {
 });
 
 function resumeVisibleBrowser() {
-  if (gatewayToken && visible && !manualDetach && !deleted) void attach();
+  if (!gatewayToken || !visible || manualDetach || deleted) return;
+  if (nativeMode) void connectNativeWindow();
+  else void attach();
 }
+
+function closeNativeConnection() {
+  nativeConnection?.abort();
+  nativeConnection = null;
+}
+
+async function connectNativeWindow() {
+  if (nativeConnection || !nativeMode || !visible) return;
+  const controller = new AbortController();
+  nativeConnection = controller;
+  const status = document.createElement("button");
+  status.type = "button";
+  status.className = "screen-overlay";
+  status.textContent = "正在连接完整 Chromium 窗口…";
+  status.disabled = true;
+  nativeScreen.replaceChildren(status);
+  const failure = message => {
+    if (controller.signal.aborted) return;
+    closeNativeConnection();
+    status.disabled = false;
+    status.textContent = message;
+    status.onclick = () => void connectNativeWindow();
+    nativeScreen.replaceChildren(status);
+  };
+  try {
+    const resource = await ownerRequest("", undefined, controller.signal);
+    acceptOwnerResource(resource);
+    if (resource.status !== "running" || resource.reconciliation_status !== "verified") {
+      throw new Error("持久 Chromium 已停止。请从工作区 Browser 面板显式打开。");
+    }
+    const grant = await ownerRequest("/transport-grant", {
+      expected_revision: resource.owner_revision, thread: transportThread(),
+    }, controller.signal);
+    const url = new URL(backendWsUrl(grant.service));
+    url.searchParams.set("presentation", "native");
+    await attachNativeWindow(nativeScreen, {
+      url: url.href, browserId, grantToken: grant.grant_token, signal: controller.signal,
+      onConnected: () => status.remove(),
+      onDisconnected: () => failure("完整窗口连接已断开，点击重新连接"),
+    });
+  } catch (error) {
+    failure(error instanceof Error ? error.message : String(error));
+  }
+}
+
+nativeToggle.addEventListener("click", () => {
+  nativeMode = !nativeMode;
+  nativeToggle.setAttribute("aria-pressed", String(nativeMode));
+  nativeToggle.setAttribute("aria-label", nativeMode ? "返回网页视图" : "完整 Chromium 窗口");
+  urlForm.classList.toggle("native-window-active", nativeMode);
+  nativeScreen.hidden = !nativeMode;
+  browserTools.open = false;
+  if (nativeMode) detach(false);
+  else closeNativeConnection();
+  updateControls();
+  resumeVisibleBrowser();
+});
 
 function updateVisibility(intersects) {
   const next = intersects && !document.hidden;
@@ -1870,6 +1976,7 @@ function updateVisibility(intersects) {
   } else {
     pendingFrame = null;
     frameDecodeSequence += 1;
+    closeNativeConnection();
     detach(false);
   }
 }

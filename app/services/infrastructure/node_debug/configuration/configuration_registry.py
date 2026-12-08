@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,15 +8,18 @@ from pathlib import Path
 from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugConfigurationDTO,
     NodeDebugConfigurationInput,
     NodeDebugConfigurationSummaryDTO,
-    NodeDebugConfigurationUpdateRequest,
     NodeDebugSessionManifestDTO,
 )
+from app.services.infrastructure.events.event_channel_service import (
+    EventChannelService,
+    EventChannelSpec,
+    channel_name,
+)
 from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
-    persistable_breakpoint,
     runtime_breakpoint,
 )
 from app.services.infrastructure.node_debug.configuration.configuration_factory import (
@@ -28,6 +32,14 @@ from app.services.infrastructure.node_debug.session.thread_owner import (
     NodeDebugOwner,
     normalize_node_debug_owner,
 )
+
+
+def _configuration_scope(session_id: str | None, thread_id: str | None) -> NodeDebugOwner | None:
+    if session_id is None and thread_id is None:
+        return None  # Registry 实例已归一个 Workspace；None 不是 Thread 别名。
+    if session_id is None or thread_id is None:
+        raise ValueError("调试配置归属必须同时指定 Session 与 Thread，或明确使用 Workspace")
+    return normalize_node_debug_owner(session_id, thread_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,17 +68,21 @@ class NodeDebugConfigurationRegistry:
         self._store = store
         self._configuration_factory = configuration_factory
         self._configurations: dict[
-            NodeDebugOwner, dict[str, NodeDebugConfigurationDTO]
+            NodeDebugOwner | None, dict[str, NodeDebugConfigurationDTO]
         ] = {}
         self._active_configuration_ids: dict[NodeDebugOwner, str] = {}
         self._launch_selections: dict[NodeDebugOwner, NodeDebugLaunchSelection] = {}
-        self._loaded_sessions: set[NodeDebugOwner] = set()
+        self._events = EventChannelService().ensure_channel(EventChannelSpec(
+            name=channel_name("resource.observe", "node-debug-configurations"),
+            overflow_policy="gap", max_queue_size=1,
+        ))
+        self._loaded_scopes: set[NodeDebugOwner | None] = set()
 
     def ensure_loaded(
-        self, session_id: str, thread_id: str
+        self, session_id: str | None, thread_id: str | None
     ) -> NodeDebugSessionManifestDTO | None:
-        owner = normalize_node_debug_owner(session_id, thread_id)
-        if owner in self._loaded_sessions:
+        owner = _configuration_scope(session_id, thread_id)
+        if owner in self._loaded_scopes:
             return None
         configurations = (
             self._store.list_configurations(session_id, thread_id)
@@ -88,11 +104,11 @@ class NodeDebugConfigurationRegistry:
             by_id[validated.configuration_id] = validated
         self._configurations[owner] = by_id
         manifest = (
-            self._store.read_manifest(session_id, thread_id)
-            if self._store is not None
+            self._store.read_manifest(*owner)
+            if self._store is not None and owner is not None
             else None
         )
-        if manifest is not None and manifest.active_configuration_id is not None:
+        if owner is not None and manifest is not None and manifest.active_configuration_id is not None:
             if manifest.active_configuration_id not in by_id:
                 raise RuntimeError(
                     "活动调试方案不存在: "
@@ -100,8 +116,8 @@ class NodeDebugConfigurationRegistry:
                     f"configuration_id={manifest.active_configuration_id}"
                 )
             self._active_configuration_ids[owner] = manifest.active_configuration_id
-            self._load_active_configuration(session_id, thread_id)
-        self._loaded_sessions.add(owner)
+            self._load_active_configuration(*owner)
+        self._loaded_scopes.add(owner)
         return manifest
 
     def refresh_new_files(self, session_id: str, thread_id: str) -> None:
@@ -118,9 +134,9 @@ class NodeDebugConfigurationRegistry:
             self.assert_unique_name(session_id, validated.name, thread_id=thread_id)
             known[validated.configuration_id] = validated
 
-    def list(self, session_id: str, thread_id: str) -> list[NodeDebugConfigurationDTO]:
+    def list(self, session_id: str | None, thread_id: str | None) -> list[NodeDebugConfigurationDTO]:
         configurations = self._configurations.get(
-            normalize_node_debug_owner(session_id, thread_id)
+            _configuration_scope(session_id, thread_id)
         )
         if configurations is None:
             return []
@@ -132,11 +148,25 @@ class NodeDebugConfigurationRegistry:
             )
         ]
 
+    async def changes(
+        self, session_id: str | None, thread_id: str | None, configuration_id: str,
+    ) -> AsyncIterator[None]:
+        scope = _configuration_scope(session_id, thread_id)
+        subscription = self._events.subscribe(label="debug-configuration")
+        try:
+            yield None
+            while True:
+                batch = (await subscription.next(), *subscription.pending())
+                if any(item.gap or item.event == (scope, configuration_id) for item in batch):
+                    yield None
+        finally:
+            self._events.unsubscribe(subscription)
+
     def get(
-        self, session_id: str, thread_id: str, configuration_id: str
+        self, session_id: str | None, thread_id: str | None, configuration_id: str
     ) -> NodeDebugConfigurationDTO:
         configurations = self._configurations.get(
-            normalize_node_debug_owner(session_id, thread_id)
+            _configuration_scope(session_id, thread_id)
         )
         configuration = (
             configurations.get(configuration_id)
@@ -159,18 +189,21 @@ class NodeDebugConfigurationRegistry:
 
     def put(
         self,
-        session_id: str,
+        session_id: str | None,
         configuration: NodeDebugConfigurationDTO,
-        thread_id: str,
+        thread_id: str | None,
     ) -> NodeDebugConfigurationDTO:
-        owner = normalize_node_debug_owner(session_id, thread_id)
+        owner = _configuration_scope(session_id, thread_id)
         if self._store is not None:
             configuration = self._store.write_configuration(session_id, configuration, thread_id)
         self._configurations.setdefault(owner, {})[configuration.configuration_id] = configuration
+        self._events.publish((owner, configuration.configuration_id))
         return configuration
 
-    def create(self, request: NodeDebugConfigurationCreateRequest) -> NodeDebugConfigurationDTO:
-        session_id, thread_id = request.session_id, request.thread_id
+    def create(
+        self, request: NodeDebugConfigurationDraftRequest, *,
+        session_id: str | None, thread_id: str | None, activate: bool = False,
+    ) -> NodeDebugConfigurationDTO:
         self.ensure_loaded(session_id, thread_id)
         self.assert_unique_name(session_id, request.name, thread_id=thread_id)
         configuration = self._configuration_factory.configuration_from_request(
@@ -183,18 +216,20 @@ class NodeDebugConfigurationRegistry:
             breakpoints=request.breakpoints,
         )
         configuration = self.put(session_id, configuration, thread_id)
-        if request.activate:
+        if activate and session_id is not None and thread_id is not None:
             self.activate(session_id, configuration.configuration_id, thread_id=thread_id)
         return configuration
 
     def update(
         self,
         configuration_id: str,
-        request: NodeDebugConfigurationUpdateRequest,
+        request: NodeDebugConfigurationDraftRequest,
+        *, session_id: str | None, thread_id: str | None, expected_revision: int | None = None,
     ) -> NodeDebugConfigurationDTO:
-        session_id, thread_id = request.session_id, request.thread_id
         self.ensure_loaded(session_id, thread_id)
         current = self.get(session_id, thread_id, configuration_id)
+        if expected_revision is not None and current.revision != expected_revision:
+            raise RuntimeError("调试方案已被修改；请重新加载后再编辑")
         self.assert_unique_name(
             session_id,
             request.name,
@@ -212,8 +247,11 @@ class NodeDebugConfigurationRegistry:
             revision=current.revision + 1,
             created_at=current.created_at,
         )
+        if "breakpoints" not in request.model_fields_set:
+            replacement = replacement.model_copy(update={"breakpoints": current.breakpoints})
         replacement = self.put(session_id, replacement, thread_id)
-        if self.active_id(session_id, thread_id) == configuration_id:
+        if (session_id is not None and thread_id is not None
+                and self.active_id(session_id, thread_id) == configuration_id):
             self._load_active_configuration(session_id, thread_id)
         return replacement
 
@@ -231,17 +269,18 @@ class NodeDebugConfigurationRegistry:
 
     def remove(
         self,
-        session_id: str,
+        session_id: str | None,
         configuration_id: str,
-        thread_id: str,
+        thread_id: str | None,
     ) -> NodeDebugConfigurationDTO:
         configuration = self.get(session_id, thread_id, configuration_id)
-        owner = normalize_node_debug_owner(session_id, thread_id)
-        del self._configurations[owner][configuration_id]
+        owner = _configuration_scope(session_id, thread_id)
         if self._store is not None:
             self._store.delete_configuration(session_id, configuration_id, thread_id)
-        if self.active_id(session_id, thread_id) == configuration_id:
-            self.clear_active(session_id, thread_id)
+        del self._configurations[owner][configuration_id]
+        self._events.publish((owner, configuration_id))
+        if owner is not None and self.active_id(*owner) == configuration_id:
+            self.clear_active(*owner)
             self._launch_selections.pop(owner, None)
         return configuration
 
@@ -267,8 +306,8 @@ class NodeDebugConfigurationRegistry:
         self,
         *,
         source_configuration: NodeDebugConfigurationDTO,
-        target_session_id: str,
-        target_thread_id: str,
+        target_session_id: str | None,
+        target_thread_id: str | None,
         name: str | None = None,
         activate: bool = False,
     ) -> NodeDebugConfigurationDTO:
@@ -289,7 +328,7 @@ class NodeDebugConfigurationRegistry:
             )
         )
         copied = self.put(target_session_id, copied, target_thread_id)
-        if activate:
+        if activate and target_session_id is not None and target_thread_id is not None:
             self.activate(target_session_id, copied.configuration_id, thread_id=target_thread_id)
         return copied
 
@@ -338,7 +377,7 @@ class NodeDebugConfigurationRegistry:
             return []
         configuration = self.get(session_id, thread_id, configuration_id)
         return [
-            persistable_breakpoint(runtime_breakpoint(breakpoint))
+            runtime_breakpoint(breakpoint)
             for breakpoint in configuration.breakpoints
         ]
 
@@ -418,17 +457,17 @@ class NodeDebugConfigurationRegistry:
 
     def assert_unique_name(
         self,
-        session_id: str,
+        session_id: str | None,
         name: str,
         *,
-        thread_id: str,
+        thread_id: str | None,
         exclude_configuration_id: str | None = None,
     ) -> None:
         normalized = name.strip().casefold()
         if not normalized:
             raise ValueError("调试方案名称不能为空")
         configurations = self._configurations.get(
-            normalize_node_debug_owner(session_id, thread_id)
+            _configuration_scope(session_id, thread_id)
         )
         if configurations is None:
             return

@@ -5735,6 +5735,11 @@ export declare type NodeDebugSetBreakpointParams = Message<"boxteam.workspace.v2
    * @generated from field: optional string log_message = 6;
    */
   logMessage?: string | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 7;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -5781,6 +5786,11 @@ export declare type NodeDebugUpdateBreakpointParams = Message<"boxteam.workspace
    * @generated from field: optional string log_message = 7;
    */
   logMessage?: string | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 8;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -5788,6 +5798,42 @@ export declare type NodeDebugUpdateBreakpointParams = Message<"boxteam.workspace
  * Use `create(NodeDebugUpdateBreakpointParamsSchema)` to create a new message.
  */
 export declare const NodeDebugUpdateBreakpointParamsSchema: GenMessage<NodeDebugUpdateBreakpointParams>;
+
+/**
+ * @generated from message boxteam.workspace.v2.NodeDebugBreakpointPatchRequest
+ */
+export declare type NodeDebugBreakpointPatchRequest = Message<"boxteam.workspace.v2.NodeDebugBreakpointPatchRequest"> & {
+  /**
+   * @generated from field: int64 expected_revision = 1;
+   */
+  expectedRevision: bigint;
+
+  /**
+   * @generated from field: optional string source_digest = 2;
+   */
+  sourceDigest?: string | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.NodeDebugSetBreakpointParams add = 3;
+   */
+  add: NodeDebugSetBreakpointParams[];
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.NodeDebugUpdateBreakpointParams update = 4;
+   */
+  update: NodeDebugUpdateBreakpointParams[];
+
+  /**
+   * @generated from field: repeated string remove = 5;
+   */
+  remove: string[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.NodeDebugBreakpointPatchRequest.
+ * Use `create(NodeDebugBreakpointPatchRequestSchema)` to create a new message.
+ */
+export declare const NodeDebugBreakpointPatchRequestSchema: GenMessage<NodeDebugBreakpointPatchRequest>;
 
 /**
  * @generated from message boxteam.workspace.v2.NodeDebugClearBreakpointParams
@@ -6000,6 +6046,11 @@ export declare type NodeDebugBreakpointDTO = Message<"boxteam.workspace.v2.NodeD
    * @generated from field: google.protobuf.Timestamp created_at = 18;
    */
   createdAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 19;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -6041,6 +6092,11 @@ export declare type NodeDebugBreakpointRequest = Message<"boxteam.workspace.v2.N
    * @generated from field: optional string log_message = 6;
    */
   logMessage?: string | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 7;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -6372,6 +6428,11 @@ export declare type NodeDebugConfigurationBreakpointDTO = Message<"boxteam.works
    * @generated from field: google.protobuf.Timestamp created_at = 15;
    */
   createdAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional bool enabled = 16;
+   */
+  enabled?: boolean | undefined;
 };
 
 /**
@@ -6542,6 +6603,47 @@ export declare type NodeDebugConfigurationDTO = Message<"boxteam.workspace.v2.No
  * Use `create(NodeDebugConfigurationDTOSchema)` to create a new message.
  */
 export declare const NodeDebugConfigurationDTOSchema: GenMessage<NodeDebugConfigurationDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.NodeDebugConfigurationDraftRequest
+ */
+export declare type NodeDebugConfigurationDraftRequest = Message<"boxteam.workspace.v2.NodeDebugConfigurationDraftRequest"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: optional string script_path = 2;
+   */
+  scriptPath?: string | undefined;
+
+  /**
+   * @generated from field: optional string working_directory = 3;
+   */
+  workingDirectory?: string | undefined;
+
+  /**
+   * @generated from field: optional string launch_profile_name = 4;
+   */
+  launchProfileName?: string | undefined;
+
+  /**
+   * @generated from field: repeated string args = 5;
+   */
+  args: string[];
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.NodeDebugBreakpointRequest breakpoints = 6;
+   */
+  breakpoints: NodeDebugBreakpointRequest[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.NodeDebugConfigurationDraftRequest.
+ * Use `create(NodeDebugConfigurationDraftRequestSchema)` to create a new message.
+ */
+export declare const NodeDebugConfigurationDraftRequestSchema: GenMessage<NodeDebugConfigurationDraftRequest>;
 
 /**
  * @generated from message boxteam.workspace.v2.NodeDebugConfigurationImportRequest
@@ -6903,11 +7005,6 @@ export declare type NodeDebugStartRequest = Message<"boxteam.workspace.v2.NodeDe
    * @generated from field: optional string debugger_registration_id = 9;
    */
   debuggerRegistrationId?: string | undefined;
-
-  /**
-   * @generated from field: bool defer_configuration_done = 10;
-   */
-  deferConfigurationDone: boolean;
 };
 
 /**
@@ -6915,6 +7012,118 @@ export declare type NodeDebugStartRequest = Message<"boxteam.workspace.v2.NodeDe
  * Use `create(NodeDebugStartRequestSchema)` to create a new message.
  */
 export declare const NodeDebugStartRequestSchema: GenMessage<NodeDebugStartRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.NodeDebugThreadSummaryDTO
+ */
+export declare type NodeDebugThreadSummaryDTO = Message<"boxteam.workspace.v2.NodeDebugThreadSummaryDTO"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 2;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string status = 3;
+   */
+  status: string;
+
+  /**
+   * @generated from field: optional string configuration_name = 4;
+   */
+  configurationName?: string | undefined;
+
+  /**
+   * @generated from field: optional string script_path = 5;
+   */
+  scriptPath?: string | undefined;
+
+  /**
+   * @generated from field: optional string paused_path = 6;
+   */
+  pausedPath?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 paused_line = 7;
+   */
+  pausedLine?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string run_id = 8;
+   */
+  runId?: string | undefined;
+
+  /**
+   * @generated from field: optional string error_message = 9;
+   */
+  errorMessage?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.NodeDebugThreadSummaryDTO.
+ * Use `create(NodeDebugThreadSummaryDTOSchema)` to create a new message.
+ */
+export declare const NodeDebugThreadSummaryDTOSchema: GenMessage<NodeDebugThreadSummaryDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.NodeDebugRunReferenceDTO
+ */
+export declare type NodeDebugRunReferenceDTO = Message<"boxteam.workspace.v2.NodeDebugRunReferenceDTO"> & {
+  /**
+   * @generated from field: string run_id = 1;
+   */
+  runId: string;
+
+  /**
+   * @generated from field: string configuration_id = 2;
+   */
+  configurationId: string;
+
+  /**
+   * @generated from field: optional string session_id = 3;
+   */
+  sessionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string thread_id = 4;
+   */
+  threadId?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.NodeDebugBindingSnapshotDTO debugger_binding = 5;
+   */
+  debuggerBinding?: NodeDebugBindingSnapshotDTO | undefined;
+
+  /**
+   * @generated from field: string script_path = 6;
+   */
+  scriptPath: string;
+
+  /**
+   * @generated from field: string status = 7;
+   */
+  status: string;
+
+  /**
+   * @generated from field: optional int64 pause_generation = 8;
+   */
+  pauseGeneration?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string error_message = 9;
+   */
+  errorMessage?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.NodeDebugRunReferenceDTO.
+ * Use `create(NodeDebugRunReferenceDTOSchema)` to create a new message.
+ */
+export declare const NodeDebugRunReferenceDTOSchema: GenMessage<NodeDebugRunReferenceDTO>;
 
 /**
  * @generated from message boxteam.workspace.v2.NodeDebugStateDTO

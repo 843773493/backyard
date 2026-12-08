@@ -173,14 +173,15 @@ async def test_context_fork_creation_record_facade_is_typed_and_abortable(
     service, _ = catalog_service
     source = await service.create(SessionCreateRequest(title="来源会话"))
 
-    prepared, record = await service.prepare_context_fork(
+    record = await service.prepare_context_fork(
         idempotency_key="context-fork-recovery",
         title="准备中的分叉",
         agent_id="default",
         parent_session_id=None,
         context_source_session_id=source.session_id,
     )
-    assert prepared.session_id == record.session_id
+    assert record.state == "preparing"
+    assert record.display_name == "准备中的分叉"
     assert record.purpose == "context_fork"
     assert service.list_preparing_creation_records(
         purpose="context_fork"

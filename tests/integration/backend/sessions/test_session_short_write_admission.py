@@ -887,24 +887,18 @@ async def test_node_debug_state_read_finishes_before_delete_drain(
             node_debug._lifecycle, "reconcile_persisted_claim", pause_claim
         )
     else:
-        original_reconcile_sources = node_debug._reconcile_session_sources
+        original_reconcile_sources = node_debug._reconcile_run_sources
         pause_source_once = True
 
-        async def pause_source(
-            current_session_id: str,
-            current_thread_id: str,
-            runtime: object,
-        ) -> None:
+        async def pause_source(owner: tuple[str, str], runtime: object) -> None:
             nonlocal pause_source_once
             if pause_source_once:
                 pause_source_once = False
                 read_entered.set()
                 await release_read.wait()
-            await original_reconcile_sources(
-                current_session_id, current_thread_id, runtime
-            )
+            await original_reconcile_sources(owner, runtime)
 
-        monkeypatch.setattr(node_debug, "_reconcile_session_sources", pause_source)
+        monkeypatch.setattr(node_debug, "_reconcile_run_sources", pause_source)
 
     delete_gate = harness.workspace.delete_service._session_gate
     original_exclusive = delete_gate.exclusive
@@ -991,10 +985,10 @@ async def test_cross_session_configuration_copy_releases_source_gate_after_snaps
 
     @asynccontextmanager
     async def track_session_gate(
-        current_session_id: str, *, new_operation: bool = False,
+        current_session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
     ) -> AsyncIterator[None]:
         nonlocal max_active_sessions, paused_source_once
-        async with original_admission(current_session_id, new_operation=new_operation):
+        async with original_admission(current_session_id, new_operation=new_operation, thread_id=thread_id):
             active_sessions.add(current_session_id)
             admitted_sessions.append(current_session_id)
             max_active_sessions = max(max_active_sessions, len(active_sessions))
@@ -1164,11 +1158,11 @@ async def test_node_debug_start_after_drain_cannot_spawn_before_session_rename(
 
     @asynccontextmanager
     async def observe_start_admission(
-        current_session_id: str, *, new_operation: bool = False,
+        current_session_id: str, *, new_operation: bool = False, thread_id: str | None = None,
     ) -> AsyncIterator[None]:
         if current_session_id == session_id:
             admission_attempted.set()
-        async with original_admission(current_session_id, new_operation=new_operation):
+        async with original_admission(current_session_id, new_operation=new_operation, thread_id=thread_id):
             yield
 
     monkeypatch.setattr(

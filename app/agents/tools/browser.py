@@ -77,6 +77,9 @@ class PageIdInput(BaseModel):
         )
     )
 
+    tabId: str | None = Field(default=None, description="持久 Chromium 的精确标签，来自 pages[].tabId；普通浏览器保持活动标签合同。")
+    runtimeGeneration: str | None = Field(default=None, description="持久 Chromium 的运行代次，来自列表的 runtimeGeneration。")
+
 
 class NavigatePageInput(PageIdInput):
     type: NavigatePageType = Field(
@@ -84,7 +87,6 @@ class NavigatePageInput(PageIdInput):
         description="new_tab 新开标签页；activate_tab 切换已存在的标签页；url 在当前标签页跳转。",
     )
     url: str | None = Field(default=None, description="type=url 时必填；new_tab 时可选，省略将打开空白页。")
-    tabId: str | None = Field(default=None, description="activate_tab/close_tab 使用 readPage 或 navigatePage 返回的顶层 pages[].tabId。")
 
 
 class ElementInput(PageIdInput):
@@ -172,6 +174,7 @@ def _browser_page_summary(browser: dict[str, object]) -> dict[str, object]:
         "activePageId": browser.get("active_page_id"),
         "pages": pages,
         "agentAccessLocked": browser.get("agent_access_locked") is True,
+        **({"runtimeGeneration": browser["runtime_generation"]} if browser.get("persistent") is True else {}),
         "updatedAt": browser.get("updated_at"),
     }
 
@@ -199,6 +202,8 @@ def _stable_page_tool_result(
             "client_count": browser.get("client_count", 0),
             "active_page_id": browser.get("active_page_id"),
             "pages": browser.get("pages"),
+            "persistent": browser.get("persistent"),
+            "runtime_generation": browser.get("runtime_generation"),
             "agent_access_locked": browser.get("agent_access_locked"),
             "updated_at": browser.get("updated_at"),
         }
@@ -243,6 +248,8 @@ async def _browser_operation(context: CustomToolFactoryContext) -> AsyncIterator
             session_id=binding.session_id, thread_id=binding.thread_id,
             holder_id=scope.turn_stream_id, operation_id=context.invocation_context.require_tool_call_id(),
             created_by_turn_id=admission.turn_id,
+            activity_source={"agent_id": context.agent_id, "execution_id": admission.execution_id,
+                             "session_id": admission.session_id, "thread_id": admission.thread_id},
         ) as operations:
             yield operations
     except (BrowserPluginDisabled, ResourceAssociationMissing, ResourceRequestNotDispatched) as error:
@@ -256,10 +263,16 @@ async def _browser_operation(context: CustomToolFactoryContext) -> AsyncIterator
 async def _run_browser_action(
     context: CustomToolFactoryContext, browser_id: str,
     action: BrowserAction, payload: dict[str, object] | None = None,
+    *, tab_id: str | None = None, generation: str | None = None,
 ) -> dict[str, object] | str:
+    values = dict(payload or {})
+    if tab_id is not None:
+        values["tab_id"] = tab_id
+    if generation is not None:
+        values["runtime_generation"] = generation
     try:
         async with _browser_operation(context) as operations:
-            return await operations.perform(browser_id, action, payload)
+            return await operations.perform(browser_id, action, values)
     except BrowserRequestError as error:
         if error.retryable is True:
             return _retryable_browser_error_result(error)
@@ -289,7 +302,8 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
         async with _browser_operation(context) as operations:
             browser = None if forceNew else next((
                 candidate for candidate in await operations.list_resources()
-                if candidate["status"] == "running" and candidate["reconciliation_status"] == "verified"
+                if candidate["source_thread"] is not None
+                and candidate["status"] == "running" and candidate["reconciliation_status"] == "verified"
             ), None)
             reused = browser is not None
             if browser is None:
@@ -327,9 +341,9 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
 
 
 def create_read_page_tool(context: CustomToolFactoryContext) -> BaseTool:
-    async def read_page(pageId: str) -> str:
+    async def read_page(pageId: str, tabId: str | None = None, runtimeGeneration: str | None = None) -> str:
         resolved_page_id = _page_id(pageId)
-        page = await _run_browser_action(context, resolved_page_id, "read")
+        page = await _run_browser_action(context, resolved_page_id, "read", tab_id=tabId, generation=runtimeGeneration)
         if isinstance(page, str):
             return page
         return _json_result(
@@ -341,7 +355,7 @@ def create_read_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         name="readPage",
         metadata={"product_tool_contract": ("readPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("readPage", plugin_id="browser", service_id="http")},
-        description="读取活动标签页；summary 提供正文和元素 ref，pages[].tabId 用于导航。页面变化后重新读取并使用新的 ref。",
+        description="读取标签页（普通浏览器默认读取活动标签，持久 Chromium 必须指定 tabId 和 runtimeGeneration）；summary 提供正文和元素 ref，pages[].tabId 用于导航。页面变化后重新读取并使用新的 ref。",
         args_schema=PageIdInput,
     )
 
@@ -352,9 +366,11 @@ def create_navigate_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         type: NavigatePageType = "url",
         url: str | None = None,
         tabId: str | None = None,
+        runtimeGeneration: str | None = None,
     ) -> str:
         page = await _run_browser_action(
-            context, _page_id(pageId), "navigate", {"type": type, "url": url, "tab_id": tabId},
+            context, _page_id(pageId), "navigate", {"type": type, "url": url},
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(page, str):
             return page
@@ -378,6 +394,8 @@ def create_click_element_tool(context: CustomToolFactoryContext) -> BaseTool:
         element: str | None = None,
         dblClick: bool = False,
         button: MouseButton = "left",
+        tabId: str | None = None,
+        runtimeGeneration: str | None = None,
     ) -> str:
         page = await _run_browser_action(
             context, _page_id(pageId), "click",
@@ -388,6 +406,7 @@ def create_click_element_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "dblClick": dblClick,
                     "button": button,
                 },
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(page, str):
             return page
@@ -415,6 +434,8 @@ def create_type_in_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         ref: str | None = None,
         selector: str | None = None,
         element: str | None = None,
+        tabId: str | None = None,
+        runtimeGeneration: str | None = None,
     ) -> str:
         page = await _run_browser_action(
             context, _page_id(pageId), "type",
@@ -426,6 +447,7 @@ def create_type_in_page_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "selector": selector,
                     "element": element,
                 },
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(page, str):
             return page
@@ -447,10 +469,13 @@ def create_hover_element_tool(context: CustomToolFactoryContext) -> BaseTool:
         ref: str | None = None,
         selector: str | None = None,
         element: str | None = None,
+        tabId: str | None = None,
+        runtimeGeneration: str | None = None,
     ) -> str:
         page = await _run_browser_action(
             context, _page_id(pageId), "hover",
                 {"ref": ref, "selector": selector, "element": element},
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(page, str):
             return page
@@ -475,6 +500,8 @@ def create_drag_element_tool(context: CustomToolFactoryContext) -> BaseTool:
         toRef: str | None = None,
         toSelector: str | None = None,
         toElement: str | None = None,
+        tabId: str | None = None,
+        runtimeGeneration: str | None = None,
     ) -> str:
         page = await _run_browser_action(
             context, _page_id(pageId), "drag",
@@ -486,6 +513,7 @@ def create_drag_element_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "toSelector": toSelector,
                     "toElement": toElement,
                 },
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(page, str):
             return page
@@ -507,6 +535,8 @@ def create_handle_dialog_tool(context: CustomToolFactoryContext) -> BaseTool:
         acceptModal: bool | None = None,
         promptText: str | None = None,
         selectFiles: list[str] | None = None,
+        tabId: str | None = None,
+        runtimeGeneration: str | None = None,
     ) -> str:
         result = await _run_browser_action(
             context, _page_id(pageId), "dialog",
@@ -515,6 +545,7 @@ def create_handle_dialog_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "promptText": promptText,
                     "selectFiles": selectFiles,
                 },
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(result, str):
             return result
@@ -537,6 +568,8 @@ def create_screenshot_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         selector: str | None = None,
         element: str | None = None,
         scrollIntoViewIfNeeded: bool = False,
+        tabId: str | None = None,
+        runtimeGeneration: str | None = None,
     ) -> str:
         result = await _run_browser_action(
             context, _page_id(pageId), "screenshot",
@@ -546,6 +579,7 @@ def create_screenshot_page_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "element": element,
                     "scrollIntoViewIfNeeded": scrollIntoViewIfNeeded,
                 },
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(result, str):
             return result
@@ -565,10 +599,14 @@ def create_screenshot_page_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 
 def create_run_playwright_code_tool(context: CustomToolFactoryContext) -> BaseTool:
-    async def run_playwright_code(pageId: str, code: str, timeoutMs: int = 10000) -> str:
+    async def run_playwright_code(
+        pageId: str, code: str, timeoutMs: int = 10000,
+        tabId: str | None = None, runtimeGeneration: str | None = None,
+    ) -> str:
         result = await _run_browser_action(
             context, _page_id(pageId), "run",
                 {"code": code, "timeoutMs": timeoutMs},
+            tab_id=tabId, generation=runtimeGeneration,
         )
         if isinstance(result, str):
             return result

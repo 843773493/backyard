@@ -82,18 +82,6 @@ class BreakpointSource:
         )
 
 
-def persistable_breakpoint(
-    breakpoint: NodeDebugBreakpointDTO,
-) -> NodeDebugBreakpointDTO:
-    return breakpoint.model_copy(
-        update={
-            "verified": False,
-            "actual_line": None,
-        },
-        deep=True,
-    )
-
-
 def portable_breakpoint(
     breakpoint: NodeDebugBreakpointDTO,
 ) -> NodeDebugConfigurationBreakpointDTO:
@@ -104,6 +92,7 @@ def portable_breakpoint(
         path=breakpoint.path,
         line=breakpoint.line,
         column=breakpoint.column,
+        enabled=breakpoint.enabled,
         condition=breakpoint.condition,
         hit_condition=breakpoint.hit_condition,
         log_message=breakpoint.log_message,
@@ -128,6 +117,7 @@ def runtime_breakpoint(
         path=breakpoint.path,
         line=breakpoint.line,
         column=breakpoint.column,
+        enabled=breakpoint.enabled,
         condition=breakpoint.condition,
         hit_condition=breakpoint.hit_condition,
         log_message=breakpoint.log_message,
@@ -161,7 +151,6 @@ def _source_bytes(path: Path, uri: str) -> bytes | None:
 
 __all__ = [
     "BreakpointSource",
-    "persistable_breakpoint",
     "portable_breakpoint",
     "runtime_breakpoint",
 ]

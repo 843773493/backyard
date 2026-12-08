@@ -24,9 +24,7 @@ import type { ICommandService } from '../../upstream/src/vs/platform/commands/co
 import { resourceActionCommand } from '../resources/runtimeActions.js';
 import { TaskView } from './taskView.js';
 import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
-import NodeDebugWorkbench from '../../../web/src/components/nodeDebug/NodeDebugWorkbench.js';
-import { useNodeDebugController } from '../../../web/src/hooks/nodeDebug/useNodeDebugController.js';
-import { revealWorkspaceFileEntry } from '../../../web/src/api/workspaceFilesystem.js';
+import { ThreadDebugSummary } from '../debug/threadSummary.js';
 import { sendTeamExecutionSteer } from '../../../web/src/api/session/sessionMessages.js';
 import { useArchiveFilter, useArchivePage } from './navigation/useArchivePage.js';
 import ChildThreadPanel, { ChildThreadRowButton } from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
@@ -90,8 +88,6 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const visible = input.resourcesVisible && active;
   const [markdownSource, setMarkdownSource] = useState(false);
   const filePreviewVisible = tab === 'files' && filePreview.visible;
-  const debug = useNodeDebugController({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
-    threadId: owner.threadId, enabled: visible && tab === 'debug', onStatusChange: reportResourceStatus });
   const threadsVisible = visible && tab === 'threads';
   const selection = state.threadSelection;
   const sessionArchived = Boolean(selection?.session_archived_at);
@@ -146,13 +142,14 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         resource: { resource_id: id, owner_revision: revision }, thread: target });
     } finally { await content.refreshSessionResources(owner.sessionId, { force: true }); }
   };
-  const openThread = (threadId: string, title: string, debug = false) => {
+  const openThread = (threadId: string, title: string) => {
     void editors.openEditor(new ThreadInput({ ...owner, threadId, title }), {
-      pinned: true, ...(debug ? { viewState: { resourcesVisible: true, resourceTab: 'debug' } } : {}),
+      pinned: true,
     }, groupId).catch((cause: unknown) => onError(String(cause)));
   };
   if (browser) return <div className="native-thread-resources native-thread-browser" style={{ flexGrow: ratio }}>
     {active ? <WorkspaceRuntimePreviewArea tab={browser} onClose={async () => setPreview(null)}
+      browserWorkspaceId={owner.workspaceKey}
       onChooseBrowserHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, owner)}
       onBrowseBrowserCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, owner)}
       onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, thread, groupId)
@@ -220,16 +217,8 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
       taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'goal'} intent={taskIntent} />}
       runtimePreview={preview?.previewType === 'terminal' ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}
-      debugPanel={<NodeDebugWorkbench apiPort={0} workspaceId={owner.workspaceKey} sessionId={owner.sessionId}
-        threadId={owner.threadId} mainThreadId={state.currentSession?.thread_id ?? null} activeFilePath={null}
-        nodeDebugController={debug} sessions={state.currentSession ? [state.currentSession] : []} compact
-        onSelectThread={threadId => openThread(threadId, threadId, true)}
-        onOpenWorkspacePath={async path => {
-          const file = await revealWorkspaceFileEntry(0, path, owner.workspaceKey);
-          const root = resourceFileRootUri(file.path);
-          if (!root) throw new Error(t('thread.resources.debugRootMissing'));
-          await editors.openEditor({ resource: workspaceFileUri(owner, file.path, root), options: { sourceGroup: groupId } });
-        }} onStatusChange={reportResourceStatus} />}
+      debugPanel={visible && tab === 'debug' ? <ThreadDebugSummary
+        key={JSON.stringify([owner.workspaceKey, owner.sessionId, owner.threadId])} owner={owner} commands={commands} /> : null}
       threadPanel={showDirectory ? <section className="panel-view child-thread-panel" aria-busy={archive.loading} aria-label={t('child.panel')}>
         {archiveButton}
         <input type="search" className="archive-filter" aria-label={t('thread.archive.searchThreads')}

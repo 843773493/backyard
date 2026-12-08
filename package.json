@@ -40,7 +40,7 @@
     "sdk:node:build": "node sdk/node/build.mjs",
     "sdk:node:watch": "node sdk/node/build.mjs --watch",
     "sdk:node:check": "node sdk/node/build.mjs --check",
-    "postinstall": "node sdk/node/build.mjs && node scripts/build-ripgrep.mjs"
+    "postinstall": "node sdk/node/build.mjs && node scripts/build-ripgrep.mjs && node scripts/build-browser-window-client.mjs"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.72.0",
@@ -50,6 +50,7 @@
     "@electron/get": "^5.1.0",
     "@electron/packager": "^20.3.0",
     "@lickle/lock": "0.0.1",
+    "@novnc/novnc": "1.7.0",
     "@vscode/ripgrep-universal": "1.18.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",

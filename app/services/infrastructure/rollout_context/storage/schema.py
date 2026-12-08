@@ -97,6 +97,7 @@ def ensure_query_indexes(connection: sqlite3.Connection) -> None:
         CONTEXT_CONTRIBUTIONS_SOURCE_REF_INDEX_SQL, CONTEXT_CONTRIBUTIONS_OVERLAY_INDEX_SQL,
         SOURCE_OVERLAY_LOCATOR_INDEXES_SQL, TOOL_CALLS_MESSAGE_INDEX_SQL,
         load_sql(__package__, "migrations/execution/item_catalog_background_result_identity.sql"),
+        load_sql(__package__, "migrations/catalog/runtime_state_locator_index.sql"),
     ):
         _execute_migration_sql(connection, script)
 

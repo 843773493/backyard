@@ -4,17 +4,22 @@ import asyncio
 import json
 import logging
 import os
+from base64 import urlsafe_b64encode
+from collections.abc import AsyncIterator
 from urllib.parse import quote
 
 from boxteam_plugin_sdk.request_context import get_current_request_id
-from httpx import AsyncClient, HTTPStatusError, RequestError, TimeoutException
+from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
 
 from app.abstractions.browser_resources import (
     BrowserAction,
     BrowserPluginDisabled,
     BrowserRequestError,
 )
-from app.abstractions.workspace_resources import ResourceTransportGrantRejected
+from app.abstractions.workspace_resources import (
+    ResourceChanges,
+    ResourceTransportGrantRejected,
+)
 from app.core.failures import mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import validate_workspace_id
@@ -34,7 +39,7 @@ _ACTION_METHODS = {
     "read": "GET", "navigate": "POST", "click": "POST", "hover": "POST", "type": "POST",
     "drag": "POST", "dialog": "POST", "screenshot": "POST", "run": "POST",
     "resource-policy": "PATCH", "freeze": "POST", "wake": "POST", "discard": "POST",
-    "device-profile": "PATCH", "agent-lock": "PATCH", "recording": "POST", "open-html": "POST",
+    "device-profile": "PATCH", "agent-lock": "PATCH", "recording": "POST", "open-html": "POST", "start": "POST",
 }
 
 
@@ -78,7 +83,7 @@ class BrowserManagerClient:
     async def create_browser(
         self, *, browser_id: str, owner_revision: int, title: str, url: str,
         viewport: dict[str, int] | None = None, device_profile: str | None = None,
-        device_orientation: str | None = None,
+        device_orientation: str | None = None, persistent: bool = False,
     ) -> dict[str, object]:
         browser_record = await self._request_data(
             "POST",
@@ -87,7 +92,7 @@ class BrowserManagerClient:
                 "workspace_id": self._workspace_id, "browser_id": browser_id,
                 "owner_revision": owner_revision, "title": title, "url": url,
                 "viewport": viewport, "device_profile": device_profile,
-                "device_orientation": device_orientation,
+                "device_orientation": device_orientation, "persistent": persistent,
             },
         )
         return self._normalize_browser_record(browser_record)
@@ -102,8 +107,11 @@ class BrowserManagerClient:
         )
         return self._normalize_browser_record(browser_record)
 
-    async def list_resources(self) -> list[dict[str, object]]:
-        response = await self._json_request("GET", "/api/browsers")
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        if resource_ids == frozenset():
+            return []
+        query = None if resource_ids is None else [("resource_id", value) for value in sorted(resource_ids)]
+        response = await self._json_request("GET", "/api/browsers", query=query)
         data = response.get("data")
         if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
             raise self._protocol_error("list.data", response)
@@ -114,17 +122,51 @@ class BrowserManagerClient:
     ) -> dict[str, object]:
         if action not in _ACTION_METHODS:
             raise ValueError(f"Browser 不支持操作: {action}")
+        payload = dict(payload)
+        source = payload.pop("_admitted_browser_activity", None) if actor == "agent" else None
         if action == "recording":
             if actor != "user:http" or payload.get("command") not in ("start", "pause", "resume", "stop"):
                 raise ValueError("无效的浏览器录制操作")
-            payload = {"command": payload["command"]}
+            payload = dict(payload)
             if payload["command"] == "start":
                 payload["max_bytes"] = self._config_service.get_browser_recording_max_bytes()
         result = await self._request_data(
             _ACTION_METHODS[action], f"/api/browsers/{browser_id}/{action}",
             None if action == "read" else payload, actor=actor,
+            query={key: str(payload[key]) for key in ("tab_id", "runtime_generation") if key in payload}
+            if action == "read" and payload else None,
+            activity_source=source,
         )
         return self._normalize_browser_record_envelope(result)
+
+    async def changes(self) -> AsyncIterator[ResourceChanges]:
+        binding = self._current_binding()
+        path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
+                f"{quote(binding.plugin_id, safe='')}/services/http/api/browsers/events")
+        if self._http_client is None:
+            self._http_client = AsyncClient(trust_env=False, follow_redirects=False,
+                verify=auxiliary_service_tls_context())
+        async with self._http_client.stream(
+            "GET", self._connection.resolve_gateway_url() + path,
+            params={"package_version": binding.package_version, "workspace_id": self._workspace_id},
+            headers={"accept": "application/x-ndjson", "X-Local-Token": get_gateway_local_token(),
+                "X-BoxTeam-Workspace-Id": self._workspace_id, "X-BoxTeam-Resource-Owner": "workspace-browser"},
+            timeout=Timeout(45, connect=DEFAULT_BROWSER_REQUEST_TIMEOUT_SECONDS),
+        ) as response:
+            response.raise_for_status()
+            if not response.headers.get("content-type", "").startswith("application/x-ndjson"):
+                raise self._protocol_error("changes.content_type", response.headers.get("content-type"))
+            async for line in response.aiter_lines():
+                event = json.loads(line)
+                if event.get("type") == "heartbeat":
+                    continue
+                if event.get("type") != "event" or event.get("event") != "resources_changed":
+                    raise self._protocol_error("changes.event", event)
+                resource_ids = event["data"]["resource_ids"]
+                if resource_ids is not None and (not isinstance(resource_ids, list)
+                    or not all(isinstance(value, str) and value for value in resource_ids)):
+                    raise self._protocol_error("changes.resource_ids", event)
+                yield None if resource_ids is None else frozenset(resource_ids)
 
     async def stop_resource(
         self, browser_id: str, *, reason: str | None = None
@@ -205,8 +247,9 @@ class BrowserManagerClient:
     async def _request_data(
         self, method: str, path: str, payload: dict[str, object] | None = None,
         *, actor: str | None = None, service: list[PluginServiceReference] | None = None,
+        query: dict[str, str] | list[tuple[str, str]] | None = None, activity_source: object = None,
     ) -> dict[str, object]:
-        response = await self._json_request(method, path, payload, actor=actor, service=service)
+        response = await self._json_request(method, path, payload, actor=actor, service=service, query=query, activity_source=activity_source)
         data = response.get("data")
         if not isinstance(data, dict):
             raise self._protocol_error("record.data", response if service is None else None)
@@ -232,6 +275,7 @@ class BrowserManagerClient:
         path: str,
         payload: dict[str, object] | None = None,
         *, actor: str | None = None, service: list[PluginServiceReference] | None = None,
+        query: dict[str, str] | list[tuple[str, str]] | None = None, activity_source: object = None,
     ) -> dict[str, object]:
         binding = self._current_binding()
         base_path = (f"/api/gateway/service-plugins/{quote(binding.package_id, safe='')}/"
@@ -248,13 +292,18 @@ class BrowserManagerClient:
                 "X-BoxTeam-Resource-Owner": "workspace-browser",
                 **({"X-BoxTeam-Actor": actor} if actor is not None else {}),
             }
+            if activity_source is not None:
+                headers["X-BoxTeam-Browser-Activity"] = urlsafe_b64encode(
+                    json.dumps(activity_source, separators=(",", ":")).encode(),
+                ).decode()
             if request_id := get_current_request_id():
                 headers["X-Request-ID"] = request_id
             # 传输截止只表示回执未知，不能据此宣称服务端操作已经终止。
             async with asyncio.timeout(timeout_seconds):
                 response = await self._http_client.request(
                     method, self._connection.resolve_gateway_url() + base_path + path, content=body,
-                    params={"package_version": binding.package_version, "workspace_id": self._workspace_id},
+                    params=[*(query.items() if isinstance(query, dict) else query or []),
+                            ("package_version", binding.package_version), ("workspace_id", self._workspace_id)],
                     headers=headers, timeout=timeout_seconds,
                 )
                 response.raise_for_status()

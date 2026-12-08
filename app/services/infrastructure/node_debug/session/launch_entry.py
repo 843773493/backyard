@@ -21,6 +21,7 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugBindingSnapshotDTO,
     NodeDebugBreakpointRequest,
     NodeDebugDebuggerContributionDTO,
+    NodeDebugRunReferenceDTO,
     NodeDebugStateDTO,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
@@ -48,14 +49,20 @@ from app.services.infrastructure.node_debug.process.observation import (
 from app.services.infrastructure.node_debug.process.process_lifecycle import (
     NodeDebugProcessLifecycle,
 )
-from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
+from app.services.infrastructure.node_debug.runtime_state import (
+    NodeDebugRuntime,
+    run_reference,
+)
 from app.services.infrastructure.node_debug.session.session_state import (
     NodeDebugSessionState,
 )
 from app.services.infrastructure.node_debug.session.snapshot import (
     MAX_NODE_DEBUG_ACTIONS,
 )
-from app.services.infrastructure.node_debug.session.thread_owner import NodeDebugOwner
+from app.services.infrastructure.node_debug.session.thread_owner import (
+    NodeDebugOwner,
+    NodeDebugRunOwner,
+)
 
 
 class NodeDebugLaunchEntryMixin:
@@ -68,7 +75,7 @@ class NodeDebugLaunchEntryMixin:
     _breakpoint_mutations: NodeDebugBreakpointMutations
     _inspector: NodeDebugInspector
     _lifecycle: NodeDebugProcessLifecycle
-    _runtimes: dict[NodeDebugOwner, NodeDebugRuntime]
+    _runtimes: dict[NodeDebugRunOwner, NodeDebugRuntime]
     _session_state: NodeDebugSessionState
     _configuration_registry: NodeDebugConfigurationRegistry
     _runtimes_lock: asyncio.Lock
@@ -98,7 +105,6 @@ class NodeDebugLaunchEntryMixin:
         tool_name: str | None = None,
         tool_call_id: str | None = None,
         debugger_registration_id: str | None = None,
-        defer_configuration_done: bool = False,
         gateway_id: str | None = None,
         request_id: str | None = None,
     ) -> NodeDebugStateDTO:
@@ -127,7 +133,7 @@ class NodeDebugLaunchEntryMixin:
                 contribution.model_dump(mode="json")
             )
             async with self._owner_lock(owner):
-                result = await self._create_launch_orchestrator().launch(
+                await self._create_launch_orchestrator().launch(
                     NodeDebugLaunchRequest(
                         owner=owner,
                         path=path,
@@ -140,12 +146,32 @@ class NodeDebugLaunchEntryMixin:
                         tool_name=tool_name,
                         tool_call_id=tool_call_id,
                         debugger_registration_id=contribution.registration_id,
-                        defer_configuration_done=defer_configuration_done,
                         debugger_binding=debugger_binding,
                         request_id=request_id,
                     )
                 )
-                return await self._get_state_admitted(*result.owner)
+                return await self._get_state_admitted(session_id, thread_id)
+
+    async def start_configuration_run(
+        self, owner: NodeDebugRunOwner, configuration_id: str, *, gateway_id: str,
+        request_id: str, expected_revision: int, replace_run_id: str | None = None,
+        debugger_registration_id: str | None = None,
+    ) -> NodeDebugRunReferenceDTO:
+        async with self._admit_run(owner), self._owner_lock(owner):
+            self._configuration_registry.ensure_loaded(*(owner if owner[0] is not None else (None, None)))
+            previous = self._runtimes.get(owner)
+            original = previous.debugger_binding if replace_run_id is not None and previous is not None else None
+            contribution = await self.resolve_node_debugger_binding(
+                registration_id=original.registration_id if original else debugger_registration_id, gateway_id=gateway_id, request_id=request_id,
+            )
+            runtime = await self._create_launch_orchestrator().launch(NodeDebugLaunchRequest(
+                owner=owner, path="", args=[], breakpoints=[], configuration_id=configuration_id,
+                launch_profile_name=None, working_directory=None, actor="human",
+                tool_name=None, tool_call_id=None,
+                debugger_binding=NodeDebugBindingSnapshotDTO.model_validate(contribution.model_dump()),
+                request_id=request_id, expected_revision=expected_revision, replace_run_id=replace_run_id,
+            ))
+            return run_reference(runtime)
 
     async def restart(
         self,
@@ -200,36 +226,22 @@ class NodeDebugLaunchEntryMixin:
                         if runtime.working_directory is not None
                         else ""
                     )
-                    breakpoints = [
-                        NodeDebugBreakpointRequest(
-                            path=breakpoint.path,
-                            line=breakpoint.line,
-                            column=breakpoint.column,
-                            condition=breakpoint.condition,
-                            hit_condition=breakpoint.hit_condition,
-                            log_message=breakpoint.log_message,
-                        )
-                        for breakpoint in runtime.breakpoints.values()
-                        if breakpoint.relocation_status == "current"
-                    ]
                 outcome = await self._lifecycle.stop_runtime(runtime)
                 if outcome == "reconcile_required":
                     # 旧实例无法核实终态：保持 reconcile_required，绝不为同一 owner 启动新实例。
-                    self._session_state.persist_runtime_state(
-                        session_id, thread_id, runtime
-                    )
+                    self._session_state.write_session_manifest(session_id, thread_id)
                     raise RuntimeError(
                         "旧调试实例无法核实终态，保持 reconcile_required；拒绝重启: "
                         f"session_id={session_id}, thread_id={thread_id}"
                     )
                 async with runtime.state_lock:
                     runtime.status = "exited"
-                result = await self._create_launch_orchestrator().launch(
+                await self._create_launch_orchestrator().launch(
                     NodeDebugLaunchRequest(
                         owner=owner,
                         path=path,
                         args=args,
-                        breakpoints=breakpoints,
+                        breakpoints=[],
                         configuration_id=configuration_id,
                         launch_profile_name=launch_profile_name,
                         working_directory=working_directory,
@@ -241,7 +253,7 @@ class NodeDebugLaunchEntryMixin:
                         request_id=resolved_request_id,
                     )
                 )
-                return await self._get_state_admitted(*result.owner)
+                return await self._get_state_admitted(session_id, thread_id)
 
     def _create_launch_orchestrator(self) -> NodeDebugLaunchOrchestrator:
         """为本次启动读取最新 service 回调，避免缓存旧的 monkeypatch/运行态。"""
@@ -260,12 +272,12 @@ class NodeDebugLaunchEntryMixin:
                 runtimes_lock=self._runtimes_lock,
                 max_actions=MAX_NODE_DEBUG_ACTIONS,
                 load_session=self._session_state.ensure_loaded,
-                reconcile_sources=self._reconcile_session_sources,
                 select_configuration=self._configuration_registry.select_for_start,
                 read_configuration=self._configuration_registry.get,
                 read_runtime_config=self._get_typed_debug_runtime_config,
-                read_source_digests=self._source_digests_for_runtime,
-                persist_state=self._session_state.persist_runtime_state,
+                observe_sources=self._source_reconciliation.observe_sources,
+                save_configuration=self._configuration_registry.put,
+                persist_state=self._session_state.write_session_manifest,
                 write_claim=self._claim_runtime.write_launch_claim,
                 mark_claim_running=self._claim_runtime.mark_claim_running,
                 append_action=self._append_action,

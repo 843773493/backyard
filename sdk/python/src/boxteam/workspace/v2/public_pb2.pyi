@@ -2257,23 +2257,25 @@ class NodeDebugNoActionParams(_message.Message):
     def __init__(self) -> None: ...
 
 class NodeDebugSetBreakpointParams(_message.Message):
-    __slots__ = ("path", "line", "column", "condition", "hit_condition", "log_message")
+    __slots__ = ("path", "line", "column", "condition", "hit_condition", "log_message", "enabled")
     PATH_FIELD_NUMBER: _ClassVar[int]
     LINE_FIELD_NUMBER: _ClassVar[int]
     COLUMN_FIELD_NUMBER: _ClassVar[int]
     CONDITION_FIELD_NUMBER: _ClassVar[int]
     HIT_CONDITION_FIELD_NUMBER: _ClassVar[int]
     LOG_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
     path: str
     line: int
     column: int
     condition: str
     hit_condition: int
     log_message: str
-    def __init__(self, path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ...) -> None: ...
+    enabled: bool
+    def __init__(self, path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., enabled: _Optional[bool] = ...) -> None: ...
 
 class NodeDebugUpdateBreakpointParams(_message.Message):
-    __slots__ = ("breakpoint_id", "path", "line", "column", "condition", "hit_condition", "log_message")
+    __slots__ = ("breakpoint_id", "path", "line", "column", "condition", "hit_condition", "log_message", "enabled")
     BREAKPOINT_ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
     LINE_FIELD_NUMBER: _ClassVar[int]
@@ -2281,6 +2283,7 @@ class NodeDebugUpdateBreakpointParams(_message.Message):
     CONDITION_FIELD_NUMBER: _ClassVar[int]
     HIT_CONDITION_FIELD_NUMBER: _ClassVar[int]
     LOG_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
     breakpoint_id: str
     path: str
     line: int
@@ -2288,7 +2291,22 @@ class NodeDebugUpdateBreakpointParams(_message.Message):
     condition: str
     hit_condition: int
     log_message: str
-    def __init__(self, breakpoint_id: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ...) -> None: ...
+    enabled: bool
+    def __init__(self, breakpoint_id: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., enabled: _Optional[bool] = ...) -> None: ...
+
+class NodeDebugBreakpointPatchRequest(_message.Message):
+    __slots__ = ("expected_revision", "source_digest", "add", "update", "remove")
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    ADD_FIELD_NUMBER: _ClassVar[int]
+    UPDATE_FIELD_NUMBER: _ClassVar[int]
+    REMOVE_FIELD_NUMBER: _ClassVar[int]
+    expected_revision: int
+    source_digest: str
+    add: _containers.RepeatedCompositeFieldContainer[NodeDebugSetBreakpointParams]
+    update: _containers.RepeatedCompositeFieldContainer[NodeDebugUpdateBreakpointParams]
+    remove: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, expected_revision: _Optional[int] = ..., source_digest: _Optional[str] = ..., add: _Optional[_Iterable[_Union[NodeDebugSetBreakpointParams, _Mapping]]] = ..., update: _Optional[_Iterable[_Union[NodeDebugUpdateBreakpointParams, _Mapping]]] = ..., remove: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class NodeDebugClearBreakpointParams(_message.Message):
     __slots__ = ("breakpoint_id",)
@@ -2332,7 +2350,7 @@ class NodeDebugActionRequest(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., pause: _Optional[_Union[NodeDebugNoActionParams, _Mapping]] = ..., step_over: _Optional[_Union[NodeDebugNoActionParams, _Mapping]] = ..., step_into: _Optional[_Union[NodeDebugNoActionParams, _Mapping]] = ..., step_out: _Optional[_Union[NodeDebugNoActionParams, _Mapping]] = ..., set_breakpoint: _Optional[_Union[NodeDebugSetBreakpointParams, _Mapping]] = ..., update_breakpoint: _Optional[_Union[NodeDebugUpdateBreakpointParams, _Mapping]] = ..., clear_breakpoint: _Optional[_Union[NodeDebugClearBreakpointParams, _Mapping]] = ..., evaluate: _Optional[_Union[NodeDebugEvaluateParams, _Mapping]] = ..., stop: _Optional[_Union[NodeDebugNoActionParams, _Mapping]] = ..., thread_id: _Optional[str] = ..., **kwargs) -> None: ...
 
 class NodeDebugBreakpointDTO(_message.Message):
-    __slots__ = ("breakpoint_id", "path", "line", "column", "condition", "hit_condition", "log_message", "verified", "actual_line", "original_line", "source_line", "previous_line", "next_line", "source_digest", "relocation_status", "relocation_message", "created_at")
+    __slots__ = ("breakpoint_id", "path", "line", "column", "condition", "hit_condition", "log_message", "verified", "actual_line", "original_line", "source_line", "previous_line", "next_line", "source_digest", "relocation_status", "relocation_message", "created_at", "enabled")
     BREAKPOINT_ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
     LINE_FIELD_NUMBER: _ClassVar[int]
@@ -2350,6 +2368,7 @@ class NodeDebugBreakpointDTO(_message.Message):
     RELOCATION_STATUS_FIELD_NUMBER: _ClassVar[int]
     RELOCATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
     breakpoint_id: str
     path: str
     line: int
@@ -2367,23 +2386,26 @@ class NodeDebugBreakpointDTO(_message.Message):
     relocation_status: str
     relocation_message: str
     created_at: _timestamp_pb2.Timestamp
-    def __init__(self, breakpoint_id: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., verified: _Optional[bool] = ..., actual_line: _Optional[int] = ..., original_line: _Optional[int] = ..., source_line: _Optional[str] = ..., previous_line: _Optional[str] = ..., next_line: _Optional[str] = ..., source_digest: _Optional[str] = ..., relocation_status: _Optional[str] = ..., relocation_message: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    enabled: bool
+    def __init__(self, breakpoint_id: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., verified: _Optional[bool] = ..., actual_line: _Optional[int] = ..., original_line: _Optional[int] = ..., source_line: _Optional[str] = ..., previous_line: _Optional[str] = ..., next_line: _Optional[str] = ..., source_digest: _Optional[str] = ..., relocation_status: _Optional[str] = ..., relocation_message: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., enabled: _Optional[bool] = ...) -> None: ...
 
 class NodeDebugBreakpointRequest(_message.Message):
-    __slots__ = ("path", "line", "column", "condition", "hit_condition", "log_message")
+    __slots__ = ("path", "line", "column", "condition", "hit_condition", "log_message", "enabled")
     PATH_FIELD_NUMBER: _ClassVar[int]
     LINE_FIELD_NUMBER: _ClassVar[int]
     COLUMN_FIELD_NUMBER: _ClassVar[int]
     CONDITION_FIELD_NUMBER: _ClassVar[int]
     HIT_CONDITION_FIELD_NUMBER: _ClassVar[int]
     LOG_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
     path: str
     line: int
     column: int
     condition: str
     hit_condition: int
     log_message: str
-    def __init__(self, path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ...) -> None: ...
+    enabled: bool
+    def __init__(self, path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., enabled: _Optional[bool] = ...) -> None: ...
 
 class NodeDebugCapabilitiesDTO(_message.Message):
     __slots__ = ("enabled", "default_adapter", "supported_adapters", "launch_profiles")
@@ -2482,7 +2504,7 @@ class NodeDebugConfigurationActivateRequest(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class NodeDebugConfigurationBreakpointDTO(_message.Message):
-    __slots__ = ("breakpoint_id", "path", "line", "column", "condition", "hit_condition", "log_message", "original_line", "source_line", "previous_line", "next_line", "source_digest", "relocation_status", "relocation_message", "created_at")
+    __slots__ = ("breakpoint_id", "path", "line", "column", "condition", "hit_condition", "log_message", "original_line", "source_line", "previous_line", "next_line", "source_digest", "relocation_status", "relocation_message", "created_at", "enabled")
     BREAKPOINT_ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
     LINE_FIELD_NUMBER: _ClassVar[int]
@@ -2498,6 +2520,7 @@ class NodeDebugConfigurationBreakpointDTO(_message.Message):
     RELOCATION_STATUS_FIELD_NUMBER: _ClassVar[int]
     RELOCATION_MESSAGE_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
     breakpoint_id: str
     path: str
     line: int
@@ -2513,7 +2536,8 @@ class NodeDebugConfigurationBreakpointDTO(_message.Message):
     relocation_status: str
     relocation_message: str
     created_at: _timestamp_pb2.Timestamp
-    def __init__(self, breakpoint_id: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., original_line: _Optional[int] = ..., source_line: _Optional[str] = ..., previous_line: _Optional[str] = ..., next_line: _Optional[str] = ..., source_digest: _Optional[str] = ..., relocation_status: _Optional[str] = ..., relocation_message: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    enabled: bool
+    def __init__(self, breakpoint_id: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., condition: _Optional[str] = ..., hit_condition: _Optional[int] = ..., log_message: _Optional[str] = ..., original_line: _Optional[int] = ..., source_line: _Optional[str] = ..., previous_line: _Optional[str] = ..., next_line: _Optional[str] = ..., source_digest: _Optional[str] = ..., relocation_status: _Optional[str] = ..., relocation_message: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., enabled: _Optional[bool] = ...) -> None: ...
 
 class NodeDebugConfigurationCopyRequest(_message.Message):
     __slots__ = ("source_session_id", "target_session_id", "name", "activate", "source_thread_id", "target_thread_id")
@@ -2578,6 +2602,22 @@ class NodeDebugConfigurationDTO(_message.Message):
     created_at: _timestamp_pb2.Timestamp
     updated_at: _timestamp_pb2.Timestamp
     def __init__(self, schema_version: _Optional[int] = ..., configuration_id: _Optional[str] = ..., name: _Optional[str] = ..., revision: _Optional[int] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugConfigurationBreakpointDTO, _Mapping]]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class NodeDebugConfigurationDraftRequest(_message.Message):
+    __slots__ = ("name", "script_path", "working_directory", "launch_profile_name", "args", "breakpoints")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    SCRIPT_PATH_FIELD_NUMBER: _ClassVar[int]
+    WORKING_DIRECTORY_FIELD_NUMBER: _ClassVar[int]
+    LAUNCH_PROFILE_NAME_FIELD_NUMBER: _ClassVar[int]
+    ARGS_FIELD_NUMBER: _ClassVar[int]
+    BREAKPOINTS_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    script_path: str
+    working_directory: str
+    launch_profile_name: str
+    args: _containers.RepeatedScalarFieldContainer[str]
+    breakpoints: _containers.RepeatedCompositeFieldContainer[NodeDebugBreakpointRequest]
+    def __init__(self, name: _Optional[str] = ..., script_path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ...) -> None: ...
 
 class NodeDebugConfigurationImportRequest(_message.Message):
     __slots__ = ("session_id", "configuration", "activate", "thread_id")
@@ -2702,7 +2742,7 @@ class NodeDebugStackFrameDTO(_message.Message):
     def __init__(self, call_frame_id: _Optional[str] = ..., function_name: _Optional[str] = ..., url: _Optional[str] = ..., path: _Optional[str] = ..., line: _Optional[int] = ..., column: _Optional[int] = ..., scope_names: _Optional[_Iterable[str]] = ..., variables: _Optional[_Iterable[_Union[NodeDebugVariableDTO, _Mapping]]] = ...) -> None: ...
 
 class NodeDebugStartRequest(_message.Message):
-    __slots__ = ("session_id", "configuration_id", "path", "working_directory", "launch_profile_name", "args", "breakpoints", "thread_id", "debugger_registration_id", "defer_configuration_done")
+    __slots__ = ("session_id", "configuration_id", "path", "working_directory", "launch_profile_name", "args", "breakpoints", "thread_id", "debugger_registration_id")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     CONFIGURATION_ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
@@ -2712,7 +2752,6 @@ class NodeDebugStartRequest(_message.Message):
     BREAKPOINTS_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     DEBUGGER_REGISTRATION_ID_FIELD_NUMBER: _ClassVar[int]
-    DEFER_CONFIGURATION_DONE_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     configuration_id: str
     path: str
@@ -2722,8 +2761,51 @@ class NodeDebugStartRequest(_message.Message):
     breakpoints: _containers.RepeatedCompositeFieldContainer[NodeDebugBreakpointRequest]
     thread_id: str
     debugger_registration_id: str
-    defer_configuration_done: bool
-    def __init__(self, session_id: _Optional[str] = ..., configuration_id: _Optional[str] = ..., path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ..., thread_id: _Optional[str] = ..., debugger_registration_id: _Optional[str] = ..., defer_configuration_done: _Optional[bool] = ...) -> None: ...
+    def __init__(self, session_id: _Optional[str] = ..., configuration_id: _Optional[str] = ..., path: _Optional[str] = ..., working_directory: _Optional[str] = ..., launch_profile_name: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., breakpoints: _Optional[_Iterable[_Union[NodeDebugBreakpointRequest, _Mapping]]] = ..., thread_id: _Optional[str] = ..., debugger_registration_id: _Optional[str] = ...) -> None: ...
+
+class NodeDebugThreadSummaryDTO(_message.Message):
+    __slots__ = ("session_id", "thread_id", "status", "configuration_name", "script_path", "paused_path", "paused_line", "run_id", "error_message")
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    CONFIGURATION_NAME_FIELD_NUMBER: _ClassVar[int]
+    SCRIPT_PATH_FIELD_NUMBER: _ClassVar[int]
+    PAUSED_PATH_FIELD_NUMBER: _ClassVar[int]
+    PAUSED_LINE_FIELD_NUMBER: _ClassVar[int]
+    RUN_ID_FIELD_NUMBER: _ClassVar[int]
+    ERROR_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    session_id: str
+    thread_id: str
+    status: str
+    configuration_name: str
+    script_path: str
+    paused_path: str
+    paused_line: int
+    run_id: str
+    error_message: str
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., status: _Optional[str] = ..., configuration_name: _Optional[str] = ..., script_path: _Optional[str] = ..., paused_path: _Optional[str] = ..., paused_line: _Optional[int] = ..., run_id: _Optional[str] = ..., error_message: _Optional[str] = ...) -> None: ...
+
+class NodeDebugRunReferenceDTO(_message.Message):
+    __slots__ = ("run_id", "configuration_id", "session_id", "thread_id", "debugger_binding", "script_path", "status", "pause_generation", "error_message")
+    RUN_ID_FIELD_NUMBER: _ClassVar[int]
+    CONFIGURATION_ID_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    DEBUGGER_BINDING_FIELD_NUMBER: _ClassVar[int]
+    SCRIPT_PATH_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    PAUSE_GENERATION_FIELD_NUMBER: _ClassVar[int]
+    ERROR_MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    run_id: str
+    configuration_id: str
+    session_id: str
+    thread_id: str
+    debugger_binding: NodeDebugBindingSnapshotDTO
+    script_path: str
+    status: str
+    pause_generation: int
+    error_message: str
+    def __init__(self, run_id: _Optional[str] = ..., configuration_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., debugger_binding: _Optional[_Union[NodeDebugBindingSnapshotDTO, _Mapping]] = ..., script_path: _Optional[str] = ..., status: _Optional[str] = ..., pause_generation: _Optional[int] = ..., error_message: _Optional[str] = ...) -> None: ...
 
 class NodeDebugStateDTO(_message.Message):
     __slots__ = ("session_id", "status", "active_configuration_id", "active_configuration_name", "configurations", "script_path", "working_directory", "launch_profile_name", "args", "pid", "paused_reason", "error_message", "call_stack", "last_stopped_frame", "breakpoints", "output", "last_evaluation", "evaluations", "actions", "configuration_revision", "requires_restart", "source_changed_paths", "thread_id", "run_id", "debugger_binding")

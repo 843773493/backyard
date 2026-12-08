@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
+from itertools import batched, groupby
 from typing import Literal
 
 from app.domain.itemized.hashing import sha256_jcs
@@ -67,6 +68,31 @@ def validate_block_order(connection: sqlite3.Connection) -> None:
         raise RuntimeError(f"context view 成员块为空或逻辑坐标顺序冲突: {invalid[0]}/{invalid[1]}")
 
 
+def require_member_block_hash(block_id: int, digest: str | None, rows: list[tuple]) -> None:
+    if (not rows or any(row[0] != index for index, row in enumerate(rows))
+            or sha256_jcs([list(row[1:]) for row in rows]) != digest):
+        raise ValueError(f"source-mismatch: view member block hash 不一致: {block_id}")
+
+
+def recovery_members_match(connection: sqlite3.Connection, view_id: str) -> bool:
+    """只读新 head 的选集来源，核对成员坐标并判断展示与恢复能否共用成员块。"""
+    cursor = connection.execute(
+        f"SELECT refs.block_ordinal,refs.block_id,block.content_hash,member.member_index,{COLUMNS} "
+        "FROM context_view_item_blocks refs LEFT JOIN context_membership_blocks block USING(block_id) "
+        "LEFT JOIN context_membership_items member USING(block_id) WHERE refs.view_id=? "
+        "ORDER BY refs.block_ordinal,member.member_index", (view_id,),
+    )
+    same = True
+    for (_ordinal, block_id, digest), block in groupby(cursor, key=lambda row: row[:3]):
+        rows = [row[3:] for row in block]
+        require_member_block_hash(block_id, digest, rows)
+        same = same and all(
+            visible == selected == 1 and logical == context
+            for _, _, logical, visible, _, selected, context in rows
+        )
+    return same
+
+
 def store_block(
     connection: sqlite3.Connection, members: list[Member], *,
     database: Literal["main", "frozen"] = "main",
@@ -107,12 +133,24 @@ def replace_members(connection: sqlite3.Connection, view_id: str, members: Itera
         values = [row[field] for row in rows if row[field] is not None]
         if len(values) != len(set(values)):
             raise sqlite3.IntegrityError(f"context_view_items 唯一坐标冲突: {view_id}/{field}")
-    blocks = [store_block(connection, rows[index:index + BLOCK_SIZE]) for index in range(0, len(rows), BLOCK_SIZE)]
     connection.execute("DELETE FROM context_view_item_blocks WHERE view_id=?", (view_id,))
-    connection.executemany(
-        "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
-        ((view_id, index, block) for index, block in enumerate(blocks)),
-    )
+    insert_ordered_members(connection, view_id, rows)
+
+
+def insert_ordered_members(connection: sqlite3.Connection, view_id: str, members: Iterable[Member]) -> None:
+    """写入空 view；调用方保证 item 和 context 坐标唯一，按 logical 坐标供给。"""
+    if not connection.in_transaction:
+        raise RuntimeError("view members 写入必须位于原事务内")
+    previous: int | None = None
+    for index, rows in enumerate(batched(members, BLOCK_SIZE)):
+        for row in rows:
+            if row[1] is None or (previous is not None and row[1] <= previous):
+                raise sqlite3.IntegrityError(f"context_view_items 逻辑坐标冲突: {view_id}")
+            previous = row[1]
+        connection.execute(
+            "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
+            (view_id, index, store_block(connection, list(rows))),
+        )
 
 
 def append_members(connection: sqlite3.Connection, view_id: str, members: Iterable[Member]) -> None:

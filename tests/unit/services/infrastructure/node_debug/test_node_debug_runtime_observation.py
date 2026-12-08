@@ -123,6 +123,22 @@ async def test_plugin_output_is_bounded_and_exit_settles_run(
     ]
 
 
+async def test_signal_from_explicit_stop_does_not_publish_program_failure(tmp_path: Path) -> None:
+    recorder = Recorder()
+    target = runtime(tmp_path, PluginEvents([
+        {"event": "process.exited", "payload": {"exit_code": None, "signal": "SIGTERM"}},
+    ]))
+    target.closing = True
+    target.status = "stopping"
+    events = DebugDelivery()
+    target.dap_subscribers.add(events)
+
+    await observer(recorder).monitor_process(target)
+
+    assert target.status == "stopping" and target.error_message is None
+    assert recorder.phases == [] and events.pending_count == 0
+
+
 @pytest.mark.asyncio
 async def test_lost_plugin_channel_does_not_claim_target_exit(tmp_path: Path) -> None:
     recorder = Recorder()

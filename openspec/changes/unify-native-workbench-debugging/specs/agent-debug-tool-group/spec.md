@@ -129,12 +129,12 @@ evaluate_expression
 
 ### Requirement: Debugging Skill is discoverable and the prompt flow is verifiable
 
-系统 SHALL 在 `resources/skills/debugging/SKILL.md` 提供与原 20 个扩展目标及新增运行发现／选择目标同步的 `tool_name` + `arguments_schema` JSON 契约、通过 `invoke_extension_tool` 调用的方式、面向模型的状态决策流程、并发处理规则和安全边界。该流程 SHALL 指导模型优先读取权威状态、只在必要时追加工具调用，并明确 `invalid_breakpoints` 的出现时机及处理方式；不得要求模型机械重复查询或为取得控制权而重启。E2E 工作区 SHALL 从该产品资源复制 Skill 到 `/.boxteam/skills/debugging/SKILL.md`，不得维护一份会漂移的产品副本。
+系统 SHALL 通过 Developer Tools 插件贡献唯一的 Debugging Skill，源文件为 `plugins/developer-tools/skills/debugging/SKILL.md`。Skill 提供与原 20 个扩展目标及新增运行发现／选择目标同步的 `tool_name` + `arguments_schema` JSON 契约、通过 `invoke_extension_tool` 调用的方式、面向模型的状态决策流程、并发处理规则和安全边界。流程指导模型优先读取权威状态、只在必要时追加工具调用，并明确 `invalid_breakpoints` 的出现时机及处理方式；不得要求模型机械重复查询或为取得控制权而重启。E2E SHALL 使用同一已安装并绑定的产品插件贡献，不复制到工作区建立第二份 Skill。
 
 #### Scenario: Agent reads the debugging Skill before acting
 
 - **WHEN** 用户通过 session message 请求调试 JavaScript 源码
-- **THEN** 提示词驱动测试可以观察到 Agent 先读取 `/.boxteam/skills/debugging/SKILL.md`，再通过 `invoke_extension_tool` 调用 `add_breakpoint`、`start_debugging` 和其他调试目标工具
+- **THEN** 提示词驱动测试可以观察到 Agent 先通过 `skill_load(name=debugging)` 加载已绑定插件的 Skill，再通过 `invoke_extension_tool` 调用 `add_breakpoint`、`start_debugging` 和其他调试目标工具
 
 #### Scenario: Prompt-driven flow reaches a real Node debug session
 

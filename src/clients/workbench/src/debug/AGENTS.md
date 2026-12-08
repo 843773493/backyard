@@ -4,7 +4,7 @@
 
 # 可修改内容
 
-冻结目标的启动动作、原 registry 的贡献投影、WebSocket adapter 和源码 URI 投影。
+Workspace／Thread 方案入口、精确运行的启动／附加／重启、配置断点投影、原 registry 的贡献投影及 DAP 源码映射。会话右栏在本目录只维护 Thread 摘要和原生入口。
 
 # 不可修改内容
 
@@ -12,4 +12,4 @@
 
 # 规范
 
-沿原 AbstractDebugAdapter 和 DebugService 生命周期；首次配置解析前冻结 Thread、插件绑定及版本。普通启动不隐式安装或开启插件，断开界面不代替明确终止。
+沿原 AbstractDebugAdapter 和 DebugService 生命周期。首次异步配置解析前固定实际 Workspace／Thread 目标及所选配置，连接使用后端回执中的 run 与冻结插件绑定。只有显式断点操作写入配置；投影、附加及切换控制焦点不写入断点。普通启动不隐式安装或开启插件，断开界面不代替明确终止。

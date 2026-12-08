@@ -199,6 +199,13 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
     open_path, copyfile = Path.open, shutil.copyfile
     sqlite_snapshot = source_snapshot.copy_live_sqlite_snapshot
     connect = storage._connect
+    catalog = case.container.session_service.path_resolver.catalog_store
+    reserve_creation = catalog.create_or_get_creation_record
+    creation_reservations: Counter[str] = Counter()
+
+    def observe_creation_reservation(**kwargs):
+        creation_reservations[stage] += 1
+        return reserve_creation(**kwargs)
 
     def observe_connect(thread_id, checkpoint_ns, *, session_id, **kwargs):
         connection = connect(thread_id, checkpoint_ns, session_id=session_id, **kwargs)
@@ -254,6 +261,7 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
         patch.setattr(shutil, "copyfile", observe_copyfile)
         patch.setattr(source_snapshot, "copy_live_sqlite_snapshot", observe_sqlite_snapshot)
         patch.setattr(storage, "_connect", observe_connect)
+        patch.setattr(catalog, "create_or_get_creation_record", observe_creation_reservation)
         for size in (0, 2048):
             if size:
                 _add_unrelated_history(source_root, source_point["source_view_id"], anchor, size)
@@ -287,6 +295,7 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
 
     for entry in durable:
         result = entry["result"]
+        assert creation_reservations[entry["stage"]] == 1, creation_reservations
         assert result["anchor_item_id"] == anchor
         target_session, target_thread = result["session"]["session_id"], result["thread_id"]
         assert result["session"]["parent_session_id"] == session
@@ -309,6 +318,7 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
         "unrelated_item_reads": tail_reads, "whole_source_jsonl_copies": whole_jsonl_copies,
         "source_sqlite_snapshots": database_copies, "noise_detail_reads": noise_detail_reads,
         "source_buffered_reads": source_buffered_reads,
+        "target_creation_reservations": dict(creation_reservations),
     }
     case.write_actual("prefix-fork-source-io", measured)
     assert not (tail_reads or whole_jsonl_copies or database_copies or noise_detail_reads or source_buffered_reads), measured

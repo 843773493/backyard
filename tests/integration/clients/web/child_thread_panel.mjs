@@ -274,7 +274,7 @@ try {
     if (response.status === 200) {
       const observed = { url: () => request.url };
       if (streamKind(observed)) streamResponses.push(observed);
-      if (new URL(request.url).pathname === "/api/v1/debug/node/events") debugSubscriptions.push(request);
+      if (new URL(request.url).pathname === "/api/v1/debug/node/summary-events") debugSubscriptions.push(request);
     }
   }, data(request, frame) {
     if (request.path.includes("/transcript/events") && frame.event === "stream.completed" && threadOwner
@@ -398,8 +398,9 @@ try {
   await debugTab.click();
   await waitUntil(childDebugSubscription, "子 Thread 调试状态的精确实时订阅");
   await expect(debugTab).toHaveAttribute("aria-selected", "true");
-  const debugOwner = childThread.locator(".debug-workbench-header").filter({ hasText: `调试 owner: ${childThreadId}` });
-  await debugOwner.waitFor({ state: "visible", timeout: 30_000 });
+  const debugOwner = childThread.getByRole("region", { name: "Node 源码调试" });
+  await expect(debugOwner.getByRole("status")).toContainText("未启动", { timeout: 30_000 });
+  await expect(debugOwner.getByRole("button", { name: "在运行和调试中打开" })).toBeVisible();
   result.navigation = {
     selectedThreadId: new URL(childDebugSubscription().url).searchParams.get("thread_id"),
     debugOwnerVisible: true,

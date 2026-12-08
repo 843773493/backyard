@@ -1,3 +1,4 @@
+import { verifyRuntimeControlToken } from "@boxteam/plugin-sdk/control";
 import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
 import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
@@ -8,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { stripVTControlCharacters } from "node:util";
-import { WebSocket, WebSocketServer } from "ws";
+import { createWebSocketStream, WebSocket, WebSocketServer } from "ws";
 import { BrowserFrameFlow } from "./transport/browserFrameFlow.js";
 import {
   BrowserManager,
@@ -140,13 +141,60 @@ function requestActor(request) {
   return actor || "user:http";
 }
 
-async function runHttpOperation(request, browser, action, callback, { visible = true, queued = true } = {}) {
+const activityActions = new Set([
+  "read", "navigate:url", "navigate:reload", "navigate:back", "navigate:forward",
+  "navigate:new_tab", "navigate:activate_tab", "navigate:close_tab", "click", "hover", "type", "drag",
+  "dialog", "screenshot", "run", "open-html", "recording", "agent-lock", "start", "close", "delete",
+  "capture-screenshot", "selectElement", "selectFiles", "command:goto", "command:reload",
+  "command:back", "command:forward", "command:newPage", "command:activatePage", "command:closePage",
+]);
+
+function activityFacts(browser, action, entry, request) {
+  if (!browser.persistent || !activityActions.has(action)) return undefined;
+  let source = { kind: "user" };
+  if (request && isAgentRequest(request)) {
+    const raw = request.headers["x-boxteam-browser-activity"];
+    if (typeof raw !== "string" || raw.length > 2048) throw new Error("持久 Browser 操作缺少实际 Agent 执行身份");
+    const facts = JSON.parse(Buffer.from(raw, "base64url").toString());
+    source = { kind: "agent" };
+    for (const key of ["agent_id", "execution_id", "session_id", "thread_id"]) {
+      if (typeof facts[key] !== "string" || !facts[key] || facts[key].length > 256) {
+        throw new Error("持久 Browser Agent 执行身份不完整");
+      }
+      source[key] = facts[key];
+    }
+  }
+  return { action, source, pageId: entry?.pageId, generation: browser.chromiumInstanceGeneration };
+}
+
+async function runHttpOperation(request, browser, action, callback, { visible = true, queued = true, target } = {}) {
   try {
     if (!["close", "delete"].includes(action)) browser.assertReconciled();
     assertAgentAccessAllowed(request, browser);
-    const result = queued
-      ? await browser.enqueueOperation({ actor: requestActor(request), action, visible }, callback)
-      : await callback();
+    const entry = browser.persistent && target ? browser.requireTab(target.tab_id, target.runtime_generation) : undefined;
+    const execute = () => {
+      if (entry) browser.requireTab(entry.pageId, target.runtime_generation);
+      return callback(entry);
+    };
+    const actor = requestActor(request);
+    const activity = activityFacts(browser, action, entry, request);
+    let result;
+    if (queued) {
+      result = await browser.enqueueOperation({ actor, action, visible, activity }, execute);
+    } else if (activity) {
+      const operation = browser.operationQueue.createOperation({ actor, action, visible: false });
+      await browser.operationQueue.beginActivity(operation, activity);
+      try {
+        result = await execute();
+      } catch (error) {
+        await browser.operationQueue.finish({ ...operation, status: "failed", completed_at: new Date().toISOString() }, false,
+          browser.snapshot().reconciliation_status === "verified" ? "failed" : "unknown");
+        throw error;
+      }
+      await browser.operationQueue.finish({ ...operation, status: "completed", completed_at: new Date().toISOString() }, false);
+    } else {
+      result = await execute();
+    }
     return { ...result, browser: browser.snapshot() };
   } catch (error) {
     error.browser = browser.snapshot();
@@ -236,6 +284,7 @@ async function main() {
   const readJson = createJsonRequestReader(workspaceLogger);
   const manager = new BrowserManager({ workspaceRoot, workspaceId });
   await manager.init();
+  const observations = new Set();
   manager.startArtifactPrune();
   manager.startResourceGovernor({
     policy: {
@@ -276,13 +325,20 @@ async function main() {
         return;
       }
       const businessPath = pathname.slice("/services/http".length);
+      verifyRuntimeControlToken(request.headers["x-local-token"], plugin.token);
       requestWorkspace(request, url, workspaceId);
       const artifactRequest = /^\/api\/browsers\/[^/]+\/(downloads|screenshots)\/[^/]+$/.test(businessPath);
       if (!artifactRequest) requireOwner(request);
+      if (request.method === "GET" && businessPath === "/api/browsers/events") {
+        const close = manager.observe(response);
+        observations.add(close);
+        response.once("close", () => observations.delete(close));
+        return;
+      }
 
       if (request.method === "GET" && businessPath === "/api/browsers") {
         sendJson(response, 200, {
-          data: manager.list(),
+          data: manager.list(url.searchParams.getAll("resource_id")),
         });
         return;
       }
@@ -294,6 +350,7 @@ async function main() {
           browserId: payload.browser_id,
           ownerRevision: payload.owner_revision,
           title: payload.title,
+          persistent: payload.persistent === true,
           url: payload.url,
           viewport: payload.viewport,
           deviceProfile: payload.device_profile,
@@ -330,6 +387,13 @@ async function main() {
           sendJson(response, 200, { data: manager.get(browserId).snapshot() });
           return;
         }
+        if (request.method === "POST" && action === "start") {
+          const browser = manager.get(browserId);
+          sendJson(response, 200, { data: await runHttpOperation(
+            request, browser, action, () => manager.reopenPersistent(browserId), { queued: false },
+          ) });
+          return;
+        }
         if (request.method === "POST" && action === "owner-revision") {
           const payload = await readJson(request);
           if (typeof payload.for_stop !== "boolean") {
@@ -356,10 +420,11 @@ async function main() {
 
         if (request.method === "POST" && action === "recording") {
           const browser = manager.get(browserId);
-          const { command, max_bytes } = await readJson(request);
+          const payload = await readJson(request);
+          const { command, max_bytes } = payload;
           if (isAgentRequest(request)) throw new Error("录制仅供工作区用户操作");
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, action, () => browser.controlRecording(command, max_bytes), { visible: false }),
+            data: await runHttpOperation(request, browser, action, entry => browser.controlRecording(command, max_bytes, entry), { visible: false, target: command === "start" ? payload : undefined }),
           });
           return;
         }
@@ -368,7 +433,7 @@ async function main() {
           const payload = await readJson(request);
           if (isAgentRequest(request)) throw new Error("工作区 HTML 预览仅供用户操作");
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, action, () => browser.openHtml(payload)),
+            data: await runHttpOperation(request, browser, action, entry => browser.openHtml(payload, entry), { target: payload }),
           });
           return;
         }
@@ -380,8 +445,8 @@ async function main() {
               request,
               browser,
               "read",
-              () => browser.readSummary(),
-              { visible: false },
+              entry => browser.readSummary(undefined, entry),
+              { visible: false, target: Object.fromEntries(url.searchParams) },
             ),
           });
           return;
@@ -453,19 +518,21 @@ async function main() {
               request,
               browser,
               `navigate:${payload.type || "url"}`,
-              () => {
+              entry => {
                 const type = payload.type || "url";
                 if (type === "new_tab") {
                   return browser.createPage(payload.url);
                 }
                 if (type === "activate_tab") {
-                  return browser.activatePage(payload.tab_id);
+                  return browser.persistent
+                    ? browser.viewSnapshot(browser.snapshot(), entry.pageId) : browser.activatePage(payload.tab_id);
                 }
                 if (type === "close_tab") {
                   return browser.closePage(payload.tab_id);
                 }
-                return browser.navigate(type, payload.url);
+                return browser.navigate(type, payload.url, entry);
               },
+              { target: payload.type === "new_tab" ? undefined : payload },
             ),
           });
           return;
@@ -475,7 +542,7 @@ async function main() {
           const browser = manager.get(browserId);
           const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "click", () => browser.click(payload)),
+            data: await runHttpOperation(request, browser, "click", entry => browser.click(payload, entry), { target: payload }),
           });
           return;
         }
@@ -484,7 +551,7 @@ async function main() {
           const browser = manager.get(browserId);
           const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "hover", () => browser.hover(payload)),
+            data: await runHttpOperation(request, browser, "hover", entry => browser.hover(payload, entry), { target: payload }),
           });
           return;
         }
@@ -493,7 +560,7 @@ async function main() {
           const browser = manager.get(browserId);
           const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "type", () => browser.typeInPage(payload)),
+            data: await runHttpOperation(request, browser, "type", entry => browser.typeInPage(payload, entry), { target: payload }),
           });
           return;
         }
@@ -502,7 +569,7 @@ async function main() {
           const browser = manager.get(browserId);
           const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "drag", () => browser.drag(payload)),
+            data: await runHttpOperation(request, browser, "drag", entry => browser.drag(payload, entry), { target: payload }),
           });
           return;
         }
@@ -511,7 +578,7 @@ async function main() {
           const browser = manager.get(browserId);
           const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "dialog", () => browser.handleDialog(payload)),
+            data: await runHttpOperation(request, browser, "dialog", entry => browser.handleDialog(payload, entry), { target: payload }),
           });
           return;
         }
@@ -520,7 +587,7 @@ async function main() {
           const browser = manager.get(browserId);
           const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "screenshot", () => browser.screenshot(payload)),
+            data: await runHttpOperation(request, browser, "screenshot", entry => browser.screenshot(payload, undefined, entry), { target: payload }),
           });
           return;
         }
@@ -529,7 +596,7 @@ async function main() {
           const browser = manager.get(browserId);
           const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "run", () => browser.runPlaywrightCode(payload)),
+            data: await runHttpOperation(request, browser, "run", entry => browser.runPlaywrightCode(payload, entry), { target: payload }),
           });
           return;
         }
@@ -639,11 +706,43 @@ async function main() {
   });
   wss.on("connection", (socket, request) => {
     const client = wsClient(socket);
+    const url = new URL(request.url, "http://127.0.0.1");
     try {
-      requestWorkspace(request, new URL(request.url, "http://127.0.0.1"), workspaceId);
+      requestWorkspace(request, url, workspaceId);
     } catch (error) {
       client.sendJson({ type: "error", message: error.message });
       socket.close(1008, error.message.slice(0, 120));
+      return;
+    }
+    if (url.searchParams.get("presentation") === "native") {
+      // 和网页 attach 消费同一份后端一次性授权，并登记到同一撤权集合。
+      const deadline = setTimeout(() => socket.close(1008, "Browser attach required"), 5000);
+      socket.once("close", () => clearTimeout(deadline));
+      socket.once("message", raw => {
+        clearTimeout(deadline);
+        try {
+          const message = parseClientMessage(raw);
+          if (message.type !== "attach") throw new Error("完整窗口必须先附着已授权的资源");
+          const browser = manager.get(message.browserId);
+          const grant = manager.consumeTransportGrant(browser.id, message.grantToken);
+          if (!browser.persistent || !browser.nativeWindow || browser.status !== "running" || browser.closingRequested) {
+            throw new Error("完整窗口不在运行状态");
+          }
+          browser.transports.set(client, grant);
+          socket.once("close", () => browser.transports.delete(client));
+          browser.assertTransport(client);
+          const wire = browser.nativeWindow.connect();
+          const stream = createWebSocketStream(socket);
+          wire.on("error", () => socket.close(1011, "Native display connection failed"));
+          wire.on("close", () => socket.close(1011, "Native display disconnected"));
+          stream.on("error", () => wire.destroy());
+          stream.on("close", () => wire.destroy());
+          wire.pipe(stream).pipe(wire);
+        } catch (error) {
+          logger.warn("完整窗口附着被拒绝", { workspace_id: workspaceId, reason: error.message });
+          socket.close(1008, "Native browser attach rejected");
+        }
+      });
       return;
     }
     let attachedBrowser = null;
@@ -653,14 +752,19 @@ async function main() {
     // 撤销后的事件只丢弃旧连接输出；输入仍由 assertTransport 明确拒绝。
     const canSend = () => attachedBrowser?.transportAuthorized(client) === true;
     const connectionState = (state) => ({
-      ...state, controls_viewport: attachedBrowser?.viewportController() === client,
+      ...Object.fromEntries(Object.entries(attachedBrowser?.viewSnapshot(state, client.pageId, client.runtimeGeneration) ?? state)
+        .filter(([key]) => key !== "recent_activity")),
+      controls_viewport: attachedBrowser?.viewportController() === client,
     });
-    const onFrame = (frame) => { if (canSend()) client.sendFrame(frame); };
+    const onFrame = (frame) => {
+      if (canSend() && (!attachedBrowser.persistent || frame.pageId === client.pageId)) client.sendFrame(frame);
+    };
     const onState = (state) => {
       if (canSend()) client.sendJson({ type: "state", browserId: state.browser_id, state: connectionState(state) });
     };
     const onParticipantPointer = (pointer) => {
-      if (canSend() && pointer.participantId !== client.participantId) {
+      if (canSend() && pointer.participantId !== client.participantId
+        && (!attachedBrowser.persistent || pointer.pageId === client.pageId)) {
         client.sendJson({
           type: "participantPointer",
           browserId: attachedBrowser?.id,
@@ -687,7 +791,7 @@ async function main() {
     }
 
     async function runUserOperation(
-      message, action, callback, { visible = true, interactive = false } = {},
+      message, action, callback, { visible = true, interactive = false, scoped = true } = {},
     ) {
       const browser = attachedBrowser;
       if (!browser || message.browserId !== browser.id) throw new Error("Browser 消息与已授权连接不一致");
@@ -696,9 +800,17 @@ async function main() {
         actor: `user:${client.participantId}`, action, visible,
         transportOwnerRevision: browser.transports.get(client).transportOwnerRevision,
       };
+      const generation = message.runtimeGeneration;
+      const targetId = message.targetTabId;
+      const entry = browser.persistent && scoped ? browser.requireTab(targetId, generation) : undefined;
+      operation.activity = activityFacts(browser, action, entry);
+      const dispatch = () => {
+        if (entry) browser.requireTab(entry.pageId, generation);
+        return callback(entry);
+      };
       const result = interactive
-        ? await browser.runInteractiveOperation(operation, callback)
-        : await browser.enqueueOperation(operation, callback);
+        ? await browser.runInteractiveOperation(operation, dispatch)
+        : await browser.enqueueOperation(operation, dispatch);
       browser.assertTransport(client);
       if (message.clientOperationId) {
         client.sendJson({
@@ -722,7 +834,7 @@ async function main() {
         browser.on("participant-pointer", onParticipantPointer);
         const output = await browser.runInteractiveOperation({
           actor: `user:${client.participantId}`, action: "attach", transportOwnerRevision: grant.transportOwnerRevision,
-        }, () => browser.attachClient(client));
+        }, () => browser.attachClient(client, url.searchParams.get("tab_id"), url.searchParams.get("runtime_generation")));
         browser.assertTransport(client);
         client.sendJson({ type: "attached", browserId: browser.id, state: connectionState(output) });
         browser.on("frame", onFrame);
@@ -743,7 +855,7 @@ async function main() {
         await runUserOperation(
           message,
           `pointer:${message.action}`,
-          () => browser.dispatchPointer(message),
+          entry => browser.dispatchPointer(message, entry),
           { visible: false, interactive: true },
         );
         browser.emit("participant-pointer", {
@@ -751,6 +863,7 @@ async function main() {
           x: message.x,
           y: message.y,
           action: message.action,
+          pageId: message.targetTabId,
         });
         return;
       }
@@ -758,7 +871,7 @@ async function main() {
         await runUserOperation(
           message,
           `key:${message.action}`,
-          () => browser.dispatchKey(message),
+          entry => browser.dispatchKey(message, entry),
           { visible: false, interactive: true },
         );
         return;
@@ -767,23 +880,23 @@ async function main() {
         await runUserOperation(
           message,
           "insertText",
-          () => browser.insertText(message.text),
+          entry => browser.insertText(message.text, entry),
           { visible: false, interactive: true },
         );
         return;
       }
       if (message.type === "handleDialog") {
-        await runUserOperation(message, "dialog", () => browser.handleDialog({
+        await runUserOperation(message, "dialog", entry => browser.handleDialog({
             acceptModal: message.accept,
             promptText: message.promptText,
-          }));
+          }, entry));
         return;
       }
       if (message.type === "selectFiles") {
         await runUserOperation(
           message,
           "selectFiles",
-          () => browser.handleDialog({ filePayloads: message.files }),
+          entry => browser.handleDialog({ filePayloads: message.files }, entry),
         );
         return;
       }
@@ -791,7 +904,7 @@ async function main() {
         const output = await runUserOperation(
           message,
           "readClipboard",
-          () => browser.readClipboardText(),
+          entry => browser.readClipboardText(entry),
           { visible: false, interactive: true },
         );
         client.sendJson({
@@ -805,10 +918,10 @@ async function main() {
         const output = await runUserOperation(
           message,
           message.type,
-          () => browser.inspectElement({
+          entry => browser.inspectElement({
             x: Number(message.x),
             y: Number(message.y),
-          }),
+          }, entry),
           { visible: false, interactive: true },
         );
         const element = Object.hasOwn(output, "result")
@@ -867,7 +980,7 @@ async function main() {
         const output = await runUserOperation(
           message,
           "debug-snapshot",
-          () => browser.debugSnapshot(),
+          entry => browser.debugSnapshot(entry),
           { visible: false, interactive: true },
         );
         const data = Object.hasOwn(output, "result")
@@ -886,7 +999,7 @@ async function main() {
         const output = await runUserOperation(
           message,
           "capture-screenshot",
-          async () => ({ result: await browser.saveDisplayScreenshot(displayFrame) }),
+          async entry => ({ result: await browser.saveDisplayScreenshot(displayFrame, entry) }),
           { visible: false, interactive: true },
         );
         client.sendJson({
@@ -897,28 +1010,30 @@ async function main() {
         return;
       }
       if (message.type === "command") {
-        const state = await runUserOperation(message, `command:${message.name}`, () => {
+        const state = await runUserOperation(message, `command:${message.name}`, async entry => {
           if (message.name === "stop") {
-            return browser.stopLoading();
+            return browser.stopLoading(entry);
           }
           if (message.name === "newPage") {
-            return browser.createPage(message.url);
+            const result = await browser.createPage(message.url);
+            if (browser.persistent) await browser.selectClientPage(client, result.created_page_id, browser.chromiumInstanceGeneration);
+            return result;
           }
           if (message.name === "activatePage") {
-            return browser.activatePage(message.pageId);
+            return browser.persistent ? browser.selectClientPage(client, entry.pageId, message.runtimeGeneration) : browser.activatePage(message.pageId);
           }
           if (message.name === "closePage") {
             return browser.closePage(message.pageId);
           }
           if (message.name === "find") {
-            return browser.findText(message.query, message.backwards === true);
+            return browser.findText(message.query, message.backwards === true, entry);
           }
           if (message.name === "clearNetwork") {
-            return browser.clearNetworkRequests();
+            return browser.clearNetworkRequests(entry);
           }
-          return browser.navigate(message.name === "goto" ? "url" : message.name, message.url);
-        });
-        client.sendJson({ type: "commandResult", browserId: browser.id, output: "命令已完成", state });
+          return browser.navigate(message.name === "goto" ? "url" : message.name, message.url, entry);
+        }, { scoped: message.name !== "newPage" });
+        client.sendJson({ type: "commandResult", browserId: browser.id, output: "命令已完成", state: connectionState(state) });
         return;
       }
       throw new Error(`未知 WebSocket 消息类型: ${message.type}`);
@@ -931,7 +1046,7 @@ async function main() {
       workspaceLogger.error(
         `[browser-backend] WebSocket 操作失败: browser_id=${attachedBrowser?.id || message.browserId || "unknown"} participant_id=${client.participantId} type=${message.type} command=${message.name || "-"}\n${detail}`,
       );
-      const visibleMessage = attachedBrowser?.snapshot().navigation_error?.message
+      const visibleMessage = (attachedBrowser && connectionState(attachedBrowser.snapshot()).navigation_error?.message)
         || (error instanceof Error ? error.message : String(error));
       client.sendJson({
         type: "error",
@@ -1048,6 +1163,7 @@ async function main() {
     }
     try {
       await manager.shutdown(reason);
+      for (const close of observations) close();
     } catch (shutdownError) {
       workspaceLogger.error(
         hasFatalError ? "[browser-backend] 致命错误后的关闭检查点失败:"

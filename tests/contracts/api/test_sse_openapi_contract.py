@@ -62,6 +62,8 @@ def test_sse_endpoints_publish_event_contracts() -> None:
     for path, event, model in [
         ("/session-catalog/snapshot/events", "session_navigation", "NavigationSnapshotDTO"),
         ("/resources/events", "resources_changed", "WorkspaceResourceChangesDTO"),
+        ("/debug/node/summary-events", "state", "NodeDebugThreadSummaryDTO"),
+        ("/debug/node/configuration-events", "configuration", "NodeDebugConfigurationDTO"),
     ]:
         response = paths["/api/v1/workspaces/{workspace_id}" + path]["get"]["responses"]["200"]
         assert response["x-realtime-events"][event]["$ref"] == "#/components/schemas/" + model
@@ -100,7 +102,9 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
         "ThreadSelectionDTO", "ThreadCompactionStatusDTO", "ExecutionSteerReceiptDTO",
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
-        "NodeDebugStateDTO", "ToolTestRunDTO", "ToolTestUnconfirmedDTO",
+        "NodeDebugStateDTO", "NodeDebugThreadSummaryDTO", "NodeDebugConfigurationDTO",
+        "ToolTestRunDTO", "ToolTestUnconfirmedDTO",
+        "TranscriptPositionDTO", "TranscriptSettledDTO", "WorkspaceCopyProgress",
     }
 
     runtime_schema_path = (

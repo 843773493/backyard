@@ -18,7 +18,6 @@ api/
 ├── http.test.ts                    HTTP 请求和响应契约
 ├── requestBarrier.test.ts           Gateway 屏障契约
 ├── workspace*.test.ts               工作区 API 契约测试
-├── nodeDebug.test.ts                Node 调试 API 契约测试
 ├── gateway/
 │   └── sessionConnections.ts       Gateway 会话连接请求
 ├── session/

@@ -8,6 +8,8 @@ from app.schemas.internal_v2.node_debug import (
     ExtensionCatalogBindingAuditDTO,
     NodeDebugActionRecordDTO,
     NodeDebugStateDTO,
+    NodeDebugWorkspaceActionRecordDTO,
+    NodeDebugWorkspaceStateDTO,
 )
 from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
 
@@ -63,75 +65,79 @@ def append_runtime_debug_action(
     result: Literal["success", "error"] = "success",
     max_actions: int,
 ) -> None:
-    append_pending_debug_action(
-        runtime.actions,
-        session_id=runtime.session_id,
-        thread_id=runtime.thread_id,
-        action=action,
-        message=message,
-        actor=actor,
-        tool_name=tool_name,
-        tool_call_id=tool_call_id,
-        extension_catalog_binding=extension_catalog_binding,
-        result=result,
-        max_actions=max_actions,
-    )
+    fields = {
+        "action_id": create_prefixed_id("node-debug-action"),
+        "created_at": datetime.now(UTC),
+        "action": action,
+        "message": message,
+        "actor": actor,
+        "tool_name": tool_name,
+        "tool_call_id": tool_call_id,
+        "extension_catalog_binding": extension_catalog_binding,
+        "result": result,
+    }
+    if runtime.session_id is None:
+        record = NodeDebugWorkspaceActionRecordDTO(configuration_id=runtime.configuration_id, **fields)
+    else:
+        record = NodeDebugActionRecordDTO(session_id=runtime.session_id, thread_id=runtime.thread_id, **fields)
+    runtime.actions.append(record)
+    del runtime.actions[:-max_actions]
 
 
 def build_node_debug_snapshot(
     runtime: NodeDebugRuntime,
     registry: NodeDebugConfigurationRegistry,
 ) -> NodeDebugStateDTO:
-    process_id = runtime.target_pid
+    session_id, thread_id = runtime.session_id, runtime.thread_id
+    fields = _runtime_snapshot_fields(runtime)
     return NodeDebugStateDTO(
-        session_id=runtime.session_id,
-        # 运行状态必须携带实际 thread 归属；child thread 的状态不能伪装成 main。
-        thread_id=runtime.thread_id,
-        run_id=runtime.run_id,
-        debugger_binding=runtime.debugger_binding,
-        status=runtime.status,
-        active_configuration_id=runtime.configuration_id,
-        active_configuration_name=registry.active_name(
-            runtime.session_id, runtime.thread_id
-        ),
-        configurations=registry.summaries(runtime.session_id, runtime.thread_id),
-        script_path=runtime.relative_script_path,
-        working_directory=(
+        **fields,
+        session_id=session_id, thread_id=thread_id,
+        active_configuration_name=registry.active_name(session_id, thread_id),
+        configurations=registry.summaries(session_id, thread_id),
+        actions=[action.model_copy(deep=True) for action in runtime.actions if isinstance(action, NodeDebugActionRecordDTO)],
+        configuration_revision=registry.active_revision(session_id, thread_id),
+    )
+
+
+def build_workspace_debug_snapshot(
+    runtime: NodeDebugRuntime, registry: NodeDebugConfigurationRegistry,
+) -> NodeDebugWorkspaceStateDTO:
+    configuration = registry.get(None, None, runtime.configuration_id)
+    return NodeDebugWorkspaceStateDTO(
+        **_runtime_snapshot_fields(runtime),
+        active_configuration_name=configuration.name, configuration_revision=configuration.revision,
+        actions=[action.model_copy(deep=True) for action in runtime.actions if isinstance(action, NodeDebugWorkspaceActionRecordDTO)],
+    )
+
+
+def _runtime_snapshot_fields(runtime: NodeDebugRuntime) -> dict[str, object]:
+    return {
+        "run_id": runtime.run_id,
+        "debugger_binding": runtime.debugger_binding,
+        "status": runtime.status,
+        "active_configuration_id": runtime.configuration_id,
+        "script_path": runtime.relative_script_path,
+        "working_directory": (
             str(runtime.working_directory.relative_to(runtime.workspace_root))
-            if runtime.working_directory != runtime.workspace_root
+            if runtime.working_directory != runtime.workspace_root and runtime.working_directory is not None
             else ""
         ),
-        launch_profile_name=runtime.launch_profile_name,
-        args=list(runtime.args),
-        pid=process_id,
-        paused_reason=runtime.paused_reason,
-        error_message=runtime.error_message,
-        call_stack=[frame.model_copy(deep=True) for frame in runtime.call_stack],
-        last_stopped_frame=(
-            runtime.last_stopped_frame.model_copy(deep=True)
-            if runtime.last_stopped_frame is not None
-            else None
-        ),
-        breakpoints=[
-            breakpoint.model_copy(deep=True)
-            for breakpoint in runtime.breakpoints.values()
-        ],
-        output=list(runtime.output),
-        last_evaluation=(
-            runtime.last_evaluation.model_copy(deep=True)
-            if runtime.last_evaluation is not None
-            else None
-        ),
-        evaluations=[
-            evaluation.model_copy(deep=True) for evaluation in runtime.evaluations
-        ],
-        actions=[action.model_copy(deep=True) for action in runtime.actions],
-        configuration_revision=registry.active_revision(
-            runtime.session_id, runtime.thread_id
-        ),
-        requires_restart=runtime.requires_restart,
-        source_changed_paths=sorted(runtime.source_changed_paths),
-    )
+        "launch_profile_name": runtime.launch_profile_name,
+        "args": list(runtime.args),
+        "pid": runtime.target_pid,
+        "paused_reason": runtime.paused_reason,
+        "error_message": runtime.error_message,
+        "call_stack": [frame.model_copy(deep=True) for frame in runtime.call_stack],
+        "last_stopped_frame": runtime.last_stopped_frame,
+        "breakpoints": [point.model_copy(deep=True) for point in runtime.breakpoints.values()],
+        "output": list(runtime.output),
+        "last_evaluation": runtime.last_evaluation,
+        "evaluations": list(runtime.evaluations),
+        "requires_restart": runtime.requires_restart,
+        "source_changed_paths": sorted(runtime.source_changed_paths),
+    }
+
 
 
 __all__ = [

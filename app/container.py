@@ -1001,7 +1001,9 @@ def _build_app_container(
         workspace_id=workspace_id,
         file_paths=workspace_service.file_paths,
         config_service=config_service,
-        session_store=NodeDebugSessionStore(session_path_resolver),
+        session_store=NodeDebugSessionStore(
+            session_path_resolver, workspace_debug_directory=resolved_boxteam_root / "debug" / "node",
+        ),
         session_admission=NodeDebugSessionAdmission(
             session_service=session_service,
             path_resolver=session_path_resolver,

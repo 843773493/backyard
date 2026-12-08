@@ -140,23 +140,25 @@ async def test_dap_receives_exit_published_during_websocket_handshake(
     runtime = runtimes[0]
     binding = node_debug_binding_snapshot()
     runtime.debugger_binding = binding
+    runtime.configuration_done = True
     service._runtimes[_OWNER] = runtime
     monkeypatch.setattr(service, "_workspace_id", binding.workspace_id)
     monkeypatch.setattr(node_debug, "verify_local_token", lambda _token: None)
     frames: list[dict[str, object]] = []
     terminated = asyncio.Event()
     connected = False
-    initialized = False
+    commands = iter(["initialize", "attach", "configurationDone"])
+    seq = 0
 
     async def receive() -> dict:
-        nonlocal connected, initialized
+        nonlocal connected, seq
         if not connected:
             connected = True
             return {"type": "websocket.connect"}
-        if not initialized:
-            initialized = True
-            await asyncio.sleep(0)  # 先给已登记的终态投递一次运行机会。
-            return {"type": "websocket.receive", "text": '{"seq":1,"type":"request","command":"initialize"}'}
+        command = next(commands, None)
+        if command is not None:
+            seq += 1
+            return {"type": "websocket.receive", "text": json.dumps({"seq": seq, "type": "request", "command": command})}
         await terminated.wait()
         return {"type": "websocket.disconnect", "code": 1000}
 
@@ -179,7 +181,8 @@ async def test_dap_receives_exit_published_during_websocket_handshake(
     async with asyncio.timeout(2):
         await node_debug.node_debug_dap(socket, runtime.run_id, service)
     assert [(frame["type"], frame.get("event") or frame.get("command")) for frame in frames] == [
-        ("response", "initialize"), ("event", "exited"), ("event", "terminated"),
+        ("response", "initialize"), ("response", "attach"), ("event", "initialized"),
+        ("response", "configurationDone"), ("event", "exited"), ("event", "terminated"),
     ]
     assert frames[0]["success"] is True
     assert not runtime.dap_subscribers

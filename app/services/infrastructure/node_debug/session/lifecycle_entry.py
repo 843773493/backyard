@@ -29,7 +29,7 @@ if TYPE_CHECKING:
         NodeDebugSessionStore,
     )
     from app.services.infrastructure.node_debug.session.thread_owner import (
-        NodeDebugOwner,
+        NodeDebugRunOwner,
     )
 
 logger = logging.getLogger(__name__)
@@ -40,17 +40,17 @@ class NodeDebugLifecycleEntryMixin:
     """关停/排空入口链路的方法族（由 NodeDebugService 继承）。"""
 
     _session_store: NodeDebugSessionStore | None
-    _runtimes: dict[NodeDebugOwner, NodeDebugRuntime]
+    _runtimes: dict[NodeDebugRunOwner, NodeDebugRuntime]
     _runtimes_lock: asyncio.Lock
     _lifecycle: NodeDebugProcessLifecycle
     _claim_runtime: NodeDebugClaimRuntime
     _session_state: NodeDebugSessionState
     _closing: bool
-    _admitted_operations: dict[NodeDebugOwner, set[asyncio.Future[None]]]
-    _close_tasks: dict[NodeDebugOwner, asyncio.Task[None]]
+    _admitted_operations: dict[NodeDebugRunOwner, set[asyncio.Future[None]]]
+    _close_tasks: dict[NodeDebugRunOwner, asyncio.Task[None]]
 
     if TYPE_CHECKING:
-        def _owner_lock(self, owner: NodeDebugOwner) -> asyncio.Lock: ...
+        def _owner_lock(self, owner: NodeDebugRunOwner) -> asyncio.Lock: ...
 
     async def close(self) -> None:
         """关闭准入并独立排空各 owner；观察到期不取消原关闭任务。"""
@@ -85,7 +85,7 @@ class NodeDebugLifecycleEntryMixin:
         if errors:
             raise BaseExceptionGroup("Node 调试关闭未收敛", errors)
 
-    async def _close_owner(self, owner: NodeDebugOwner) -> None:
+    async def _close_owner(self, owner: NodeDebugRunOwner) -> None:
         # 已准入操作可能尚未物化 runtime；等待其 Session gate 退出后再读取最终实例。
         operations = tuple(self._admitted_operations.get(owner, ()))
         if operations:
@@ -149,7 +149,7 @@ class NodeDebugLifecycleEntryMixin:
                     # 物理 rename 发生在本回调返回之后。
                     # 进程监控已排空；Session删除gate与owner锁覆盖原同步投影及写盘。
                     await run_sync_shielded(
-                        self._session_state.persist_runtime_state, owner[0], owner[1], runtime
+                        self._session_state.write_session_manifest, *owner
                     )
 
                 # runtime 缺失时按 durable claim 恢复合同定点核实旧实例；若
@@ -162,6 +162,7 @@ class NodeDebugLifecycleEntryMixin:
                         f"session_id={owner[0]}, thread_id={owner[1]}, "
                         f"reason={decision.reason}"
                     )
+                self._agent_run_selections.pop(owner, None)
                 claim = await run_sync_shielded(self._claim_runtime.active_claim, *owner)
                 if claim is not None:
                     raise RuntimeError(

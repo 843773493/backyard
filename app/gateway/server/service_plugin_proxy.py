@@ -195,6 +195,8 @@ def _route(connection: HTTPConnection, auth: GatewayAuthContext, *, package_id: 
                     if actor not in {"agent", "user:http"}:
                         raise PermissionError("Browser 操作 actor 无效")
                     headers["X-BoxTeam-Actor"] = actor
+                if actor == "agent" and (source := connection.headers.get("X-BoxTeam-Browser-Activity")):
+                    headers["X-BoxTeam-Browser-Activity"] = source
         query = [(key, value) for key, value in query if key not in {"package_version", "workspace_id"}]
         yield _ServiceRoute(build_upstream_url(base_url, (), path).copy_merge_params(tuple(query)), headers, stopped,
             selected_instance, gateway_id, package_digest=package_digest)
@@ -296,10 +298,10 @@ class _ServiceResponse(StreamingResponse):
     def __init__(self, body: UpstreamResponseBody, *, request: Request, auth: GatewayAuthContext,
                  route: _ServiceRoute, response: httpx.Response,
                  capabilities: tuple[Capability, ...] = ("send", "read"),
-                 observation_stream: bool = False, terminal_stream: bool = False) -> None:
+                 observation_stream: bool = False, resource_stream: bool = False) -> None:
         if observation_stream:
             source = _observation_events(body, route)
-        elif terminal_stream:
+        elif resource_stream:
             source = forward_realtime_body(body, line_limit=PLUGIN_REALTIME_MAX_LINE_BYTES)
         else:
             source = body
@@ -321,7 +323,7 @@ class _ServiceResponse(StreamingResponse):
                 self.headers["X-BoxTeam-Plugin-Package-Digest"] = route.package_digest
         self.request, self.auth, self.route, self.body = request, auth, route, body
         self.capabilities = capabilities
-        self.bounded_stream = observation_stream or terminal_stream
+        self.bounded_stream = observation_stream or resource_stream
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         started, completed = False, False
@@ -415,9 +417,11 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
         and request.method == "GET" and re.fullmatch(
             r"api/browsers/[^/]+/(?:downloads|screenshots)/[^/]+", path,
         ) is not None)
-    terminal_stream = (package_id == "boxteam.developer-tools" and plugin_id == "terminal"
-        and service_id == "http" and request.method == "GET" and path == "api/terminals/events")
-    bounded_stream = observation_id is not None or terminal_stream
+    resource_stream = (
+        package_id == "boxteam.developer-tools" and service_id == "http" and request.method == "GET"
+        and (plugin_id, path) in {("terminal", "api/terminals/events"), ("browser", "api/browsers/events")}
+    )
+    bounded_stream = observation_id is not None or resource_stream
     capabilities: tuple[Capability, ...] = ("read",) if artifact_read or observation_id is not None else ("send", "read")
     for capability in capabilities:
         require_federation_capability(request, auth, capability)
@@ -474,7 +478,7 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
             return Response(response.content, status_code=response.status_code,
                             headers=_service_response_headers(response))
         result = _ServiceResponse(body, request=request, auth=auth, route=route, response=response,
-            capabilities=capabilities, observation_stream=observation_id is not None, terminal_stream=terminal_stream)
+            capabilities=capabilities, observation_stream=observation_id is not None, resource_stream=resource_stream)
         handed_off = True
         return result
     except ExceptionGroup as error:

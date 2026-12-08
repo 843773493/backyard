@@ -203,6 +203,7 @@ class BrowserEditorPane extends EditorPane {
       if (controller.signal.aborted) return;
       surface.render(<div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
         <WorkspaceRuntimePreviewArea tab={tab} onClose={async () => { await this.group.closeEditor(input); }} browserChrome="editor"
+          browserWorkspaceId={gatewayWorkspaceKey(input.owner)}
           onChooseBrowserHtml={() => this.commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, input.owner)}
           onBrowseBrowserCaptures={() => void this.commands.executeCommand(BROWSE_BROWSER_CAPTURES, input.owner)} />
       </div>);

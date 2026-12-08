@@ -2,7 +2,7 @@ import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget }
 import { consumeRealtimeSubscription } from './api/stream/realtime';
 import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
-import { validateGatewayDiagnosticLogDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
+import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
 import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
 import type {
@@ -96,6 +96,32 @@ export type GatewayLogTarget = GatewayRequestTarget & {
   request_id?: string;
   location?: GatewayDiagnosticLogLocateRequest;
 };
+
+export interface GatewayInstanceResources {
+  instance_id: string;
+  status: "disabled" | "unavailable" | "sample" | "failed";
+  sampled_at: string | null;
+  memory_bytes: number | null;
+  cpu_seconds: number | null;
+  cpu_percent: number | null;
+}
+
+export function watchGatewayInstanceResources(
+  port: number, target: GatewayRequestTarget, signal: AbortSignal,
+  onSnapshot: (snapshot: GatewayInstanceResources) => void, onDisconnected: () => void,
+): Promise<void> {
+  const query = target.gateway_connection_id
+    ? `?${new URLSearchParams({ gateway_connection_id: target.gateway_connection_id })}` : "";
+  return consumeRealtimeSubscription(port, () => ({
+    path: `/api/gateway/diagnostics/resources/stream${query}`,
+    headers: { "X-BoxTeam-Target-Gateway-Id": target.gateway_id },
+  }), { signal, onDisconnected, events: {
+    snapshot: defineRealtimeEvent(data => {
+      if (!validateGatewayInstanceResourcesDTO(data)) throw new Error(t("gateway.instanceResources.invalidSnapshot"));
+      return data as GatewayInstanceResources;
+    }, onSnapshot),
+  } });
+}
 
 function logRequest(target: GatewayLogTarget): { path: string; headers: Record<string, string> } {
   const params = new URLSearchParams();

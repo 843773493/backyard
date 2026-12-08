@@ -13,13 +13,14 @@ from app.gateway.main import app
 from app.gateway.theme import import_ui_asset, resolve_ui_asset
 
 
-def _png_bytes() -> bytes:
+def _png_bytes(size: tuple[int, int] = (3, 2)) -> bytes:
     buffer = BytesIO()
-    Image.new("RGB", (3, 2), "red").save(buffer, format="PNG")
+    Image.new("RGB", size, "red").save(buffer, format="PNG")
     return buffer.getvalue()
 
 
-def test_theme_image_does_not_expand_access_to_federation() -> None:
+@pytest.mark.parametrize("query", ["", "?thumbnail=true"])
+def test_theme_image_does_not_expand_access_to_federation(query: str) -> None:
     from fastapi import FastAPI
 
     from app.gateway.routes.ui_assets import router
@@ -27,7 +28,7 @@ def test_theme_image_does_not_expand_access_to_federation() -> None:
     application = FastAPI()
     application.include_router(router)
     application.dependency_overrides[verify_gateway_content_access] = lambda: GatewayAuthContext(kind="federation", peer_gateway_id="peer")
-    response = TestClient(application).get("/api/gateway/ui-assets/example")
+    response = TestClient(application).get(f"/api/gateway/ui-assets/example{query}")
     assert response.status_code == 403
 
 
@@ -85,10 +86,11 @@ def test_gateway_assets_serve_and_delete_without_theme_state(
     assert settings.status_code == 404
     assert client.put("/api/gateway/ui-settings", headers=headers, json={"theme": {}}).status_code == 404
 
+    original = _png_bytes((640, 320))
     upload_response = client.post(
         "/api/gateway/ui-assets",
         headers=headers,
-        files={"file": ("background.png", _png_bytes(), "image/png")},
+        files={"file": ("background.png", original, "image/png")},
     )
     assert upload_response.status_code == 200
     asset = upload_response.json()["data"]
@@ -105,6 +107,17 @@ def test_gateway_assets_serve_and_delete_without_theme_state(
     assert image_response.headers["etag"] == f'"{asset["sha256"]}"'
     assert image_response.headers["cache-control"] == "private, max-age=31536000, immutable"
     assert image_response.headers["vary"] == "Cookie"
+
+    thumbnail = client.get(asset["url"], params={"thumbnail": "true"}, headers=headers)
+    assert thumbnail.status_code == 200
+    assert thumbnail.headers["content-type"] == "image/webp"
+    assert thumbnail.headers["etag"] != image_response.headers["etag"]
+    assert thumbnail.headers["cache-control"] == image_response.headers["cache-control"]
+    assert thumbnail.headers["vary"] == image_response.headers["vary"]
+    with Image.open(BytesIO(thumbnail.content)) as preview:
+        assert preview.size == (256, 128)
+    assert image_response.content == original
+    assert client.get(asset["url"], headers=headers).content == original
 
     deleted = client.delete(
         f"/api/gateway/ui-assets/{asset['asset_id']}",

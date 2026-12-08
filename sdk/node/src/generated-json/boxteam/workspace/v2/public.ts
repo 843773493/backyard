@@ -1342,6 +1342,7 @@ export interface NodeDebugSetBreakpointParams {
   condition?: string | undefined;
   hit_condition?: number | undefined;
   log_message?: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugUpdateBreakpointParams {
@@ -1352,6 +1353,15 @@ export interface NodeDebugUpdateBreakpointParams {
   condition?: string | undefined;
   hit_condition?: number | undefined;
   log_message?: string | undefined;
+  enabled?: boolean | undefined;
+}
+
+export interface NodeDebugBreakpointPatchRequest {
+  expected_revision: number;
+  source_digest?: string | undefined;
+  add: NodeDebugSetBreakpointParams[];
+  update: NodeDebugUpdateBreakpointParams[];
+  remove: string[];
 }
 
 export interface NodeDebugClearBreakpointParams {
@@ -1398,6 +1408,7 @@ export interface NodeDebugBreakpointDTO {
   relocation_status?: string | undefined;
   relocation_message?: string | undefined;
   created_at: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugBreakpointRequest {
@@ -1407,6 +1418,7 @@ export interface NodeDebugBreakpointRequest {
   condition?: string | undefined;
   hit_condition?: number | undefined;
   log_message?: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugCapabilitiesDTO {
@@ -1478,6 +1490,7 @@ export interface NodeDebugConfigurationBreakpointDTO {
   relocation_status?: string | undefined;
   relocation_message?: string | undefined;
   created_at: string | undefined;
+  enabled?: boolean | undefined;
 }
 
 export interface NodeDebugConfigurationCopyRequest {
@@ -1513,6 +1526,15 @@ export interface NodeDebugConfigurationDTO {
   breakpoints: NodeDebugConfigurationBreakpointDTO[];
   created_at: string | undefined;
   updated_at: string | undefined;
+}
+
+export interface NodeDebugConfigurationDraftRequest {
+  name: string;
+  script_path?: string | undefined;
+  working_directory?: string | undefined;
+  launch_profile_name?: string | undefined;
+  args: string[];
+  breakpoints: NodeDebugBreakpointRequest[];
 }
 
 export interface NodeDebugConfigurationImportRequest {
@@ -1593,7 +1615,30 @@ export interface NodeDebugStartRequest {
   breakpoints: NodeDebugBreakpointRequest[];
   thread_id: string;
   debugger_registration_id?: string | undefined;
-  defer_configuration_done: boolean;
+}
+
+export interface NodeDebugThreadSummaryDTO {
+  session_id: string;
+  thread_id: string;
+  status: string;
+  configuration_name?: string | undefined;
+  script_path?: string | undefined;
+  paused_path?: string | undefined;
+  paused_line?: number | undefined;
+  run_id?: string | undefined;
+  error_message?: string | undefined;
+}
+
+export interface NodeDebugRunReferenceDTO {
+  run_id: string;
+  configuration_id: string;
+  session_id?: string | undefined;
+  thread_id?: string | undefined;
+  debugger_binding: NodeDebugBindingSnapshotDTO | undefined;
+  script_path: string;
+  status: string;
+  pause_generation?: number | undefined;
+  error_message?: string | undefined;
 }
 
 export interface NodeDebugStateDTO {
@@ -13346,6 +13391,7 @@ function createBaseNodeDebugSetBreakpointParams(): NodeDebugSetBreakpointParams 
     condition: undefined,
     hit_condition: undefined,
     log_message: undefined,
+    enabled: undefined,
   };
 }
 
@@ -13358,6 +13404,7 @@ export const NodeDebugSetBreakpointParams: MessageFns<NodeDebugSetBreakpointPara
       condition: isSet(object.condition) ? globalThis.String(object.condition) : undefined,
       hit_condition: isSet(object.hit_condition) ? globalThis.Number(object.hit_condition) : undefined,
       log_message: isSet(object.log_message) ? globalThis.String(object.log_message) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -13381,6 +13428,9 @@ export const NodeDebugSetBreakpointParams: MessageFns<NodeDebugSetBreakpointPara
     if (message.log_message !== undefined) {
       obj.log_message = message.log_message;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -13395,6 +13445,7 @@ export const NodeDebugSetBreakpointParams: MessageFns<NodeDebugSetBreakpointPara
     message.condition = object.condition ?? undefined;
     message.hit_condition = object.hit_condition ?? undefined;
     message.log_message = object.log_message ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -13408,6 +13459,7 @@ function createBaseNodeDebugUpdateBreakpointParams(): NodeDebugUpdateBreakpointP
     condition: undefined,
     hit_condition: undefined,
     log_message: undefined,
+    enabled: undefined,
   };
 }
 
@@ -13421,6 +13473,7 @@ export const NodeDebugUpdateBreakpointParams: MessageFns<NodeDebugUpdateBreakpoi
       condition: isSet(object.condition) ? globalThis.String(object.condition) : undefined,
       hit_condition: isSet(object.hit_condition) ? globalThis.Number(object.hit_condition) : undefined,
       log_message: isSet(object.log_message) ? globalThis.String(object.log_message) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -13447,6 +13500,9 @@ export const NodeDebugUpdateBreakpointParams: MessageFns<NodeDebugUpdateBreakpoi
     if (message.log_message !== undefined) {
       obj.log_message = message.log_message;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -13464,6 +13520,64 @@ export const NodeDebugUpdateBreakpointParams: MessageFns<NodeDebugUpdateBreakpoi
     message.condition = object.condition ?? undefined;
     message.hit_condition = object.hit_condition ?? undefined;
     message.log_message = object.log_message ?? undefined;
+    message.enabled = object.enabled ?? undefined;
+    return message;
+  },
+};
+
+function createBaseNodeDebugBreakpointPatchRequest(): NodeDebugBreakpointPatchRequest {
+  return { expected_revision: 0, source_digest: undefined, add: [], update: [], remove: [] };
+}
+
+export const NodeDebugBreakpointPatchRequest: MessageFns<NodeDebugBreakpointPatchRequest> = {
+  fromJSON(object: any): NodeDebugBreakpointPatchRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+      source_digest: isSet(object.source_digest) ? globalThis.String(object.source_digest) : undefined,
+      add: globalThis.Array.isArray(object?.add)
+        ? object.add.map((e: any) => NodeDebugSetBreakpointParams.fromJSON(e))
+        : [],
+      update: globalThis.Array.isArray(object?.update)
+        ? object.update.map((e: any) => NodeDebugUpdateBreakpointParams.fromJSON(e))
+        : [],
+      remove: globalThis.Array.isArray(object?.remove)
+        ? object.remove.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: NodeDebugBreakpointPatchRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    if (message.source_digest !== undefined) {
+      obj.source_digest = message.source_digest;
+    }
+    if (message.add?.length) {
+      obj.add = message.add.map((e) => NodeDebugSetBreakpointParams.toJSON(e));
+    }
+    if (message.update?.length) {
+      obj.update = message.update.map((e) => NodeDebugUpdateBreakpointParams.toJSON(e));
+    }
+    if (message.remove?.length) {
+      obj.remove = message.remove;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugBreakpointPatchRequest>, I>>(base?: I): NodeDebugBreakpointPatchRequest {
+    return NodeDebugBreakpointPatchRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugBreakpointPatchRequest>, I>>(
+    object: I,
+  ): NodeDebugBreakpointPatchRequest {
+    const message = createBaseNodeDebugBreakpointPatchRequest();
+    message.expected_revision = object.expected_revision ?? 0;
+    message.source_digest = object.source_digest ?? undefined;
+    message.add = object.add?.map((e) => NodeDebugSetBreakpointParams.fromPartial(e)) || [];
+    message.update = object.update?.map((e) => NodeDebugUpdateBreakpointParams.fromPartial(e)) || [];
+    message.remove = object.remove?.map((e) => e) || [];
     return message;
   },
 };
@@ -13709,6 +13823,7 @@ function createBaseNodeDebugBreakpointDTO(): NodeDebugBreakpointDTO {
     relocation_status: undefined,
     relocation_message: undefined,
     created_at: undefined,
+    enabled: undefined,
   };
 }
 
@@ -13732,6 +13847,7 @@ export const NodeDebugBreakpointDTO: MessageFns<NodeDebugBreakpointDTO> = {
       relocation_status: isSet(object.relocation_status) ? globalThis.String(object.relocation_status) : undefined,
       relocation_message: isSet(object.relocation_message) ? globalThis.String(object.relocation_message) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -13788,6 +13904,9 @@ export const NodeDebugBreakpointDTO: MessageFns<NodeDebugBreakpointDTO> = {
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -13813,6 +13932,7 @@ export const NodeDebugBreakpointDTO: MessageFns<NodeDebugBreakpointDTO> = {
     message.relocation_status = object.relocation_status ?? undefined;
     message.relocation_message = object.relocation_message ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -13825,6 +13945,7 @@ function createBaseNodeDebugBreakpointRequest(): NodeDebugBreakpointRequest {
     condition: undefined,
     hit_condition: undefined,
     log_message: undefined,
+    enabled: undefined,
   };
 }
 
@@ -13837,6 +13958,7 @@ export const NodeDebugBreakpointRequest: MessageFns<NodeDebugBreakpointRequest> 
       condition: isSet(object.condition) ? globalThis.String(object.condition) : undefined,
       hit_condition: isSet(object.hit_condition) ? globalThis.Number(object.hit_condition) : undefined,
       log_message: isSet(object.log_message) ? globalThis.String(object.log_message) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -13860,6 +13982,9 @@ export const NodeDebugBreakpointRequest: MessageFns<NodeDebugBreakpointRequest> 
     if (message.log_message !== undefined) {
       obj.log_message = message.log_message;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -13874,6 +13999,7 @@ export const NodeDebugBreakpointRequest: MessageFns<NodeDebugBreakpointRequest> 
     message.condition = object.condition ?? undefined;
     message.hit_condition = object.hit_condition ?? undefined;
     message.log_message = object.log_message ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -14256,6 +14382,7 @@ function createBaseNodeDebugConfigurationBreakpointDTO(): NodeDebugConfiguration
     relocation_status: undefined,
     relocation_message: undefined,
     created_at: undefined,
+    enabled: undefined,
   };
 }
 
@@ -14277,6 +14404,7 @@ export const NodeDebugConfigurationBreakpointDTO: MessageFns<NodeDebugConfigurat
       relocation_status: isSet(object.relocation_status) ? globalThis.String(object.relocation_status) : undefined,
       relocation_message: isSet(object.relocation_message) ? globalThis.String(object.relocation_message) : undefined,
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
     };
   },
 
@@ -14327,6 +14455,9 @@ export const NodeDebugConfigurationBreakpointDTO: MessageFns<NodeDebugConfigurat
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
     }
+    if (message.enabled !== undefined) {
+      obj.enabled = message.enabled;
+    }
     return obj;
   },
 
@@ -14354,6 +14485,7 @@ export const NodeDebugConfigurationBreakpointDTO: MessageFns<NodeDebugConfigurat
     message.relocation_status = object.relocation_status ?? undefined;
     message.relocation_message = object.relocation_message ?? undefined;
     message.created_at = object.created_at ?? undefined;
+    message.enabled = object.enabled ?? undefined;
     return message;
   },
 };
@@ -14601,6 +14733,75 @@ export const NodeDebugConfigurationDTO: MessageFns<NodeDebugConfigurationDTO> = 
     message.breakpoints = object.breakpoints?.map((e) => NodeDebugConfigurationBreakpointDTO.fromPartial(e)) || [];
     message.created_at = object.created_at ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
+    return message;
+  },
+};
+
+function createBaseNodeDebugConfigurationDraftRequest(): NodeDebugConfigurationDraftRequest {
+  return {
+    name: "",
+    script_path: undefined,
+    working_directory: undefined,
+    launch_profile_name: undefined,
+    args: [],
+    breakpoints: [],
+  };
+}
+
+export const NodeDebugConfigurationDraftRequest: MessageFns<NodeDebugConfigurationDraftRequest> = {
+  fromJSON(object: any): NodeDebugConfigurationDraftRequest {
+    return {
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : undefined,
+      working_directory: isSet(object.working_directory) ? globalThis.String(object.working_directory) : undefined,
+      launch_profile_name: isSet(object.launch_profile_name)
+        ? globalThis.String(object.launch_profile_name)
+        : undefined,
+      args: globalThis.Array.isArray(object?.args) ? object.args.map((e: any) => globalThis.String(e)) : [],
+      breakpoints: globalThis.Array.isArray(object?.breakpoints)
+        ? object.breakpoints.map((e: any) => NodeDebugBreakpointRequest.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: NodeDebugConfigurationDraftRequest): unknown {
+    const obj: any = {};
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.script_path !== undefined) {
+      obj.script_path = message.script_path;
+    }
+    if (message.working_directory !== undefined) {
+      obj.working_directory = message.working_directory;
+    }
+    if (message.launch_profile_name !== undefined) {
+      obj.launch_profile_name = message.launch_profile_name;
+    }
+    if (message.args?.length) {
+      obj.args = message.args;
+    }
+    if (message.breakpoints?.length) {
+      obj.breakpoints = message.breakpoints.map((e) => NodeDebugBreakpointRequest.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugConfigurationDraftRequest>, I>>(
+    base?: I,
+  ): NodeDebugConfigurationDraftRequest {
+    return NodeDebugConfigurationDraftRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationDraftRequest>, I>>(
+    object: I,
+  ): NodeDebugConfigurationDraftRequest {
+    const message = createBaseNodeDebugConfigurationDraftRequest();
+    message.name = object.name ?? "";
+    message.script_path = object.script_path ?? undefined;
+    message.working_directory = object.working_directory ?? undefined;
+    message.launch_profile_name = object.launch_profile_name ?? undefined;
+    message.args = object.args?.map((e) => e) || [];
+    message.breakpoints = object.breakpoints?.map((e) => NodeDebugBreakpointRequest.fromPartial(e)) || [];
     return message;
   },
 };
@@ -15100,7 +15301,6 @@ function createBaseNodeDebugStartRequest(): NodeDebugStartRequest {
     breakpoints: [],
     thread_id: "",
     debugger_registration_id: undefined,
-    defer_configuration_done: false,
   };
 }
 
@@ -15122,9 +15322,6 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
       debugger_registration_id: isSet(object.debugger_registration_id)
         ? globalThis.String(object.debugger_registration_id)
         : undefined,
-      defer_configuration_done: isSet(object.defer_configuration_done)
-        ? globalThis.Boolean(object.defer_configuration_done)
-        : false,
     };
   },
 
@@ -15157,9 +15354,6 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
     if (message.debugger_registration_id !== undefined) {
       obj.debugger_registration_id = message.debugger_registration_id;
     }
-    if (message.defer_configuration_done !== false) {
-      obj.defer_configuration_done = message.defer_configuration_done;
-    }
     return obj;
   },
 
@@ -15177,7 +15371,168 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
     message.breakpoints = object.breakpoints?.map((e) => NodeDebugBreakpointRequest.fromPartial(e)) || [];
     message.thread_id = object.thread_id ?? "";
     message.debugger_registration_id = object.debugger_registration_id ?? undefined;
-    message.defer_configuration_done = object.defer_configuration_done ?? false;
+    return message;
+  },
+};
+
+function createBaseNodeDebugThreadSummaryDTO(): NodeDebugThreadSummaryDTO {
+  return {
+    session_id: "",
+    thread_id: "",
+    status: "",
+    configuration_name: undefined,
+    script_path: undefined,
+    paused_path: undefined,
+    paused_line: undefined,
+    run_id: undefined,
+    error_message: undefined,
+  };
+}
+
+export const NodeDebugThreadSummaryDTO: MessageFns<NodeDebugThreadSummaryDTO> = {
+  fromJSON(object: any): NodeDebugThreadSummaryDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      configuration_name: isSet(object.configuration_name) ? globalThis.String(object.configuration_name) : undefined,
+      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : undefined,
+      paused_path: isSet(object.paused_path) ? globalThis.String(object.paused_path) : undefined,
+      paused_line: isSet(object.paused_line) ? globalThis.Number(object.paused_line) : undefined,
+      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : undefined,
+      error_message: isSet(object.error_message) ? globalThis.String(object.error_message) : undefined,
+    };
+  },
+
+  toJSON(message: NodeDebugThreadSummaryDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.configuration_name !== undefined) {
+      obj.configuration_name = message.configuration_name;
+    }
+    if (message.script_path !== undefined) {
+      obj.script_path = message.script_path;
+    }
+    if (message.paused_path !== undefined) {
+      obj.paused_path = message.paused_path;
+    }
+    if (message.paused_line !== undefined) {
+      obj.paused_line = Math.round(message.paused_line);
+    }
+    if (message.run_id !== undefined) {
+      obj.run_id = message.run_id;
+    }
+    if (message.error_message !== undefined) {
+      obj.error_message = message.error_message;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugThreadSummaryDTO>, I>>(base?: I): NodeDebugThreadSummaryDTO {
+    return NodeDebugThreadSummaryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugThreadSummaryDTO>, I>>(object: I): NodeDebugThreadSummaryDTO {
+    const message = createBaseNodeDebugThreadSummaryDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.status = object.status ?? "";
+    message.configuration_name = object.configuration_name ?? undefined;
+    message.script_path = object.script_path ?? undefined;
+    message.paused_path = object.paused_path ?? undefined;
+    message.paused_line = object.paused_line ?? undefined;
+    message.run_id = object.run_id ?? undefined;
+    message.error_message = object.error_message ?? undefined;
+    return message;
+  },
+};
+
+function createBaseNodeDebugRunReferenceDTO(): NodeDebugRunReferenceDTO {
+  return {
+    run_id: "",
+    configuration_id: "",
+    session_id: undefined,
+    thread_id: undefined,
+    debugger_binding: undefined,
+    script_path: "",
+    status: "",
+    pause_generation: undefined,
+    error_message: undefined,
+  };
+}
+
+export const NodeDebugRunReferenceDTO: MessageFns<NodeDebugRunReferenceDTO> = {
+  fromJSON(object: any): NodeDebugRunReferenceDTO {
+    return {
+      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
+      configuration_id: isSet(object.configuration_id) ? globalThis.String(object.configuration_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
+      debugger_binding: isSet(object.debugger_binding)
+        ? NodeDebugBindingSnapshotDTO.fromJSON(object.debugger_binding)
+        : undefined,
+      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      pause_generation: isSet(object.pause_generation) ? globalThis.Number(object.pause_generation) : undefined,
+      error_message: isSet(object.error_message) ? globalThis.String(object.error_message) : undefined,
+    };
+  },
+
+  toJSON(message: NodeDebugRunReferenceDTO): unknown {
+    const obj: any = {};
+    if (message.run_id !== "") {
+      obj.run_id = message.run_id;
+    }
+    if (message.configuration_id !== "") {
+      obj.configuration_id = message.configuration_id;
+    }
+    if (message.session_id !== undefined) {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== undefined) {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.debugger_binding !== undefined) {
+      obj.debugger_binding = NodeDebugBindingSnapshotDTO.toJSON(message.debugger_binding);
+    }
+    if (message.script_path !== "") {
+      obj.script_path = message.script_path;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.pause_generation !== undefined) {
+      obj.pause_generation = Math.round(message.pause_generation);
+    }
+    if (message.error_message !== undefined) {
+      obj.error_message = message.error_message;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugRunReferenceDTO>, I>>(base?: I): NodeDebugRunReferenceDTO {
+    return NodeDebugRunReferenceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugRunReferenceDTO>, I>>(object: I): NodeDebugRunReferenceDTO {
+    const message = createBaseNodeDebugRunReferenceDTO();
+    message.run_id = object.run_id ?? "";
+    message.configuration_id = object.configuration_id ?? "";
+    message.session_id = object.session_id ?? undefined;
+    message.thread_id = object.thread_id ?? undefined;
+    message.debugger_binding = (object.debugger_binding !== undefined && object.debugger_binding !== null)
+      ? NodeDebugBindingSnapshotDTO.fromPartial(object.debugger_binding)
+      : undefined;
+    message.script_path = object.script_path ?? "";
+    message.status = object.status ?? "";
+    message.pause_generation = object.pause_generation ?? undefined;
+    message.error_message = object.error_message ?? undefined;
     return message;
   },
 };

@@ -111,7 +111,7 @@ async def resource_operation_dispatch(
 
 class ResourceOperations:
     def __init__(
-        self, owner: WorkspaceResourceOwner, thread: ThreadRef,
+        self, owner: WorkspaceResourceOwner, thread: ThreadRef | None,
         holder_id: str, operation_id: str, created_by_turn_id: str | None,
         *, admission: AsyncExitStack,
     ) -> None:

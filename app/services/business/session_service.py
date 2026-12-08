@@ -947,8 +947,8 @@ class SessionService:
         parent_node_id: str | None = None,
         request_intent: dict[str, object] | None = None,
         fork_delivery_request_id: str | None = None,
-    ) -> tuple[SessionDTO, SessionCreationRecord]:
-        record = await self._prepare_creation(
+    ) -> SessionCreationRecord:
+        return await self._prepare_creation(
             idempotency_key=idempotency_key,
             title=title,
             title_source="auto",
@@ -962,11 +962,6 @@ class SessionService:
             request_intent=request_intent,
             fork_delivery_request_id=fork_delivery_request_id,
         )
-        session = (
-            await self.get(record.session_id)
-            if record.state == "published" else self._prepared_session_from_record(record)
-        )
-        return session, record
 
     async def publish_prepared_context_fork(
         self,
@@ -1177,47 +1172,6 @@ class SessionService:
                 "context_source_session_id": context_source_session_id,
             },
         )
-
-    def _prepared_session_from_record(
-        self,
-        record: SessionCreationRecord,
-    ) -> SessionDTO:
-        if record.state != "preparing":
-            raise RuntimeError(f"准备态 DTO 只允许冻结的 preparing intent: {record.session_id}, state={record.state}")
-        metadata = json.loads(record.session_metadata_json)
-        if not isinstance(metadata, dict):
-            raise RuntimeError(  # noqa: TRY004 - journal 数据损坏属于语义冲突。
-                "SessionCreationRecord metadata 必须是 JSON 对象: "
-                f"session_id={record.session_id}"
-            )
-        generation_origin_data = metadata["generation_origin"]
-        generation_origin = (
-            SessionGenerationOriginDTO.model_validate(generation_origin_data)
-            if generation_origin_data is not None
-            else None
-        )
-        created_at = datetime.fromisoformat(record.created_at)
-        session_data = SessionDTO(
-            session_id=record.session_id,
-            workspace_id=self._workspace_id,
-            resource_identity=session_resource_identity(
-                self._workspace_id, record.session_id
-            ),
-            uri=session_resource_uri(self._workspace_id, record.session_id),
-            scope="workspace",
-            title=record.display_name,
-            title_source=record.title_source,
-            parent_session_id=self._path_resolver.nearest_session_ancestor(
-                record.parent_node_id
-            ),
-            context_source_session_id=metadata["context_source_session_id"],
-            kind=metadata["kind"],
-            generation_origin=generation_origin,
-            created_at=created_at,
-            updated_at=created_at,
-            thread_id=record.main_thread_id,
-        )
-        return session_data
 
     async def _validate_parent_session(
         self,

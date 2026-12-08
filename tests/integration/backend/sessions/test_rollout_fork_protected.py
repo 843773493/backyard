@@ -377,8 +377,9 @@ async def test_pinned_protected_copy_retains_lineage_not_shared_body(protected_s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["prepare", "install"])
-async def test_failure_before_install_has_no_publication(protected_source, monkeypatch, boundary, fork_deadlines):
-    from app.services.infrastructure.rollout_context.checkpoint import fork_copy
+@pytest.mark.parametrize("initialized", [False, True])
+async def test_failure_before_install_has_no_publication(protected_source, monkeypatch, boundary, initialized, fork_deadlines):
+    from app.services.infrastructure.rollout_context.fork import snapshot_copy
 
     saver, _, _, body = protected_source
     source_thread = saver._storage.storage.main_thread_id(SOURCE_SESSION_ID)
@@ -386,20 +387,29 @@ async def test_failure_before_install_has_no_publication(protected_source, monke
     source = saver._storage.storage.root(SOURCE_SESSION_ID, thread_id=source_thread)
     original = _artifacts(source)
     target = saver._storage.storage.root(TARGET_SESSION_ID, thread_id=target_thread)
+    if initialized:
+        saver._storage.storage.initialize(TARGET_SESSION_ID, thread_id=target_thread)
+        original_target = _artifacts(target)
 
     def fail(*args, **kwargs):
         assert kwargs["stage"].is_dir()
         assert (kwargs["stage"] / "index.sqlite").is_file()
         raise OSError("injected fork publication failure")
 
-    monkeypatch.setattr(fork_copy, "prepare_target_snapshot" if boundary == "prepare" else "publish_target_snapshot", fail)
+    monkeypatch.setattr(snapshot_copy, "prepare_target_snapshot" if boundary == "prepare" else "publish_target_snapshot", fail)
     with pytest.raises(OSError, match="injected fork publication") as error:
         await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     assert body[0]["text"] not in str(error.value)
-    with saver._storage.storage._connect(target_thread, "", session_id=TARGET_SESSION_ID, read_only=True) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM item_catalog").fetchone() == (0,)
-        assert connection.execute("SELECT COUNT(*) FROM fork_origins").fetchone() == (0,)
-    assert not tuple(target.parent.glob(".fork-*.staging"))
+    if initialized:
+        # WAL 模式的只读连接也可能创建 sidecar；既有目标不得多出任何已写入的帧。
+        current = _artifacts(target)
+        assert {key: current[key] for key in original_target} == original_target
+        wal = target / "index.sqlite-wal"
+        assert not wal.exists() or wal.stat().st_size == 0
+    else:
+        assert not target.exists()
+    assert not tuple(target.parent.glob(".fork-*.rollout"))
+    assert not tuple(target.parent.glob(".fork-*.rollback"))
     assert _artifacts(source) == original
 
 

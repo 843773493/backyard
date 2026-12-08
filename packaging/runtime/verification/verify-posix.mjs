@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
+import { createServer as createPortProbe } from "node:net";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -37,7 +38,8 @@ const installRoot = path.join(verificationRoot, "installed");
 const relocatedRoot = path.join(verificationRoot, "relocated");
 const boxteamHome = path.join(verificationRoot, "home");
 const emptyPath = path.join(verificationRoot, "empty-path");
-const gatewayUrl = "http://127.0.0.1:8014";
+const gatewayPort = 8014;
+const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
 const headers = {};
 
 function run(command, args, options = {}) {
@@ -113,7 +115,7 @@ async function stopLauncher(child) {
   }
 }
 
-async function verifyRunningProduct(child, readLauncherOutput, pluginArchive) {
+async function verifyRunningProduct(child, readLauncherOutput, pluginArchive, expectedToken) {
   const rootResponse = await fetch(`${gatewayUrl}/`);
   if (!rootResponse.ok || !(await rootResponse.text()).includes('id="workbench"')) {
     throw new Error("安装版 Gateway 未提供打包 Web UI");
@@ -131,6 +133,9 @@ async function verifyRunningProduct(child, readLauncherOutput, pluginArchive) {
   const localToken = credentialPayload.data?.token;
   if (typeof localToken !== "string" || !localToken) {
     throw new Error("安装版 Gateway 本地凭据响应非法");
+  }
+  if (localToken !== expectedToken) {
+    throw new Error("安装验收访问的 Gateway 不属于本次隔离 Home");
   }
   headers["X-Local-Token"] = localToken;
 
@@ -250,6 +255,14 @@ async function main() {
   }
   const nodeExecutable = Bun.which("node");
   if (!nodeExecutable) throw new Error("原生 npm 验证需要 Node 22.17 或以上");
+  // 安装版本固定使用 8014；需要在独立网络中验收，不能连接用户现有实例。
+  const portProbe = createPortProbe().listen(gatewayPort, "127.0.0.1");
+  try {
+    await once(portProbe, "listening");
+  } catch (error) {
+    throw new Error(`安装验收不能占用 ${gatewayUrl}；请使用独立网络执行`, { cause: error });
+  }
+  await new Promise((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
   const environment = {
     ...process.env,
     BOXTEAM_HOME: boxteamHome,
@@ -288,9 +301,10 @@ async function main() {
       // --ignore-scripts 将组件准备延后到首次启动，预算包含本地传输、落盘与服务启动。
       child, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: 300_000,
     });
+    const expectedToken = readFileSync(path.join(boxteamHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
     await verifyRunningProduct(child, () => launcherOutput, path.join(
       installedRuntimeRoot, "application/resources/plugins/developer-tools.zip",
-    ));
+    ), expectedToken);
   } finally {
     await stopLauncher(child);
   }

@@ -126,7 +126,7 @@ export class BrowserResourceGovernor {
   }
 
   async collectPolicySnapshots() {
-    const sessions = this.manager.runningSessions();
+    const sessions = this.manager.runningSessions().filter(session => !session.persistent);
     if (this.actionRetryAfterUnixMs.size > 0) {
       const currentBrowserIds = new Set(sessions.map((session) => session.id));
       const nowUnixMs = this.now();

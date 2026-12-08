@@ -15,10 +15,12 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugBindingSnapshotDTO,
     NodeDebugBreakpointDTO,
     NodeDebugEvaluationDTO,
-    NodeDebugLaunchClaimDTO,
+    NodeDebugRunClaim,
+    NodeDebugRunReferenceDTO,
     NodeDebugStackFrameDTO,
     NodeDebugStatus,
     NodeDebugVariableDTO,
+    NodeDebugWorkspaceActionRecordDTO,
 )
 
 
@@ -121,8 +123,8 @@ class NodeDebugInspectorState:
 class NodeDebugRuntime:
     """Node Debug 各基础设施模块共享的唯一运行时状态。"""
 
-    session_id: str
-    thread_id: str
+    session_id: str | None
+    thread_id: str | None
     configuration_id: str
     workspace_root: Path
     script_path: Path
@@ -153,7 +155,7 @@ class NodeDebugRuntime:
     logpoint_error_message: str | None = None
     last_evaluation: NodeDebugEvaluationDTO | None = None
     evaluations: list[NodeDebugEvaluationDTO] = field(default_factory=list)
-    actions: list[NodeDebugActionRecordDTO] = field(default_factory=list)
+    actions: list[NodeDebugActionRecordDTO | NodeDebugWorkspaceActionRecordDTO] = field(default_factory=list)
     state_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     process_task: asyncio.Task[None] | None = None
     loaded_source_digests: dict[str, str | None] = field(default_factory=dict)
@@ -164,6 +166,48 @@ class NodeDebugRuntime:
     pause_generation: int = 0
     configuration_done: bool = False
     on_changed: Callable[[], None] | None = None
+
+    @property
+    def owner(self) -> tuple[str, str] | tuple[None, str]:
+        if self.session_id is None and self.thread_id is None:
+            return (None, self.configuration_id)
+        if self.session_id is None or self.thread_id is None:
+            raise RuntimeError("调试运行缺少完整的 Thread 归属")
+        return (self.session_id, self.thread_id)
+
+
+def run_reference(runtime: NodeDebugRuntime) -> NodeDebugRunReferenceDTO:
+    if runtime.debugger_binding is None:
+        raise RuntimeError("在册调试运行没有冻结插件绑定")
+    return NodeDebugRunReferenceDTO(
+        run_id=runtime.run_id, configuration_id=runtime.configuration_id,
+        session_id=runtime.session_id, thread_id=runtime.thread_id,
+        debugger_binding=runtime.debugger_binding, script_path=runtime.relative_script_path,
+        status=runtime.status,
+        pause_generation=runtime.pause_generation if runtime.status == "paused" else None,
+        error_message=runtime.error_message,
+    )
+
+
+def dap_breakpoint_state(point: NodeDebugBreakpointDTO) -> dict[str, object]:
+    return {"boxteamBreakpointId": point.breakpoint_id,
+            "breakpoint": {"verified": point.verified, "line": point.actual_line or point.line,
+                           "message": point.relocation_message}}
+
+
+def dap_stopped_body(runtime: NodeDebugRuntime) -> dict[str, object]:
+    if runtime.paused_breakpoint_ids:
+        reason = "breakpoint"
+    elif runtime.paused_reason == "exception":
+        reason = "exception"
+    else:
+        reason = "step"
+    return {
+        "reason": reason,
+        "threadId": 1,
+        "allThreadsStopped": True,
+        "boxteamPauseGeneration": runtime.pause_generation,
+    }
 
 
 def publish_dap_event(runtime: NodeDebugRuntime, event: str, body: dict[str, object]) -> None:
@@ -251,12 +295,12 @@ class NodeDebugStopSnapshotClearer(Protocol):
 
 class NodeDebugLaunchClaimReader(Protocol):
     def __call__(
-        self, session_id: str, thread_id: str
-    ) -> NodeDebugLaunchClaimDTO | None: ...
+        self, owner: tuple[str, str] | tuple[None, str]
+    ) -> NodeDebugRunClaim | None: ...
 
 
 class NodeDebugLaunchClaimWriter(Protocol):
-    async def __call__(self, claim: NodeDebugLaunchClaimDTO) -> None: ...
+    async def __call__(self, claim: NodeDebugRunClaim) -> None: ...
 
 
 class NodeDebugClaimPhaseMarker(Protocol):
@@ -272,8 +316,7 @@ class NodeDebugProcessLeaseSettler(Protocol):
     async def __call__(
         self,
         *,
-        session_id: str,
-        thread_id: str,
+        owner: tuple[str, str] | tuple[None, str],
         process_instance_id: str,
     ) -> None: ...
 

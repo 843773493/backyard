@@ -282,7 +282,9 @@ class SessionContextForkService:
             raise ValueError("快捷分支必须从选中的历史消息开始")
         session = await self._session_service.get(session_id)
         if thread_id is None:
-            thread_id = await self._session_service.resolve_main_thread(session_id)
+            thread_id = session.thread_id
+            if thread_id is None:
+                raise RuntimeError("fork 来源 Session 缺少权威 main Thread")
         owner = self._checkpointer.forks.source.resolve_thread_owner(session_id, thread_id)
         source_uri = thread_resource_uri(session.workspace_id, session_id, thread_id)
         point, resources, anchor_kind, anchor_preview = await self._checkpointer.forks.source.read_display_point(
@@ -726,7 +728,9 @@ class SessionContextForkService:
             return intent
         session = await self._session_service.get(source_session_id)
         if source_thread_id is None:
-            source_thread_id = await self._session_service.resolve_main_thread(source_session_id)
+            source_thread_id = session.thread_id
+            if source_thread_id is None:
+                raise RuntimeError("fork 来源 Session 缺少权威 main Thread")
         source_owner = self._checkpointer.forks.source.resolve_thread_owner(source_session_id, source_thread_id)
         point = await self._checkpointer.forks.source.preflight_fork(
             source_session_id=source_session_id, source_owner=source_owner, mode=request.mode,
@@ -982,9 +986,10 @@ class SessionContextForkService:
             record = catalog.get_creation_record(key)
         except KeyError:
             record = None
+        resuming = record is not None
         if record is None:
             intent = await self._new_intent(request, source_session_id, source_thread_id, generation_origin)
-            _, record = await self._session_service.prepare_context_fork(
+            record = await self._session_service.prepare_context_fork(
                 idempotency_key=key, title=intent["display_title"],
                 agent_id=request.target_agent_id or intent["source_agent_id"],
                 parent_session_id=self._session_service.path_resolver.nearest_session_ancestor(parent_node_id),
@@ -1006,7 +1011,7 @@ class SessionContextForkService:
                 return await self._result(intent, session, record.main_thread_id, key, creation=record)
             try:
                 # capture 接管物理树后，其 rollout 发布目录由原物化 owner 恢复。
-                if catalog.get_fork_source_capture(copy_operation_id=key) is None:
+                if resuming and catalog.get_fork_source_capture(copy_operation_id=key) is None:
                     record = await self._session_service.resume_prepared_context_creation(record)
                 result = await self._materialize(request, intent, record.session_id, creation=record)
                 proof = self._checkpointer.forks.recovery.read_committed_fork_completion_proof(

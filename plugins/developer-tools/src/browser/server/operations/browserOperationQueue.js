@@ -1,5 +1,7 @@
 import { nowIso } from "../url.js";
-import { DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, drainBrowserExecutions } from "../browserRuntime.js";
+import {
+  BrowserToolTimeoutError, DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, drainBrowserExecutions,
+} from "../browserRuntime.js";
 
 /**
  * @typedef {object} BrowserOperationOptions
@@ -7,6 +9,7 @@ import { DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, drainBrowserExecutions } from "../b
  * @property {string} action 操作名称。
  * @property {boolean} [visible] 可见性标记；仅串行队列据此发布并持久化操作状态。
  * @property {boolean} [interactive] 用户交互标记；是否并发由执行入口决定。
+ * @property {{ action: string, source: object, pageId?: string, generation?: string }} [activity] 已准入的脱敏活动。
  * @property {number} transportOwnerRevision 接纳操作时冻结的传输授权版本，仅用于撤权检查。
  */
 
@@ -26,77 +29,77 @@ export class BrowserOperationQueue {
   }
 
   /** @param {BrowserOperationOptions} options */
-  async enqueue({ actor, action, visible = true, interactive = false, transportOwnerRevision }, callback) {
-    const operation = this.createOperation({ actor, action, visible, interactive });
-    const execution = this.serialOperationTail.then(async () => {
-      this.assertTransportOwnerRevision(transportOwnerRevision);
-      await this.browserSession.prepareForOperation({ actor, action });
-      this.browserSession.beginOperation(operation);
-      operation.started_at = nowIso();
-      try {
-        this.assertTransportOwnerRevision(transportOwnerRevision);
-        if (visible) {
-          this.browserSession.record.active_operation = operation;
-          this.browserSession.emit("state", this.browserSession.snapshot());
-        }
-        const result = await callback();
-        this.assertTransportOwnerRevision(transportOwnerRevision);
-        const completed = {
-          ...operation,
-          status: "completed",
-          completed_at: nowIso(),
-        };
-        await this.finish(completed, visible);
-        this.assertTransportOwnerRevision(transportOwnerRevision);
-        return result && typeof result === "object" && !Array.isArray(result)
-          ? { ...result, operation: completed, operation_revision: operation.operation_revision }
-          : { result, operation: completed, operation_revision: operation.operation_revision };
-      } catch (error) {
-        const failed = {
-          ...operation,
-          status: "failed",
-          completed_at: nowIso(),
-          error: error instanceof Error ? error.message : String(error),
-        };
-        await this.finish(failed, visible);
-        throw error;
-      } finally {
-        this.browserSession.endOperation(operation);
-      }
-    });
-    this.serialOperationTail = execution.then(() => undefined, () => undefined);
-    return await this.track(execution);
+  async enqueue(options, callback) {
+    return await this.submit(options, callback, true);
   }
 
   /** @param {BrowserOperationOptions} options */
-  async runConcurrent({ actor, action, visible = true, interactive = false, transportOwnerRevision }, callback) {
+  async runConcurrent(options, callback) {
+    return await this.submit(options, callback, false);
+  }
+
+  async submit({ actor, action, visible = true, interactive = false, transportOwnerRevision, activity }, callback, serial) {
     const operation = this.createOperation({ actor, action, visible, interactive });
-    const execution = (async () => {
-      this.assertTransportOwnerRevision(transportOwnerRevision);
-      await this.browserSession.prepareForOperation({ actor, action });
-      this.browserSession.beginOperation(operation);
-      operation.started_at = nowIso();
+    const execute = async () => {
+      let started = false;
+      let dispatched = false;
+      let outcome;
       try {
         this.assertTransportOwnerRevision(transportOwnerRevision);
-        const result = await callback();
+        await this.browserSession.prepareForOperation({ actor, action });
+        this.browserSession.beginOperation(operation);
+        started = true;
+        operation.started_at = nowIso();
+        if (serial && visible) {
+          this.browserSession.record.active_operation = operation;
+          this.browserSession.emit("state", this.browserSession.snapshot());
+        }
+        const activityRow = await this.beginActivity(operation, activity);
         this.assertTransportOwnerRevision(transportOwnerRevision);
-        const completed = { ...operation, status: "completed", completed_at: nowIso() };
-        await this.finish(completed, false);
+        dispatched = true;
+        const result = await callback();
+        if (activityRow && result?.created_page_id) {
+          activityRow.page_id = result.created_page_id;
+          this.browserSession.confirmPageCreation(result.created_page_id, activityRow.source);
+        }
+        outcome = "completed";
+        const completed = { ...operation, status: outcome, completed_at: nowIso() };
+        await this.finish(completed, serial && visible);
         this.assertTransportOwnerRevision(transportOwnerRevision);
         return result && typeof result === "object" && !Array.isArray(result)
           ? { ...result, operation: completed, operation_revision: operation.operation_revision }
           : { result, operation: completed, operation_revision: operation.operation_revision };
       } catch (error) {
-        await this.finish({
-          ...operation, status: "failed", completed_at: nowIso(),
-          error: error instanceof Error ? error.message : String(error),
-        }, false);
+        // 撤权不撤销已经取得的可信操作结果，也不将未派发记成已执行。
+        if (outcome !== "completed" && (started || activity)) {
+          if (!started) await this.beginActivity(operation, activity);
+          await this.finish({
+            ...operation, status: "failed", completed_at: nowIso(),
+            error: error instanceof Error ? error.message : String(error),
+          }, serial && visible, activityFailureStatus(error, dispatched));
+        }
         throw error;
       } finally {
-        this.browserSession.endOperation(operation);
+        if (started) this.browserSession.endOperation(operation);
       }
-    })();
+    };
+    const execution = serial ? this.serialOperationTail.then(execute) : execute();
+    if (serial) this.serialOperationTail = execution.then(() => undefined, () => undefined);
     return await this.track(execution);
+  }
+
+  async beginActivity(operation, activity) {
+    if (!activity || !this.browserSession.persistent) return;
+    const { record, manager, id } = this.browserSession;
+    const row = { operation_id: operation.operation_id, action: activity.action, source: activity.source,
+      page_id: activity.pageId ?? null, runtime_generation: activity.generation ?? null,
+      occurred_at: operation.started_at ?? operation.queued_at, status: "running" };
+    // 记录与操作序号必须一起落盘；在派发后崩溃也不能让重启后的操作复用身份。
+    record.operation_revision = Math.max(record.operation_revision || 0, operation.operation_revision);
+    record.recent_activity = [...record.recent_activity.slice(-199), row];
+    await manager.persist();
+    manager.notifyWorkspaceChange(id);
+    return row;
   }
 
   async track(execution) {
@@ -136,21 +139,34 @@ export class BrowserOperationQueue {
     };
   }
 
-  async finish(operation, visible) {
+  async finish(operation, visible, activityStatus = operation.status) {
+    const activity = this.browserSession.persistent
+      && this.browserSession.record.recent_activity.find(item => item.operation_id === operation.operation_id);
+    if (activity) {
+      activity.status = activityStatus;
+      activity.completed_at = operation.completed_at;
+    }
     this.browserSession.record.operation_revision = Math.max(
       Number(this.browserSession.record.operation_revision || 0),
       operation.operation_revision,
     );
     if (operation.operation_revision >= Number(this.browserSession.record.last_operation?.operation_revision || 0)) {
-      this.browserSession.record.last_operation = operation;
+      this.browserSession.record.last_operation = this.browserSession.persistent
+        ? { ...operation, error: undefined } : operation;
     }
     if (visible && this.browserSession.record.active_operation?.operation_id === operation.operation_id) {
       this.browserSession.record.active_operation = null;
     }
     this.browserSession.record.updated_at = operation.completed_at;
-    if (visible) {
-      await this.browserSession.manager.persist();
-      this.browserSession.emit("state", this.browserSession.snapshot());
-    }
+    if (visible || activity) await this.browserSession.manager.persist();
+    if (activity) this.browserSession.manager.notifyWorkspaceChange(this.browserSession.id);
+    if (visible) this.browserSession.emit("state", this.browserSession.snapshot());
   }
+}
+
+function activityFailureStatus(error, dispatched) {
+  // 工具等待超时不能证明已派发动作没有副作用。
+  if (error instanceof BrowserToolTimeoutError) return "unknown";
+  if (error.code === "browser_transport_revoked") return dispatched ? "unknown" : "cancelled";
+  return "failed";
 }

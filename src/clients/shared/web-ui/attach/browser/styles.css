@@ -1445,3 +1445,17 @@ button:focus-visible,
 .browser-shell.debug-open .debug-panel {
   display: grid;
 }
+#native-browser-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  background: var(--bt-surface-canvas, var(--bt-surface-primary));
+}
+
+.native-window-active > :is(#back-button, #forward-button, #reload-button, #address-input, #go-button,
+  #browser-pages, #element-picker-toggle),
+.native-window-active .browser-tools-popover > :not(#status-line, #open-browser-editor,
+  #browse-browser-captures, #view-browser-activity, #close-browser, #delete-browser) {
+  display: none;
+}

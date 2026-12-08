@@ -351,7 +351,7 @@ def select_view_prefix(
             ).fetchall()
             if not items and not assemblies and not details and not activations:
                 if checkpoints_frozen:
-                    if _include_runtime_states(connection):
+                    if _include_runtime_states(storage, connection):
                         continue
                     break
                 # 先冻结原有前缀允许保留的 checkpoint，再展开 pending 正文依赖。
@@ -610,23 +610,19 @@ def _include_delta_history(connection: sqlite3.Connection) -> None:
     )
 
 
-def _include_runtime_states(connection: sqlite3.Connection) -> int:
+def _include_runtime_states(storage: RolloutStorage, connection: sqlite3.Connection) -> int:
     """只保护冻结控制版本的canonical正文，不带入来源的后继状态或创建新可见成员。"""
     count = 0
     for source_id, latest, applied in connection.execute(
         "SELECT DISTINCT source_id,latest_revision,latest_visible_committed_revision "
         "FROM checkpoint_context_source_states WHERE source_kind='runtime_state' AND checkpoint_id IN "
         "(SELECT checkpoint_id FROM fork_selected_checkpoints UNION SELECT checkpoint_id FROM fork_selected_source_checkpoints)",
-    ).fetchall():
+    ):
         for revision in {latest, applied} - {None}:
-            row = connection.execute(
-                "SELECT item_id FROM item_catalog WHERE source_revision=? "
-                "AND json_extract(producer_ref_json,'$.producer_id')=? AND item_id GLOB 'item-rstate_*' "
-                "ORDER BY item_sequence LIMIT 1", (revision, source_id),
-            ).fetchone()
-            if row is None:
+            item_id = storage.find_runtime_state_item_id(connection, source_id, revision)
+            if item_id is None:
                 raise ValueError("runtime-state-unavailable: fork缺少冻结来源版本的canonical正文")
-            count += connection.execute("INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)", row).rowcount
+            count += connection.execute("INSERT OR IGNORE INTO fork_selected_items(item_id) VALUES (?)", (item_id,)).rowcount
     return count
 
 
@@ -636,10 +632,11 @@ def _include_pending_message_references(storage: RolloutStorage, connection: sql
         "SELECT pending.task_id,pending.task_path,pending.write_index,pending.channel,pending.serializer_name,"
         "pending.value_blob,pending.value_length,pending.value_hash,pending.status,pending.created_at,checkpoint.checkpoint_ns "
         "FROM fork_selected_checkpoints selected CROSS JOIN pending_writes pending USING(checkpoint_id) "
-        "CROSS JOIN checkpoints checkpoint USING(checkpoint_id) WHERE substr(pending.serializer_name,1,?)=?",
-        (len(MESSAGE_REFERENCE_SERIALIZER), MESSAGE_REFERENCE_SERIALIZER),
-    ).fetchall():
+        "CROSS JOIN checkpoints checkpoint USING(checkpoint_id)",
+    ):
         _pending_write_row(tuple(row[:10]))
+        if not row[4].startswith(MESSAGE_REFERENCE_SERIALIZER):
+            continue
         references = PendingMessageReferences(
             storage, connection, session_id=session_id, thread_id=thread_id,
             checkpoint_ns=row[10],

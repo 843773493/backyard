@@ -86,10 +86,16 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
 
     class ExitedPluginRun:
         async def stop(self) -> dict[str, object]:
-            return {"run_id": claim.run_id, "status": "exited", "exit_code": 0}
+            return {
+                "run_id": claim.run_id, "process_instance_id": claim.process_instance_id,
+                "status": "exited", "exit_code": 0,
+            }
 
         async def status(self) -> dict[str, object]:
-            return {"run_id": claim.run_id, "status": "exited", "exit_code": 0}
+            return {
+                "run_id": claim.run_id, "process_instance_id": claim.process_instance_id,
+                "status": "exited", "exit_code": 0,
+            }
 
         async def close(self) -> None:
             return None
@@ -103,7 +109,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     runtime.process_instance_id = claim.process_instance_id
     runtime.plugin_runtime = ExitedPluginRun()  # type: ignore[assignment]
     service._runtimes[owner] = runtime
-    service._session_state.persist_runtime_state(*owner, runtime)
+    service._session_state.write_session_manifest(*owner)
     await service._claim_runtime.write_launch_claim(claim)
     claim = claim_with_target_pid(claim, pid=4242)
     await service._claim_runtime.write_launch_claim(claim)
@@ -121,10 +127,10 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     read_bytes, replace = Path.read_bytes, os.replace
     failure = PermissionError(errno.EACCES, "调试原生访问被拒绝", str(source / "debug/node"))
 
-    async def observed_drain(session_id: str) -> None:
+    async def observed_drain(session_id: str, *, thread_id: str | None = None) -> None:
         token = draining.set(True)
         try:
-            await drain(session_id)
+            await drain(session_id, thread_id=thread_id)
         finally:
             draining.reset(token)
 
@@ -217,8 +223,13 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
             assert failed.state == "committed" and "PermissionError" in str(failed.error_detail)
             assert source.is_dir() and not target.exists()
             assert resolver.catalog_store.get_subtree_delete_record(operation_id).drained_session_ids == ()
-            assert any(item.exc_info is not None and item.exc_info[1] is not None
-                       and item.exc_info[1].__cause__ is failure for item in caplog.records)
+            diagnostics = [
+                item.getMessage() for item in caplog.records
+                if item.name.endswith("session_navigation.executor") and operation_id in item.getMessage()
+            ]
+            assert len(diagnostics) == 1
+            assert f"原因: PermissionError: {failure}" in diagnostics[0]
+            assert "in block" in diagnostics[0]
             await operations.stop()
             await operations.start()
         settled = await _settlement(client, operation_id, "settled")

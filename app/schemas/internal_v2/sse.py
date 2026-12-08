@@ -10,7 +10,10 @@ from pydantic.json_schema import models_json_schema
 from app.protocol.openapi import protobuf_message_name_for_model
 from app.schemas.gateway.channels import ChannelSnapshotDTO
 from app.schemas.gateway.config import GatewayConfigEventDTO
-from app.schemas.gateway.diagnostics import GatewayDiagnosticLogDTO
+from app.schemas.gateway.diagnostics import (
+    GatewayDiagnosticLogDTO,
+    GatewayInstanceResourcesDTO,
+)
 from app.schemas.gateway.management_targets import GatewayManagementDirectoryDTO
 from app.schemas.gateway.plugin_commands import (
     PluginCommandSnapshotDTO,
@@ -37,7 +40,11 @@ from app.schemas.internal_v2.message_stream import (
     TranscriptPositionDTO,
     TranscriptSettledDTO,
 )
-from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
+from app.schemas.internal_v2.node_debug import (
+    NodeDebugConfigurationDTO,
+    NodeDebugStateDTO,
+    NodeDebugThreadSummaryDTO,
+)
 from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskChangedDTO,
@@ -66,8 +73,11 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
     for model in (
         ChannelSnapshotDTO,
         GatewayConfigEventDTO,
+        NodeDebugConfigurationDTO,
         NodeDebugStateDTO,
+        NodeDebugThreadSummaryDTO,
         GatewayDiagnosticLogDTO,
+        GatewayInstanceResourcesDTO,
         GatewayManagementDirectoryDTO,
         ThreadExecutionControlDTO,
         ThreadCompactionStatusDTO,

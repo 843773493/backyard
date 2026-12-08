@@ -42,8 +42,9 @@ class BrowserTransportFake:
         }
         return dict(self.records[browser_id])
 
-    async def list_resources(self) -> list[dict[str, object]]:
-        return [dict(item) for item in self.records.values()]
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        return [dict(record) for identifier, record in self.records.items()
+                if resource_ids is None or identifier in resource_ids]
 
     async def cancel_creation(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
         record = self.records.get(resource_id)

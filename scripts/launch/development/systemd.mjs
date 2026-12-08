@@ -47,6 +47,7 @@ export function buildTransientDevelopmentUnit({
     BOXTEAM_PROJECT_ROOT: layout.projectRoot,
     BOXTEAM_FRONTEND_ROOT: layout.frontendRoot,
     BOXTEAM_HOME: layout.boxteamHome,
+    BOXTEAM_RUNTIME_ACCOUNTING_UNIT: serviceName,
     BOXTEAM_DEV_PORT_OFFSET: String(layout.portOffset),
     BOXTEAM_DEV_LOCAL_ONLY: normalizeLocalOnly(environment),
     BOXTEAM_DEV_READY_FILE: readyFile,
@@ -67,6 +68,8 @@ export function buildTransientDevelopmentUnit({
     "--service-type=exec",
     "--property=Restart=no",
     "--property=KillMode=control-group",
+    "--property=MemoryAccounting=yes",
+    "--property=CPUAccounting=yes",
     `--property=TimeoutStopSec=${GATEWAY_SHUTDOWN_TIMEOUT_MS / 1000 + 30}`,
     `--working-directory=${layout.frontendRoot}`,
     ...Object.entries(serviceEnvironment).map(

@@ -21,7 +21,6 @@ const { default: WarmConfirm } = await import(${JSON.stringify(new URL('../shell
 const { default: TaskEditor } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/TaskEditor.tsx', import.meta.url).href)});
 const { default: TaskHistory } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/TaskRunHistory.tsx', import.meta.url).href)});
 const { taskSchedule, taskLabel } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/taskPresentation.ts', import.meta.url).href)});
-const { default: DebugConsole } = await import(${JSON.stringify(new URL('../nodeDebug/NodeDebugConsoleView.tsx', import.meta.url).href)});
 const { default: RequestLog } = await import(${JSON.stringify(new URL('../panels/inspectionPanels/RequestLogCard.tsx', import.meta.url).href)});
 const { default: Changes } = await import(${JSON.stringify(new URL('../workspace/sessionChanges/SessionChangesTree.tsx', import.meta.url).href)});
 const resourceDisplay = await import(${JSON.stringify(new URL('../../state/display/resourceDisplay.ts', import.meta.url).href)});
@@ -56,8 +55,6 @@ const history = renderToStaticMarkup(React.createElement(TaskHistory, {apiPort:0
   runs:[{task_id:'task-raw',run_id:'run-raw',trigger_type:'manual',phase:'delivered',created_at:'2026-11-12T18:07:06Z',
     definition_revision:12345,decision:{decision:'proceed',reason:'原始判断原因 {0}'},delivery:{state:'saved',source_id:'source-raw'}}],
   onOpenSession:noop, onOpenThread:noop}));
-const debug = renderToStaticMarkup(React.createElement(DebugConsole, {state:{output:["Cannot find module '/home/alice/missing.js' {0}"],
-  actions:[],evaluations:[]},status:'paused',actionBusy:false,extensionWindow:false,expression:'用户表达式 {0}',setExpression:noop,onEvaluate:noop}));
 const request = renderToStaticMarkup(React.createElement(RequestLog, {initiallyOpen:true,log:{session_id:'session-raw',timestamp:0,
   file_name:'request-original.json',request:{model_name:'模型原名',messages:[]},response:{result:[{role:'assistant',content:'',
     tool_calls:[{id:'raw-call',name:'用户工具',args:{path:'/home/alice/missing.js'}}]}]},upstream:{}}}));
@@ -75,7 +72,7 @@ const usageUnknown = renderToStaticMarkup(React.createElement(Usage, {tokenUsage
 const usageKnown = renderToStaticMarkup(React.createElement(Usage, {modelUsage:{finalModelId:'模型原名'},
   tokenUsage:{totalTokens:0,inputTokens:0,outputTokens:0,cacheReadInputTokens:null,modelCalls:1,reportedModelCalls:1}}));
 process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, usageKnown, editor, history, schedule:taskSchedule(task),
-  debug, request, changes, child, bootstrap, portError, resourceStatus:resourceDisplay.statusLabel('lost'),
+  request, changes, child, bootstrap, portError, resourceStatus:resourceDisplay.statusLabel('lost'),
   resourceGroup:resourceDisplay.resourceAttentionGroup(resource,null), unknownResourceStatus:resourceDisplay.statusLabel('原始未知状态'),
   unknownTaskLabel:taskLabel('未识别的原始状态'), commands:COMPOSER_SLASH_COMMANDS, activeGoal:GOAL_STATUS_LABELS.active}));
 `], { encoding: 'utf8', timeout: 10_000 });
@@ -113,11 +110,6 @@ process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, 
     expect(output.history).toContain('原始判断原因 {0}');
     expect(output.schedule).toBe(locale === 'en' ? 'Check every 12,345 seconds' : '每 12,345 秒检查');
     expect(output.unknownTaskLabel).toBe('未识别的原始状态');
-    expect(output.debug).toContain(locale === 'en' ? 'Expression console' : '表达式控制台');
-    expect(output.debug).toContain(locale === 'en' ? 'Debug console' : '调试控制台');
-    expect(output.debug).toContain('/home/alice/missing.js');
-    expect(output.debug).toContain('用户表达式 {0}');
-    expect(output.debug).toContain('{0}');
     expect(output.request).toContain(locale === 'en' ? 'Tool call request' : '工具调用请求');
     expect(output.request).toContain(locale === 'en' ? 'The model chose to call tools in this request, so there is no natural-language content.' : '模型在本次请求中选择调用工具，因此没有自然语言正文。');
     expect(output.request).toContain('模型原名');

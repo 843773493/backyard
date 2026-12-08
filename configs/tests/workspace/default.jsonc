@@ -167,6 +167,18 @@
                 "tool_id": "runPlaywrightCode"
               },
               {
+                "name": "select_debug_run",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": { "tool_name": "select_debug_run" },
+                "description": "选择或解除附加已有调试运行。"
+              },
+              {
+                "name": "list_debug_runs",
+                "factory": "app.agents.tools.debugging:create_debugging_tool",
+                "options": { "tool_name": "list_debug_runs" },
+                "description": "发现当前工作区可附加的调试运行。"
+              },
+              {
                 "name": "list_debug_configurations",
                 "factory": "app.agents.tools.debugging:create_debugging_tool",
                 "options": {

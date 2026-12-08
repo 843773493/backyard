@@ -77,6 +77,27 @@ async def test_debugging_source_targets_share_workspace_resolution(tmp_path: Pat
         assert (command.session_id, command.thread_id, command.params.path) == (session_id, _MAIN_THREAD_ID, "source.mjs")
 
 
+@pytest.mark.asyncio
+async def test_debugging_stop_unknown_does_not_report_success(tmp_path: Path, debug_service_factory) -> None:
+    state = NodeDebugStateDTO(
+        session_id="ses_debug_target", thread_id=_MAIN_THREAD_ID,
+        status="reconcile_required", error_message="未能核实原调试进程退出",
+    )
+    service = debug_service_factory(tmp_path)
+    service.has_debug_run_selection.return_value = False
+    service.apply_action = AsyncMock(return_value=state)
+    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+        session_id=state.session_id, thread_id=state.thread_id,
+    ))
+    tools = create_debugging_tools(session_id=state.session_id, node_debug_service=service, invocation_context=context)
+    result = json.loads(await next(tool for tool in tools if tool.name == "stop_debugging").ainvoke({}))
+    assert result["ok"] is False
+    assert result["error"] == {"code": "DEBUG_STOP_RESULT_UNKNOWN", "message": state.error_message}
+    assert result["state"]["status"] == "reconcile_required"
+    service.apply_action.assert_awaited_once()
+    service.record_tool_action.assert_not_called()
+
+
 def _debug_configuration(
     *,
     configuration_id: str = "dbgcfg_" + "a" * 32,
@@ -152,6 +173,8 @@ def test_debug_tool_names_and_model_schemas_match_debug_mcp_shape() -> None:
 
     assert list(by_name) == [
         "list_debug_configurations",
+        "list_debug_runs",
+        "select_debug_run",
         "create_debug_configuration",
         "activate_debug_configuration",
         "delete_debug_configuration",

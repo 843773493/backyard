@@ -563,15 +563,11 @@ class ContextSourceControlStorageMixin:
             else:
                 revision = runtime_state_revision(decision.revision, 1 if stored is None else stored.state_revision + 1)
                 if stored is not None and stored.latest_revision is not None:
-                    prior = connection.execute(
-                        "SELECT item_id FROM item_catalog WHERE source_revision=? "
-                        "AND json_extract(producer_ref_json,'$.producer_id')=? AND item_id GLOB 'item-rstate_*' "
-                        "ORDER BY item_sequence LIMIT 1", (stored.latest_revision, decision.source_id),
-                    ).fetchone()
+                    prior = self._storage.find_runtime_state_item_id(connection, decision.source_id, stored.latest_revision)
                     if prior is None:
                         raise RuntimeError("runtime-state-unavailable: 最新观察缺少canonical正文")
                     previous = self._storage._read_canonical_item_from_catalog(
-                        connection, session_id=owner.session_id, thread_id=owner.thread_id, checkpoint_ns="", item_id=prior[0],
+                        connection, session_id=owner.session_id, thread_id=owner.thread_id, checkpoint_ns="", item_id=prior,
                     )
                     if (previous.content_hash, previous.extensions) == (item.content_hash, item.extensions):
                         revision = stored.latest_revision

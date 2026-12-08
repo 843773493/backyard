@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import sqlite3
 
-from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     snapshot_node_references,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     COLUMNS,
+    require_member_block_hash,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     DeltaHistoryReader,
@@ -54,9 +54,7 @@ def collect_unreferenced_content(connection: sqlite3.Connection) -> dict[str, in
             f"SELECT member_index,{COLUMNS} FROM context_membership_items WHERE block_id=? ORDER BY member_index",
             (block,),
         ).fetchall()
-        if (not rows or [row[0] for row in rows] != list(range(len(rows)))
-                or sha256_jcs([list(row[1:]) for row in rows]) != digest):
-            raise ValueError(f"source-mismatch: 回收前view成员块hash不一致: {block}")
+        require_member_block_hash(block, digest, rows)
     unreferenced = [tuple(row) for row in connection.execute(
         "SELECT session_id,thread_id,node_id FROM assembly_content_nodes",
     ) if tuple(row) not in nodes]

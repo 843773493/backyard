@@ -20,7 +20,7 @@ const isStoppedTerminal = (status: string) => ["exited", "terminated", "deleted"
 
 interface TerminalContentProps {
   apiPort: number;
-  controller: WorkspaceResourcesController;
+  controller: Pick<WorkspaceResourcesController, "items" | "loading" | "mutating" | "error" | "refresh" | "control" | "create">;
   currentThread: ResourceThreadRef | null;
   threadTargetUnavailable: boolean;
   workspaceId: string | null;

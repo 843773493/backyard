@@ -583,14 +583,14 @@ export async function handleDialog(session, {
   promptText = undefined,
   selectFiles = undefined,
   filePayloads = undefined,
-}) {
+}, modal = session) {
   if (filePayloads !== undefined || (selectFiles !== undefined && selectFiles !== null)) {
     const fromClient = filePayloads !== undefined;
     const selected = fromClient ? filePayloads : selectFiles;
     if (!Array.isArray(selected)) {
       throw new Error(fromClient ? "filePayloads 必须是文件数组" : "selectFiles 必须是文件路径数组");
     }
-    const chooser = session.pendingFileChooser;
+    const chooser = modal.pendingFileChooser;
     if (!chooser) throw new Error("当前页面没有待处理的文件选择对话框");
     const chooserPage = chooser.page();
     const pageId = [...session.pageEntries.values()].find((entry) => entry.page === chooserPage)?.pageId ?? null;
@@ -604,13 +604,13 @@ export async function handleDialog(session, {
     } catch (cause) {
       throw browserRuntimeFailure({ browserId: session.id, pageId, stage: "select_files", cause });
     }
-    session.pendingFileChooser = null;
+    modal.pendingFileChooser = null;
     return { summary: fromClient ? `已从用户设备选择 ${selected.length} 个文件` : `已选择 ${selected.length} 个文件` };
   }
-  if (!session.pendingDialog) {
+  if (!modal.pendingDialog) {
     throw new Error("当前页面没有待处理的浏览器对话框");
   }
-  const { dialog, message: dialogMessage, pageId } = session.pendingDialog;
+  const { dialog, message: dialogMessage, pageId } = modal.pendingDialog;
   const dismiss = acceptModal === false;
   try {
     if (dismiss) await dialog.dismiss();
@@ -622,7 +622,7 @@ export async function handleDialog(session, {
       stage: dismiss ? "dialog.dismiss" : "dialog.accept", cause,
     });
   }
-  session.pendingDialog = null;
+  modal.pendingDialog = null;
   return { summary: `已${dismiss ? "取消" : "接受"}对话框: ${dialogMessage}` };
 }
 

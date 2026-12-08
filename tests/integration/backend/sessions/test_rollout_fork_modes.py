@@ -1035,8 +1035,9 @@ class ForkLiveTransport:
         }
         return dict(self.records[rid])
 
-    async def list_resources(self) -> list[RuntimeResourceSnapshot]:
-        return [dict(record) for record in self.records.values()]
+    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[RuntimeResourceSnapshot]:
+        return [dict(record) for identifier, record in self.records.items()
+                if resource_ids is None or identifier in resource_ids]
 
     async def get_resource(self, resource_id: str) -> RuntimeResourceSnapshot:
         return dict(self.records[resource_id])
@@ -2984,13 +2985,21 @@ async def test_all_fork_modes_preserve_independent_original_history(
     source_clocks = _turn_history_clocks(fork_context, source.session_id)
     source_message_clocks = _message_history_clocks(fork_context, source.session_id)
     request = await _fork_request(fork_context, source.session_id, creation_kind="new_session_main", mode=mode)
-    with monkeypatch.context() as copy_guard:
-        if mode == "full_rollout_copy":
-            def forbid_item_materialization(*_args: object, **_kwargs: object) -> None:
-                pytest.fail("full-copy 必须保留磁盘快照，不能全量读取 item 或展开前缀")
+    stage = snapshot_copy.stage_captured_rollout
 
-            copy_guard.setattr(fork_context.saver._storage.storage, "read_items", forbid_item_materialization)
-            copy_guard.setattr(snapshot_copy, "select_view_prefix", forbid_item_materialization)
+    def stage_fresh_target(snapshot, *, target_root, materialization_id):
+        assert not target_root.exists(), "新目标应直接由冻结快照安装，不先初始化空 rollout"
+        return stage(snapshot, target_root=target_root, materialization_id=materialization_id)
+
+    with monkeypatch.context() as copy_guard:
+        copy_guard.setattr(snapshot_copy, "stage_captured_rollout", stage_fresh_target)
+        if mode == "full_rollout_copy":
+            def forbid_full_history_rebuild(*_args: object, **_kwargs: object) -> None:
+                pytest.fail("完整快照发布不得展开历史 item、运行前缀裁剪或全历史回收")
+
+            copy_guard.setattr(fork_context.saver._storage.storage, "read_items", forbid_full_history_rebuild)
+            copy_guard.setattr(snapshot_copy, "select_view_prefix", forbid_full_history_rebuild)
+            copy_guard.setattr(snapshot_copy, "collect_unreferenced_content", forbid_full_history_rebuild)
         result = await fork_context.forks.fork(request)
     child, thread = result.session, result.thread_id
     for sid, tid, expected in (
@@ -3630,6 +3639,113 @@ async def test_fork_source_does_not_rebuild_missing_or_damaged_history(
         with pytest.raises((RuntimeError, sqlite3.OperationalError)):
             await fork_context.forks.source_point(session_id=source.session_id)
         assert not (root / "index.sqlite").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "broken_checkpoint", "should_publish"),
+    [
+        ("full_rollout_copy", "cp1", True),
+        ("full_rollout_copy", "cp3", False),
+        ("last_completed_turn_fork", "cp2", False),
+        ("view_prefix_fork", "cp3", True),
+        ("view_prefix_fork", "cp2", False),
+    ],
+)
+async def test_fork_validates_only_retained_required_checkpoint_state(
+    fork_context: ForkIntegrationContext, fork_provider_prepare,
+    mode: SessionForkMode, broken_checkpoint: str, should_publish: bool,
+) -> None:
+    source = await _seed_source(fork_context, fork_provider_prepare)
+    request = await _fork_request(
+        fork_context, source.session_id, creation_kind="new_session_main", mode=mode,
+        turn_id="turn-1" if mode == "view_prefix_fork" else None,
+    )
+    index = _main_thread_node(fork_context, source.session_id) / "rollout/index.sqlite"
+    with closing(sqlite3.connect(index)) as connection, connection:
+        assert connection.execute(
+            "UPDATE checkpoint_state_values SET value_hash='invalid' WHERE value_id=("
+            "SELECT value_id FROM checkpoint_channels WHERE checkpoint_id=? AND channel_name='counter')",
+            (broken_checkpoint,),
+        ).rowcount == 1
+    if not should_publish:
+        with pytest.raises(RuntimeError, match="checkpoint channel BLOB 校验失败: counter"):
+            await fork_context.forks.fork(request)
+        assert (await fork_context.sessions.list(limit=100)).total == 1
+        return
+    result = await fork_context.forks.fork(request)
+    cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
+    restored = await _get_tuple(fork_context, result.session.session_id, saver=cold)
+    assert restored is not None
+    assert restored.checkpoint["channel_values"]["counter"] == (3 if mode == "full_rollout_copy" else 1)
+    if mode == "full_rollout_copy":
+        with pytest.raises(RuntimeError, match="checkpoint channel BLOB 校验失败: counter"):
+            await _get_tuple(fork_context, result.session.session_id, saver=cold, checkpoint_id=broken_checkpoint)
+    else:
+        assert await _get_tuple(fork_context, result.session.session_id, saver=cold, checkpoint_id=broken_checkpoint) is None
+
+
+@pytest.mark.asyncio
+async def test_full_fork_rejects_damaged_recovery_membership(
+    fork_context: ForkIntegrationContext, fork_provider_prepare,
+) -> None:
+    source = await _seed_source(fork_context, fork_provider_prepare)
+    request = await _fork_request(
+        fork_context, source.session_id, creation_kind="new_session_main", mode="full_rollout_copy",
+    )
+    index = _main_thread_node(fork_context, source.session_id) / "rollout/index.sqlite"
+    with closing(sqlite3.connect(index)) as connection, connection:
+        assert connection.execute(
+            "UPDATE context_membership_blocks SET content_hash='invalid' WHERE block_id=("
+            "SELECT block_id FROM context_view_item_blocks WHERE view_id=? ORDER BY block_ordinal LIMIT 1)",
+            (request.source_view_id,),
+        ).rowcount == 1
+    with pytest.raises(ValueError, match="view member block hash 不一致"):
+        await fork_context.forks.fork(request)
+    assert (await fork_context.sessions.list(limit=100)).total == 1
+
+
+@pytest.mark.asyncio
+async def test_full_copy_reuses_frozen_blocks_when_context_and_display_match(
+    fork_context: ForkIntegrationContext, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.infrastructure.rollout_context.fork import materialization
+
+    source = await fork_context.sessions.create(SessionCreateRequest(title="同序冻结选集"))
+    session_id = source.session_id
+    thread_id = _main_thread_id(fork_context, session_id)
+    saver = fork_context.saver
+    accepted = saver.accept_turn(
+        session_id, thread_id=thread_id, accepted_ingress_id="same-order-input",
+        acceptance_idempotency_key="same-order-accept", job_id="same-order-job",
+        admission_idempotency_key="same-order-admission", payload="只保留这条输入",
+        root_item_id="item-same-order-input",
+    )
+    admission = saver.execution_admission(
+        session_id, thread_id=thread_id, execution_id=str(accepted["initial_execution_id"]),
+    )
+    message = HumanMessage(
+        content="只保留这条输入", id="same-order-input", response_metadata={"turn_id": admission.turn_id},
+    )
+    with (session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
+          execution_admission_scope(admission, langgraph_thread_id=thread_id)):
+        await saver.aput(
+            build_checkpoint_config(thread_id), _checkpoint("cp-same-order", [message]),
+            {"source": "stub", "step": 1, "parents": {}}, {"messages": "1", "counter": "1"},
+        )
+    request = await _fork_request(fork_context, session_id, creation_kind="new_session_main", mode="full_rollout_copy")
+    with monkeypatch.context() as guard:
+        def forbid_reencoding(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("相同冻结选集应直接复用成员块，不重新编码")
+
+        guard.setattr(materialization, "insert_ordered_members", forbid_reencoding)
+        result = await fork_context.forks.fork(request)
+    cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
+    restored = await _get_tuple(fork_context, result.session.session_id, saver=cold)
+    assert restored is not None
+    assert [(item.id, item.content) for item in restored.checkpoint["channel_values"]["messages"]] == [
+        (message.id, message.content),
+    ]
 
 
 @pytest.mark.asyncio
@@ -6895,7 +7011,7 @@ async def test_lifespan_shutdown_preserves_pending_remote_export_for_cold_retry(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("crash_state", ["prepared", "target_committed", "committed"])
+@pytest.mark.parametrize("crash_state", ["prepared", "installed_prepared", "target_committed", "committed"])
 async def test_production_lifespan_recovers_unpublished_fork(
     fork_execution_source: SessionDTO,
     production_fork_container: AppContainer,
@@ -6933,10 +7049,18 @@ async def test_production_lifespan_recovers_unpublished_fork(
     async def crash_before_publish(*_args: object) -> None:
         raise OwnerProcessExit("模拟进程在 fork journal 边界中断")
 
+    publish_snapshot = snapshot_copy.publish_target_snapshot
+
+    def crash_after_install(*args, **kwargs) -> None:
+        publish_snapshot(*args, **kwargs)
+        crash()
+
     # 走公开入口冻结经过 Gateway 规范化的真实创建意图，异常不执行进程内补偿。
     with monkeypatch.context() as failure:
         if crash_state == "committed":
             failure.setattr(context.forks, "_publish_prepared_fork", crash_before_publish)
+        elif crash_state == "installed_prepared":
+            failure.setattr(snapshot_copy, "publish_target_snapshot", crash_after_install)
         else:
             failure.setattr(storage.forks, method, crash)
         with pytest.raises(OwnerProcessExit, match="模拟进程"):
@@ -6950,6 +7074,15 @@ async def test_production_lifespan_recovers_unpublished_fork(
         assert storage.storage.root(record.session_id) == (
             context.sessions.path_resolver.resolve_prepared_thread_node(record, record.main_thread_id) / "rollout"
         )
+        target = storage.storage.root(record.session_id)
+        if crash_state == "prepared":
+            assert not target.exists()
+        elif crash_state == "installed_prepared":
+            with closing(sqlite3.connect(target / "index.sqlite")) as connection:
+                assert connection.execute(
+                    "SELECT target_session_id,target_thread_id,status FROM fork_materializations",
+                ).fetchall() == [(record.session_id, record.main_thread_id, "prepared")]
+            assert not tuple(target.parent.glob(".fork-*.rollback"))
     if crash_state == "target_committed":
         capture = storage.forks._catalog_store().get_fork_source_capture(
             creation_key=record.session_creation_idempotency_key,

@@ -141,14 +141,15 @@ class NodeDebugConfigurationFactory:
     def create_breakpoints(
         self,
         breakpoints: Sequence[NodeDebugSetBreakpointParams],
+        *, source_digest: str | None = None,
     ) -> list[NodeDebugBreakpointDTO]:
         return self._observe_breakpoints(
             [self._prepare_breakpoint(breakpoint) for breakpoint in breakpoints],
-            anchor=True,
+            anchor=True, source_digest=source_digest,
         )
 
     def _observe_breakpoints(
-        self, breakpoints: list[NodeDebugBreakpointDTO], *, anchor: bool,
+        self, breakpoints: list[NodeDebugBreakpointDTO], *, anchor: bool, source_digest: str | None = None,
     ) -> list[NodeDebugBreakpointDTO]:
         indices_by_path: dict[Path, list[int]] = {}
         for index, breakpoint in enumerate(breakpoints):
@@ -158,6 +159,8 @@ class NodeDebugConfigurationFactory:
         # 同文件断点共用本次源码观察；逐文件释放，不建立跨请求缓存。
         for path, indices in indices_by_path.items():
             source = BreakpointSource(path, uri=self._file_paths.reference(path))
+            if source_digest is not None and source.digest != source_digest:
+                raise RuntimeError("断点源码版本已变化；请保存或重新打开文件后重试")
             for index in indices:
                 breakpoint = breakpoints[index]
                 breakpoints[index] = source.anchor(breakpoint) if anchor else source.reconcile(breakpoint)
@@ -174,6 +177,7 @@ class NodeDebugConfigurationFactory:
             path=relative_path,
             line=params.line,
             column=params.column,
+            enabled=params.enabled,
             condition=params.condition.strip() or None if params.condition is not None else None,
             hit_condition=params.hit_condition,
             log_message=params.log_message,

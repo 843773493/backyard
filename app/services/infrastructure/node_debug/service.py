@@ -14,7 +14,11 @@ from boxteam_plugin_sdk.request_context import require_current_request_id
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import GATEWAY_ID_HEADER
 from app.schemas.internal_v2.node_debug import (
+    NodeDebugBreakpointPatchRequest,
     NodeDebugDebuggerContributionsDTO,
+    NodeDebugLaunchClaimDTO,
+    NodeDebugRunClaim,
+    NodeDebugRunReferenceDTO,
     NodeDebugStateDTO,
 )
 from app.services.infrastructure.events.channel_events import (
@@ -26,6 +30,9 @@ from app.services.infrastructure.external_resource_leases import (
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.node_debug.breakpoint.breakpoint_mutations import (
     NodeDebugBreakpointMutations,
+)
+from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
+    portable_breakpoint,
 )
 from app.services.infrastructure.node_debug.breakpoint.source_reconciliation import (
     NodeDebugSourceReconciliation,
@@ -63,7 +70,10 @@ from app.services.infrastructure.node_debug.process.plugin_runtime import (
 from app.services.infrastructure.node_debug.process.process_lifecycle import (
     NodeDebugProcessLifecycle,
 )
-from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
+from app.services.infrastructure.node_debug.runtime_state import (
+    NodeDebugRuntime,
+    run_reference,
+)
 from app.services.infrastructure.node_debug.session.action_dispatch import (
     NodeDebugActionDispatchMixin,
 )
@@ -95,6 +105,7 @@ from app.services.infrastructure.node_debug.session.state_reads import (
 )
 from app.services.infrastructure.node_debug.session.thread_owner import (
     NodeDebugOwner,
+    NodeDebugRunOwner,
     normalize_node_debug_owner,
     resolve_node_debug_owner,
 )
@@ -161,14 +172,15 @@ class NodeDebugService(
         self._append_action = partial(
             append_runtime_debug_action, max_actions=MAX_NODE_DEBUG_ACTIONS
         )
-        self._runtimes: dict[NodeDebugOwner, NodeDebugRuntime] = {}
+        self._runtimes: dict[NodeDebugRunOwner, NodeDebugRuntime] = {}
+        self._agent_run_selections: dict[NodeDebugOwner, tuple[NodeDebugRunOwner, NodeDebugRunReferenceDTO]] = {}
         self._closing = False
-        self._admitted_operations: dict[NodeDebugOwner, set[asyncio.Future[None]]] = {}
-        self._close_tasks: dict[NodeDebugOwner, asyncio.Task[None]] = {}
+        self._admitted_operations: dict[NodeDebugRunOwner, set[asyncio.Future[None]]] = {}
+        self._close_tasks: dict[NodeDebugRunOwner, asyncio.Task[None]] = {}
         #: per-owner 启动临界区：串行化“核实旧 claim → durable 登记 → spawn → 握手”。
         #: 条目数与 ``_runtimes`` 同量级（每个被触达过的 owner 一把锁）；不做回收，
         #: 以免丢弃仍被并发任务持有的锁。
-        self._owner_locks: dict[NodeDebugOwner, asyncio.Lock] = {}
+        self._owner_locks: dict[NodeDebugRunOwner, asyncio.Lock] = {}
         self._configuration_factory = NodeDebugConfigurationFactory(
             file_paths=file_paths,
         )
@@ -195,12 +207,8 @@ class NodeDebugService(
             clear_stop_snapshot=self._clear_stop_snapshot,
         )
         self._breakpoint_mutations = NodeDebugBreakpointMutations(
-            workspace_root=self._workspace_root,
             configuration_factory=self._configuration_factory,
-            session_state=self._session_state,
             command=self._inspector.command,
-            append_action=self._append_action,
-            append_pending_action=self._session_state.append_pending_action,
         )
         self._source_reconciliation = NodeDebugSourceReconciliation(
             file_paths=file_paths,
@@ -221,7 +229,7 @@ class NodeDebugService(
         )
         self._lifecycle = NodeDebugProcessLifecycle(
             runtimes=self._runtimes,
-            read_launch_claim=self._claim_runtime.read_launch_claim,
+            read_launch_claim=self._claim_runtime.read_run_claim,
             write_launch_claim=self._claim_runtime.write_launch_claim,
             mark_claim_phase=self._claim_runtime.mark_claim_phase,
             settle_process_lease=self._claim_runtime.settle_process_lease,
@@ -237,7 +245,7 @@ class NodeDebugService(
             append_action=self._append_action,
         )
 
-    async def _recover_debug_run(self, claim) -> NodeDebugClaimRecoveryDecision:
+    async def _recover_debug_run(self, claim: NodeDebugRunClaim) -> NodeDebugClaimRecoveryDecision:
         runtime = await NodeDebugPluginRuntime.connect(
             binding=claim.debugger_binding,
             workspace_id=claim.debugger_binding.workspace_id,
@@ -266,8 +274,8 @@ class NodeDebugService(
             if not isinstance(target_pid, int) or isinstance(target_pid, bool):
                 target_pid = claim.pid
             recovered = NodeDebugRuntime(
-                session_id=claim.session_id,
-                thread_id=claim.thread_id,
+                session_id=claim.session_id if isinstance(claim, NodeDebugLaunchClaimDTO) else None,
+                thread_id=claim.thread_id if isinstance(claim, NodeDebugLaunchClaimDTO) else None,
                 configuration_id=claim.configuration_id,
                 debugger_binding=claim.debugger_binding,
                 workspace_root=self._workspace_root,
@@ -300,7 +308,9 @@ class NodeDebugService(
                 if method == "Debugger.paused" and isinstance(params, dict):
                     await self._inspector._handle_event(recovered, method, params)
             recovered.process_task = asyncio.create_task(self._observer.monitor_process(recovered))
-            owner = (claim.session_id, claim.thread_id)
+            # 只对已完成启动握手的 claim 开放重新附加。
+            recovered.configuration_done = claim.phase == "running"
+            owner = recovered.owner
             async with self._runtimes_lock:
                 self._runtimes[owner] = recovered
             attached = True
@@ -358,17 +368,74 @@ class NodeDebugService(
             raise ValueError("Gateway Debug 声明响应目标身份与请求不匹配")
         return result
 
-    def open_dap(self, *, gateway_id: str, workspace_id: str, session_id: str,
-                 thread_id: str, run_id: str) -> NodeDebugDAPSession:
-        """绑定已启动的原运行，不创建调试会话或猜测目标。"""
+    async def find_run(
+        self, *, gateway_id: str, owner: NodeDebugRunOwner,
+    ) -> NodeDebugRunReferenceDTO | None:
+        async with self._admit_run(owner), self._owner_lock(owner):
+            if owner[0] is None:
+                self.get_workspace_configuration(owner[1])
+                await self._lifecycle.reconcile_persisted_claim(owner)
+            runtime = self._runtimes.get(owner)
+            if runtime is None:
+                claim = self._claim_runtime.read_run_claim(owner)
+                if claim is None or claim.phase == "settled" or claim.debugger_binding.gateway_id != gateway_id:
+                    return None
+                return NodeDebugRunReferenceDTO(
+                    run_id=claim.run_id, configuration_id=claim.configuration_id,
+                    session_id=owner[0], thread_id=owner[1] if owner[0] is not None else None,
+                    debugger_binding=claim.debugger_binding, script_path=claim.script_path,
+                    status="execution_lost" if claim.phase == "execution_lost" else "reconcile_required",
+                    error_message=claim.reconcile_reason,
+                )
+            if runtime.debugger_binding is None or runtime.debugger_binding.gateway_id != gateway_id:
+                return None
+            return run_reference(runtime)
+
+    async def open_dap(
+        self, *, gateway_id: str, workspace_id: str, run_id: str,
+        session_id: str | None, thread_id: str | None, configuration_id: str | None = None,
+    ) -> NodeDebugDAPSession:
+        """绑定精确运行，不创建调试实例或从窗口焦点推断运行。"""
         if self._workspace_id != workspace_id:
             raise NodeDebugDAPUnavailable("debug workspace owner unavailable")
-        runtime = self._runtimes.get((session_id, thread_id))
-        if (runtime is None or runtime.run_id != run_id or runtime.debugger_binding is None
-                or runtime.debugger_binding.gateway_id != gateway_id
-                or runtime.debugger_binding.workspace_id != workspace_id):
-            raise NodeDebugDAPUnavailable("debug run owner mismatch")
-        return NodeDebugDAPSession(self, runtime)
+        if session_id is not None and thread_id is not None and configuration_id is None:
+            owner: NodeDebugRunOwner = (session_id, thread_id)
+        elif session_id is None and thread_id is None and configuration_id is not None:
+            owner = (None, configuration_id)
+        else:
+            raise NodeDebugDAPUnavailable("debug owner identity incomplete")
+        async with self._admit_run(owner), self._owner_lock(owner):
+            if owner[0] is None:
+                claim = self._claim_runtime.read_run_claim(owner)
+                if claim is None or claim.run_id != run_id or claim.debugger_binding.gateway_id != gateway_id:
+                    raise NodeDebugDAPUnavailable("debug run owner mismatch")
+                await self._lifecycle.reconcile_persisted_claim(owner)
+            runtime = self._runtimes.get(owner)
+            if (runtime is None or runtime.run_id != run_id or runtime.debugger_binding is None
+                    or runtime.debugger_binding.gateway_id != gateway_id
+                    or runtime.debugger_binding.workspace_id != workspace_id):
+                raise NodeDebugDAPUnavailable("debug run owner mismatch")
+            return NodeDebugDAPSession(self, runtime)
+
+    @asynccontextmanager
+    async def _admit_run(self, owner: NodeDebugRunOwner) -> AsyncIterator[None]:
+        session_id, key = owner
+        if session_id is not None:
+            async with self._admit_mutation(session_id, key):
+                yield
+            return
+        if self._closing:
+            raise RuntimeError("Node 调试服务正在关闭，拒绝新操作")
+        completed = asyncio.get_running_loop().create_future()
+        self._admitted_operations.setdefault(owner, set()).add(completed)
+        try:
+            yield
+        finally:
+            completed.set_result(None)
+            operations = self._admitted_operations[owner]
+            operations.remove(completed)
+            if not operations:
+                del self._admitted_operations[owner]
 
     async def resolve_node_debugger_binding(
         self, *, gateway_id: str, request_id: str, registration_id: str | None = None,
@@ -392,7 +459,7 @@ class NodeDebugService(
             )
         return candidates[0]
 
-    def _owner_lock(self, owner: NodeDebugOwner) -> asyncio.Lock:
+    def _owner_lock(self, owner: NodeDebugRunOwner) -> asyncio.Lock:
         """取（或懒建）该 owner 的临界区：串行化 start/stop/restart/close 的整段序列。
 
         asyncio 单线程事件循环内 check-then-set 之间没有 await，不存在竞态。
@@ -415,46 +482,20 @@ class NodeDebugService(
         tool_name: str | None = None,
         tool_call_id: str | None = None,
     ) -> NodeDebugStateDTO:
-        async with self._admit_mutation(session_id, thread_id) as admitted_owner:
-            session_id, thread_id = admitted_owner
-            owner = self._owner_key(session_id, thread_id)
-            self._session_state.ensure_loaded(session_id, thread_id)
+        async with self._admit_mutation(session_id, thread_id) as owner, self._owner_lock(owner):
+            self._session_state.ensure_loaded(*owner)
             runtime = self._runtimes.get(owner)
-            if runtime is None:
-                removed = self._session_state.clear_pending_breakpoints(owner)
-                self._session_state.append_pending_action(
-                    session_id,
-                    thread_id,
-                    "clear_all_breakpoints",
-                    f"已清除全部源码断点（{removed} 个）",
-                    actor=actor,
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
+            registry = self._configuration_registry
+            configuration_id = runtime.configuration_id if runtime is not None else registry.active_id(*owner)
+            if configuration_id is not None:
+                configuration = registry.get(*owner, configuration_id)
+                await self._patch_breakpoints_admitted(
+                    owner, configuration, NodeDebugBreakpointPatchRequest(
+                        expected_revision=configuration.revision,
+                        remove=[item.breakpoint_id for item in configuration.breakpoints],
+                    ), actor=actor, tool_name=tool_name, tool_call_id=tool_call_id,
                 )
-                self._session_state.persist_runtime_state(session_id, thread_id, None)
-                return await self._get_state_admitted(session_id, thread_id)
-            async with runtime.state_lock:
-                breakpoint_ids = tuple(runtime.inspector_breakpoint_ids.values())
-            for inspector_id in breakpoint_ids:
-                if runtime.inspector.socket is not None:
-                    await self._inspector.command(
-                        runtime,
-                        "Debugger.removeBreakpoint",
-                        {"breakpointId": inspector_id},
-                    )
-            async with runtime.state_lock:
-                runtime.breakpoints.clear()
-                runtime.inspector_breakpoint_ids.clear()
-                self._append_action(
-                    runtime,
-                    "clear_all_breakpoints",
-                    "已清除全部源码断点",
-                    actor=actor,
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
-                )
-            self._session_state.persist_runtime_state(session_id, thread_id, runtime)
-            return await self._get_state_admitted(session_id, thread_id)
+            return await self._get_state_admitted(*owner)
 
     @staticmethod
     def _owner_key(session_id: str, thread_id: str) -> NodeDebugOwner:
@@ -538,19 +579,26 @@ class NodeDebugService(
             f"reason={claim.reconcile_reason or '等待核实旧实例终态'}"
         )
 
-    def _source_digests_for_runtime(
+    async def _reconcile_run_sources(
         self,
-        runtime: NodeDebugRuntime,
-    ) -> dict[str, str | None]:
-        return self._source_reconciliation.source_digests(runtime)
-
-    async def _reconcile_session_sources(
-        self,
-        session_id: str,
-        thread_id: str,
+        owner: NodeDebugRunOwner,
         runtime: NodeDebugRuntime | None,
     ) -> None:
-        await self._source_reconciliation.reconcile(session_id, thread_id, runtime)
+        session_id, key = owner
+        thread_id = key if session_id is not None else None
+        registry = self._configuration_registry
+        configuration_id = (runtime.configuration_id if runtime is not None else
+                            registry.active_id(session_id, key) if session_id is not None else key)
+        current = registry.get(session_id, thread_id, configuration_id) if configuration_id is not None else None
+        observed = await self._source_reconciliation.reconcile(session_id, thread_id, runtime, current)
+        if current is not None:
+            points = [portable_breakpoint(point) for point in observed]
+            if current.breakpoints != points:
+                registry.put(session_id, current.model_copy(update={
+                    "breakpoints": points, "revision": current.revision + 1,
+                }), thread_id)
+                if session_id is not None and thread_id is not None and runtime is None:
+                    self._session_state.write_session_manifest(session_id, thread_id)
 
     def _get_typed_debug_runtime_config(self) -> NodeDebugRuntimeConfig:
         return NodeDebugRuntimeConfig.from_mapping(

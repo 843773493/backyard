@@ -34,8 +34,6 @@ import type { IEditorService } from '../../upstream/src/vs/workbench/services/ed
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { ReactSurface } from '../react/surface.js';
 import { ResourceView, reportResourceStatus } from './resourceView.js';
-import { DebugOutputContext, type DebugOutputRenderer } from '../../../web/src/components/nodeDebug/NodeDebugConsoleView.js';
-import { createDebugOutputRenderer } from '../debug/output.js';
 import { WorkspaceCodePreviewContext, type WorkspaceCodePreviewRenderer } from '../../../web/src/components/workspace/preview/WorkspaceCodePreview.js';
 import { createCodePreviewRenderer } from './codePreview.js';
 import { ChatItemActions } from './itemActions.js';
@@ -466,7 +464,6 @@ export class ChatSurface {
   private readonly setDefaultEnterAction = (action: 'queue' | 'steer') =>
     this.storage.store(composerSteerPreference, action === 'steer' ? true : undefined, StorageScope.PROFILE, StorageTarget.MACHINE);
   private readonly surface: ReactSurface;
-  private readonly renderDebugOutput: DebugOutputRenderer;
   private readonly renderCodePreview: WorkspaceCodePreviewRenderer;
   private readonly modelPicker: ComposerModelPicker;
   private readonly itemMenu: ChatItemMenu;
@@ -494,7 +491,6 @@ export class ChatSurface {
     this.preferenceBindings.add(this.storage.onDidChangeValue(StorageScope.PROFILE, undefined, this.preferenceBindings)(({ key }) => {
       if (key === composerInterruptPreference || key === composerSteerPreference) this.render();
     }));
-    this.renderDebugOutput = createDebugOutputRenderer(instantiation);
     this.renderCodePreview = createCodePreviewRenderer(instantiation);
     this.modelPicker = instantiation.createInstance(ComposerModelPicker);
     this.itemMenu = instantiation.createInstance(ChatItemMenu);
@@ -639,7 +635,7 @@ export class ChatSurface {
       setDefaultStopAction: this.setDefaultStopAction,
       setDefaultEnterAction: this.setDefaultEnterAction,
     }}>
-      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><DebugOutputContext.Provider value={this.renderDebugOutput}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></DebugOutputContext.Provider></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
+      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
     </ComposerUserPreferencesContext.Provider>);
   }
 }

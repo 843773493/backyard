@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -80,6 +79,15 @@ class RolloutItemsMixin:
     """只负责 canonical item 的 JSONL/catalog transaction 与定位读取。"""
 
     @staticmethod
+    def find_runtime_state_item_id(connection: sqlite3.Connection, source_id: str, revision: str) -> str | None:
+        row = connection.execute(
+            "SELECT item_id FROM item_catalog WHERE source_revision=? "
+            "AND json_extract(producer_ref_json,'$.producer_id')=? AND item_id GLOB 'item-rstate_*' "
+            "ORDER BY item_sequence LIMIT 1", (revision, source_id),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    @staticmethod
     def _require_canonical_model_call(
         connection: sqlite3.Connection, *, item_id: str, model_call_id: str,
     ) -> str:
@@ -102,25 +110,34 @@ class RolloutItemsMixin:
         return row[0]
 
     @staticmethod
-    def check_fork_target_resources(
+    def check_fork_canonical_snapshot(
         connection: sqlite3.Connection, source: ResourceTargetFacts, target: ResourceTargetContext,
-        *, choices: Mapping[str, ResourceTargetAction], selected_only: bool,
+        *, choice: ResourceTargetAction | None,
     ) -> None:
-        """canonical 和工具正文由原 catalog 提供内容身份，不解码或重算正文。"""
-        selection = " JOIN fork_selected_items selected ON selected.item_id=item.item_id" if selected_only else ""
-        for revision, digest, length, item_id, call_id in connection.execute(
-            "SELECT item.source_revision,item.content_hash,item.payload_length,item.item_id,"
+        """正文共用一次快照决策；来源 ModelCall 仍须在发布前按原归属闭合。"""
+        if (connection.execute("SELECT 1 FROM item_catalog LIMIT 1").fetchone() is not None
+                and check_resource_target(source, target, choice=choice).action != "copy_snapshot"):
+            raise ValueError("canonical 正文 owner 只支持冻结快照导入")
+        invalid = connection.execute(
+            "SELECT item.item_id, json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
+            "FROM item_catalog item "
+            "LEFT JOIN executions execution ON execution.execution_id=item.execution_id "
+            "LEFT JOIN model_calls call ON call.model_call_id="
             "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
-            "FROM item_catalog item" + selection,
-        ):
-            if call_id is not None:
-                RolloutItemsMixin._require_canonical_model_call(connection, item_id=item_id, model_call_id=call_id)
-            decision = check_resource_target(
-                replace(source, revision=revision, content_hash=digest, content_length=length),
-                target, choice=choices.get(source.resource_uri),
+            "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id "
+            "WHERE json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') IS NOT NULL "
+            "AND (execution.session_id IS NULL OR call.session_id IS NULL OR assembly.session_id IS NULL "
+            "OR typeof(call.assembly_id)<>'text' OR call.assembly_id='' "
+            "OR (execution.session_id,execution.thread_id,execution.execution_id) "
+            "IS NOT (call.session_id,call.thread_id,call.execution_id) "
+            "OR (call.session_id,call.thread_id,call.execution_id) "
+            "IS NOT (assembly.session_id,assembly.thread_id,assembly.execution_id)) LIMIT 1",
+        ).fetchone()
+        if invalid is not None:
+            raise ValueError(
+                f"source-mismatch: canonical item 的 ModelCall/assembly 缺失或历史 execution 不一致: "
+                f"{invalid[0]}/{invalid[1]}"
             )
-            if decision.action != "copy_snapshot":
-                raise ValueError("canonical 正文 owner 只支持冻结快照导入")
 
     def committed_tool_result_id(
         self, session_id: str, thread_id: str, model_call_id: str, tool_call_id: str,

@@ -54,7 +54,6 @@ class TerminalTransport(ResourceTransport, Protocol):
         retained_associations: list[str | None] | None = None,
     ) -> None: ...
 
-    async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[TerminalSnapshot]: ...
 
     def changes(self) -> AsyncIterator[ResourceChanges]:
         """连接就绪及资源状态改变时通知；正文仍从原 owner 读取。"""

@@ -349,6 +349,17 @@ async def create_browser(
     return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)
 
 
+@router.post("/browsers/persistent/open", response_model=APIResponse[WorkspaceResourceDTO])
+async def open_persistent_browser(
+    *, request_id: Annotated[str, Depends(get_request_id)],
+    _: Annotated[str, Depends(verify_local_token)],
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+):
+    with _owner_errors():
+        result = await owner.open_persistent(holder_id=f"request:{request_id}", operation_id=request_id)
+    return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)
+
+
 @router.post("/{resource_id}/browser-operation", response_model=APIResponse[dict[str, object]])
 async def browser_operation(
     *, resource_id: str, body: BrowserResourceOperationRequest, request: Request,
@@ -360,8 +371,9 @@ async def browser_operation(
         uri = body.payload.get("uri")
         if not isinstance(uri, str):
             raise HTTPException(400, detail="打开 HTML 需要选择工作区文件")
-        return await asyncio.to_thread(source_for_html, workspace, uri, resource_id=resource_id,
-            revision=body.expected_revision, callback=preview_callback(request, workspace.workspace_id))
+        with _navigation_errors():
+            return await asyncio.to_thread(source_for_html, workspace, uri, resource_id=resource_id,
+                revision=body.expected_revision, callback=preview_callback(request, workspace.workspace_id))
 
     try:
         with _owner_errors():

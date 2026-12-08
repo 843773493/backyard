@@ -70,7 +70,7 @@ def browser_tool_context(
         execution_admission_scope(admission, langgraph_thread_id=THREAD_A),
     ):
         try:
-            yield SimpleNamespace(session_id=SESSION_A, browser_resource_owner=browser_owner_fixture.owner,
+            yield SimpleNamespace(session_id=SESSION_A, agent_id="default", browser_resource_owner=browser_owner_fixture.owner,
                                   invocation_context=invocation, config_service=workspace_config_service)
         finally:
             invocation.reset_tool_call_id(token)

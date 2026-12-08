@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { PluginDebugAdapter } from '../../../../src/clients/workbench/src/debug/adapter.ts';
+import { Event as VSCodeEvent } from '../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
 import { gateway } from '../../../../src/clients/workbench/src/workspace/agentApi.ts';
 import * as http from '../../../../src/clients/web/src/api/http.ts';
 import { errorDiagnostic } from '../../../../src/clients/web/src/utils/errorMessage.ts';
@@ -22,6 +23,8 @@ function fixture() {
     static OPEN = 1;
     static CLOSED = 3;
     readyState = 0;
+    sent = [];
+    send(value) { this.sent.push(JSON.parse(value)); }
     constructor(url) { super(); this.url = String(url); created.resolve(this); }
     open() { this.readyState = 1; this.dispatchEvent(new Event('open')); }
     close(code = 1000, reason = '') {
@@ -31,17 +34,19 @@ function fixture() {
   }
   Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: Socket });
   Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('http://127.0.0.1:8027/') });
-  const owner = { gatewayId: 'gateway-B', workspaceId: 'workspace-A', workspaceKey: 'owner-key', sessionId: 'session-A', threadId: 'thread-A' };
+  const owner = { gatewayId: 'gateway-B', workspaceId: 'workspace-A', workspaceKey: 'owner-key', source: 'thread', sessionId: 'session-A', threadId: 'thread-A' };
   const binding = { registration_id: 'debugger-A', gateway_id: owner.gatewayId, workspace_id: owner.workspaceId };
-  const start = { debugger_registration_id: binding.registration_id, session_id: owner.sessionId, thread_id: owner.threadId };
-  const request = spyOn(gateway, 'request').mockResolvedValue({ ...start, run_id: 'run-A', debugger_binding: binding });
+  const request = spyOn(gateway, 'request').mockRejectedValue(new Error('附加不应发起启动或探测 HTTP 请求'));
   const token = spyOn(http, 'getGatewayToken').mockResolvedValue('private-token');
   const invalidation = spyOn(http, 'onGatewayTokenInvalidated').mockReturnValue(() => {});
   release.push(() => request.mockRestore(), () => token.mockRestore(), () => invalidation.mockRestore());
-  const adapter = new PluginDebugAdapter({ configuration: { pluginDebuggerRegistration: binding.registration_id,
-    pluginDebug: { owner, debugger: binding, start, rootUris: [] } } });
+  const thread = { stoppedDetails: { boxteamPauseGeneration: 4 }, stopped: true };
+  const session = { configuration: { request: 'attach', pluginDebuggerRegistration: binding.registration_id,
+    pluginDebug: { owner, debugger: binding, runId: 'run-A', configurationId: 'configuration-A', rootUris: [] } },
+    getThread: id => id === 1 ? thread : undefined };
+  const adapter = new PluginDebugAdapter(session, { onDidChangeBreakpoints: VSCodeEvent.None });
   release.push(() => adapter.dispose());
-  return { adapter, created: created.promise, request, token };
+  return { adapter, created: created.promise, request, token, thread };
 }
 
 test('握手失败保留精确目标，不捏造 HTTP 状态／request_id，不泄漏 token 或追加探测', async () => {
@@ -59,7 +64,7 @@ test('握手失败保留精确目标，不捏造 HTTP 状态／request_id，不�
   expect(error.message).not.toContain('private-token');
   expect(error.requestId).toBeUndefined();
   expect(error.status).toBeUndefined();
-  expect(f.request).toHaveBeenCalledTimes(1);
+  expect(f.request).not.toHaveBeenCalled();
   expect(f.token).toHaveBeenCalledTimes(1);
 });
 
@@ -77,4 +82,20 @@ test('已连接的关闭事件保留退出信号、关闭原因和目标归属',
   expect(errors[0].message).toContain('upstream closed');
   expect(errors[0].message).not.toContain('private-token');
   expect(exits).toEqual([null]);
+});
+
+test('已到达 WebSocket 的下一次暂停不能重定向原生控件发出的旧单步', async () => {
+  const f = fixture();
+  const connected = f.adapter.startSession();
+  const socket = await f.created;
+  socket.open();
+  await connected;
+  socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({
+    type: 'event', seq: 1, event: 'stopped', body: { boxteamPauseGeneration: 5, threadId: 1 },
+  }) }));
+  f.adapter.sendMessage({ type: 'request', seq: 2, command: 'next', arguments: { threadId: 1 } });
+  expect(socket.sent[0].arguments.boxteamPauseGeneration).toBe(4);
+  f.thread.stoppedDetails = { boxteamPauseGeneration: 5 };
+  f.adapter.sendMessage({ type: 'request', seq: 3, command: 'next', arguments: { threadId: 1 } });
+  expect(socket.sent[1].arguments.boxteamPauseGeneration).toBe(5);
 });

@@ -20,6 +20,7 @@ runtime/
 ├── process_logs.py        子进程日志句柄、写入归属与接管核验
 ├── log_stream.py          按实际文件共享有界增量观察，客户端订阅独立释放
 ├── log_query.py           原诊断文件的有界行查询和精确区间核验
+├── instance_resources.py  目标 Gateway 的实例组资源统计与共享快照
 ├── ssh_process.py         SSH 隧道进程
 ├── port_forwarding/       独立 Host 间 TCP 与 SSH 端口转发
 ├── consumer_protocol.py   runtime consumer 健康证明协议

@@ -81,6 +81,8 @@ def _browser_asset(path: str) -> FileResponse:
         "browserModalUi.js": client / "browserModalUi.js",
         "browserShortcuts.js": client / "browserShortcuts.js",
         "browserToolbarEvents.js": client / "browserToolbarEvents.js",
+        "browserNativeWindow.js": client / "browserNativeWindow.js",
+        "vendor/novnc.js": root / "node_modules/.cache/boxteam/browser-window/rfb.js",
         "shared/resourceAppearance.js": root / "src/shared/resourceAppearance.js",
         "shared/resourceAppearance.css": root / "src/shared/resourceAppearance.css",
         "vendor/codicon/codicon.css": root / "src/clients/web/node_modules/@vscode/codicons/dist/codicon.css",

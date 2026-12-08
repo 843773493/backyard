@@ -1,6 +1,7 @@
 import { testWorkspace } from "../paths.mjs";
 import { afterAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BrowserManager, BrowserTransportGrantRejected } from "../../src/browser/server/browserManager.js";
@@ -36,6 +37,33 @@ function createOptions() {
 }
 
 describe("浏览器状态持久化", () => {
+  test.skipIf(process.platform !== "linux")("崩溃重启只核实已经释放的持久资料，不冒认活动结果或动存活锁", async () => {
+    const manager = createBrowserManagerWithStateWriter(null);
+    const profileRecords = [false, true].map(occupied => {
+      const { browserId } = createOptions();
+      const profile = manager.stateStore.profilePath(browserId);
+      mkdirSync(profile, { recursive: true });
+      writeFileSync(path.join(profile, "Preferences"), "原资料");
+      if (occupied) symlinkSync(`${hostname()}-${process.pid}`, path.join(profile, "SingletonLock"));
+      return {
+        browser_id: browserId, workspace_id: WORKSPACE_ID, persistent: true,
+        status: "running", reconciliation_status: "verified", transport_owner_revision: 1,
+        recent_activity: [{ operation_id: "op_interrupted", status: "running" }],
+      };
+    });
+    await manager.stateStore.write({ browsers: profileRecords });
+
+    await manager.init();
+    const [stopped, occupied] = profileRecords.map(record => manager.get(record.browser_id));
+    expect(stopped.snapshot()).toMatchObject({ status: "failed", reconciliation_status: "verified" });
+    expect(occupied.snapshot()).toMatchObject({ status: "lost", reconciliation_status: "unknown" });
+    for (const session of [stopped, occupied]) {
+      expect(session.record.recent_activity).toEqual([{ operation_id: "op_interrupted", status: "unknown" }]);
+      expect(readFileSync(path.join(manager.stateStore.profilePath(session.id), "Preferences"), "utf8")).toBe("原资料");
+    }
+    expect(readdirSync(manager.stateStore.profilePath(occupied.id))).toContain("SingletonLock");
+  });
+
   test("截图维护首次立即使用真实存储清理，关闭等待维护排空", async () => {
     const manager = createBrowserManagerWithStateWriter(null);
     await manager.init();

@@ -84,6 +84,7 @@ from app.gateway.runtime.consumer_protocol import (
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
+from app.gateway.runtime.instance_resources import GatewayInstanceResources
 from app.gateway.runtime.log_stream import RuntimeLogStreams
 from app.gateway.runtime.logging_consumer import (
     RuntimeLoggingConsumer,
@@ -265,7 +266,9 @@ async def _lifespan_owned(
     app.state.gateway_config = gateway_config
 
     async def apply_committed_config(config: GatewayConfig) -> None:
-        await app.state.runtime_observation.apply(RuntimeObservationSettings.from_gateway_config(config.payload), config.revision)
+        settings = RuntimeObservationSettings.from_gateway_config(config.payload)
+        await app.state.runtime_observation.apply(settings, config.revision)
+        await app.state.gateway_instance_resources.apply(settings.statistics)
         await app.state.service_plugins.apply(config.payload, config.revision)
         app.state.plugin_package_retention.schedule()
 
@@ -361,6 +364,8 @@ async def _lifespan_owned(
 
     # Gateway 代理本机工作区时必须直连，不能把本地后端请求送入用户的 HTTP 代理。
     external_http = GatewayExternalHTTPTransport(app.state.secret_vault)
+    runtime_settings = RuntimeObservationSettings.from_gateway_config(gateway_config.payload)
+    runtime_instance_id = runtime_logging_state().runtime_instance_id
     async with (
         RuntimeLogStreams().lifespan() as log_streams,
         httpx.AsyncClient(timeout=None, trust_env=False) as http_client,
@@ -381,16 +386,20 @@ async def _lifespan_owned(
             preserve=should_preserve_for_handoff,
         ) as service_plugins,
         RuntimeObservation(
-            instance_id=runtime_logging_state().runtime_instance_id,
+            instance_id=runtime_instance_id,
             revision=gateway_config.revision,
-            settings=RuntimeObservationSettings.from_gateway_config(gateway_config.payload),
+            settings=runtime_settings,
             processes=observation_processes,
         ) as runtime_observation,
+        GatewayInstanceResources(
+            runtime_instance_id, runtime_settings.statistics, process_roots=observation_processes,
+        ) as instance_resources,
         _gateway_scope_guard(lifetime_scope),
     ):
         await external_http.start(gateway_config.payload["network"])
         listener_scope = lifetime_scope.child("gateway-listener")
         app.state.runtime_observation = runtime_observation
+        app.state.gateway_instance_resources = instance_resources
         app.state.runtime_log_streams = log_streams
         app.state.external_http_transport = external_http
         app.state.skill_source_owner = skill_source_owner

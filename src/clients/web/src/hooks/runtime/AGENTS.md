@@ -24,7 +24,7 @@ runtime/
 
 serialTaskQueue 是跨子包复用的基础原语，用于把异步任务串行化并支持 latest-only 短路；`hooks/session/`、`hooks/workspace/`、`hooks/gatewayWorkspace/` 等子包直接引用它，修改其对外语义会影响这些调用方。
 
-inFlightRequests 是跨子包复用的在途请求登记原语：`hooks/session/`、`hooks/workspace/`、`hooks/nodeDebug/`、`hooks/sessionResourceExplorer/` 等子包用它在结算后按身份注销登记，避免被顶替的旧请求清掉新请求。
+inFlightRequests 是跨子包复用的在途请求登记原语：`hooks/session/`、`hooks/workspace/`、`hooks/sessionResourceExplorer/` 等子包用它在结算后按身份注销登记，避免被顶替的旧请求清掉新请求。
 
 # 可修改内容
 

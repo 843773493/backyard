@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 
 import type { WorkspaceAuxiliaryTab } from "./WorkspaceAuxiliaryPanel";
+import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import TooltipButton from "../overlays/TooltipButton";
 
 interface WorkspaceEditorHeaderProps {
@@ -64,6 +65,54 @@ export function orderedWorkspaceTabs(tabOrder: ReadonlyArray<WorkspaceAuxiliaryT
   });
 }
 
+type WorkspaceTabOption = (typeof WORKSPACE_COMPONENT_OPTIONS)[number];
+
+function tabContents(option: WorkspaceTabOption) {
+  return <>
+    <span className={`codicon ${option.icon}`} aria-hidden="true" />
+    <span className="button-label">{option.label}</span>
+  </>;
+}
+
+function WorkspaceTabOverflow({ options, auxiliaryTab, focusSelectedTab, onSelectAuxiliaryTab }: {
+  options: WorkspaceTabOption[];
+} & Pick<WorkspaceEditorHeaderProps, "auxiliaryTab" | "focusSelectedTab" | "onSelectAuxiliaryTab">) {
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const selectedIndex = options.findIndex(option => option.tab === auxiliaryTab);
+  const label = t("workspace.editor.moreTabs", options[selectedIndex].label);
+
+  return <>
+    <TooltipButton ref={anchorRef} type="button" className="workspace-component-tab button-with-icon active"
+      autoFocus={focusSelectedTab} aria-label={label} tooltip={open ? undefined : label}
+      aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      <span className="codicon codicon-ellipsis" aria-hidden="true" />
+    </TooltipButton>
+    <AnchoredOverlay open={open} anchorRef={anchorRef} placement="bottom-start" manageFocus
+      initialFocus={selectedIndex} onClose={() => setOpen(false)}>
+      <div className="agent-sessions-session-menu" role="menu" aria-label={t("workspace.editor.auxiliaryComponentTabs")}
+        onKeyDown={event => {
+          const { key } = event;
+          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
+          event.preventDefault();
+          const items = Array.from(event.currentTarget.querySelectorAll("button"));
+          const index = items.findIndex(item => item === event.target);
+          const next = key === "Home" ? 0 : key === "End" ? items.length - 1
+            : (index + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+          items[next]?.focus();
+        }}>
+        {options.map(option => (
+          <button key={option.tab} type="button" role="menuitemradio" aria-checked={auxiliaryTab === option.tab}
+            onClick={() => { setOpen(false); onSelectAuxiliaryTab(option.tab); }}>
+            <span className={`codicon ${auxiliaryTab === option.tab ? "codicon-check" : option.icon} agent-sessions-menu-item-icon`} aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{option.label}</span>
+          </button>
+        ))}
+      </div>
+    </AnchoredOverlay>
+  </>;
+}
+
 export default function WorkspaceEditorHeader({
   auxiliaryTab,
   tabOrder,
@@ -71,13 +120,30 @@ export default function WorkspaceEditorHeader({
   onSelectAuxiliaryTab,
   onReorderAuxiliaryTabs,
 }: WorkspaceEditorHeaderProps) {
-  const tabsRef = useRef<HTMLElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const fullMeasureRef = useRef<HTMLDivElement>(null);
+  const iconMeasureRef = useRef<HTMLDivElement>(null);
   const draggedTabRef = useRef<WorkspaceAuxiliaryTab | null>(null);
   const [dropTargetTab, setDropTargetTab] = useState<WorkspaceAuxiliaryTab | null>(null);
+  const [layout, setLayout] = useState<"full" | "icons" | "menu">("icons");
+  const options = orderedWorkspaceTabs(tabOrder);
 
-  useEffect(() => {
-    tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [auxiliaryTab]);
+  useLayoutEffect(() => {
+    const header = headerRef.current!;
+    const full = fullMeasureRef.current!;
+    const icons = iconMeasureRef.current!;
+    // 测量行不占布局且不随展示模式变化，避免字体加载或拖动分栏时来回切换。
+    const update = () => {
+      const width = header.getBoundingClientRect().width;
+      if (width === 0) return; // 隐藏的侧栏等实际展开后再测量。
+      setLayout(width >= full.getBoundingClientRect().width ? "full"
+        : width >= icons.getBoundingClientRect().width ? "icons" : "menu");
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    [header, full, icons].forEach(element => observer.observe(element));
+    return () => observer.disconnect();
+  }, []);
 
   const handleDragStart = (
     event: DragEvent<HTMLButtonElement>,
@@ -121,9 +187,23 @@ export default function WorkspaceEditorHeader({
   };
 
   return (
-    <header className="workspace-editor-header" aria-label={t("workspace.editor.auxiliaryComponents")}>
-      <nav ref={tabsRef} className="workspace-component-tabs" role="tablist" aria-label={t("workspace.editor.auxiliaryComponentTabs")}>
-        {orderedWorkspaceTabs(tabOrder).map((option) => (
+    <header ref={headerRef} className="workspace-editor-header" aria-label={t("workspace.editor.auxiliaryComponents")}>
+      <div className="workspace-component-tab-measures" aria-hidden="true">
+        {(["full", "icons"] as const).map(mode => (
+          <div key={mode} ref={mode === "full" ? fullMeasureRef : iconMeasureRef}
+            className={`workspace-component-tabs ${mode}`}>
+            {options.map(option => (
+              <button key={option.tab} type="button" tabIndex={-1} className="workspace-component-tab button-with-icon">
+                {tabContents(option)}
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+      <nav className={`workspace-component-tabs ${layout}`} role={layout === "menu" ? undefined : "tablist"}
+        aria-label={t("workspace.editor.auxiliaryComponentTabs")}>
+        {layout === "menu" ? <WorkspaceTabOverflow options={options} auxiliaryTab={auxiliaryTab}
+          focusSelectedTab={focusSelectedTab} onSelectAuxiliaryTab={onSelectAuxiliaryTab} /> : options.map((option) => (
           <TooltipButton
             type="button"
             role="tab"
@@ -132,7 +212,7 @@ export default function WorkspaceEditorHeader({
             className={`workspace-component-tab button-with-icon${auxiliaryTab === option.tab ? " active" : ""}${dropTargetTab === option.tab ? " drop-target" : ""}`}
             aria-selected={auxiliaryTab === option.tab}
             aria-label={option.label}
-            tooltip={option.description}
+            tooltip={layout === "icons" ? `${option.label} · ${option.description}` : option.description}
             key={option.tab}
             onClick={() => onSelectAuxiliaryTab(option.tab)}
             onDragStart={(event) => handleDragStart(event, option.tab)}
@@ -140,8 +220,7 @@ export default function WorkspaceEditorHeader({
             onDrop={(event) => handleDrop(event, option.tab)}
             onDragEnd={handleDragEnd}
           >
-            <span className={`codicon ${option.icon}`} aria-hidden="true" />
-            <span className="button-label">{option.label}</span>
+            {tabContents(option)}
           </TooltipButton>
         ))}
       </nav>

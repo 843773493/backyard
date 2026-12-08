@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import mimetypes
+from pathlib import Path
 from typing import Annotated
 
+from anyio import CapacityLimiter, to_thread
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
@@ -33,6 +35,7 @@ from app.gateway.theme import (
     list_ui_assets,
     resolve_ui_asset,
 )
+from app.gateway.theme.assets import render_ui_asset_thumbnail
 from app.gateway.theme.wallpaper_library import (
     WallpaperCatalog,
     WallpaperSource,
@@ -51,6 +54,7 @@ router = APIRouter()
 
 _THEME_PACKAGE = "/api/gateway/theme-packages/{gateway_id}/{package_id}/{version}/{plugin_id}/{theme_id}"
 _PACKAGE_ASSET_HEADERS = {"Cache-Control": "private, max-age=31536000, immutable", "Vary": "Cookie"}
+_THUMBNAIL_WORKERS = CapacityLimiter(2)
 _WALLPAPER_LIBRARY = "/api/gateway/wallpaper-library/{gateway_id}"
 
 
@@ -212,14 +216,25 @@ async def upload_gateway_ui_asset(
     return APIResponse(data=asset, request_id=request_id)
 
 
-@router.get("/api/gateway/ui-assets/{asset_id}", response_class=FileResponse)
+def _ui_asset_thumbnail(asset_id: str, gateway_root: Path) -> Response:
+    path, asset = resolve_ui_asset(asset_id, gateway_root=gateway_root)
+    return Response(render_ui_asset_thumbnail(path), media_type="image/webp", headers={
+        **_PACKAGE_ASSET_HEADERS, "ETag": f'"{asset.sha256}-thumbnail-v1"',
+    })
+
+
+@router.get("/api/gateway/ui-assets/{asset_id}", response_class=FileResponse,
+            responses={200: {"content": {"image/webp": {}}}})
 async def get_gateway_ui_asset(
     asset_id: str,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_content_access)],
+    thumbnail: bool = False,
 ):
     if auth.kind != "local":
         raise HTTPException(status_code=403, detail="Gateway 主题图片只允许本机凭据访问")
     try:
+        if thumbnail:
+            return await to_thread.run_sync(_ui_asset_thumbnail, asset_id, _gateway_root(), limiter=_THUMBNAIL_WORKERS)
         path, asset = resolve_ui_asset(
             asset_id,
             gateway_root=_gateway_root(),

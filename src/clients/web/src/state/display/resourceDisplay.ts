@@ -7,6 +7,8 @@ import type {
 import { formatDateTime } from "../../utils/format";
 import { truncateDisplayText } from "../../utils/displayText";
 
+export type ResourceDisplay = Omit<SessionResource, "session_id"> & { session_id?: string };
+
 const ACTION_LABELS: Record<SessionResourceAction, string> = {
   pause: t("resources.action.pause"),
   resume: t("resources.action.resume"),
@@ -54,7 +56,7 @@ export function resourceActionStatusLabel(
 }
 
 export function actionLabel(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   action: SessionResourceAction,
 ): string {
   return actionLabelForKind(resource.kind, action);
@@ -129,7 +131,7 @@ export function stripTerminalNamePrefix(name: string): string {
   return name.replace(TERMINAL_NAME_PREFIX, "");
 }
 
-export function resourceName(resource: SessionResource): string {
+export function resourceName(resource: ResourceDisplay): string {
   if (resource.kind !== "background_task") {
     return resource.name;
   }
@@ -184,17 +186,17 @@ const RESOURCE_GROUP_DEFINITIONS: Omit<ResourceTreeGroup, "resources">[] = [
   },
 ];
 
-function resourceMetadataString(resource: SessionResource, key: string): string {
+function resourceMetadataString(resource: ResourceDisplay, key: string): string {
   const value = resource.metadata[key];
   return typeof value === "string" ? value.trim() : "";
 }
 
-function resourceMetadataNumber(resource: SessionResource, key: string): number {
+function resourceMetadataNumber(resource: ResourceDisplay, key: string): number {
   const value = resource.metadata[key];
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-export function resourcePreviewPath(resource: SessionResource): string | null {
+export function resourcePreviewPath(resource: ResourceDisplay): string | null {
   if (resource.kind === "browser") {
     return `browser://${resource.resource_id}`;
   }
@@ -205,13 +207,13 @@ export function resourcePreviewPath(resource: SessionResource): string | null {
 }
 
 export function isPreviewedResource(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   activePreviewPath: string | null,
 ): boolean {
   return resourcePreviewPath(resource) === activePreviewPath;
 }
 
-export function isRecoverableBrowser(resource: SessionResource): boolean {
+export function isRecoverableBrowser(resource: ResourceDisplay): boolean {
   return resource.kind === "browser"
     && (resource.status === "running" || resource.status === "lost")
     && resourceMetadataString(resource, "resource_state") === "discarded"
@@ -219,7 +221,7 @@ export function isRecoverableBrowser(resource: SessionResource): boolean {
 }
 
 function resourceAttentionGroupFromSignals(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   isPreviewed: boolean,
   clientCount: number,
 ): ResourceAttentionGroup {
@@ -276,7 +278,7 @@ function resourceAttentionGroupFromSignals(
 }
 
 export function resourceAttentionGroup(
-  resource: SessionResource,
+  resource: ResourceDisplay,
   activePreviewPath: string | null,
 ): ResourceAttentionGroup {
   return resourceAttentionGroupFromSignals(
@@ -286,7 +288,7 @@ export function resourceAttentionGroup(
   );
 }
 
-function resourceRecency(resource: SessionResource): number {
+function resourceRecency(resource: ResourceDisplay): number {
   const candidates = [
     resourceMetadataString(resource, "last_input_at"),
     resourceMetadataString(resource, "last_wake_at"),
@@ -345,7 +347,7 @@ export function groupSessionResources(
   }).filter((group) => group.resources.length > 0);
 }
 
-function resourceUrlSummary(resource: SessionResource): string {
+function resourceUrlSummary(resource: ResourceDisplay): string {
   const url = resourceMetadataString(resource, "url");
   if (!url || url === "about:blank") {
     return t("resources.url.blank");
@@ -369,7 +371,7 @@ function pathBaseName(path: string): string {
   return normalized.split(/[\\/]/).pop() || path;
 }
 
-export function resourceTreeTitle(resource: SessionResource): string {
+export function resourceTreeTitle(resource: ResourceDisplay): string {
   if (resource.kind === "browser") {
     const title = resourceMetadataString(resource, "title");
     return title && title !== "无标题" ? title : resourceUrlSummary(resource);
@@ -388,7 +390,7 @@ export function resourceTreeTitle(resource: SessionResource): string {
   return resourceName(resource);
 }
 
-export function resourceTreeDescription(resource: SessionResource): string {
+export function resourceTreeDescription(resource: ResourceDisplay): string {
   if (resource.kind === "browser") {
     return resourceUrlSummary(resource);
   }
@@ -403,7 +405,7 @@ export function resourceTreeDescription(resource: SessionResource): string {
   return error || (target ? t("resources.target", target) : statusLabel(resource.status));
 }
 
-export function resourceTreeStatus(resource: SessionResource): string {
+export function resourceTreeStatus(resource: ResourceDisplay): string {
   if (isRecoverableBrowser(resource)) {
     return t("resources.status.discarded");
   }
@@ -502,7 +504,7 @@ const RESOURCE_METADATA_LABELS: Record<string, string> = {
   result: t("resources.metadata.result"),
 };
 
-export function resourceMetadataRows(resource: SessionResource): [string, string][] {
+export function resourceMetadataRows(resource: ResourceDisplay): [string, string][] {
   const metadata = resource.metadata;
   const rows: [string, string][] = [];
   for (const key of Object.keys(metadata)) {

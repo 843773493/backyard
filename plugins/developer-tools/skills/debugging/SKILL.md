@@ -1,7 +1,7 @@
 ---
 name: debugging
 description: 用户要求调试 JavaScript/Node.js 源码、设置断点、查看调用栈或变量、求值、单步执行和确认程序结束时使用；目标工具不在模型 tools 列表中，必须先用 skill_load(name="debugging") 加载本 Skill，再通过固定信封 invoke_extension_tool 调用。
-allowed-tools: list_debug_configurations, create_debug_configuration, activate_debug_configuration, delete_debug_configuration, start_debugging, stop_debugging, step_over, step_into, step_out, continue_execution, pause_execution, restart_debugging, add_breakpoint, add_logpoint, remove_breakpoint, clear_all_breakpoints, list_breakpoints, list_variable_names, get_variables_values, evaluate_expression
+allowed-tools: list_debug_runs, select_debug_run, list_debug_configurations, create_debug_configuration, activate_debug_configuration, delete_debug_configuration, start_debugging, stop_debugging, step_over, step_into, step_out, continue_execution, pause_execution, restart_debugging, add_breakpoint, add_logpoint, remove_breakpoint, clear_all_breakpoints, list_breakpoints, list_variable_names, get_variables_values, evaluate_expression
 ---
 
 # 源码调试工具
@@ -11,6 +11,16 @@ allowed-tools: list_debug_configurations, create_debug_configuration, activate_d
 这是通过固定扩展入口 invoke_extension_tool 提供给 Agent 的源码级调试工具组。目标工具不会直接出现在 Agent 的模型工具列表中，也不是让模型连接 Inspector 的底层接口。所有动作都会进入 Agent 工具轨迹和调试 session 审计记录。
 
 ## 给模型的最短决策流程
+
+如果用户要求检查已启动的工作区运行，先调用 `list_debug_runs`，用返回的 `runReference` 调用 `select_debug_run`。该选择不启动、停止或继续进程。通常随后检查暂停上下文，再开始控制；如果旧暂停或所选运行已失效，则重新观察或明确选择，不改投当前 Thread。传 `runReference: null` 仅解除附加；Thread 的方案管理和 `start_debugging` 不随附加改投。
+
+```json
+{ "tool_name": "list_debug_runs", "arguments_schema": {"type":"object","properties":{},"additionalProperties":false} }
+```
+
+```json
+{ "tool_name": "select_debug_run", "arguments_schema": {"type":"object","properties":{"runReference":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["runReference"],"additionalProperties":false} }
+```
 
 你是在替用户观察和控制目标 JavaScript 程序，不是在管理 Inspector 连接。先看状态再行动：每次动作都以工具返回的最新 `state` 为准，优先少调用、少重复和少假设。
 

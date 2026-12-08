@@ -37,6 +37,7 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
   const calls: Array<{ resource: WorkspaceResourceDTO; action: ResourceAction; thread?: ResourceThreadRef }> = [];
   const controller: WorkspaceResourcesController = {
     items: [item], loading: false, mutating: false, error: null,
+    openPersistentBrowser: async () => { throw new Error("本场景不得打开持久 Chromium"); },
     refresh: async () => {}, create: async () => { throw new Error("本场景不得创建浏览器"); },
     control: async (target, action, ref) => {
       calls.push({ resource: target, action, thread: ref });

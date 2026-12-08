@@ -140,6 +140,17 @@ class PluginRuntimeObservationDTO(BaseModel):
     error: str | None = None
 
 
+class GatewayInstanceResourcesDTO(BaseModel):
+    """目标 Gateway 读得的实例组计数，不是各进程 RSS 明细的汇总。"""
+
+    instance_id: str
+    status: Literal["disabled", "unavailable", "sample", "failed"]
+    sampled_at: str | None = None
+    memory_bytes: int | None = Field(default=None, ge=0)
+    cpu_seconds: FiniteFloat | None = Field(default=None, ge=0)
+    cpu_percent: FiniteFloat | None = Field(default=None, ge=0)
+
+
 class GatewayDiagnosticsDTO(BaseModel):
     gateway_id: str
     gateway_name: str

@@ -34,6 +34,12 @@ export const DEFAULT_CHECKPOINT_LIMITS = Object.freeze({
 const CHECKPOINT_SCAN_BATCH_SIZE = 64;
 export const SCREENSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
+function browserRecordsVersion(browsers) {
+  // 纯普通 Browser 仍使用原格式。首次写入持久资料的运行记录时，
+  // 旧插件必须在恢复和清理前拒绝整份快照，不能把它当普通 Browser 改写。
+  return browsers.some(record => record?.persistent === true) ? 3 : 2;
+}
+
 function checkpointQuotaError(code, message, details) {
   const error = new Error(`${message}: ${Object.entries(details)
     .map(([key, value]) => `${key}=${value}`)
@@ -68,6 +74,7 @@ export class BrowserStateStore {
     this.captureDir = path.join(this.stateDir, "captures");
     this.captureStagingDir = path.join(this.captureDir, ".pending");
     this.checkpointDir = path.join(this.stateDir, "checkpoints");
+    this.profileDir = path.join(this.stateDir, "profiles");
     this.stateFile = path.join(this.stateDir, "browsers.json");
     this.checkpointLimits = { ...DEFAULT_CHECKPOINT_LIMITS, ...checkpointLimits };
     // 配额索引记录序列化文件的字节数（含末尾换行），不是内容hash或检查点版本。
@@ -82,6 +89,11 @@ export class BrowserStateStore {
       throw new Error("浏览器 ID 不能用于检查点路径");
     }
     return path.join(this.checkpointDir, `${browserId}.json`);
+  }
+
+  profilePath(browserId) {
+    if (!/^browser_[0-9a-f]{32}$/.test(browserId)) throw new Error("持久 Chromium 资料 ID 无效");
+    return path.join(this.profileDir, browserId);
   }
 
   async readCheckpoint(browserId) {
@@ -343,8 +355,8 @@ export class BrowserStateStore {
       stage = "正文解析";
       const parsed = JSON.parse(raw);
       stage = "记录核验";
-      if (parsed.schema_version !== 2 || parsed.workspace_id !== this.workspaceId
-        || !Array.isArray(parsed.browsers)) {
+      if (parsed.workspace_id !== this.workspaceId || !Array.isArray(parsed.browsers)
+        || parsed.schema_version !== browserRecordsVersion(parsed.browsers)) {
         throw new Error("浏览器状态文件格式错误");
       }
       const ids = new Set();
@@ -384,7 +396,8 @@ export class BrowserStateStore {
   /** @param {BrowserStateWriteSnapshot} stateSnapshot */
   async write(stateSnapshot) {
     for (const record of stateSnapshot.browsers) this.validateRecord(record);
-    const stateFilePayload = { ...stateSnapshot, schema_version: 2, workspace_id: this.workspaceId };
+    const stateFilePayload = { ...stateSnapshot,
+      schema_version: browserRecordsVersion(stateSnapshot.browsers), workspace_id: this.workspaceId };
     const serialized = `${JSON.stringify(stateFilePayload, null, 2)}\n`;
     const temporaryFile = `${this.stateFile}.${process.pid}.${randomUUID()}.tmp`;
     let stage = "目录创建";

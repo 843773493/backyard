@@ -167,13 +167,13 @@ class WorkspaceResourceOwner:
     def has_session_records(self, session_id: str) -> bool:
         return any(
             any(ref.session_id == session_id for ref in record.thread_associations)
-            or (record.retention_scope == "thread" and record.source_thread.session_id == session_id)
+            or (record.retention_scope == "thread" and record.source_thread is not None and record.source_thread.session_id == session_id)
             for record in self._store.all()
         )
 
     async def _list_runtime_resources(self, resource_ids: frozenset[str] | None = None) -> list[ResourceSnapshot]:
-        # Browser 仍读取原清单；Terminal 按传输能力覆盖为指定资源的摘要查询。
-        return await self._transport.list_resources()
+        return (await self._transport.list_resources() if resource_ids is None else
+                await self._transport.list_resources(resource_ids=resource_ids))
 
     async def list_resources(
         self,
@@ -192,12 +192,13 @@ class WorkspaceResourceOwner:
             async with deadline:
                 def matches(record: OwnedResourceRecord) -> bool:
                     refs = record.thread_associations
-                    if record.retention_scope == "thread" and not refs:
-                        refs = [record.source_thread]
+                    source = record.source_thread
+                    if record.retention_scope == "thread" and not refs and source is not None:
+                        refs = [source]
                     return (
                         (retention_scope is None or record.retention_scope == retention_scope)
-                        and (source_session_id is None or record.source_thread.session_id == source_session_id)
-                        and (source_thread_id is None or record.source_thread.thread_id == source_thread_id)
+                        and (source_session_id is None or (source is not None and source.session_id == source_session_id))
+                        and (source_thread_id is None or (source is not None and source.thread_id == source_thread_id))
                         and ((session_id is None and thread_id is None) or any(
                             (session_id is None or ref.session_id == session_id)
                             and (thread_id is None or ref.thread_id == thread_id)
@@ -723,7 +724,7 @@ class WorkspaceResourceOwner:
                     if (record.status != "deleted" or record.reconciliation_status != "verified")
                     and (
                         any(matches(ref) for ref in record.thread_associations)
-                        or (record.retention_scope == "thread" and matches(record.source_thread))
+                        or (record.retention_scope == "thread" and record.source_thread is not None and matches(record.source_thread))
                     )
                 ]
                 # 需要销毁的资源在停止链按 for_stop 恢复，不能先等待依赖停止的旧操作。

@@ -10,6 +10,7 @@ export function bindBrowserToolbarEvents({
   urlForm,
   closeBrowserButton,
   deleteBrowserButton,
+  confirmDelete,
   isAttached,
   attach,
   detach,
@@ -61,7 +62,7 @@ export function bindBrowserToolbarEvents({
       setStatus("URL 缺少 browserId 参数", true);
       return;
     }
-    if (!window.confirm(`确认删除浏览器页面 ${browserId}？删除后不可再 attach。`)) {
+    if (!confirmDelete()) {
       return;
     }
     detach();

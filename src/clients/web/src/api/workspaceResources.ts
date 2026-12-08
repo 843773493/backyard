@@ -94,6 +94,14 @@ export async function createWorkspaceBrowser(
   ));
 }
 
+export async function openPersistentWorkspaceBrowser(port: number, workspaceId: string): Promise<WorkspaceResourceDTO> {
+  return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
+    port, "/api/v1/resources/browsers/persistent/open", {
+      method: "POST", headers: workspaceHeader(workspaceId), timeoutMs: 35_000,
+    },
+  ));
+}
+
 export async function controlWorkspaceResource(
   port: number, workspaceId: string, resource: WorkspaceResourceDTO,
   action: ResourceAction, thread?: ResourceThreadRef,

@@ -5,7 +5,6 @@
 ```text
 inspection/
 ├── contextInspection.css # 冻结上下文检查器
-└── debugPanel.css        # Node 源码调试面板
 ```
 
 # 可修改内容

@@ -325,8 +325,8 @@ describe("useSessionResourceExplorer 自动同步", () => {
             .map(node => [node.node_id, node.session_id, node.parent_node_id, node.node_revision, node.state]))
             .toEqual([["ses_move", "ses_move", "fld_new", 4, "active"]]);
         } else {
-          expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error).toMatch(/catalog revision|revision 落后/);
-          if (mode === "确认失败") expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error).toContain("确认目录原始失败");
+          expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error?.message).toMatch(/catalog revision|revision 落后/);
+          if (mode === "确认失败") expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error?.message).toContain("确认目录原始失败");
           if (mode === "版本回退") expect(exports).not.toContain(2);
           expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:fld_old`)?.items.map(node => node.node_id)).toEqual(["ses_move"]);
           expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:fld_new`)?.items).toEqual([]);
@@ -416,12 +416,12 @@ describe("useSessionResourceExplorer 自动同步", () => {
         } else {
           expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:fld_old`)?.items.map(node => node.node_id)).toEqual(["ses_move"]);
           expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)!.items).toEqual(confirmedRoot);
-          expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error).toContain("原父节点已删除");
+          expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error?.message).toContain("原父节点已删除");
           if (mode === "其它故障") {
-            expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error).toContain("真实读取故障");
+            expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error?.message).toContain("真实读取故障");
             expect(exports).toEqual([13, 13, 13]);
           }
-          if (mode === "确认失败") expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error).toContain("删除确认原始失败");
+          if (mode === "确认失败") expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error?.message).toContain("删除确认原始失败");
         }
       } finally { releaseConfirmation?.(); unmount(); }
     });
@@ -529,7 +529,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
       await flushReactEffects();
     });
 
-    expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error).toContain("终态分支刷新故障");
+    expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error?.message).toContain("终态分支刷新故障");
     expect(runtime.pruneCalls).toHaveLength(0);
     const restoredOutbox = runtime.runtime.getSnapshot().get(`${TEST_GATEWAY_WORKSPACE_KEY}\u0000local`)?.outbox;
     expect(restoredOutbox?.operations).toHaveLength(1);
@@ -832,7 +832,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
       return undefined;
     }));
 
-    let latestNavigationError: string | null = null;
+    let latestNavigationError: Error | null = null;
     const Harness = createLiveSessionResourceExplorerHarness({
       apiPort: 49_403,
       activeWorkspaceId: TEST_GATEWAY_WORKSPACE_KEY,
@@ -872,7 +872,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
       return undefined;
     }));
 
-    const latest: { navigationError: string | null; revealError: string | null } = {
+    const latest: { navigationError: Error | null; revealError: string | null } = {
       navigationError: null,
       revealError: null,
     };
@@ -979,7 +979,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
     });
     const afterRefreshFailure = explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`);
     expect(afterRefreshFailure?.loading).toBe(false);
-    expect(afterRefreshFailure?.error).toContain("目录刷新失败");
+    expect(afterRefreshFailure?.error?.message).toContain("目录刷新失败");
     // 被顶掉的在途分支即使随后成功返回也不得覆盖失败终态（请求已失效）。
     await act(async () => {
       releaseChildren(catalogChildrenResponse("catalog"));

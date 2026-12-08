@@ -263,6 +263,10 @@
   white-space: nowrap;
 }
 
+.row-end-action.session-resource-freshness {
+  opacity: 1;
+}
+
 .session-resource-create:disabled {
   color: var(--bt-text-disabled);
   cursor: default;

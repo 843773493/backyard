@@ -43,7 +43,7 @@ afterEach(() => {
 function apiErrorResponse(detail: string): Response {
   return Response.json(
     { code: 500, message: "ok", request_id: "req_test", detail },
-    { status: 500 },
+    { status: 500, headers: { "X-Request-ID": "req_test" } },
   );
 }
 
@@ -280,7 +280,10 @@ describe("工作区导航树的空态与加载态", () => {
     expect(html).toContain("无法加载工作区列表");
     expect(html).not.toContain("HTTP 500 内部错误");
     viewDiagnostic(tree);
-    expect(diagnostics[0]).toEqual({ title: "无法加载工作区列表", detail: "请求失败 500 : HTTP 500 内部错误；请求=/api/gateway/workspace-navigation" });
+    expect(diagnostics[0].title).toBe("无法加载工作区列表");
+    for (const detail of ["HTTP 500 内部错误", "HTTP: 500", "path: /api/gateway/workspace-navigation", "request_id: req_test"]) {
+      expect(diagnostics[0].detail).toContain(detail);
+    }
     expect(html).not.toContain("还没有工作区");
   });
 
@@ -370,7 +373,10 @@ describe("会话目录分支的加载失败与空态", () => {
     expect(JSON.stringify(tree.toJSON())).toContain("无法读取工作区目录");
     expect(JSON.stringify(tree.toJSON())).not.toContain("HTTP 500 内部错误");
     viewDiagnostic(tree);
-    expect(diagnostics[0].detail).toBe("重新读取会话目录失败: root: 请求失败 500 : HTTP 500 内部错误；请求=/api/v1/session-catalog/children?minimum_catalog_revision=0&limit=100");
+    for (const detail of ["重新读取会话目录失败: root: HTTP 500 内部错误", "HTTP: 500",
+      "path: /api/v1/session-catalog/children?minimum_catalog_revision=0&limit=100", "request_id: req_test"]) {
+      expect(diagnostics[0].detail).toContain(detail);
+    }
   });
 
   test("空分支不插入占位行", async () => {

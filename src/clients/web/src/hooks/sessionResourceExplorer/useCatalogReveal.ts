@@ -24,7 +24,7 @@ export function useCatalogReveal(apiPort: number, request: CatalogRevealRequest 
   const ready = navigation !== null && navigation !== undefined;
   useEffect(() => {
     if (!request || request.signal.aborted) return;
-    if (navigationError) { request.fail(new Error(navigationError)); return; }
+    if (navigationError) { request.fail(navigationError); return; }
     if (!ready) return;
     let active = true;
     void getSessionCatalogBreadcrumb(apiPort, request.target, request.nodeId, { signal: request.signal, minimumCatalogRevision: request.minimumCatalogRevision })

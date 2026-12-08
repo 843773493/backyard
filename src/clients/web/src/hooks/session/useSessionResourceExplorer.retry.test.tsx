@@ -23,6 +23,7 @@ import {
   type SessionResourceExplorerController,
 } from "../../tests/fixtures/session/sessionResourceExplorer";
 import { flushReactEffects } from "../../tests/fixtures/session/asyncControl";
+import { errorDiagnostic } from "../../utils/errorMessage";
 
 afterEach(restoreGatewayTestEnvironment);
 
@@ -73,7 +74,7 @@ describe("目录分支重试按错误类型判定", () => {
       await flushReactEffects();
     });
     expect(calls).toBe(3);
-    expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error).toContain("503");
+    expect(errorDiagnostic(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)?.error)).toContain("HTTP: 503");
     act(() => renderer.unmount());
   });
 

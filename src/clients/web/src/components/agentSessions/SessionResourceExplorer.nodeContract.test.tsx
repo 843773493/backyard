@@ -3,6 +3,7 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { GatewayWorkspace } from "../../types/backend";
 import {
+  apiErrorResponse,
   apiSuccessResponse,
   catalogReadResponse,
   installGatewayFetch,
@@ -210,35 +211,41 @@ function actionErrorText(tree: ReactTestRenderer): string {
     .join(" ");
 }
 
-test("未确认目录镜像保留节点并展示确认时间、原错误及重新读取入口", async () => {
-  const confirmedAt = "2026-11-13T10:00:00Z";
+test("旧目录镜像保留可用节点，只有读取真的失败才显示错误卡", async () => {
   const node = { node_id: "folder_cached", folder_id: "folder_cached", kind: "folder", name: "离线目录", has_children: false, node_revision: 1 };
-  let reads = 0;
+  let state: "stale" | "failed" | "fresh" = "stale";
   const tree = await renderWithBranchItem([], () => undefined, {
     respond: (request) => {
       if (request.path !== "/api/v1/session-catalog/children") return undefined;
-      reads += 1;
+      if (state === "failed") return apiErrorResponse(409, "目录读取冲突");
       return catalogReadResponse(request, {
         revision: "catalog-cached", catalog_revision: 3, parent_node_id: null,
         items: [node], total: 1, cursor: null,
-        sync: { gateway_id: "gateway-test", workspace_id: WORKSPACE_ID, source: "gateway_mirror", stale: true,
-          authoritative_confirmed_at: confirmedAt, error: "目录确认连接已断开" },
+        ...(state === "stale" ? { sync: { gateway_id: "gateway-test", workspace_id: WORKSPACE_ID,
+          source: "gateway_mirror", stale: true, error: "目录确认连接已断开" } } : {}),
       });
     },
   });
-  const notice = tree.root.findAll((instance) => instance.type === "li" && instance.props.role === "status")
-    .find((instance) => instance.findAllByType("strong").some((title) => title.props.children === "目录镜像尚未确认"));
-  expect(notice).toBeDefined();
-  expect(notice!.findAllByType("span").map((span) => span.props.children).join(" ")).toContain(confirmedAt);
-  expect(notice!.findAllByType("span").map((span) => span.props.children).join(" ")).toContain("目录确认连接已断开");
-  expect(catalogNodeRow(tree, node.node_id)).toBeDefined();
-  const beforeReload = reads;
-  await act(async () => {
-    notice!.findByType("button").props.onClick();
-    await flushReactEffects();
-  });
-  expect(reads).toBeGreaterThan(beforeReload);
-  act(() => tree.unmount());
+  const row = tree.root.findByProps({ "data-testid": `workspace-node-${WORKSPACE_KEY}` });
+  const freshness = () => row.findAllByType("button").find(button => button.props["aria-label"] === "重新加载目录");
+  const errors = () => tree.root.findAllByType("li").filter(li => li.props.role === "alert");
+  try {
+    expect(freshness()?.props["aria-description"]).toBe("会话列表可能不是最新。");
+    expect(errors()).toHaveLength(0);
+    expect(catalogNodeRow(tree, node.node_id)).toBeDefined();
+
+    state = "failed";
+    await act(async () => { freshness()!.props.onClick(); await flushReactEffects(); });
+    expect(freshness()).toBeUndefined();
+    expect(errors()).toHaveLength(1);
+
+    state = "fresh";
+    const retry = errors()[0].findAllByType("button").find(button => button.props.children === "重新加载目录");
+    await act(async () => { await retry!.props.onClick(); await flushReactEffects(); });
+    expect(errors()).toHaveLength(0);
+    expect(freshness()).toBeUndefined();
+    expect(catalogNodeRow(tree, node.node_id)).toBeDefined();
+  } finally { act(() => tree.unmount()); }
 });
 
 describe("会话目录节点右键菜单的契约破坏", () => {

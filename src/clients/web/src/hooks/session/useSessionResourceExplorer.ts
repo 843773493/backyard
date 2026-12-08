@@ -57,7 +57,7 @@ export interface CatalogBranchState extends Omit<SessionCatalogPage, "catalog_re
   /** SQLite catalog 全局版本计数，区别于 lifecycle/runtime generation 与页 revision 摘要；未加载 snapshot 时为空。 */
   catalog_revision?: number;
   loading: boolean;
-  error: string | null;
+  error: Error | null;
 }
 
 export interface ProjectedCatalogBranchState extends Omit<CatalogBranchState, "items" | "total"> {
@@ -149,13 +149,12 @@ function updateParentNodeChildFlag(
 }
 
 /**
- * 读取失败的统一终态：沿用上一次的分页快照，只把 loading 落下并带上错误文案。
- * 分支读取与目录刷新失败都必须收敛到这一个状态构造，避免两处各写一份八字段对象。
+ * 读取失败保留上一次的分页快照与原始失败，诊断展开时再格式化。
  */
 function branchFailureState(
   branch: CatalogBranchState | undefined,
   parentNodeId: string | null,
-  message: string,
+  error: unknown,
 ): CatalogBranchState {
   return {
     revision: branch?.revision ?? "",
@@ -169,7 +168,7 @@ function branchFailureState(
     consistency_warning: branch?.consistency_warning ?? null,
     sync: branch?.sync,
     loading: false,
-    error: message,
+    error: error instanceof Error ? error : new Error(errorMessage(error)),
   };
 }
 
@@ -224,7 +223,7 @@ export function useSessionResourceExplorer({
   const [navigation, setNavigation] = useState<WorkspaceNavigationTree | null>(null);
   const navigationRef = useRef(navigation);
   navigationRef.current = navigation;
-  const [navigationError, setNavigationError] = useState<string | null>(null);
+  const [navigationError, setNavigationError] = useState<Error | null>(null);
   // 定位当前会话失败与「工作区列表不可用」是两个不同层级的问题：前者只是当前会话
   // 没能自动展开，工作区导航本身仍然可用。若写进 navigationError，界面会误报
   // 「无法加载工作区列表」，并把重试指向重新加载工作区列表，用户点它永远不会重试定位。
@@ -398,9 +397,8 @@ export function useSessionResourceExplorer({
       publishNavigation(requestId, next);
       return next;
     } catch (error) {
-      const message = errorMessage(error);
       if (navigationRequestRef.current === requestId) {
-        setNavigationError(message);
+        setNavigationError(error instanceof Error ? error : new Error(errorMessage(error)));
       }
       throw error;
     }
@@ -518,10 +516,9 @@ export function useSessionResourceExplorer({
         if (branchRequestRefs.current.get(key) !== requestId) {
           throw new CatalogReadSupersededError(t('navigation.catalog.branchRefreshSuperseded', workspaceId, parentNodeId ?? "root"));
         }
-        const message = errorMessage(error);
         updateBranches((previous) => {
           const next = new Map(previous);
-          next.set(key, branchFailureState(next.get(key), parentNodeId ?? null, message));
+          next.set(key, branchFailureState(next.get(key), parentNodeId ?? null, error));
           return next;
         });
         throw error;
@@ -620,6 +617,7 @@ export function useSessionResourceExplorer({
           return { key, requestId, parentNodeId, page: null, error };
         }
       }));
+      const causes = results.flatMap((result) => result.error === null ? [] : [result.error]);
       const errors = results.flatMap((result) => result.error === null ? [] : [`${result.parentNodeId ?? "root"}: ${errorMessage(result.error)}`]);
       let superseded = results.some((result) => result.error instanceof CatalogReadSupersededError);
       let failed = results.some((result) => result.error !== null && !(result.error instanceof CatalogReadSupersededError));
@@ -663,6 +661,7 @@ export function useSessionResourceExplorer({
             });
           } catch (error) {
             errors.push(t('navigation.catalog.confirmAdvanceFailed', errorMessage(error)));
+            causes.push(error);
             failed = true;
           }
           if (latest) {
@@ -694,15 +693,16 @@ export function useSessionResourceExplorer({
       }
       if (errors.length > 0) {
         const message = t('navigation.catalog.rereadFailed', errors.join(t('navigation.errorSeparator')));
+        const failure = superseded && !failed ? new CatalogReadSupersededError(message) : new AggregateError(causes, message);
         updateBranches((previous) => {
           const next = new Map(previous);
           for (const result of results) {
             if (branchRequestRefs.current.get(result.key) !== result.requestId) continue;
-            next.set(result.key, branchFailureState(next.get(result.key), result.parentNodeId, message));
+            next.set(result.key, branchFailureState(next.get(result.key), result.parentNodeId, failure));
           }
           return next;
         });
-        throw superseded && !failed ? new CatalogReadSupersededError(message) : new Error(message);
+        throw failure;
       }
       // 同一批权威页一次进入现有 confirmed，避免外部移动被投影为两处不同 revision 的节点。
       updateBranches((previous) => {
@@ -858,7 +858,7 @@ export function useSessionResourceExplorer({
       if (branchRequestRefs.current.get(rootKey) === rootRequestId) {
         updateBranches((previous) => {
           const next = new Map(previous);
-          next.set(rootKey, branchFailureState(next.get(rootKey), null, errorMessage(error)));
+          next.set(rootKey, branchFailureState(next.get(rootKey), null, error));
           return next;
         });
       }

@@ -23,7 +23,6 @@ export interface VisibleWorkspaceNode {
 export interface WorkspaceFailurePresentation {
   title: string;
   message: string;
-  technicalDetail: string;
 }
 
 export interface WorkspaceStatusPresentation {
@@ -56,26 +55,22 @@ export function remoteGatewayName(workspace: GatewayWorkspace): string {
 
 export function workspaceFailurePresentation(
   workspace: GatewayWorkspace | undefined,
-  error: string,
 ): WorkspaceFailurePresentation {
   if (workspace?.runtime_action === 'reconnect_remote_gateway') {
     return {
       title: t('navigation.workspace.remoteReadFailed'),
       message: t('navigation.workspace.remoteUnavailable', remoteGatewayName(workspace)),
-      technicalDetail: error,
     };
   }
   if (workspace?.status === 'offline' && workspace.managed) {
     return {
       title: t('navigation.workspace.stopped'),
       message: t('navigation.workspace.backendStopped'),
-      technicalDetail: error,
     };
   }
   return {
     title: t('navigation.workspace.catalogReadFailed'),
     message: t('navigation.workspace.catalogUnavailable'),
-    technicalDetail: error,
   };
 }
 

@@ -1244,6 +1244,18 @@ def _assert_fork_provider_history(
     assert calls == results
 
 
+def _start_queued_turn(saver: RolloutCheckpointSaver, session_id: str, thread_id: str, job_id: str) -> None:
+    queued = saver.execution_queue_record(session_id, thread_id, job_id)
+    claimed = saver.claim_execution_queue(
+        session_id, thread_id, job_id=job_id, claim_owner="fork-fixture",
+        previous_generation=queued.claim_generation,
+    )
+    saver.start_execution_queue(
+        session_id, thread_id, job_id=job_id, claim_owner="fork-fixture",
+        claim_generation=claimed.claim_generation,
+    )
+
+
 async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *, tail_outcome: str = "completed"):
     # 准入事务同时冻结调度输入，来源 active execution 才能沿正式删除链路排空。
     source = await context.sessions.create(
@@ -1254,17 +1266,6 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         session_id=source.session_id,
         thread_id=thread_id,
     )
-
-    def start_queued_turn(job_id: str) -> None:
-        queued = context.saver.execution_queue_record(source.session_id, thread_id, job_id)
-        claimed = context.saver.claim_execution_queue(
-            source.session_id, thread_id, job_id=job_id, claim_owner="fork-fixture",
-            previous_generation=queued.claim_generation,
-        )
-        context.saver.start_execution_queue(
-            source.session_id, thread_id, job_id=job_id, claim_owner="fork-fixture",
-            claim_generation=claimed.claim_generation,
-        )
 
     first_accepted = context.saver.accept_turn(
         source.session_id,
@@ -1289,7 +1290,7 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         thread_id=thread_id,
         execution_id=str(first_accepted["initial_execution_id"]),
     )
-    start_queued_turn(first_admission.job_id)
+    _start_queued_turn(context.saver, source.session_id, thread_id, first_admission.job_id)
     first_messages = [
         HumanMessage(
             content="问题一",
@@ -1368,7 +1369,7 @@ async def _seed_source(context: ForkIntegrationContext, fork_provider_prepare, *
         thread_id=thread_id,
         execution_id=str(second_accepted["initial_execution_id"]),
     )
-    start_queued_turn(second_admission.job_id)
+    _start_queued_turn(context.saver, source.session_id, thread_id, second_admission.job_id)
     with (
         session_thread_owner_scope(owner, langgraph_thread_id=thread_id),
         execution_admission_scope(
@@ -1625,6 +1626,7 @@ async def test_child_message_ingest_keeps_exact_attachment_owner_through_source_
     admission = container.message_service.execution_admission_for_job(
         source.session_id, thread_id=child.thread_id, job_id=identity.job_id,
     )
+    _start_queued_turn(context.saver, source.session_id, child.thread_id, identity.job_id)
     manager = ContextSourceManager(owner=ContextSourceOwnerKey(source.session_id, child.thread_id), control_state_port=context.saver)
     fork_provider_prepare(context, source.session_id, admission.execution_id, manager,
                           "child-inline-ingress", thread_id=child.thread_id, attempt=1, outcome="completed_empty")
@@ -1699,6 +1701,7 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
             source.session_id, thread_id=source_thread, job_id=job_id, message_id=message.message_id, intent=intent,
         )[1]
     source_admission = context.saver.execution_admission_for_job(source.session_id, thread_id=source_thread, job_id=job_id)
+    _start_queued_turn(context.saver, source.session_id, source_thread, job_id)
     with (session_thread_owner_scope(MutationIntentOwner(source.session_id, source_thread), langgraph_thread_id=source_thread),
           execution_admission_scope(source_admission, langgraph_thread_id=source_thread)):
         await context.saver.aput(
@@ -1748,7 +1751,10 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
             )
             assert not source_node.exists()
         assert store._catalog.pending_directories() == ()
-        cold_store = AttachmentBlobStore(context.workspace, path_resolver=context.sessions.path_resolver)
+        cold_store = AttachmentBlobStore(
+            context.workspace, path_resolver=context.sessions.path_resolver,
+            leases=production_fork_container.external_resource_leases,
+        )
         cold = RolloutCheckpointSaver(context.sessions.path_resolver.sessions_root, attachment_store=cold_store)
         try:
             assert cold_store.read(result.session.session_id, ref.file_id, owner_thread_id=result.thread_id).data == body
@@ -1765,6 +1771,7 @@ async def test_fork_attachment_retention_uses_real_owner_and_cold_target_tool(
             target_admission = cold.execution_admission_for_job(
                 result.session.session_id, thread_id=result.thread_id, job_id=target_identity.job_id,
             )
+            _start_queued_turn(cold, result.session.session_id, result.thread_id, target_identity.job_id)
             prepared = fork_provider_prepare(
                 replace(context, saver=cold), result.session.session_id, target_admission.execution_id,
                 ContextSourceManager(owner=ContextSourceOwnerKey(result.session.session_id, result.thread_id), control_state_port=cold),

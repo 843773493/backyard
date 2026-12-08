@@ -20,6 +20,12 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
     await page.screenshot({ path: join(artifacts, `debug-ux-${label}.png`) });
   };
   const openDebug = () => pane.open();
+  const selectBreakpoints = async name => {
+    await pane.menu(name, '选中以编辑断点');
+    // 名称先显示，原生操作要等到此配置的实时快照就绪。
+    await expect(page.locator('[id="boxteam.status.debugBreakpoints"] a'))
+      .toHaveAccessibleName(`断点：${name} · 工作区调试配置 · ${workspaceName}。修改作用于此配置，不跟随调试会话焦点。`);
+  };
 
   result.phase = 'ux-visible-entry';
   const firstListResponse = page.waitForResponse(response => response.request().method() === 'GET'
@@ -92,8 +98,7 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
 
   result.phase = 'ux-select-configuration-and-set-breakpoint';
   const selectionStarted = performance.now();
-  await pane.menu(name, '选中以编辑断点');
-  await expect(page.locator('[id="boxteam.status.debugBreakpoints"]')).toContainText('断点：工作区逐步调试');
+  await selectBreakpoints(name);
   const line = view.locator('.margin-view-overlays > div').nth(1);
   await line.hover({ position: { x: 4, y: 4 } });
   const hint = view.locator('.glyph-margin-widgets .codicon-debug-hint');
@@ -138,10 +143,13 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   await expect(frameAt(3)).toBeVisible();
 
   result.phase = 'ux-narrow-dark-split';
-  await page.keyboard.press('Control+k');
-  await page.keyboard.press('Control+t');
+  // 调用栈先出现，原生调试器稍后才把编辑器光标定位到暂停行。
+  await expect(page.locator('[id="status.editor.selection"]')).toContainText(/行\s*3[,，]\s*列\s*1\b/);
+  const selectedTheme = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+  await expect(input).toBeFocused();
   await input.fill('Dark Modern');
-  await picker.getByText('Dark Modern', { exact: true }).click();
+  await picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: 'Dark Modern' }).first().click();
+  await selectedTheme;
   await expect(page.locator('.monaco-workbench')).toHaveClass(/vs-dark/);
   await view.locator('.view-lines').click();
   await page.keyboard.press('Control+\\');
@@ -220,7 +228,7 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   }).toBe(name);
   assert.notEqual(replacement.configuration_id, draft.configuration_id);
   assert.deepEqual(replacement.breakpoints, []);
-  await pane.menu(name, '选中以编辑断点');
+  await selectBreakpoints(name);
   await source.locator('.margin-view-overlays > div').nth(1).hover({ position: { x: 4, y: 4 } });
   await expect(source.locator('.glyph-margin-widgets .codicon-debug-hint')).toBeVisible();
   await photograph('recovered');
@@ -238,8 +246,7 @@ export async function inspectNativeDebugUX({ page, api, owner, workspaceName, re
   const draftEditor = source.locator('.zone-widget-container.breakpoint-widget');
   await expect(draftEditor).toBeVisible();
   await page.keyboard.insertText('state.counter > 0');
-  await pane.menu(other, '选中以编辑断点');
-  await expect(page.locator('[id="boxteam.status.debugBreakpoints"]')).toContainText(`断点：${other}`);
+  await selectBreakpoints(other);
   await draftEditor.locator('.view-lines').click();
   await page.keyboard.press('Enter');
   await expect(page.getByText('断点配置已变化，请重新打开断点编辑。', { exact: true })).toBeVisible();

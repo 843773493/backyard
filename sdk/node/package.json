@@ -1,7 +1,7 @@
 {
   "name": "@boxteam/plugin-sdk",
   "license": "MIT",
-  "version": "0.0.56",
+  "version": "0.0.57",
   "type": "module",
   "files": [
     "dist"

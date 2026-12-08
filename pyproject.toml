@@ -6,7 +6,7 @@ description = "BoxTeam AI 编程助手后端"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "boxteam-plugin-sdk==0.0.56",
+    "boxteam-plugin-sdk==0.0.57",
     "fastapi>=0.109.0",
     "httpx>=0.27.0",
     "httpx-sse>=0.4.3,<1",

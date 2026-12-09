@@ -74,7 +74,7 @@ app/runtime/
 
 命令保护由持久任务脚本检查、测试matrix及Windows开发目标按平台复用；Windows原生库只在Windows入口加载，不在测试支持目录保留副本。
 
-- `http_server.py` 是 Gateway 与受管 Backend 共用的 Uvicorn 入口；lifespan 可交付 listener-ready 启动回调与关闭前钩子，不在 runner 构造业务 owner。请求退出只改变原 server 状态，实际排空和 lifespan 仍由 Uvicorn 完成，不能将 ACK 当作进程退出。
+- `http_server.py` 是 Gateway 与受管 Backend 共用的 Uvicorn 入口；lifespan 可交付 listener-ready 启动回调与关闭前钩子，不在 runner 构造业务 owner。退出请求唤醒原 server，不等待下一次计时检查；实际排空和 lifespan 仍由 Uvicorn 完成，不能将 ACK 当作进程退出。
 
 - `agent_runtime.py::assemble_agent` 统一读取配置、注入依赖并解析 acquire 从精确 Thread authority 读取的冻结 selector，不再次读取 catalog；代 key 与实际图使用同一 selector。`graph_factory.py::assemble_deep_agent` 在真实执行的编译 worker 中加载实际装配实现，Workspace 启动不预加载执行图或 OpenAI 资源。本入口仅返回真实执行图，工具目录不进入 runtime 装配。闭集 selector 注册不得触发 SDK 导入。
 - `provider_model.py::encode_responses_payload` 仅在生成 Responses 正文时加载官方编码器；正文投影仍由 `wire_finalize.py` 持有。

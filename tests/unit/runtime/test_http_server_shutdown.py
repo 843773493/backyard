@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
@@ -20,6 +21,35 @@ def server(monkeypatch: pytest.MonkeyPatch):
     server.started = True
     server.lifespan = SimpleNamespace(state={})
     return server, draining
+
+
+@pytest.mark.parametrize("transport", ["request", "signal"])
+async def test_exit_wakes_server_without_another_tick(server, transport: str) -> None:
+    service, _ = server
+    entered_tick = asyncio.Event()
+    ticks: list[int] = []
+
+    async def on_tick(counter: int) -> bool:
+        ticks.append(counter)
+        entered_tick.set()
+        return service.should_exit
+
+    service.on_tick = on_tick
+    loop = asyncio.create_task(service.main_loop())
+    try:
+        await asyncio.wait_for(entered_tick.wait(), 2)
+        if transport == "signal":
+            service.handle_exit(signal.SIGINT, None)
+            assert not service.force_exit
+            service.handle_exit(signal.SIGINT, None)
+            assert service.force_exit
+        else:
+            await service.request_process_shutdown()
+        await asyncio.wait_for(loop, 2)
+        assert ticks == [0]
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
 
 
 async def test_shutdown_orders_domain_cleanup_before_http_drain(server) -> None:

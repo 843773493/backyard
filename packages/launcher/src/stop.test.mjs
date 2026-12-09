@@ -52,12 +52,15 @@ describe("Launcher 停止", () => {
     const { state, options } = stoppingFixture();
     options.platform = "win32";
     const requests = [];
-    options.requestStopImpl = async (request) => { requests.push(request); };
+    options.requestStopImpl = async (request) => {
+      requests.push(request);
+      state.monotonicMs += 10;
+    };
     options.sleepImpl = async (milliseconds) => { state.waits.push(milliseconds); state.alive = false; };
     expect(await stopLauncher(options)).toEqual({ status: "stopped", pid: 1234 });
-    expect(requests).toEqual([{ boxteamHome: fixtureHome, targetLock: activeLock() }]);
+    expect(requests).toEqual([{ boxteamHome: fixtureHome, targetLock: activeLock(), timeoutMs: 25 }]);
     expect(state.signals).toEqual([]);
-    expect(state.waits).toEqual([25]);
+    expect(state.waits).toEqual([10]);
     expect(state.removed).toEqual(["lock-token"]);
   });
 
@@ -73,10 +76,10 @@ describe("Launcher 停止", () => {
     expect(state.lock).toEqual(activeLock());
   });
 
-  test("Windows 已接受不等于已退出，耗尽原期限才进入强制阶段", async () => {
+  test("Gateway 正常退出不等于 Launcher 已退出，耗尽原期限才进入强制阶段", async () => {
     const { state, options } = stoppingFixture();
     options.platform = "win32";
-    options.requestStopImpl = async () => {};
+    options.requestStopImpl = async () => { state.monotonicMs += 10; };
     let forcedAt;
     options.killImpl = (_pid, signal) => { forcedAt = state.monotonicMs; state.signals.push(signal); state.alive = false; };
     expect(await stopLauncher(options)).toEqual({ status: "force-stopped", pid: 1234 });

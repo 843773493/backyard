@@ -172,9 +172,10 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
         child.kill = () => { throw failure; };
         child.stdin.end = () => { throw failure; };
       }
-      const result = await requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
+      const request = requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
         payload: { operation: "stop", token: "fixture-token" } });
-      assert.equal(result.data.accepted, true);
+      if (scenario === "stop-initial-failure") await assert.rejects(request, /original-initial-stop-failure/);
+      else assert.equal((await request).data.accepted, true);
       const stopped = await within(running, "停止初始Gateway");
       if (scenario === "stop-initial-failure") {
         assert.equal(stopped.error, failure);
@@ -197,15 +198,23 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       const failure = new Error("original-owned-child-stop-failure");
       child.kill = () => { throw failure; };
       child.stdin.end = () => { throw failure; };
-      const result = await requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
-        payload: { operation: "stop", token: "fixture-token" } });
-      assert.equal(result.data.accepted, true);
+      await assert.rejects(requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
+        payload: { operation: "stop", token: "fixture-token" } }), /original-owned-child-stop-failure/);
       assert.equal((await within(running, "停止失败仍清理控制端点")).error, failure);
       assert.deepEqual(await requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
         payload: { operation: "stop", token: "fixture-token" } }), { handled: false });
       await assert.rejects(fetch("http://127.0.0.1:" + publicPort, {signal:AbortSignal.timeout(500)}));
       child.kill = kill; child.stdin.end = end;
       child.kill("SIGTERM");
+      return;
+    }
+    if (scenario === "stop-nonzero-exit") {
+      const { child, exitChild } = children[0];
+      child.stdin.end = () => exitChild(3);
+      await assert.rejects(requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
+        payload: { operation: "stop", token: "fixture-token" } }), /Gateway 未正常退出: exit=3/);
+      assert.deepEqual(await within(running, "保留非零退出状态"), {value:3});
+      assert.deepEqual(child.killedWith, []);
       return;
     }
     const handoffRequest = requestGatewayHandoff({ boxteamHome, environment, timeoutMs: 500 });
@@ -246,8 +255,8 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
         handled: true, data: { accepted: true, target_generation: "generation-2" },
       });
       assert.equal(children.length, 2);
-      assert.deepEqual(children[0].child.killedWith, process.platform === "win32" ? [] : ["SIGTERM"]);
-      if (process.platform === "win32") assert.equal(children[0].child.stdin.writableEnded, true);
+      assert.deepEqual(children[0].child.killedWith, []);
+      assert.equal(children[0].child.stdin.writableEnded, true);
       assert.equal(children[1].environment.BOXTEAM_CONFIG_CANDIDATE_REF, "candidate-ref");
       const portIndex = children[1].args.indexOf("--port");
       assert(portIndex > -1);
@@ -294,7 +303,8 @@ describe("Gateway真实控制通道与generation切换", () => {
   test("初始启动停止失败保留原错，不产生未处理拒绝", () => runHandoff("stop-initial-failure"));
   test("初始Gateway未就绪时停止不等待健康期限，也不重启fallback", () => runHandoff("stop-during-initial-startup"));
   test("停止失败仍关闭控制端点及公开监听并保留原错", () => runHandoff("stop-failure"));
-  test("停止先ACK并取消未就绪候选，同时关闭两代", () => runHandoff("stop-during-handoff"));
+  test("真实控制回执不把 Gateway 非零退出报成成功", () => runHandoff("stop-nonzero-exit"));
+  test("停止取消未就绪候选，两代正常关闭后才返回结果", () => runHandoff("stop-during-handoff"));
   test("Gateway supervisor control socket 返回 handoff 结果", () => runHandoff("control-result"));
   test("pending listener handoff 失败时保留旧 public generation", () => runHandoff("failed-handoff"));
   test("supervisor 在旧 generation 仍运行时完成 pending listener handoff", () => runHandoff("accepted-handoff"));

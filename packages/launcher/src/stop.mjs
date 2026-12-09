@@ -38,6 +38,7 @@ async function waitForLauncherStop({
   isAliveImpl,
   sleepImpl,
   nowImpl,
+  pollIntervalMs = STOP_POLL_INTERVAL_MS,
 }) {
   const deadlineMonotonicMs = nowImpl() + timeoutMs;
   while (true) {
@@ -53,19 +54,19 @@ async function waitForLauncherStop({
     }
     const remainingMs = deadlineMonotonicMs - nowImpl();
     if (remainingMs <= 0) return false;
-    await sleepImpl(Math.min(STOP_POLL_INTERVAL_MS, remainingMs));
+    await sleepImpl(Math.min(pollIntervalMs, remainingMs));
   }
 }
 
-export async function requestLauncherStop({ boxteamHome, targetLock }) {
+export async function requestLauncherStop({ boxteamHome, targetLock, timeoutMs = DEFAULT_STOP_TIMEOUT_MS }) {
   const token = readFileSync(path.join(boxteamHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
   const response = await requestGatewaySupervisorControl({
     address: gatewaySupervisorControlAddress(boxteamHome),
-    timeoutMs: 5_000,
+    timeoutMs,
     payload: { operation: "stop", token, pid: targetLock.value.pid, launcher_token: targetLock.value.token },
   });
   if (!response.handled || response.data?.accepted !== true || response.data?.pid !== targetLock.value.pid) {
-    throw new Error("Launcher 未确认停止请求；保留原实例锁，请检查控制通道");
+    throw new Error("Launcher 未返回 Gateway 正常退出结果；请检查控制通道");
   }
 }
 
@@ -96,8 +97,9 @@ export async function stopLauncher({
     return Object.freeze({ status: "stale-lock-removed", pid });
   }
 
+  const stopDeadline = nowImpl() + timeoutMs;
   try {
-    if (platform === "win32") await requestStopImpl({ boxteamHome, targetLock });
+    if (platform === "win32") await requestStopImpl({ boxteamHome, targetLock, timeoutMs });
     else killImpl(pid, "SIGTERM");
   } catch (error) {
     if (platform === "win32" || error?.code !== "ESRCH") throw error;
@@ -109,12 +111,14 @@ export async function stopLauncher({
     boxteamHome,
     targetLock,
     pid,
-    timeoutMs,
+    timeoutMs: Math.max(0, stopDeadline - nowImpl()),
     readLockImpl,
     removeLockImpl,
     isAliveImpl,
     sleepImpl,
     nowImpl,
+    // Windows 的控制回执已等完 Gateway；短周期只用于最后的 Launcher 退出核实。
+    pollIntervalMs: platform === "win32" ? 10 : STOP_POLL_INTERVAL_MS,
   });
   if (stoppedGracefully) {
     return Object.freeze({ status: "stopped", pid });

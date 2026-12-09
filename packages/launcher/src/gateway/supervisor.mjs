@@ -409,11 +409,13 @@ export async function superviseGateway({
     if (!stopping) {
       stopping = true;
       startingChild?.readinessController.abort(new Error("Gateway 正在停止，取消候选就绪等待"));
+      const owner = currentChild ?? startingChild;
       const children = [...new Set([currentChild, startingChild].filter(child => child !== null))];
       handoffChain = Promise.allSettled([handoffChain, ...children.map(child => stopGatewayChild(child))]).then(results => {
         const failures = [...new Set(results.filter(result => result.status === "rejected").map(result => result.reason))];
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) throw new AggregateError(failures, "Gateway 交接及停止失败", { cause: failures[0] });
+        return owner?.closeResult;
       });
       void handoffChain.catch(notifyStopFailure);
     }
@@ -532,11 +534,15 @@ export async function superviseGateway({
               }
               return { pid: launcherInstance.pid, version: runtime.version, url: endpoint.url };
             },
-            onStop(payload) {
+            async onStop(payload) {
               if (typeof authorizeStop !== "function") throw new Error("Launcher 未提供停止授权入口");
               authorizeStop(payload);
               // 同时关闭在途候选和 active，不等待候选180秒就绪期限；初始启动也可锁定停止意图。
-              stopChildren();
+              // 等实际退出结果，不能让 Launcher PID 消失掩盖 Gateway 非零退出或强制回收。
+              const [code, signal] = await stopChildren() ?? [0, null];
+              if (code !== 0 || signal !== null) {
+                throw new Error(`Gateway 未正常退出: exit=${String(code)} signal=${String(signal)}，请检查服务日志`);
+              }
               return { accepted: true, pid: process.pid };
             },
             onHandoff(payload) {

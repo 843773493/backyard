@@ -22,6 +22,7 @@ from app.testing.model_stream import (
     build_cassette,
     chat_completion_frames,
 )
+from app.workspace_lifecycle import WorkspaceLifespan
 from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -87,13 +88,13 @@ def mounted_case(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         await platform_close(platform)
 
     monkeypatch.setattr(ResourcePlatform, "close", close_platform)
-    original_close = main.WorkspaceLifespan.close
+    original_close = WorkspaceLifespan.close
 
     async def close_workspace(workspace):
         case.close_started.append(workspace.container.workspace_id)
         await original_close(workspace)
 
-    monkeypatch.setattr(main.WorkspaceLifespan, "close", close_workspace)
+    monkeypatch.setattr(WorkspaceLifespan, "close", close_workspace)
 
     def build(**kwargs):
         container = factory(**kwargs)

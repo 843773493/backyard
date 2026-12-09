@@ -75,8 +75,8 @@ async def test_backend_keeps_original_watcher_during_close_timeout_and_retry(
         assert original, "真实启动必须已通过资源平台建立文件监听"
         backend: BackendLifespan = main.app.state.workspace_lifespan
         registry = backend.registry
-        selected_lifetime = next(item for item in backend.workspaces if item.container is selected)
-        peer_lifetime = next(item for item in backend.workspaces if item.container is peer)
+        selected_lifetime = backend.workspaces[selected.workspace_id]
+        peer_lifetime = backend.workspaces[peer.workspace_id]
         waiting = asyncio.create_task(backend.close())
         await asyncio.wait_for(entered.wait(), 5)
         assert peer_lifetime._owner is not None

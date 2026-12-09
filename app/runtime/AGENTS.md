@@ -76,7 +76,8 @@ app/runtime/
 
 - `http_server.py` 是 Gateway 与受管 Backend 共用的 Uvicorn 入口；lifespan 可交付 listener-ready 启动回调与关闭前钩子，不在 runner 构造业务 owner。请求退出只改变原 server 状态，实际排空和 lifespan 仍由 Uvicorn 完成，不能将 ACK 当作进程退出。
 
-- `agent_runtime.py::assemble_agent` 统一读取配置、注入依赖并解析 acquire 从精确 Thread authority 读取的冻结 selector，不再次读取 catalog；代 key 与实际图使用同一 selector。`graph_factory.py::assemble_deep_agent` 在调用时加载实际装配实现。本入口仅返回真实执行图，工具目录不进入 runtime 装配；`preload_agent_dependencies` 只预加载固定依赖，不构建模型、Thread 或自定义工具。闭集 selector 注册不得触发 SDK 导入。
+- `agent_runtime.py::assemble_agent` 统一读取配置、注入依赖并解析 acquire 从精确 Thread authority 读取的冻结 selector，不再次读取 catalog；代 key 与实际图使用同一 selector。`graph_factory.py::assemble_deep_agent` 在真实执行的编译 worker 中加载实际装配实现，Workspace 启动不预加载执行图或 OpenAI 资源。本入口仅返回真实执行图，工具目录不进入 runtime 装配。闭集 selector 注册不得触发 SDK 导入。
+- `provider_model.py::encode_responses_payload` 仅在生成 Responses 正文时加载官方编码器；正文投影仍由 `wire_finalize.py` 持有。
 - `agent_runtime.py::prepare_agent_model` 只准备模型候选、路由和指令来源，返回具名字段的 `AgentModelSetup`，仅供正式执行使用；它不创建 Thread、工具或图。模型实现与路由依赖在该函数内加载，不能为读取声明导入 SDK。
 - 正式 Thread 装配在模型构造成功后、解析候选能力之前，将其 `aclose` 登记到既有 Thread generation 的 `LifetimeScope`，后续绑定失败也能释放；先排空该代 lease 再关闭池。不为模型另建常驻回收器；直接使用低层模型工厂的调用方仍持有并关闭自己创建的模型。
 - 工具管理目录及其缓存归 `business/agent_tool_settings/catalog.py`，纯转换归 `mapping/tool_catalog.py`；runtime 不导出目录 DTO。压缩请求冻结当前选中模型的 recipe 与真实历史范围；后台 handler 独立构造模型，预算模拟不构造额外模型或图。

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
@@ -29,11 +29,22 @@ from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.identity.model_source import ModelSource
 
 if TYPE_CHECKING:
+    from langchain_core.messages import BaseMessage
+
     from app.agents.sealed_assembly_dispatch import ProviderInvocationPurpose
     from app.services.infrastructure.compaction_policy.models import EndpointIdentity
 
 
 PROVIDER_REQUEST_OPTION_KEYS = {"parameters", "default_headers"}
+
+
+def encode_responses_payload(
+    messages: Sequence[BaseMessage], parameters: dict[str, Any],
+) -> dict[str, Any]:
+    """只在构造 Responses 请求时加载官方编码器，不在按其他协议执行或读取配置时预载。"""
+    from langchain_openai.chat_models.base import _construct_responses_api_payload
+
+    return _construct_responses_api_payload(messages, parameters)
 
 
 def provider_model_capacity(

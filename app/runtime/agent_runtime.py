@@ -262,15 +262,6 @@ class AgentRuntimeDependencyProvider(Protocol):
     def get_node_debug_service(self) -> NodeDebugService: ...
 
 
-def preload_agent_dependencies() -> None:
-    """预加载固定执行依赖，不构建模型、Thread 或配置中的自定义工具。"""
-    from importlib import import_module
-
-    import_module("app.agents.agent_factory")
-    # SDK 首次访问会同步加载资源模块，统一在就绪前的 worker 中完成。
-    import_module("openai.resources")
-
-
 def assemble_agent(
     *,
     session_id: str,

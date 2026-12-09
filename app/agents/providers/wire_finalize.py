@@ -25,7 +25,6 @@ from langchain_core.messages import (
     convert_to_openai_data_block,
     is_data_content_block,
 )
-from langchain_openai.chat_models.base import _construct_responses_api_payload
 
 from app.agents.providers.litellm_stream_types import _openai_tool_call
 from app.agents.providers.request_parameters import (
@@ -306,13 +305,15 @@ def finalize_responses_body(
     Saver 提供的 input/tools 直接用于最终协议投影，无需用 SDK 重建；
     非 Agent 调用显式传入历史消息，继续使用原 SDK 输入与工具构造。
     """
+    from app.runtime.provider_model import encode_responses_payload
+
     params = deepcopy(dict(payload))
     sealed_fields = (
         {key: params.pop(key) for key in ("input", "tools") if key in params}
         if messages is None
         else {}
     )
-    body = _construct_responses_api_payload(
+    body = encode_responses_payload(
         messages if messages is not None else (), params
     )
     if messages is None:

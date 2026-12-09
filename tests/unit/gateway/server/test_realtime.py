@@ -142,6 +142,47 @@ def test_gateway_shutdown_releases_subscriptions_without_waiting_for_browser_dis
         assert [call[0] for call in calls] == [7, 12]
 
 
+@pytest.mark.parametrize("frame", ["ready", "headers", "error"])
+async def test_disconnected_transport_settles_realtime_handler(realtime_client, frame):
+    client, _, closed = realtime_client
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    incoming.put_nowait({
+        "type": "websocket.receive", "text": json.dumps({
+            "type": "auth", "token": "invalid" if frame == "error" else "test-token",
+        }),
+    })
+    if frame == "headers":
+        incoming.put_nowait({
+            "type": "websocket.receive", "text": json.dumps({
+                "type": "subscribe", "subscription_id": 1,
+                "path": "/api/v1/session-catalog/events/stream?after=7",
+            }),
+        })
+
+    sent: list[str] = []
+
+    async def send(message):
+        kind = message["type"]
+        if kind == "websocket.send":
+            kind = json.loads(message["text"])["type"]
+        sent.append(kind)
+        if kind == frame:
+            # 复现 Uvicorn 的读端已见断开、写端正在发送的竞态。
+            raise RuntimeError(
+                "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' "
+                "or response already completed."
+            )
+
+    await asyncio.wait_for(client.app({
+        "type": "websocket", "scheme": "ws", "path": "/api/gateway/realtime",
+        "query_string": b"", "headers": [], "state": {},
+    }, incoming.get, send), 3)
+    expected = ["ready", "headers"] if frame == "headers" else [frame]
+    assert sent == ["websocket.accept", *expected]
+    assert closed == []
+
+
 def test_http_failure_preserves_status_and_other_subscription(realtime_client):
     client, _, _ = realtime_client
     with authenticate(client) as socket:

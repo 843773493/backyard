@@ -121,6 +121,7 @@ async def realtime(websocket: WebSocket) -> None:
     connection = asyncio.current_task()
     assert connection is not None
     closing = False
+    transport_disconnected = object()
 
     async def close_connection(code: int, reason: str) -> None:
         nonlocal closing
@@ -148,8 +149,8 @@ async def realtime(websocket: WebSocket) -> None:
                     raise
                 closing = True
                 if asyncio.current_task() is not connection:
-                    connection.cancel()
-                raise asyncio.CancelledError from error
+                    connection.cancel(transport_disconnected)
+                raise asyncio.CancelledError(transport_disconnected) from error
             except TimeoutError:
                 connection.cancel()
                 raise
@@ -259,7 +260,7 @@ async def realtime(websocket: WebSocket) -> None:
             await send({"type": "error", "subscription_id": identity, "status": status, "message": detail["message"],
                         "detail": detail, "path": command.path, "request_id": request_id})
 
-    try:
+    async def serve() -> None:
         async with asyncio.timeout(15):
             auth = await receive_command()
         if auth.type != "auth":
@@ -305,13 +306,19 @@ async def realtime(websocket: WebSocket) -> None:
                     state.acknowledge(command.consumed_bytes)
             else:
                 raise ValueError("实时连接不能重复认证")
+    try:
+        try:
+            await serve()
+        except (HTTPException, ValidationError, ValueError, TimeoutError) as error:
+            detail = public_error(error, stage="realtime-connection")
+            await send({"type": "error", "status": error.status_code if isinstance(error, HTTPException) else 400,
+                        "message": detail["message"], "detail": detail, "request_id": get_request_id(websocket)})
+            await close_connection(1008, "realtime_protocol_error")
     except WebSocketDisconnect:
         pass
-    except (HTTPException, ValidationError, ValueError, TimeoutError) as error:
-        detail = public_error(error, stage="realtime-connection")
-        await send({"type": "error", "status": error.status_code if isinstance(error, HTTPException) else 400,
-                    "message": detail["message"], "detail": detail, "request_id": get_request_id(websocket)})
-        await close_connection(1008, "realtime_protocol_error")
+    except asyncio.CancelledError as error:
+        if error.args != (transport_disconnected,):
+            raise
     finally:
         closing = True
         tasks = [state.task for state in subscriptions.values() if state.task is not None]

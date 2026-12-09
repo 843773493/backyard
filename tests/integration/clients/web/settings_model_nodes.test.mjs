@@ -123,6 +123,22 @@ test('父边可连续编辑，独立streaming写入同一Model节点', async () 
   expect(state.selections).toEqual([state.selector, state.selector, state.selector]);
 });
 
+test('推理格式写入时同一次修改移除本节点冗余布尔值', async () => {
+  const state = fixture({ modelId: 'main' });
+  state.externalEdit(value => {
+    value.profiles.original.settings.model_options.api_mode = {
+      protocol: 'chat_completions', model_info: { supports_reasoning: false, supports_vision: true },
+    };
+    return value;
+  });
+  await state.editor.prepareNodes(state.selector, new AbortController().signal);
+  const format = { reasoning_content: true };
+  state.editor.editNode(state.selector, ['model_options', 'api_mode', 'supports_reasoning'], format);
+  expect(state.value.profiles.original.settings.model_options.api_mode).toEqual({
+    protocol: 'chat_completions', model_info: { supports_vision: true }, supports_reasoning: format,
+  });
+});
+
 test.each([undefined, 'main'])('目录自动获取只跟随Provider连接编辑，参数和Model覆盖不触发：%s', async modelId => {
   const state = fixture({ modelId });
   await state.editor.prepareNodes(state.selector, new AbortController().signal);

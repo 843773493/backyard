@@ -8,6 +8,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ConfigurationEntities, localProfilePath } from './ConfigurationEntities';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
+import { ModelOptionFields } from './ModelOptionFields.js';
 import { installGatewayFetch, restoreGatewayTestEnvironment, TEST_GATEWAY_WORKSPACE_REQUEST_TARGET } from '../../tests/fixtures/session/gatewayEnvironment.js';
 
 function sourceDocument(): ConfigSourceDocumentDTO {
@@ -161,6 +162,51 @@ test('稳定键列表保留继承模型，局部覆盖不会整体替换目录',
   expect(html).toContain('<strong>本层名称</strong>'); expect(html).toContain('<strong>other</strong>');
 });
 
+test('Tab 只采纳空字段的有效建议，不截获反向导航、手填和只读输入', () => {
+  const onEditOptions = mock();
+  const url = 'https://inherited.example/v1';
+  const document = sourceDocument(), draft = providerDraft();
+  const render = (writable: boolean, isNodeReady = () => true) =>
+    <ConfigurationEntities selectedId="team" selectedModelId="main" draft={draft} document={{ ...document, writable }}
+      {...callbacks} isNodeReady={isNodeReady} onEditOptions={onEditOptions} readPreparedConnection={() => ({ endpoint: url })} />;
+  const view = create(render(true));
+  const endpoint = () => view.root.findAllByProps({ 'data-search-key': 'model_options.endpoint' })[0].findByType('input');
+  const event = { key: 'Tab', currentTarget: { value: '' }, nativeEvent: { isComposing: false }, preventDefault: mock() };
+  expect(endpoint().props.placeholder).toBe(url);
+  endpoint().props.onKeyDown({ ...event, shiftKey: true });
+  endpoint().props.onKeyDown({ ...event, nativeEvent: { isComposing: true } });
+  endpoint().props.onKeyDown({ ...event, currentTarget: { value: 'https://manual.example' } });
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(onEditOptions).not.toHaveBeenCalled();
+  endpoint().props.onKeyDown(event);
+  expect(event.preventDefault).toHaveBeenCalledTimes(1);
+  expect(onEditOptions.mock.calls).toEqual([[{ provider_id: 'team' }, ['model_options', 'endpoint'], url]]);
+  view.update(render(false));
+  endpoint().props.onKeyDown(event);
+  view.update(render(true, () => false));
+  endpoint().props.onKeyDown(event);
+  expect(event.preventDefault).toHaveBeenCalledTimes(1);
+  expect(onEditOptions).toHaveBeenCalledTimes(1);
+  view.unmount();
+});
+
+test('Tab 补全继承的 JSON 供继续编辑，应用后才提交字段', () => {
+  const onEdit = mock(), inherited = { reasoning_content: true };
+  const view = create(<ModelOptionFields schema={{}} scope="model" disabled={false} onEdit={onEdit}
+    read={() => undefined} inherited={path => path.at(-1) === 'supports_reasoning' ? inherited : undefined} />);
+  const input = view.root.findByProps({ 'aria-label': t('configuration.options.reasoning') });
+  const element = { value: '', setCustomValidity: mock() };
+  const preventDefault = mock();
+  input.props.onKeyDown({ key: 'Tab', currentTarget: element, nativeEvent: { isComposing: false }, preventDefault });
+  expect(preventDefault).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(element.value)).toEqual(inherited);
+  expect(onEdit).not.toHaveBeenCalled();
+  element.value = '{"reasoning_content": false}';
+  view.root.findAllByType('form')[0].props.onSubmit({ preventDefault, currentTarget: { elements: { namedItem: () => element } } });
+  expect(onEdit.mock.calls).toEqual([[['api_mode', 'supports_reasoning'], { reasoning_content: false }]]);
+  view.unmount();
+});
+
 test('OAuth节点不误报缺少API密钥，显式预检后重置仅移除本地端点', async () => {
   const onEditOptions = mock(), onSetSecret = mock();
   const receipt = ConfigSourcePreflightDTO.fromPartial({ provider_options: { provider_id: 'team', inherited_settings: { model_options: { endpoint: 'https://inherited.example/v1' } } } });
@@ -203,13 +249,14 @@ test('编辑继承模型写入精确身份，凭据操作沿相同目标', () =>
 test('协议切换替换本地reasoning整块，恢复继承保留streaming覆盖', () => {
   const onEditOptions = mock();
   const view = create(<ConfigurationEntities selectedId="team" draft={providerDraft({ api_mode: {
-    protocol: 'responses', streaming: false, supports_reasoning: { reasoning_items: { summary: true } },
+    protocol: 'responses', streaming: false, model_info: { supports_reasoning: true, supports_vision: true },
+    supports_reasoning: { reasoning_items: { summary: true } },
   } })} document={sourceDocument()} {...callbacks} onEditOptions={onEditOptions} />);
   const protocol = view.root.findAllByType('select').find(select => select.props.value === 'responses')!;
   protocol.props.onChange({ target: { value: 'anthropic_messages' } }); protocol.props.onChange({ target: { value: '' } });
   expect(onEditOptions.mock.calls).toEqual([
-    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { protocol: 'anthropic_messages', streaming: false, supports_reasoning: {} }],
-    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { streaming: false }],
+    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { protocol: 'anthropic_messages', streaming: false, model_info: { supports_vision: true }, supports_reasoning: {} }],
+    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { streaming: false, model_info: { supports_vision: true } }],
   ]); view.unmount();
 });
 

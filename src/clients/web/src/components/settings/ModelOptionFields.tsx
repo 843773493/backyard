@@ -1,5 +1,6 @@
 import { useId, useRef, type FormEvent, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
+import { settingCompletion } from './settingCompletion.js';
 
 interface OptionSchema {
   type?: string | string[];
@@ -28,13 +29,15 @@ function ContextCapacityInput({ id, value, suggested, minimum, maximum, disabled
 }) {
   const selection = useRef<[number, number]>();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const suggestionButton = useRef<HTMLButtonElement>(null);
   const formatted = typeof value === 'number' ? capacityNumber.format(value) : '';
+  const suggestion = suggested === undefined ? '' : capacityNumber.format(suggested.value);
   const accept = () => {
     if (suggested === undefined) return;
+    inputRef.current?.setCustomValidity('');
     inputRef.current?.focus();
     onEdit(suggested.value);
   };
+  const completion = settingCompletion(id, suggestion, disabled, accept);
   const restoreSelection = (element: HTMLInputElement) => {
     if (!selection.current) return;
     const position = (digits: number) => {
@@ -52,16 +55,12 @@ function ContextCapacityInput({ id, value, suggested, minimum, maximum, disabled
       inputRef.current = element;
       if (element) { restoreSelection(element); selection.current = undefined; }
     }} type="text" inputMode="numeric" value={formatted} disabled={disabled}
-      placeholder={suggested === undefined ? undefined : capacityNumber.format(suggested.value)}
-      aria-describedby={suggested ? `${id}-source` : undefined}
-      title={suggested && !disabled ? t('configuration.options.selectSuggestion') : undefined}
-      aria-keyshortcuts={suggested && !disabled ? 'ArrowDown' : undefined}
+      {...completion.inputProps}
+      aria-describedby={suggested ? [`${id}-source`, completion.inputProps['aria-describedby']].filter(Boolean).join(' ') : undefined}
       onBlur={() => { selection.current = undefined; }} onKeyDown={event => {
+        completion.inputProps.onKeyDown(event);
+        if (event.defaultPrevented) return;
         const element = event.currentTarget, caret = element.selectionStart;
-        if (event.key === 'ArrowDown' && suggestionButton.current && !event.nativeEvent.isComposing
-          && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-          event.preventDefault(); suggestionButton.current.focus(); return;
-        }
         if (caret === null || caret !== element.selectionEnd || event.ctrlKey || event.metaKey || event.altKey) return;
         if (event.key === 'Backspace' && element.value[caret - 1] === ',') element.setSelectionRange(caret - 1, caret - 1);
         if (event.key === 'Delete' && element.value[caret] === ',') element.setSelectionRange(caret + 1, caret + 1);
@@ -80,12 +79,10 @@ function ContextCapacityInput({ id, value, suggested, minimum, maximum, disabled
       }} />
     {suggested ? <>
       <small id={`${id}-source`}>{suggested.source}</small>
-      {!disabled ? <button ref={suggestionButton} type="button" tabIndex={-1} className="configuration-field-reset"
-        aria-label={t('configuration.options.useSuggestion', capacityNumber.format(suggested.value), suggested.source)}
-        title={t('configuration.options.selectSuggestion')} onClick={accept} onKeyDown={event => {
-          if (event.key === 'Tab' && !event.shiftKey) accept();
-          if (event.key === 'Escape') { event.stopPropagation(); inputRef.current?.focus(); }
-        }}>{t('configuration.options.acceptSuggestion')}</button> : null}
+      {completion.hint}
+      {!disabled ? <button type="button" className="configuration-field-reset"
+        aria-label={t('configuration.options.useSuggestion', suggestion, suggested.source)}
+        onClick={accept}>{t('configuration.options.acceptSuggestion')}</button> : null}
     </> : null}
     {typeof value === 'number' && value >= 1000 ? <small>{t('configuration.options.capacityApprox', capacityCompact.format(value))}</small> : null}
   </span>;
@@ -96,6 +93,12 @@ function JsonOption({ label, value, inherited, disabled, objectOnly = false, onE
   label: string; value: unknown; inherited: unknown; disabled: boolean; objectOnly?: boolean;
   onEdit: (value: unknown) => void; actions?: ReactNode;
 }) {
+  const id = useId();
+  const suggestion = shown(inherited);
+  const completion = settingCompletion(id, suggestion, disabled, input => {
+    input.value = suggestion;
+    input.setCustomValidity('');
+  });
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const input = event.currentTarget.elements.namedItem('value') as HTMLTextAreaElement;
@@ -112,11 +115,12 @@ function JsonOption({ label, value, inherited, disabled, objectOnly = false, onE
   return <div className={scalar ? 'configuration-option-json configuration-option-scalar' : 'configuration-option-json'}>
     <form onSubmit={submit}>
       <label className="configuration-entity-field"><span>{label}</span>
-        {scalar ? <input type={typeof (value ?? inherited) === 'number' ? 'number' : 'text'} step="any" key={shown(value)} name="value" aria-label={label} defaultValue={shown(value)} placeholder={shown(inherited)} required disabled={disabled}
+        {scalar ? <input type={typeof (value ?? inherited) === 'number' ? 'number' : 'text'} step="any" key={shown(value)} name="value" aria-label={label} defaultValue={shown(value)} {...completion.inputProps} required disabled={disabled}
           onInput={event => event.currentTarget.setCustomValidity('')} />
-          : <textarea key={shown(value)} name="value" aria-label={label} defaultValue={shown(value)} placeholder={shown(inherited)} rows={3} required disabled={disabled}
+          : <textarea key={shown(value)} name="value" aria-label={label} defaultValue={shown(value)} {...completion.inputProps} rows={3} required disabled={disabled}
             onInput={event => event.currentTarget.setCustomValidity('')} />}
       </label>
+      {completion.hint}
       <div className="configuration-option-actions">
         <button type="submit" disabled={disabled}>{t('configuration.options.applyValue')}</button>
         {value !== undefined ? <button type="button" disabled={disabled} onClick={() => onEdit(undefined)}>{t(inherited === undefined ? 'configuration.options.clear' : 'configuration.entities.restoreField')}</button> : null}
@@ -180,6 +184,12 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
         const next = value && typeof value === 'object' && !Array.isArray(value) ? { ...value } as Record<string, unknown> : {};
         if (event.target.value) { next.protocol = event.target.value; next.supports_reasoning = {}; }
         else { delete next.protocol; delete next.supports_reasoning; }
+        if (next.model_info && typeof next.model_info === 'object' && !Array.isArray(next.model_info)) {
+          const info = { ...next.model_info as Record<string, unknown> };
+          delete info.supports_reasoning;
+          if (Object.keys(info).length) next.model_info = info;
+          else delete next.model_info;
+        }
         onEdit(['api_mode'], Object.keys(next).length ? next : undefined);
       }}>
         <option value="">{t(scope === 'model' ? 'configuration.entities.useServiceDefault' : 'configuration.entities.defaultValue')}</option>
@@ -204,6 +214,15 @@ export function ModelOptionFields({ schema, read, inherited, disabled, onEdit, s
       <div className="configuration-form-grid">
       {Object.entries(apiMode?.model_info.properties ?? {}).map(([key, field]) => {
         const path = ['api_mode', 'model_info', key], value = read(path);
+        if (key === 'supports_reasoning') {
+          const effective = capabilityDefault?.(key);
+          return typeof effective?.value === 'boolean'
+            ? <div key={key} className="configuration-entity-field" data-search-key={path.join('.')} title={field.description}>
+              <span>{t('configuration.capability.supports_reasoning')}</span>
+              <output>{t(effective.value ? 'configuration.options.enabled' : 'configuration.options.disabled')}</output>
+            </div>
+            : null;
+        }
         if (field.type === 'boolean') return booleanField(field.title ?? key, path, field.description);
         const id = `${fieldsId}-${key}`, suggested = value === undefined ? capabilityDefault?.(key) : undefined;
         return <div key={key} className="configuration-entity-field" data-search-key={path.join('.')} title={field.description}>

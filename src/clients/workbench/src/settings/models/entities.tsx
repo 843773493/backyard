@@ -336,7 +336,12 @@ export class ConfigurationEntityView extends Disposable {
     }
   }
   private editNode(selector: ConfigurationSelector, path: (string | number)[], value: unknown): void {
-    this.editNodeFields(selector, [{ path, value }]);
+    const changes = [{ path, value }];
+    if (path.length === 3 && path[0] === 'model_options' && path[1] === 'api_mode' && path[2] === 'supports_reasoning') {
+      // 协议线格式是表单的唯一写入项；同一次 JSONC 编辑去掉本节点的冗余能力值。
+      changes.push({ path: ['model_options', 'api_mode', 'model_info', 'supports_reasoning'], value: undefined });
+    }
+    this.editNodeFields(selector, changes);
   }
   private selectProvider(id: string, choice: CatalogChoice): void {
     const before = this.connectionEdits.get(id) ?? 0;
@@ -513,6 +518,16 @@ export class ConfigurationEntityView extends Disposable {
     if (current.extends !== saved.extends) throw new Error(t('configuration.plan.parentChanged'));
   }
 
+  private assertPlanDraftUnchanged(document: ConfigSourceDocumentDTO, version: number): void {
+    const current = this.source.document;
+    // 状态事件会重读同一配置；只拒绝真实的草稿或来源基线变化。
+    if (this.source.model.textEditorModel!.getVersionId() !== version || !('workspace_id' in current)
+      || current.writable !== document.writable || current.file_digest !== document.file_digest
+      || !equals(current.source_baseline, document.source_baseline)) {
+      throw new Error(t('configuration.plan.definitionChanged'));
+    }
+  }
+
   private async createPlan(primary?: ModelReference, copyId?: string): Promise<void> {
     const document = this.source.document;
     if (!('workspace_id' in document)) throw new Error(t('configuration.entities.workspaceRequired'));
@@ -526,9 +541,7 @@ export class ConfigurationEntityView extends Disposable {
       validateInput: async value => value.trim() ? undefined : t('configuration.entities.required') }, this.lifetime.token);
     if (!name || !this.visible || this.kind !== kind) return;
     this.check();
-    if (version !== this.source.model.textEditorModel!.getVersionId() || document !== this.source.document) {
-      throw new Error(t('configuration.plan.definitionChanged'));
-    }
+    this.assertPlanDraftUnchanged(document, version);
     const id = `plan-${generateUuid()}`;
     const reference = copy?.local.primary ?? copy?.inherited.primary ?? primary;
     this.source.editPath([...modelPlansPath, id], { name: name.trim(),
@@ -565,9 +578,7 @@ export class ConfigurationEntityView extends Disposable {
       message: t('configuration.entities.confirmRemove', plan.name), primaryButton: planRemovalLabel(plan.inherits) });
     this.check();
     if (!result.confirmed) return;
-    if (version !== this.source.model.textEditorModel!.getVersionId() || document !== this.source.document) {
-      throw new Error(t('configuration.plan.definitionChanged'));
-    }
+    this.assertPlanDraftUnchanged(document, version);
     if (!plan.inherits) this.selectedId = undefined;
     this.source.editPath([...modelPlansPath, id], undefined);
     this.render();

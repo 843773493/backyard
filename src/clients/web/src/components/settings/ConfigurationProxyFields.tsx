@@ -16,9 +16,9 @@ export function ConfigurationProxyFields({ local, inherited, disabled, allowInhe
   const bypass = Array.isArray(value?.bypass) ? value.bypass.join(', ') : '';
   const [bypassInput, setBypassInput] = useState<string>();
   const auth = value?.auth && typeof value.auth === 'object' ? value.auth as ProxyDefinition : undefined;
-  const field = (label: string, key: string, current: unknown, change: (text: string) => void, placeholder?: string) => <label className="configuration-entity-field">
+  const field = (label: string, key: string, current: unknown, change: (text: string) => void) => <label className="configuration-entity-field">
     {label}<input disabled={disabled} value={typeof current === 'string' ? current : ''} data-proxy-field={key}
-      placeholder={placeholder} onChange={event => change(event.target.value)} />
+      onChange={event => change(event.target.value)} />
   </label>;
   return <section className="configuration-proxy-fields">
     <label className="configuration-entity-field">{t('configuration.node.proxy')}
@@ -30,7 +30,8 @@ export function ConfigurationProxyFields({ local, inherited, disabled, allowInhe
     </label>
     {!local && inheritedMode ? <p>{t('configuration.entities.inheritedValue', t(`configuration.node.proxy.${inheritedMode}`))}</p> : null}
     {value?.mode === 'explicit' ? <>
-      {field(t('configuration.node.proxyUrl'), 'url', value.url, url => onChange({ ...value, url }), 'http://127.0.0.1:8080')}
+      {field(t('configuration.node.proxyUrl'), 'url', value.url, url => onChange({ ...value, url }))}
+      {!value.url ? <p>{t('configuration.node.proxyUrlExample', 'http://127.0.0.1:8080')}</p> : null}
       <label className="configuration-entity-field">{t('configuration.node.proxyBypass')}
         <input disabled={disabled} data-proxy-field="bypass" value={bypassInput !== undefined && bypassHosts(bypassInput).join(', ') === bypass ? bypassInput : bypass}
           onBlur={() => setBypassInput(undefined)} onChange={event => {

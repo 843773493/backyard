@@ -82,6 +82,9 @@
 .configuration-entity-field select:has(> option[value=true]) { max-width: 160px; }
 .configuration-entity-field input[type=number] { max-width: 140px; }
 .configuration-entity-field small { font-weight: 400; }
+.configuration-tab-completion-hint { color: var(--bt-text-muted); font-weight: 400; }
+.configuration-option-json form:not(:has([name=value]:placeholder-shown)) > .configuration-tab-completion-hint { display: none; }
+.configuration-option-scalar form > .configuration-tab-completion-hint { flex: 1 0 100%; }
 .configuration-entity-field > button { align-self: flex-start; font-weight: 400; }
 .configuration-catalog-select { display: flex; flex-direction: column; gap: 4px; max-width: 220px; min-width: 0; font-weight: 400; }
 .configuration-catalog-input { display: flex; align-items: stretch; min-width: 0; }

@@ -5,6 +5,7 @@ import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.
 import AnchoredOverlay from '../overlays/AnchoredOverlay.js';
 import { modelMetadataDetails } from './modelMetadata.js';
 import { errorSummary } from '../../utils/errorMessage.js';
+import { acceptSettingTab } from './settingCompletion.js';
 
 export interface CatalogChoice {
   id: string;
@@ -52,6 +53,7 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
   const open = query !== null && !disabled && !signal.aborted;
   const input = draft ?? value;
   const items = (choices ?? []).filter(item => `${item.label} ${item.detail ?? ''}`.toLowerCase().includes((query ?? '').trim().toLowerCase()));
+  const selectedChoice = open ? items[active] : undefined;
   const current = kind === 'provider' ? choices?.find(item => item.id === provider) : undefined;
   const label = t(kind === 'provider' ? 'configuration.catalog.chooseProvider' : 'configuration.catalog.chooseModel');
   const select = (choice: CatalogChoice) => { setDraft(null); setQuery(null); onSelect(choice); };
@@ -68,17 +70,18 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
     <div ref={anchor} className="configuration-catalog-input">
       <input role="combobox" aria-label={label} placeholder={label} value={input} autoComplete="off"
         aria-autocomplete="list" aria-expanded={open} aria-controls={open ? id : undefined}
-        aria-activedescendant={open && items[active] ? `${id}-${active}` : undefined}
+        aria-activedescendant={selectedChoice ? `${id}-${active}` : undefined}
+        aria-keyshortcuts={selectedChoice ? 'Tab' : undefined}
         disabled={disabled || signal.aborted} onFocus={() => { setQuery(''); setActive(-1); }} onBlur={commitInput}
         onChange={event => { setDraft(event.target.value); setQuery(event.target.value); setActive(-1); onInput?.(event.target.value); }}
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return;
+          if (event.nativeEvent.isComposing || acceptSettingTab(event, selectedChoice && (() => select(selectedChoice)))) return;
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
             if (!open) { setQuery(''); setActive(-1); }
             else setActive(index => Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
           } else if (event.key === 'Enter') {
-            if (open && items[active]) { event.preventDefault(); select(items[active]); }
+            if (selectedChoice) { event.preventDefault(); select(selectedChoice); }
             else { if (kind === 'provider') event.preventDefault(); commitInput(); }
           } else if (event.key === 'Escape' && open) {
             event.preventDefault(); event.stopPropagation(); setQuery(null);
@@ -106,6 +109,7 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
           {!choices && !error ? <p role="status">{t('configuration.catalog.loading')}</p>
             : !items.length ? <p role="status">{t('configuration.catalog.manualInput')}</p> : null}
         </div>
+        {selectedChoice ? <small className="configuration-tab-completion-hint">{t('configuration.options.selectSuggestion')}</small> : null}
       </div>
     </AnchoredOverlay>
     {error ? <small className="failure-summary" role="alert">{errorSummary(error)}</small> : null}

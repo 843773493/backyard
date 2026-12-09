@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ModelOptionFields } from './ModelOptionFields.js';
@@ -7,6 +7,7 @@ import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.
 import { ModelCatalogSelect, type CatalogChoice } from './ModelCatalogSelect.js';
 import type { ModelProbeContent } from './ModelConnectionProbe.js';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
+import { settingCompletion } from './settingCompletion.js';
 import { errorSummary } from '../../utils/errorMessage.js';
 
 export type DefinitionObject = Record<string, unknown>;
@@ -161,18 +162,18 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   const field = (label: string, path: (string | number)[]) => {
     const value = selectedValue(path);
     const placeholder = selected?.local && value === undefined ? text(inherited(path)) : '';
-    const props = { value: text(value), placeholder, disabled: !editable,
-      onChange: (event: ChangeEvent<HTMLInputElement>) => onEdit(selected!.id, path,
-        path.at(-1) === 'name' && !event.target.value ? undefined : event.target.value) };
     const inputId = `${formId}-${path.join('.')}`;
+    const edit = (input: string) => onEdit(selected!.id, path, path.at(-1) === 'name' && !input ? undefined : input);
+    const completion = settingCompletion(inputId, placeholder, !editable, () => edit(placeholder));
     return <div className="configuration-entity-field" data-search-key={path.join('.')}>
       <label htmlFor={inputId}>{label}</label>
       <div className="configuration-field-control">
-      <input id={inputId} {...props} />
+      <input id={inputId} value={text(value)} disabled={!editable} {...completion.inputProps}
+        onChange={event => edit(event.target.value)} />
       {editable && definitionValue(selected?.value, path) !== undefined && inherited(path) !== undefined
         ? <button className="configuration-field-reset" type="button" onClick={() => onEdit(selected!.id, path, undefined)}>{t('configuration.entities.restoreField')}</button> : null}
       </div>
-      {placeholder ? <small>{t('configuration.entities.inheritedValue', placeholder)}</small> : null}
+      {completion.hint ?? (placeholder ? <small>{t('configuration.entities.inheritedValue', placeholder)}</small> : null)}
     </div>;
   };
   const active = definitionValue(document.effective, [...basePath, selected?.id ?? '']);
@@ -210,16 +211,20 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     onEdit={(path, value) => onEditOptions?.(nodeView(targetModel).selector, ['model_options', ...path], value)} />;
   const optionField = (label: string, path: string[], targetModel?: string) => {
     const node = nodeView(targetModel), local = definitionValue(node.local, path), lower = definitionValue(node.lower, path);
-    const placeholder = lower ?? (targetModel === undefined ? definitionValue(preparedConnection, path.slice(1)) : undefined);
+    const suggestion = text(local) ? '' : text(lower ?? (targetModel === undefined ? definitionValue(preparedConnection, path.slice(1)) : undefined));
     const scope = targetModel === undefined ? 'provider' : `model-${targetModel}`;
     const id = `${formId}-${scope}-${path.join('.')}`;
+    const disabled = !editable || !onEditOptions || !node.ready;
+    const edit = (value: string) => onEditOptions?.(node.selector, path, value);
+    const completion = settingCompletion(id, suggestion, disabled, () => edit(suggestion));
     return <div className="configuration-entity-field" data-search-key={path.join('.')}>
       <label htmlFor={id}>{label}</label>
-      <div className="configuration-field-control"><input id={id} value={text(local)} placeholder={text(placeholder)} disabled={!editable || !onEditOptions || !node.ready}
-        onChange={event => onEditOptions?.(node.selector, path, event.target.value)} />
+      <div className="configuration-field-control"><input id={id} value={text(local)} disabled={disabled} {...completion.inputProps}
+        onChange={event => edit(event.target.value)} />
       {local !== undefined && lower !== undefined ? <button className="configuration-field-reset" type="button" disabled={!editable || !node.ready}
         onClick={() => onEditOptions?.(node.selector, path, undefined)}>{t('configuration.entities.restoreField')}</button> : null}
       </div>
+      {completion.hint}
     </div>;
   };
   const nodeFields = (targetModel?: string) => {
@@ -231,8 +236,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     return <details className="configuration-node-reference"><summary>{t('configuration.node.title')}</summary>
       {field(t('configuration.node.reference'), [...node.prefix, 'config_ref'])}
       <label className="configuration-entity-field">{t('configuration.node.parent')}
-        <input value={text(profile.extends)} placeholder={parent?.reference ?? ''} disabled={!editable || !onEditNodeParent || !node.ready}
+        <input value={text(profile.extends)} disabled={!editable || !onEditNodeParent || !node.ready}
           onChange={event => onEditNodeParent?.(node.selector, event.target.value || undefined)} /></label>
+      {profile.extends === undefined && parent ? <p>{t('configuration.node.currentParent', parent.reference)}</p> : null}
       <p>{t('configuration.node.isolation')}</p>
       {!node.ready ? <p role={preparationError ? 'alert' : 'status'}>{preparationError ? errorSummary(preparationError) : t('configuration.inspect.loading')}</p> : null}
       <ConfigurationProxyFields local={proxy === undefined ? undefined : definitionObject(proxy)}

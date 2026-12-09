@@ -101,9 +101,12 @@ class RolloutSchemaIntrospectionMixin:
         namespace_projection_epoch = strict_non_negative_int(
             namespace_state[1], field="checkpoint_namespace_state.projection_epoch"
         )
+        # 同一次提交可能包含多个 checkpoint，只有当前分支的 head 才是恢复位置。
         latest = connection.execute(
-            "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_ns = ? AND status = 'active' ORDER BY commit_id DESC LIMIT 1",
-            (checkpoint_ns,),
+            "SELECT c.checkpoint_id FROM branches b "
+            "JOIN checkpoints c ON c.checkpoint_id = b.head_checkpoint_id "
+            "WHERE b.branch_id = ? AND c.checkpoint_ns = ? AND c.status = 'active'",
+            (namespace_branch_id, checkpoint_ns),
         ).fetchone()
         latest_checkpoint_id = (
             strict_text(latest[0], field="checkpoints.checkpoint_id")

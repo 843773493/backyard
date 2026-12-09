@@ -225,7 +225,7 @@ async def test_failed_recovery_closes_backend_connection_without_stopping_target
     if failure_stage == "inspector":
         monkeypatch.setattr(fixture.service._inspector, "connect", fail_inspector)
     with pytest.raises(ConnectionError):
-        await fixture.service._recover_debug_run(claim)
+        await fixture.service._recover_debug_run(claim, stop=False)
     assert connection.closed == 1
     assert connection.stopped == 0
 
@@ -279,7 +279,7 @@ async def test_plugin_run_recovery_records_audit_and_preserves_owner_lease(
         lease_id=lease.lease_id, operation_id=lease.operation_id,
     )
 
-    async def missing_original_run(_claim: object) -> NodeDebugClaimRecoveryDecision:
+    async def missing_original_run(_claim: object, _stop: bool) -> NodeDebugClaimRecoveryDecision:
         return NodeDebugClaimRecoveryDecision(outcome, "原 Debug run 已不存在")
 
     monkeypatch.setattr(fixture.service._lifecycle, "_recover_run", missing_original_run)

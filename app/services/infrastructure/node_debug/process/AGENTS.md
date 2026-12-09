@@ -31,7 +31,7 @@ process/
 
 - 每个 run 冻结唯一的 Gateway、Workspace、插件实例、服务和 registration 绑定；启动后的控制、停止和恢复都使用这个冻结绑定。
 - claim 只保存恢复原 Debug run 所需的 owner、绑定和启动快照。PID 可以作为目标状态的展示信息，不是 Backend 的进程控制凭据。
-- 正常停止经原插件 `stop/status` 确认；冷恢复只查询并重接同一 run，不重放启动。结果未知要明确保留，不虚报退出。
+- 停止经原插件 `stop/status` 确认；无驻留 runtime 时，删除排空也直接查停，不附加 Inspector。交互冷恢复只重接同一 run，不重放启动。结果未知要明确保留，不虚报退出。
 - `process.exited` 是目标终态的权威观察；Inspector 的结束通知不能伪造退出码。
 - 跨子包调用使用明确的绝对模块路径，不反向依赖 `service.py`。
 - 修改后运行 `uv run ruff check`、Node 语法检查及相应 Node Debug 专项验证。

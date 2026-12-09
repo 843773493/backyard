@@ -68,6 +68,7 @@ from app.services.infrastructure.node_debug.process.plugin_runtime import (
 )
 from app.services.infrastructure.node_debug.process.process_lifecycle import (
     NodeDebugProcessLifecycle,
+    stop_and_verify_exit,
 )
 from app.services.infrastructure.node_debug.runtime_state import (
     NodeDebugRuntime,
@@ -244,7 +245,9 @@ class NodeDebugService(
             append_action=self._append_action,
         )
 
-    async def _recover_debug_run(self, claim: NodeDebugRunClaim) -> NodeDebugClaimRecoveryDecision:
+    async def _recover_debug_run(
+        self, claim: NodeDebugRunClaim, stop: bool,
+    ) -> NodeDebugClaimRecoveryDecision:
         runtime = await NodeDebugPluginRuntime.connect(
             binding=claim.debugger_binding,
             workspace_id=claim.debugger_binding.workspace_id,
@@ -265,6 +268,14 @@ class NodeDebugService(
                 return NodeDebugClaimRecoveryDecision(
                     "execution_lost", f"原 Debug 插件返回未知 run 状态: {status.get('status')!r}"
                 )
+            if stop:
+                # 排空只依赖原插件核实进程退出，不解析已可能移动的源文件、不附加 Inspector。
+                _, failure_reason = await stop_and_verify_exit(
+                    runtime, run_id=claim.run_id, process_instance_id=claim.process_instance_id,
+                )
+                if failure_reason is not None:
+                    raise RuntimeError(f"无法结清原 Debug run {claim.run_id}: {failure_reason}")
+                return NodeDebugClaimRecoveryDecision("settled", "原 Debug 插件已停止目标 run 并确认退出")
 
             script_path, relative_path = self._configuration_factory.resolve_script_path(claim.script_path)
             working_directory = self._configuration_factory.resolve_working_directory(claim.working_directory)

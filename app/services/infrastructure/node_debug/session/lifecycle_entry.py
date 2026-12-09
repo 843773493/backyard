@@ -131,7 +131,7 @@ class NodeDebugLifecycleEntryMixin:
                 continue
             async with self._owner_lock(owner):
                 # 删除重试可以重新向原插件核实旧 claim；不能仅凭本地未知状态放行。
-                decision = await self._lifecycle.reconcile_persisted_claim(owner, retry_lost=True)
+                decision = await self._lifecycle.reconcile_persisted_claim(owner, stop=True)
                 if decision is not None and decision.outcome == "execution_lost":
                     raise RuntimeError(
                         "删除 Session 前无法核实 Node 调试 claim，阻断物理隔离: "

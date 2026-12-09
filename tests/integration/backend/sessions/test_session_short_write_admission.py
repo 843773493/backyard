@@ -875,13 +875,13 @@ async def test_node_debug_state_read_finishes_before_delete_drain(
         original_reconcile_claim = node_debug._lifecycle.reconcile_persisted_claim
         pause_claim_once = True
 
-        async def pause_claim(owner: tuple[str, str], *, retry_lost: bool = False):
+        async def pause_claim(owner: tuple[str, str], *, stop: bool = False):
             nonlocal pause_claim_once
             if pause_claim_once:
                 pause_claim_once = False
                 read_entered.set()
                 await release_read.wait()
-            return await original_reconcile_claim(owner, retry_lost=retry_lost)
+            return await original_reconcile_claim(owner, stop=stop)
 
         monkeypatch.setattr(
             node_debug._lifecycle, "reconcile_persisted_claim", pause_claim

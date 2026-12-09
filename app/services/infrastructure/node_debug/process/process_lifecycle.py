@@ -19,6 +19,7 @@ from app.services.infrastructure.node_debug.runtime_state import (
     NodeDebugLaunchClaimReader,
     NodeDebugLaunchClaimWriter,
     NodeDebugPendingActionAppender,
+    NodeDebugPluginRuntimeProtocol,
     NodeDebugProcessLeaseSettler,
     NodeDebugRuntime,
     NodeDebugSessionManifestWriter,
@@ -29,7 +30,37 @@ from app.services.infrastructure.node_debug.session.thread_owner import (
     NodeDebugRunOwner,
 )
 
-RecoverNodeDebugRun = Callable[[NodeDebugRunClaim], Awaitable[NodeDebugClaimRecoveryDecision]]
+RecoverNodeDebugRun = Callable[[NodeDebugRunClaim, bool], Awaitable[NodeDebugClaimRecoveryDecision]]
+
+
+async def stop_and_verify_exit(
+    plugin: NodeDebugPluginRuntimeProtocol, *, run_id: str, process_instance_id: str | None,
+) -> tuple[int | None, str | None]:
+    """返回原 run 的退出码及失败原因。信号退出也可以没有退出码。"""
+    def exit_not_confirmed(result: dict[str, object]) -> str | None:
+        if (not process_instance_id or result.get("run_id") != run_id
+                or result.get("process_instance_id") != process_instance_id):
+            return "回执不属于原run"
+        if result.get("status") != "exited":
+            return f"未确认目标进程退出: status={result.get('status')!r}"
+        return None
+
+    try:
+        result = await plugin.stop()
+        stop_failure = exit_not_confirmed(result)
+    except (OSError, WebSocketException) as error:
+        stop_failure = type(error).__name__
+    if stop_failure is not None:
+        # 未获终态不证明停止未执行。只从原绑定查同一实例，不能再发 stop。
+        try:
+            result = await plugin.status()
+            status_failure = exit_not_confirmed(result)
+        except (OSError, WebSocketException, RuntimeError, TypeError) as error:
+            status_failure = type(error).__name__
+        if status_failure is not None:
+            return None, f"停止结果未知: stop={stop_failure}, status={status_failure}"
+    code = result.get("exit_code")
+    return (code if type(code) is int else None), None
 
 
 class NodeDebugProcessLifecycle:
@@ -69,17 +100,17 @@ class NodeDebugProcessLifecycle:
             )
 
     async def reconcile_persisted_claim(
-        self, owner: NodeDebugRunOwner, *, retry_lost: bool = False,
+        self, owner: NodeDebugRunOwner, *, stop: bool = False,
     ) -> NodeDebugClaimRecoveryDecision | None:
         if self._runtimes.get(owner) is not None:
             return None
         claim = await run_sync_shielded(self._read_launch_claim, owner)
         if claim is None or claim.phase == "settled":
             return None
-        if claim.phase == "execution_lost" and not retry_lost:
+        if claim.phase == "execution_lost" and not stop:
             return NodeDebugClaimRecoveryDecision("execution_lost", claim.reconcile_reason or "原 Debug run 已失效")
         # 本地初始化或通信失败不属于原插件给出的运行事实，不能改写持久 claim。
-        decision = await self._recover_run(claim)
+        decision = await self._recover_run(claim, stop)
         if decision.outcome == "running":
             return decision
         if decision.outcome == "settled":
@@ -182,32 +213,11 @@ class NodeDebugProcessLifecycle:
         return "reconcile_required"
 
     async def terminate_and_verify(self, runtime: NodeDebugRuntime) -> str | None:
-        plugin = runtime.plugin_runtime
-        if plugin is None:
+        if runtime.plugin_runtime is None:
             return "当前Backend没有原Debug插件run连接；拒绝按本机PID停止目标"
-
-        def exit_not_confirmed(result: dict[str, object]) -> str | None:
-            if (not runtime.process_instance_id or result.get("run_id") != runtime.run_id
-                    or result.get("process_instance_id") != runtime.process_instance_id):
-                return "回执不属于原run"
-            if result.get("status") != "exited":
-                return f"未确认目标进程退出: status={result.get('status')!r}"
-            return None
-
-        try:
-            result = await plugin.stop()
-            stop_failure = exit_not_confirmed(result)
-        except (OSError, WebSocketException) as error:
-            stop_failure = type(error).__name__
-        if stop_failure is not None:
-            # 未获终态不证明停止未执行。只从原绑定查同一实例，不能再发 stop。
-            try:
-                result = await plugin.status()
-                status_failure = exit_not_confirmed(result)
-            except (OSError, WebSocketException, RuntimeError, TypeError) as error:
-                status_failure = type(error).__name__
-            if status_failure is not None:
-                return f"停止结果未知: stop={stop_failure}, status={status_failure}"
-        code = result.get("exit_code")
-        confirm_target_exit(runtime, code if type(code) is int else None)
-        return None
+        code, failure_reason = await stop_and_verify_exit(
+            runtime.plugin_runtime, run_id=runtime.run_id, process_instance_id=runtime.process_instance_id,
+        )
+        if failure_reason is None:
+            confirm_target_exit(runtime, code)
+        return failure_reason

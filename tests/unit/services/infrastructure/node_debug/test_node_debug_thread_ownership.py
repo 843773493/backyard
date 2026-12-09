@@ -750,8 +750,8 @@ async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
         stopped.append(owner)
         return "stopped"
 
-    async def reconcile(candidate_owner: tuple[str, str], *, retry_lost: bool) -> None:
-        assert retry_lost
+    async def reconcile(candidate_owner: tuple[str, str], *, stop: bool) -> None:
+        assert stop
         reconciled.append(candidate_owner)
 
     monkeypatch.setattr(service._lifecycle, "stop_runtime", stop_runtime)
@@ -786,8 +786,8 @@ async def test_drain_session_blocks_when_child_claim_cannot_be_verified(
     service = _service(workspace_root, resolver)
     reconciled: list[tuple[str, str]] = []
 
-    async def reconcile(owner: tuple[str, str], *, retry_lost: bool) -> object | None:
-        assert retry_lost
+    async def reconcile(owner: tuple[str, str], *, stop: bool) -> object | None:
+        assert stop
         reconciled.append(owner)
         if owner[1] == child_thread_id:
             return SimpleNamespace(

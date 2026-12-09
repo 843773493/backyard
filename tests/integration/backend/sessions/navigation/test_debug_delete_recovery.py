@@ -37,6 +37,7 @@ from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
 from tests.integration.backend.sessions.navigation.test_delete_settlement_errors import (
+    _receipt,
     _settlement,
 )
 from tests.integration.backend.sessions.navigation.test_public_errors import (
@@ -54,6 +55,8 @@ class PluginProbe:
     binding: NodeDebugBindingSnapshotDTO
     available: bool = False
     process_instance_id: str = "another-instance"
+    running: bool = False
+    stop_confirmed: bool = True
     requests: list[tuple[str, str, str, str]] = field(default_factory=list)
 
     async def respond(self, socket: ServerConnection) -> None:
@@ -61,12 +64,22 @@ class PluginProbe:
         trace_id = socket.request.headers["X-Request-ID"]
         async for raw in socket:
             frame = json.loads(raw)
-            self.requests.append((trace_id, frame["request_id"], frame["run_id"], frame["operation"]))
+            operation = frame["operation"]
+            self.requests.append((trace_id, frame["request_id"], frame["run_id"], operation))
+            assert operation in {"status", "stop"}, "删除排空不应发送 Inspector 命令"
+            process_instance_id = self.process_instance_id
+            status = "running" if self.running else "exited"
+            if operation == "stop":
+                if self.stop_confirmed:
+                    self.running = False
+                else:
+                    process_instance_id = "another-instance"
+                status = "exited"
             await socket.send(json.dumps({
                 "version": 1, "type": "response", "request_id": frame["request_id"],
                 "operation_id": frame["operation_id"], "run_id": frame["run_id"], "ok": True,
-                "result": {"run_id": frame["run_id"], "process_instance_id": self.process_instance_id,
-                           "status": "exited", "exit_code": 0},
+                "result": {"run_id": frame["run_id"], "process_instance_id": process_instance_id,
+                           "status": status, "exit_code": 0 if status == "exited" else None},
             }))
 
 
@@ -135,8 +148,10 @@ async def debug_gateway(
             await asyncio.wait_for(task, timeout=6)
 
 
-async def test_delete_reconnects_to_original_debug_claim_after_worker_restart(
+@pytest.mark.parametrize("original_run_active", [False, True], ids=["exited", "running-without-script"])
+async def test_delete_reconciles_original_debug_claim_without_attaching_inspector(
     navigation_api: tuple[AppContainer, httpx.AsyncClient, str], debug_gateway: PluginProbe,
+    original_run_active: bool,
 ) -> None:
     container, client, _ = navigation_api
     catalog = container.session_catalog_service
@@ -182,8 +197,8 @@ async def test_delete_reconnects_to_original_debug_claim_after_worker_restart(
     await catalog.operations.stop()
     debug_gateway.available = True
     await catalog.operations.start()
-    failed = await _settlement(client, operation_id, "repair_required")
-    assert failed.state == "committed" and not target.exists()
+    failed = await _receipt(client, operation_id)
+    assert failed.settlement == "repair_required" and failed.state == "committed" and not target.exists()
     lost_claim = type(claim).model_validate_json(claim_path.read_bytes())
     assert lost_claim.phase == "execution_lost" and lost_claim.process_instance_id == claim.process_instance_id
     assert "不匹配" in lost_claim.reconcile_reason
@@ -192,6 +207,20 @@ async def test_delete_reconnects_to_original_debug_claim_after_worker_restart(
     # 仍使用同一已提交删除；只有原进程实例的权威退出回执才解开阻断。
     await catalog.operations.stop()
     debug_gateway.process_instance_id = claim.process_instance_id
+    if original_run_active:
+        script.unlink()
+        debug_gateway.running = True
+        debug_gateway.stop_confirmed = False
+        # start 等启动恢复结束；同样的公开错误不会让回执 revision 递增。
+        await catalog.operations.start()
+        failed = await _receipt(client, operation_id)
+        assert failed.settlement == "repair_required"
+        assert claim_path.is_file() and not target.exists() and not service._runtimes
+        assert type(claim).model_validate_json(claim_path.read_bytes()) == lost_claim
+        assert [entry[3] for entry in debug_gateway.requests] == ["status", "status", "stop", "status"]
+        await catalog.operations.stop()
+        debug_gateway.stop_confirmed = True
+
     await catalog.operations.start()
     settled = await _settlement(client, operation_id, "settled")
     assert settled.receipt_revision > failed.receipt_revision
@@ -201,8 +230,12 @@ async def test_delete_reconnects_to_original_debug_claim_after_worker_restart(
     final_path, = target.rglob(NodeDebugSessionStore.LAUNCH_CLAIM_FILE_NAME)
     final_claim = type(claim).model_validate_json(final_path.read_bytes())
     assert final_claim.phase == "settled" and final_claim.process_instance_id == claim.process_instance_id
-    assert len(debug_gateway.requests) == 2
-    for handshake_id, frame_id, run_id, method in debug_gateway.requests:
+    assert not debug_gateway.running and not service._runtimes
+    expected_operations = ["status", "status"]
+    if original_run_active:
+        expected_operations += ["stop", "status", "status", "stop"]
+    assert [entry[3] for entry in debug_gateway.requests] == expected_operations
+    for handshake_id, frame_id, run_id, _ in debug_gateway.requests:
         assert handshake_id and handshake_id == frame_id != enqueue_request_id
-        assert run_id == claim.run_id and method == "status"
+        assert run_id == claim.run_id
     assert debug_gateway.requests[0][0] != debug_gateway.requests[1][0]

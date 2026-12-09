@@ -4,7 +4,12 @@ import asyncio
 import contextvars
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Literal, TypeVar
@@ -2113,6 +2118,18 @@ class JobService:
             await run_cleanup_shielded(settle_dispatch)
             raise
 
+    @asynccontextmanager
+    async def _queue_dispatch_admission(self, session_id: str) -> AsyncIterator[bool]:
+        # 只处理新派发被拒绝；领取、启动和锁释放出错仍按原样报告。
+        async with AsyncExitStack() as scope:
+            try:
+                await scope.enter_async_context(self._queue_write_admission(session_id))
+            except SessionDeletionPendingError:
+                yield False
+                return
+            async with self._dispatch_lock:
+                yield True
+
     async def _dispatch_queued_execution(
         self, session_id: str, *, thread_id: str, completed_execution_id: str | None,
     ) -> bool:
@@ -2146,8 +2163,8 @@ class JobService:
                 ):
                     checked_job_id = observed_head.job_id
                     retry_delay = await self._model_retry_delay(record.input)
-                async with self._queue_write_admission(session_id), self._dispatch_lock:
-                    if not self._execution_open(session_id, thread_id) or self.advancement_paused(session_id, thread_id):
+                async with self._queue_dispatch_admission(session_id) as admitted:
+                    if not admitted or not self._execution_open(session_id, thread_id) or self.advancement_paused(session_id, thread_id):
                         return False
                     current_job = self._jobs.get(self._thread_current_job.get(key, ""))
                     if current_job is not None and not self._is_terminal_status(current_job.status):
@@ -2215,9 +2232,10 @@ class JobService:
                 return False
             # durable claim 不随 FIFO 镜像移除；任务创建失败仍沿原 Job 重试。
             # claim 到 start 之间没有版本消费者，启动提交后再刷新发布版本。
-            async with self._queue_write_admission(session_id), self._dispatch_lock:
+            async with self._queue_dispatch_admission(session_id) as admitted:
                 if (
-                    not self._execution_open(session_id, thread_id)
+                    not admitted
+                    or not self._execution_open(session_id, thread_id)
                     or self.advancement_paused(session_id, thread_id)
                     or self._thread_current_job.get((session_id, thread_id)) != next_job.job_id
                     or not self._pending_dispatch_unstarted(next_job)

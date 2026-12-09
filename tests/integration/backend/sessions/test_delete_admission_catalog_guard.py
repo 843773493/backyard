@@ -254,6 +254,7 @@ async def admission_harness() -> AsyncIterator[_AdmissionHarness]:
         job_event_bus=JobEventBus(),
         job_executor=executor,
         session_lifecycle_guard=session_lifecycle_guard,
+        queue_write_admission=session_service.session_write_admission,
         input_owner=input_owner,
         terminal_status_writer=saver,
         execution_queue_service=ExecutionQueueService(sessions_dir=workspace.sessions_root, owner=saver,
@@ -435,6 +436,7 @@ async def test_catalog_delete_settles_active_and_queued_jobs_before_isolation(
         release_drain.set()
         result = await asyncio.wait_for(deletion, timeout=3)
         assert result.record_state == "completed"
+        await service.drain_finalizations()
         assert terminal_rows == {active.job_id: "cancelled", queued.job_id: "cancelled", unstarted.job_id: "cancelled"}
         assert admission_harness.executor.session_ids == [session_id], "queued 输入不能在删除收尾中启动"
         assert service._pending_queue.queued_job_ids(session_id) == ()

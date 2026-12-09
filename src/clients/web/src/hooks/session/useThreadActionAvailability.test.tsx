@@ -52,7 +52,7 @@ test("精确 Thread 仅接受当前观察的有效版本，旧动作不能借新
     expect(value.connection?.status).toBe("disconnected");
     act(() => first.frame({ ...selection, thread_catalog_revision: 9 }));
     expect(() => oldAction("write")).toThrow();
-    act(() => first.frame(selection));
+    act(() => first.frame({ ...selection }));
     expect(oldAction("write")).toEqual(selection);
     const running = { operation_id: "archive-operation", sequence: 1, state: "running", receipt_revision: 1 };
     act(() => first.frame({ ...selection, thread_archive_operation: running }));

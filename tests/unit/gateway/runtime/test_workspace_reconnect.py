@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -1058,6 +1059,41 @@ async def test_target_start_recovers_dead_backend_after_unsettled_unmount(worksp
     assert started.status == "started" and set(started.affected_workspace_ids) == {UUID_A, UUID_B}
     assert owner.sealed_member is None and owner.process is not old
     assert case.runtime_actions == []
+
+
+@pytest.mark.asyncio
+async def test_start_recovers_backend_after_restart_reported_forced_cleanup(
+    workspace_runtime_controller_case, process_boundary, managed_process_stub_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = workspace_runtime_controller_case
+    owner = case.graph.owner
+    owner.close()
+    previous = owner.contract
+    child = managed_process_stub_factory(timeout_once=True)
+    log = StringIO()
+    old = ManagedProcess(child, log, shutdown_request=lambda: None)
+    monkeypatch.setattr(ManagedProcess, "_close_target_is_alive", lambda self: child.poll() is None)
+    monkeypatch.setattr(ManagedProcess, "_kill_group", lambda self: child.kill())
+    owner.set_process(old)
+
+    with pytest.raises(TimeoutError, match="未完成优雅关闭") as failure:
+        await case.controller.safe_restart_managed_backend(
+            UUID_A, request_id="failed-restart", group_request=case.graph.group_request,
+        )
+    assert old.close_failure is failure.value and not log.closed
+    assert not old.is_alive() and owner.process is old and owner.contract is previous
+    assert owner.error and not process_boundary.starts
+
+    started = await case.controller.start_managed_backend(
+        UUID_A, request_id="recover-reaped-backend", group_request=case.graph.group_request,
+    )
+    assert started.status == "started"
+    assert log.closed and child.kill_calls == 1
+    assert owner.contract.generation != previous.generation
+    assert owner.process is process_boundary.handles[0]
+    assert owner.error is None
+    owner.assert_healthy()
 
 
 @pytest.mark.asyncio

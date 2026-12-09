@@ -258,6 +258,8 @@ class ManagedProcessHandle(Protocol):
 
     def close(self, *, timeout_seconds: float = 8) -> None: ...
 
+    def release_if_exited(self) -> bool: ...
+
     def detach(self) -> None: ...
 
 
@@ -363,6 +365,16 @@ class ManagedProcess:
         if self._shutdown_requested and (exit_code := self.process.poll()) != 0:
             raise RuntimeError(f"受管 Backend 关闭失败: pid={self.pid}, exit={exit_code}")
         # 关闭失败仍由原 owner 持有进程与日志句柄，避免重试丢失诊断输出。
+        self._release_log()
+
+    def release_if_exited(self) -> bool:
+        """只回收已退出的整组句柄，不证明上一次应用关闭成功。"""
+        if self._close_target_is_alive():
+            return False
+        self._release_log()
+        return True
+
+    def _release_log(self) -> None:
         close = getattr(self.log_file, "close", None)
         if callable(close):
             close()
@@ -511,9 +523,7 @@ class AdoptedManagedProcess:
             self.request_terminate()
             deadline = time.monotonic() + timeout_seconds
             if _wait_until_closed(self._close_target_is_alive, deadline=deadline):
-                if self.log_ownership is not None:
-                    self.log_ownership.release()
-                    self.log_ownership = None
+                self._release_log()
                 return
             self.close_failure = TimeoutError(
                 "已接管进程组未完成优雅关闭，已进入强制回收: "
@@ -537,6 +547,17 @@ class AdoptedManagedProcess:
                 ) from self.close_failure
         # 强制回收不能证明 unload 已完成，后续关闭也不得洗掉这一失败事实。
         raise self.close_failure
+
+    def release_if_exited(self) -> bool:
+        if self._close_target_is_alive():
+            return False
+        self._release_log()
+        return True
+
+    def _release_log(self) -> None:
+        if self.log_ownership is not None:
+            self.log_ownership.release()
+            self.log_ownership = None
 
     def detach(self) -> None:
         return

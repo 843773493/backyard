@@ -149,6 +149,8 @@ def test_managed_process_kills_group_after_timeout(
         managed.close(timeout_seconds=0.01)
     assert retried.value is raised.value
     assert process.wait_calls == 2
+    assert managed.release_if_exited()
+    assert log_file.closed
 
 
 def test_managed_process_windows_stops_complete_process_tree(
@@ -189,6 +191,8 @@ def test_managed_process_windows_force_kills_complete_process_tree_after_timeout
         managed.close(timeout_seconds=0.01)
     assert retried.value is raised.value
     assert process.wait_calls == 2
+    assert managed.release_if_exited()
+    assert log_file.closed
 
 
 def test_managed_process_windows_waits_for_descendants_after_root_exits(
@@ -247,7 +251,10 @@ def test_managed_process_windows_stops_descendants_if_root_exited_early(
         lambda *_args, **_kwargs: pytest.fail("根进程已退出后不应再调用 taskkill"),
     )
 
-    ManagedProcess(process=process, log_file=log_file).close()
+    managed = ManagedProcess(process=process, log_file=log_file)
+    assert not managed.release_if_exited()
+    assert not log_file.closed
+    managed.close()
 
     assert child.terminate_calls == 1
     assert child.alive is False

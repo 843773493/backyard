@@ -113,7 +113,7 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                 if owner.contract.gateway_id != self._registry.gateway_id:
                     raise RuntimeError("managed Backend 完整组不属于当前 Gateway")
                 if owner.process is not None and not owner.process.is_alive():
-                    await run_sync_shielded(owner.close)
+                    await run_sync_shielded(owner.close, for_start=action == "start")
                 if owner.unsettled_mount is not None and owner.process is not None and owner.process.is_alive():
                     raise ValueError("原工作区挂载尚未结算，请先重试原启动操作")
                 if owner.sealed_member is not None and not (

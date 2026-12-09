@@ -95,11 +95,13 @@ class ManagedBackendOwner:
         self.adopted = adopted
         self.error = None
 
-    def close(self, *, timeout_seconds: float = 8) -> None:
+    def close(self, *, timeout_seconds: float = 8, for_start: bool = False) -> None:
         # 本期限等待整个进程退出；不能用仅供HTTP连接排空的期限替代。
         # 失败时保留同一句柄与全部辅助服务，下一次仍从这个关闭边界重试。
         if self.process is not None:
-            self.process.close(timeout_seconds=timeout_seconds)
+            # 显式启动只需核实原组退出，不把原关闭结果改写为成功。
+            if not (for_start and self.process.release_if_exited()):
+                self.process.close(timeout_seconds=timeout_seconds)
             self.process = None
             self.adopted = False
         self.unsettled_mount = None

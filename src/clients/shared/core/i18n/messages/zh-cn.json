@@ -1767,7 +1767,7 @@
   "gateway.observation.unavailable": "此 Gateway 未返回运行观测状态。",
   "gateway.observation.unknown": "未知",
   "gateway.observation.unsupported": "未提供的指标：{0}",
-  "gateway.runtime.actionFailedForGroup": "Gateway {0} · 发起工作区 {1}：{2}",
+  "gateway.runtime.actionSource": "Gateway {0} · 发起工作区 {1}",
   "gateway.runtime.currentMembers": "当前完整成员",
   "gateway.runtime.forceRestart": "强制重启",
   "gateway.runtime.selectedWorkspaceNotManaged": "所选工作区不由此 Gateway 托管。",

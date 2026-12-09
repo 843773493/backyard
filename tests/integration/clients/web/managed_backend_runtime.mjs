@@ -282,13 +282,18 @@ try {
   check(result.stale.detail === "工作区安全重启失败: stage=workspace_restart_safe, error=ValueError, reason=managed Backend generation 已陈旧；重新获取完整组状态",
     "陈旧合同错误阶段或类别不一致");
   await expect(panel).toBeHidden();
-  const staleNotice = notifications.getByText("managed Backend generation 已陈旧；重新获取完整组状态", { exact: false });
+  const staleNotice = notifications.locator(".notification-list-item").filter({
+    has: page.locator(".notification-list-item-message").filter({ hasText: "managed Backend generation 已陈旧；重新获取完整组状态" }),
+  });
   await expect(staleNotice).toHaveCount(1);
   await expect(staleNotice).toBeVisible();
-  await expect(staleNotice).toContainText(fixture.gatewayId);
-  await expect(staleNotice).toContainText(fixture.primaryName);
-  await expect(staleNotice).toContainText(fixture.primaryId);
-  await expect(staleNotice).not.toContainText(fixture.secondaryName);
+  await staleNotice.hover();
+  await staleNotice.getByRole("button", { name: /^展开通知/ }).click();
+  const source = staleNotice.locator(".notification-list-item-source");
+  await expect(source).toContainText(fixture.gatewayId);
+  await expect(source).toContainText(fixture.primaryName);
+  await expect(source).toContainText(fixture.primaryId);
+  await expect(source).not.toContainText(fixture.secondaryName);
   result.stale_visible_with_panel_closed = true;
   await openRuntime(fixture.secondaryId);
   await expectRuntimeDiagnostic(advanced.backend_generation, [fixture.primaryId, fixture.secondaryId]);

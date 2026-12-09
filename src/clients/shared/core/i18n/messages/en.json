@@ -1767,7 +1767,7 @@
   "gateway.observation.unavailable": "No runtime observation was reported for this Gateway.",
   "gateway.observation.unknown": "unknown",
   "gateway.observation.unsupported": "Unavailable metrics: {0}",
-  "gateway.runtime.actionFailedForGroup": "Gateway {0} · initiating workspace {1}: {2}",
+  "gateway.runtime.actionSource": "Gateway {0} · initiating workspace {1}",
   "gateway.runtime.currentMembers": "Current complete member set",
   "gateway.runtime.forceRestart": "Force restart",
   "gateway.runtime.selectedWorkspaceNotManaged": "The selected workspace is not managed by this Gateway.",

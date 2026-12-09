@@ -10,7 +10,7 @@ import { IInstantiationService, type ServicesAccessor } from '../../upstream/src
 import { SyncDescriptor } from '../../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { IKeybindingService } from '../../upstream/src/vs/platform/keybinding/common/keybinding.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
-import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { INotificationService, Severity } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IOpenerService } from '../../upstream/src/vs/platform/opener/common/opener.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
@@ -24,7 +24,7 @@ import messages from '../../../shared/core/i18n/messages/en.json';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceOwnerFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import GatewayBackendRuntimePanel from '../../../web/src/components/workspace/gateway/GatewayBackendRuntimePanel.js';
 import GatewayDiagnosticsPanel from '../../../web/src/components/workspace/gateway/GatewayDiagnosticsPanel.js';
-import { errorDiagnostic, errorSummary } from '../../../web/src/utils/errorMessage.js';
+import { errorMessage, errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { productStyles } from '../react/productStyles.js';
 import { ReactSurface } from '../react/surface.js';
 import { managedBackendCommands } from '../workspace/managedBackendCommands.js';
@@ -98,8 +98,11 @@ class GatewayServiceView extends ViewPane {
           const gatewayLabel = gatewayName === owner.gatewayId ? gatewayName : `${gatewayName} (${owner.gatewayId})`;
           try { await this.commands.executeCommand<void>(command.id, owner); }
           catch (error) {
-            this.log.error(`Gateway=${owner.gatewayId} workspace=${owner.workspaceId} command=${command.id}\n${errorDiagnostic(error)}`);
-            this.notifications.error(t('gateway.runtime.actionFailedForGroup', gatewayLabel, workspaceLabel, errorSummary(error, t(command.label))));
+            this.notifications.notify({
+              severity: Severity.Error,
+              message: new Error(`${t(command.label)}：${errorMessage(error)}`, { cause: error }),
+              source: t('gateway.runtime.actionSource', gatewayLabel, workspaceLabel),
+            });
           }
         };
         body = workspace ? <GatewayBackendRuntimePanel key={JSON.stringify([scopeKey, workspace.workspace_id])}

@@ -195,16 +195,18 @@ try {
       };
     });
   }, { gatewayId: fixture.gatewayId, workspaceId: fixture.secondaryId });
-  // 暂扣导航真实请求，不伪造响应。目录已经采用，但会话分页不应挡住其它面板或运行时 POST。
-  // 只扣到实际发出 POST，不把后端判定阻塞的时间计入导航请求。
+  // 暂扣导航的真实分页响应，不阻塞后端本身；只扣到管理 POST 发出，
+  // 避免安全重启的 drain 等待耗尽导航请求自身超时。
   await openRuntime(fixture.primaryId);
   if (!await sidebar.isVisible()) await command("workbench.action.toggleSidebarVisibility");
   const navigationSessions = Promise.withResolvers(), releaseSessions = Promise.withResolvers();
   const sessionPage = /\/api\/v1\/sessions\?limit=100(?:&|$)/;
   await page.route(sessionPage, async route => {
+    const response = await route.fetch();
+    check(response.ok(), "真实导航分页读取失败");
     navigationSessions.resolve();
     await releaseSessions.promise;
-    await route.continue();
+    await route.fulfill({ response });
   }, { times: 1 });
   const activate = workspaceId => page.evaluate(({ gatewayId, workspaceId }) =>
     globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", { gatewayId, workspaceId }),

@@ -398,6 +398,7 @@ async def _lifespan_owned(
     ):
         await external_http.start(gateway_config.payload["network"])
         listener_scope = lifetime_scope.child("gateway-listener")
+        app.state.realtime_subscriptions = listener_scope.child("gateway-realtime-subscriptions")
         app.state.runtime_observation = runtime_observation
         app.state.gateway_instance_resources = instance_resources
         app.state.runtime_log_streams = log_streams

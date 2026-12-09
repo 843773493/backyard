@@ -111,6 +111,11 @@ function runWebSocketProbe(scenario) {
             const closed = once(client, "close");
             backendWebSocket.terminate();
             await within(closed, "上游断开后释放客户端");
+          } else if (scenario === "listener-shutdown") {
+            const closed = once(client, "close");
+            await within(listener.close(), "监听关闭不等待客户端主动断开");
+            await within(closed, "监听关闭后释放客户端");
+            await within(backendClosed, "监听关闭后释放目标连接");
           } else {
             const echo = once(client, "message");
             client.send("payload");
@@ -143,6 +148,7 @@ describe("Gateway WebSocket转发与释放", () => {
     ["client-after-upgrade", "升级后客户端断开会释放上游连接"],
     ["upstream-after-upgrade", "升级后上游断开会释放客户端连接"],
     ["rejected-upgrade", "目标拒绝握手后不继续读取无界响应正文"],
+    ["listener-shutdown", "完整停机主动释放仍存活的升级连接"],
   ]) {
     test(title, () => runWebSocketProbe(scenario));
   }

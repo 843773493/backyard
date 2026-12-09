@@ -6,12 +6,13 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from urllib.parse import urlsplit
 
 import httpx
 from boxteam_plugin_sdk.failures import public_error
 from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from starlette.types import Message
@@ -58,7 +59,7 @@ class _ConnectionBudget:
 @dataclass
 class _Subscription:
     budget: _ConnectionBudget
-    task: asyncio.Task[None] | None = None
+    task: asyncio.Future[object] | None = None
     occupied: int = 0
     in_flight: int = 0
     changed: asyncio.Event = field(default_factory=asyncio.Event)
@@ -113,6 +114,7 @@ async def realtime(websocket: WebSocket) -> None:
         await websocket.close(code=1008, reason="same_site_required")
         return
     await websocket.accept()
+    subscription_scope: LifetimeScope = websocket.app.state.realtime_subscriptions
     subscriptions: dict[int, _Subscription] = {}
     budget = _ConnectionBudget()
     send_lock = asyncio.Lock()
@@ -248,6 +250,9 @@ async def realtime(websocket: WebSocket) -> None:
                 raise ValueError("实时订阅缺少 subscription_id")
             identity = command.subscription_id
             if command.type == "subscribe":
+                if subscription_scope.state != "open":
+                    await websocket.close(code=1012, reason="gateway_shutdown")
+                    return
                 if identity in subscriptions:
                     raise ValueError("实时订阅 ID 重复")
                 if len(subscriptions) >= REALTIME_MAX_SUBSCRIPTIONS:
@@ -256,7 +261,10 @@ async def realtime(websocket: WebSocket) -> None:
                     continue
                 state = _Subscription(budget)
                 subscriptions[identity] = state
-                state.task = asyncio.create_task(stream(identity, command, state, token))
+                # Gateway 先关闭这些观察流，再关闭 Backend；仍等待原代理释放上游响应与路由租约。
+                state.task = subscription_scope.start_task(
+                    partial(stream, identity, command, state, token), label=f"subscription:{identity}",
+                )
                 # task 可能尚未开始就被取消，不能只依赖 stream 的 finally 回收登记。
                 def retired(_task, identity=identity, state=state):
                     state.release(state.occupied)

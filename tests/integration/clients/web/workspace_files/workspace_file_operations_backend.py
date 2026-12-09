@@ -13,6 +13,7 @@ from boxteam_plugin_sdk.http import (
     verify_local_control_request,
     verify_runtime_control_token,
 )
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from fastapi import FastAPI, HTTPException, Request
 
 from app.api import workspace as workspace_api
@@ -90,13 +91,15 @@ def make_app(output_root: Path, runtime_root: Path) -> FastAPI:
     routes_by_workspace = {service.workspace_id: route for route, service in services.items()}
 
     @asynccontextmanager
-    async def lifespan(_app):
+    async def lifespan(app):
+        app.state.realtime_subscriptions = LifetimeScope("workspace-file-operations-test-realtime")
         for service in services.values():
             await service.start()
         try:
             with patch.object(realtime, "verify_gateway_token", verify_realtime_token):
                 yield
         finally:
+            await app.state.realtime_subscriptions.close()
             await uploads.close()
             for gate in gates.values():
                 gate.set()

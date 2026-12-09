@@ -397,6 +397,7 @@ async def test_backend_exits_while_gateway_dependencies_are_still_open(
     backend_closed: list[str] = []
 
     def close_backend() -> None:
+        assert lifespan_case.app.state.realtime_subscriptions.state == "closed"
         assert not lifespan_case.clients[0].is_closed
         assert lifespan_case.gateway_state.close.call_count == 0
         assert lifespan_case.registry.close.call_count == 0

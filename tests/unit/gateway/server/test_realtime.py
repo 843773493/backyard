@@ -7,7 +7,7 @@ import threading
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.testclient import TestClient
 
@@ -25,6 +25,7 @@ from app.protocol.realtime import (
 def realtime_client(monkeypatch):
     monkeypatch.setattr(api, "verify_gateway_token", lambda token: token if token == "test-token" else _unauthorized())
     app = FastAPI()
+    app.state.realtime_subscriptions = LifetimeScope("test-realtime")
     app.add_middleware(TraceMiddleware)
     app.include_router(api.router)
     calls, closed = [], []
@@ -80,7 +81,10 @@ def realtime_client(monkeypatch):
         return ProxyStreamingResponse(generate(), media_type='application/x-ndjson')
 
     with TestClient(app) as client:
-        yield client, calls, closed
+        try:
+            yield client, calls, closed
+        finally:
+            client.portal.call(app.state.realtime_subscriptions.close)
 
 
 def _unauthorized():
@@ -119,6 +123,23 @@ def test_multiple_workspaces_and_cancel_keep_other_subscription(realtime_client)
         assert 12 not in closed
         assert [(call[0], call[1]) for call in calls] == [(7, 'one'), (12, 'two'), (20, 'one')]
     assert set(closed) == {7, 12, 20}
+
+
+def test_gateway_shutdown_releases_subscriptions_without_waiting_for_browser_disconnect(realtime_client):
+    client, calls, closed = realtime_client
+    with authenticate(client) as first, authenticate(client) as second:
+        for socket, after in [(first, 7), (second, 12)]:
+            socket.send_json({"type": "auth", "token": "test-token"})
+            assert socket.receive_json()["type"] == "ready"
+            subscribe(socket, 1, after)
+            assert socket.receive_json()["type"] == "headers"
+            assert socket.receive_json()["type"] == "event"
+
+        client.portal.call(client.app.state.realtime_subscriptions.close)
+        assert set(closed) == {7, 12}
+        subscribe(first, 2, 20)
+        assert first.receive() == {"type": "websocket.close", "code": 1012, "reason": "gateway_shutdown"}
+        assert [call[0] for call in calls] == [7, 12]
 
 
 def test_http_failure_preserves_status_and_other_subscription(realtime_client):

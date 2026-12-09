@@ -67,7 +67,8 @@ export function buildTransientDevelopmentUnit({
     `--description=BoxTeam transient development stack (${layout.projectRoot})`,
     "--service-type=exec",
     "--property=Restart=no",
-    "--property=KillMode=control-group",
+    // SIGTERM 只交给 manager，让各 owner 先关闭自己的进程；超时才回收整个 cgroup。
+    "--property=KillMode=mixed",
     "--property=MemoryAccounting=yes",
     "--property=CPUAccounting=yes",
     `--property=TimeoutStopSec=${GATEWAY_SHUTDOWN_TIMEOUT_MS / 1000 + 30}`,

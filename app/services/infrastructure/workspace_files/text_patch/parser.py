@@ -79,7 +79,9 @@ class _Parser:
                 END_OF_FILE_PREFIX,
             )
         ):
-            section_line = self._read_prefixed(CHUNK_DELIMITER, return_entire=True)
+            section_line = self.lines[self.index] if self.lines[self.index].startswith(CHUNK_DELIMITER) else ""
+            if section_line:
+                self.index += 1
             section_hint = section_line[len(CHUNK_DELIMITER) :].strip()
             if not section_line and search_index != 0:
                 current = self.lines[self.index] if self.index < len(self.lines) else "<EOF>"
@@ -162,7 +164,8 @@ class _Parser:
         while not self._is_done(
             (PATCH_SUFFIX, UPDATE_FILE_PREFIX, DELETE_FILE_PREFIX, ADD_FILE_PREFIX)
         ):
-            line = self._read_prefixed("", return_entire=True)
+            line = self.lines[self.index]
+            self.index += 1
             if not line.startswith("+"):
                 raise InvalidPatchFormatError(f"Invalid Add File Line: {line}")
             content.append(line[1:])

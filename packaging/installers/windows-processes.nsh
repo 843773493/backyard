@@ -54,10 +54,25 @@ Function ${PREFIX}CloseInstalledDesktop
       ${AndIf} $0 == 0
         Return
       ${EndIf}
-      Push "退出请求已结束，桌面文件占用检查尚未通过（$3）。"
-      Call ${PREFIX}LogMessage
+      StrCpy $1 "退出请求已结束，桌面文件占用检查尚未通过（$3）。"
     ${EndIf}
-    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "BoxTeam 客户端未退出。若工作台正在等待保存或关闭确认，请完成后重试。$\r$\n原程序尚未替换。安装日志：$TEMP\BoxTeam-install.log" /SD IDCANCEL IDRETRY retry
+    ; nsExec 输出可能使用不同的 Windows 代码页，用户提示只按短退出码映射。
+    ${If} $4 == 20
+      StrCpy $1 "未找到当前 Home 的桌面实例。请从对应实例的托盘退出后重试。"
+    ${ElseIf} $4 == 21
+      StrCpy $1 "工作台没有同意关闭。请处理未保存内容或关闭确认，然后重试。"
+    ${ElseIf} $4 == 22
+      StrCpy $1 "关闭前保存工作台状态失败。请检查客户端错误后重试。"
+    ${ElseIf} $4 == 23
+      StrCpy $1 "桌面已确认接收退出请求，但仍未关闭。请检查客户端。"
+    ${ElseIf} $4 == 24
+      StrCpy $1 "未收到桌面确认。旧版本可能不支持回执，请从托盘退出后重试。"
+    ${ElseIf} $4 != 0
+      StrCpy $1 "BoxTeam 客户端未退出（$4）。"
+    ${EndIf}
+    Push "$1"
+    Call ${PREFIX}LogMessage
+    MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "$1$\r$\n原程序尚未替换。安装日志：$TEMP\BoxTeam-install.log" /SD IDCANCEL IDRETRY retry
     SetErrorLevel 1
     Abort
 FunctionEnd

@@ -3,14 +3,14 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, resolve, join } from 'node:path';
+import { dirname, resolve, join, relative } from 'node:path';
 import { once } from 'node:events';
 import { createWorkbenchServer } from '../../workbench/scripts/server.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { installedUpdateMenu } from './installed-updates.mjs';
 import { readWindowsTrial } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
 import { verifyInstalledWorkspace } from '../../../../packages/launcher/src/gateway/product-readiness.mjs';
-import { stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
+import { reportWindowsDesktopQuit, stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
 
 const runtimeRoot = resolve(dirname(process.execPath), '..');
 const installRoot = resolve(runtimeRoot, '..');
@@ -29,7 +29,13 @@ app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('BoxTeam');
 
-if (!app.requestSingleInstanceLock({ trayOnly, showOnLaunch, quitToken }) || quitToken) {
+const primaryInstance = app.requestSingleInstanceLock({ trayOnly, showOnLaunch, quitToken });
+if (primaryInstance && quitToken && update?.desktopQuitReceipt) {
+  // 次实例拿到锁，说明请求没有投递给正在安装器等待的原桌面。
+  void reportWindowsDesktopQuit(update, 'no-instance').catch(cause => {
+    console.error('回报未找到原桌面实例失败', cause);
+  }).finally(() => app.exit(1));
+} else if (!primaryInstance || quitToken) {
   app.exit(0);
 } else {
   // 入口求值必须先结束，Electron 才能派发 ready；不能顶层等待 whenReady。
@@ -65,11 +71,26 @@ function connectInstalledGateway() {
 async function start() {
   let showOnReady = showOnLaunch;
   let showClient = () => { showOnReady = true; };
+  /** @type {ReturnType<typeof readWindowsTrial>} */
+  let installQuit = null;
+  /** @param {'close-vetoed' | 'save-failed'} status */
+  function rejectInstallQuit(status) {
+    const transaction = installQuit;
+    installQuit = null;
+    void reportWindowsDesktopQuit(transaction, status).catch(cause => {
+      console.error('回报桌面关闭失败', cause);
+    });
+  }
   app.on('second-instance', (_event, _args, _directory, data) => {
     if (!data || typeof data !== 'object') return;
     if (trayMode && 'quitToken' in data && typeof data.quitToken === 'string' && data.quitToken) {
       try {
-        if (readWindowsTrial(installRoot, data.quitToken)?.boxteamHome === boxteamHome) app.quit();
+        const transaction = readWindowsTrial(installRoot, data.quitToken);
+        if (!transaction || relative(boxteamHome, transaction.boxteamHome) !== '' || installQuit) return;
+        installQuit = transaction;
+        void reportWindowsDesktopQuit(transaction, 'accepted').catch(cause => {
+          console.error('回报桌面已接收退出请求失败', cause);
+        }).then(() => app.quit());
       } catch (cause) {
         console.error('更新退出请求与安装事务不一致', cause);
       }
@@ -243,6 +264,7 @@ async function start() {
       allowClose = false;
       quitting = false;
       stopOnQuit = false;
+      rejectInstallQuit('close-vetoed');
     });
     window.on('close', event => {
       if (allowClose) return;
@@ -260,6 +282,7 @@ async function start() {
         closing = false;
         quitting = false;
         stopOnQuit = false;
+        rejectInstallQuit('save-failed');
         console.error('关闭窗口前保存历史缓存失败', cause);
         const message = `会话历史缓存未保存，窗口保持打开。请处理错误后重试关闭。\n${cause instanceof Error ? cause.message : String(cause)}`;
         void contents.executeJavaScript(`document.getElementById('startup-error').textContent = ${JSON.stringify(message)}`)

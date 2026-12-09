@@ -4,4 +4,5 @@ export function readWindowsTrial(root: string, token?: string): {
   to: string;
   boxteamHome: string;
   receipt: string;
+  desktopQuitReceipt?: boolean;
 } | null;

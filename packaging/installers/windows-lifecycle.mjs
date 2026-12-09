@@ -1,10 +1,43 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createConnection, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+
+/** @typedef {'accepted' | 'no-instance' | 'close-vetoed' | 'save-failed'} DesktopQuitStatus */
+const desktopQuitFailures = new Map([
+  ['no-instance', { code: 20, message: '退出请求未找到当前 Home 的桌面实例' }],
+  ['close-vetoed', { code: 21, message: '工作台没有同意关闭' }],
+  ['save-failed', { code: 22, message: '关闭前保存工作台状态失败' }],
+]);
+
+class DesktopQuitError extends Error {
+  /** @param {number} exitCode @param {string} message */
+  constructor(exitCode, message) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
+
+/** @param {string} id */
+function desktopQuitChannel(id) {
+  // 事务 ID 由受保护的安装目录提供；管道只回传关闭结果，不接受退出指令。
+  return `\\\\.\\pipe\\BoxTeam-desktop-quit-${id}`;
+}
+
+/** @param {{id: string, desktopQuitReceipt?: boolean} | null} transaction @param {DesktopQuitStatus} status */
+export async function reportWindowsDesktopQuit(transaction, status) {
+  if (!transaction?.desktopQuitReceipt) return;
+  const socket = createConnection(desktopQuitChannel(transaction.id));
+  socket.setTimeout(1000, () => socket.destroy(new Error('安装器退出回执连接超时')));
+  const closed = once(socket, 'close');
+  socket.end(status);
+  await closed;
+}
 
 /** @param {string} root @param {string} boxteamHome */
 async function closeInstalledDesktop(root, boxteamHome) {
@@ -18,10 +51,36 @@ async function closeInstalledDesktop(root, boxteamHome) {
   }
   const active = path.join(updateRoot, 'active.json');
   const id = randomUUID();
-  // 0.0.44 起支持事务授权的桌面退出。离线升级也使用同一入口，完成或失败即释放授权。
-  await writeFile(active, JSON.stringify({ id, boxteamHome }), { flag: 'wx' });
+  const wait = new AbortController();
+  const sockets = new Set();
+  let accepted = false;
+  const receipts = createServer(socket => {
+    sockets.add(socket);
+    socket.setTimeout(1000, () => socket.destroy());
+    socket.setEncoding('utf8');
+    let status = '';
+    socket.on('data', chunk => {
+      status += chunk;
+      if (status.length > 32) socket.destroy();
+    });
+    socket.on('error', error => wait.abort(error));
+    socket.once('close', () => sockets.delete(socket));
+    socket.once('end', () => {
+      if (status === 'accepted') accepted = true;
+      const failure = desktopQuitFailures.get(status);
+      if (failure) wait.abort(new DesktopQuitError(failure.code, failure.message));
+    });
+  });
+  const listening = once(receipts, 'listening');
+  receipts.listen(desktopQuitChannel(id));
+  await listening;
+  receipts.on('error', error => wait.abort(error));
   try {
-    await promisify(execFile)(path.join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    // TODO: 已验收升级基线均有退出回执后，去掉无回执的诊断分支。0.0.60 及以前
+    // 不发送回执，但仍通过同一个事务授权关闭，并以原进程句柄退出为成功条件。
+    await writeFile(active, JSON.stringify({ id, boxteamHome, desktopQuitReceipt: true }), { flag: 'wx' });
+    try {
+      await promisify(execFile)(path.join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-Command', String.raw`
         $ErrorActionPreference = 'Stop'
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -38,18 +97,27 @@ async function closeInstalledDesktop(root, boxteamHome) {
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         foreach ($process in $running) {
           if (!$process.WaitForExit([Math]::Max(0, 45000 - [int]$deadline.ElapsedMilliseconds))) {
-            throw "BoxTeam 桌面进程 $($process.Id) 未退出。请完成工作台中的保存或关闭确认，然后重试。"
+            throw "BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=$($process.Id)"
           }
         }
-      `], { windowsHide: true, timeout: 60_000, env: { ...process.env, BOXTEAM_NO_PAUSE: '1',
+      `], { windowsHide: true, timeout: 60_000, signal: wait.signal, env: { ...process.env, BOXTEAM_NO_PAUSE: '1',
         BOXTEAM_INSTALL_LAUNCHER: path.join(root, 'BoxTeam.exe'),
         BOXTEAM_INSTALL_DESKTOP: path.join(root, 'runtime', 'desktop', 'boxteam.exe'), BOXTEAM_INSTALL_QUIT: id,
       } }).catch(error => {
+        if (wait.signal.aborted) throw wait.signal.reason;
         const detail = error.stderr?.trim();
+        const timedOut = detail?.match(/BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=(\d+)/);
+        if (timedOut) throw new DesktopQuitError(accepted ? 23 : 24, `桌面进程 ${timedOut[1]} 未退出：${accepted
+          ? '桌面已确认接收请求，但尚未关闭。'
+          : '未收到桌面确认；旧版可能不支持回执。请从托盘退出后重试。'}`);
         throw new Error(detail || (error.killed ? '等待 BoxTeam 桌面退出超时。' : `无法执行桌面退出请求（${error.code}）。`));
       });
+    } finally {
+      await unlink(active);
+    }
   } finally {
-    await unlink(active);
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => receipts.close(resolve));
   }
 }
 
@@ -99,7 +167,10 @@ if (!process.versions.electron && process.argv[1] && import.meta.url === pathToF
   }
   if (mode === '--close-desktop') {
     await closeInstalledDesktop(path.resolve(installationRoot),
-      path.resolve(process.env.BOXTEAM_HOME?.trim() || path.join(homedir(), '.boxteams')));
+      path.resolve(process.env.BOXTEAM_HOME?.trim() || path.join(homedir(), '.boxteams'))).catch(error => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = error instanceof DesktopQuitError ? error.exitCode : 1;
+    });
   } else {
     await stopInstalledWindowsLauncher({ installationRoot });
   }

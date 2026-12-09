@@ -72,7 +72,7 @@ int wmain(int argc, wchar_t **argv) {
   }
   if (argc == 4 && wcscmp(argv[3],L"--close-desktop") == 0) {
     WCHAR desktop[MAX_PATH];
-    if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP_REJECT",NULL,0)) return 8;
+    if (GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP_REJECT",NULL,0)) return 21;
     return GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) && DeleteFileW(desktop) ? 0 : 9;
   }
   wchar_t failure[16];
@@ -201,7 +201,9 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     const desktop = path.join(workspace, 'desktop-running');
     writeFileSync(desktop, '');
     const withDesktop = { ...environment, BOXTEAM_TEST_DESKTOP: windowsPath(desktop) };
+    const rejectedDesktopLog = path.join(artifacts, `${sequence}.install.log`);
     expect(run(wine, [third, '/S'], { ...withDesktop, BOXTEAM_TEST_DESKTOP_REJECT: '1' }).status).not.toBe(0);
+    expect(readFileSync(rejectedDesktopLog, 'utf8')).toContain('工作台没有同意关闭');
     expect(version()).toBe('1.2.4');
     expect(existsSync(desktop)).toBe(true);
     expect(existsSync(path.join(installed, '.boxteam-incoming'))).toBe(false);

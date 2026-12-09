@@ -33,7 +33,6 @@ from app.services.infrastructure.config.contracts import (
     ConfigPublication,
 )
 from app.services.infrastructure.config.policy import workspace_config_policy
-from app.services.infrastructure.config.state import changed_json_paths
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings_for_root,
 )
@@ -381,8 +380,8 @@ class WorkspaceLifespan:
             ) -> ConfigPublication:
                 previous_config = container.config_service.config_from_snapshot(previous)
                 candidate_config = container.config_service.config_from_snapshot(candidate)
-                changed_paths = changed_json_paths(previous_config, candidate_config)
-                restart_paths = workspace_config_policy().restart_paths(changed_paths)
+                policy = workspace_config_policy()
+                restart_paths = policy.restart_paths(policy.changed_paths(previous_config, candidate_config))
                 restart_sections = tuple(dict.fromkeys(
                     path.strip("/").split("/")[0]
                     for path in restart_paths

@@ -50,7 +50,6 @@ from app.services.infrastructure.config.state import (
     ConfigPendingCandidateRecord,
     ConfigResult,
     build_snapshot_secret_binding_summary,
-    changed_json_paths,
     new_config_id,
     prepare_config_for_persistence,
     redact_config_payload,
@@ -234,7 +233,9 @@ class ConfigReloadMixin:
                 return
 
             pending = self._prepare_candidate(previous, candidate, idempotency_key=idempotency_key, source_edit=source_edit)
-            changed_paths = changed_json_paths(thaw(previous.effective_values), thaw(candidate.effective_values))
+            changed_paths = workspace_config_policy().changed_paths(
+                thaw(previous.effective_values), thaw(candidate.effective_values)
+            )
             attempt_id = new_config_id("attempt")
             apply_id = new_config_id("apply")
             active = (

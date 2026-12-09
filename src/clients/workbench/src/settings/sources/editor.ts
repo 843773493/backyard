@@ -171,7 +171,15 @@ export class SourceSettings extends Disposable {
   }
   async inspectOptions(signal: AbortSignal, selector: { provider_id: string; model_id?: string }) {
     if (!this.location.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
-    if (this.model.isDirty()) return this.preflightDraft(signal, selector);
+    const source = this.document;
+    if (!('source_baseline' in source)) throw new Error(t('configuration.entities.workspaceRequired'));
+    const providers = object(at(source.effective, ['llm', 'providers']));
+    const models = object(at(providers, [selector.provider_id, 'models']));
+    // 已保存但尚未发布的定义不能通过 active 入口检查；直接预检原来源。
+    if (this.model.isDirty() || !Object.hasOwn(providers, selector.provider_id)
+      || selector.model_id !== undefined && !Object.hasOwn(models, selector.model_id)) {
+      return this.preflightDraft(signal, selector);
+    }
     const version = this.model.textEditorModel!.getVersionId();
     const result = await inspectActiveConfigOptions({ ...this.location, workspace_id: this.location.workspace_id }, selector, signal);
     signal.throwIfAborted();

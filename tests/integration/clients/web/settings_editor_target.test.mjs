@@ -111,6 +111,10 @@ const { settingsEditorIdentity, settingsHistoryLocation, parseSettingsLocation, 
       DefaultSettings, Settings2EditorModel, nullRange, parse, parseTree, findNodeAtLocation, setProperty, applyEdits, configSourceEditorUri,
       sourceDocumentPath, comparePluginVersionsNewestFirst,
       configSourceFiles: files => files.getProvider(),
+      inspectActiveConfigOptions: async (_target, selector) => {
+        if (selector.provider_id !== 'active' || selector.model_id !== 'current') throw new Error('所选定义尚未发布');
+        return { active_revision: 7, active_digest: 'active-digest', source_baseline: {}, model_options: { model: 'current' } };
+      },
     });
 class HeaderElement {
   style = {};
@@ -518,14 +522,16 @@ function location(overrides = {}) {
 
 function makeTextFileModel(initial, notifyReverted) {
   const content = new Emitter(), savedEvent = new Emitter(), dirtyEvent = new Emitter();
-  let value = initial, saved = initial, dirty = false;
+  let value = initial, saved = initial, dirty = false, version = 1;
   const textEditorModel = {
     getValue: () => value,
+    getVersionId: () => version,
     getPositionAt: offset => { const lines = value.slice(0, offset).split('\n'); return { lineNumber: lines.length, column: lines.at(-1).length + 1 }; },
     getFullModelRange: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: value.length + 1 }),
     pushEditOperations(_selections, operations) { setValue(operations[0].text); },
   };
   const setValue = next => {
+    if (value !== next) version++;
     value = next;
     const nextDirty = value !== saved;
     if (dirty !== nextDirty) { dirty = nextDirty; dirtyEvent.fire(); }
@@ -594,6 +600,36 @@ function makeSource(locationValue) {
   const source = new SourceSettings(locationValue, model, files, { plugins: [] }, textFileModels);
   return { source, model, document, provider, files, textFileModels, owner, notifications, schemaRequests, errors };
 }
+
+scenario('已保存但未发布的 Provider 或模型直接预检原来源，已发布模型沿用 active 查询', async () => {
+  const { source, model, document, provider } = makeSource(location());
+  const active = { models: { current: {} } };
+  Object.assign(document, { active_revision: 7, active_digest: 'active-digest', source_baseline: {},
+    effective: { llm: { providers: { active } } },
+    source_effective: { llm: { providers: { active: { models: { ...active.models, pending: {} } }, pending: {} } } },
+  });
+  const selections = [];
+  const signal = new AbortController().signal;
+  provider.preflight = async (resource, text, receivedSignal, selector) => {
+    expect(resource.toString()).toBe(source.resource.toString());
+    expect(text).toBe(document.jsonc);
+    expect(receivedSignal).toBe(signal);
+    selections.push(selector);
+    return { provider_options: { provider_id: selector.provider_id, options: { api_key: 'secret:configured' } },
+      model_options: selector.model_id ? { model: selector.model_id } : undefined };
+  };
+  try {
+    expect(model.isDirty()).toBe(false);
+    const pendingProvider = { provider_id: 'pending' };
+    const pendingModel = { provider_id: 'active', model_id: 'pending' };
+    expect((await source.inspectOptions(signal, pendingProvider)).provider_options.options.api_key).toBe('secret:configured');
+    expect((await source.inspectOptions(signal, pendingModel)).model_options.model).toBe('pending');
+    expect((await source.inspectOptions(signal, { provider_id: 'active', model_id: 'current' })).model_options.model).toBe('current');
+    expect(selections).toEqual([pendingProvider, pendingModel]);
+  } finally {
+    source.dispose();
+  }
+});
 
 async function settingsHeader(target) {
   const element = new HeaderElement();

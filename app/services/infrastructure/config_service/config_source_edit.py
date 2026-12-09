@@ -32,6 +32,7 @@ from app.services.infrastructure.config import (
     ConfigRestartRequiredError,
     ConfigSnapshot,
 )
+from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.source_document import (
     inspect_config_nodes,
     parse_source_text,
@@ -42,7 +43,6 @@ from app.services.infrastructure.config.source_document import (
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigPendingCandidateRecord,
-    changed_json_paths,
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.config.workspace_plugins import (
@@ -353,7 +353,9 @@ class ConfigSourceEditMixin:
             document=self.get_source_document(source_key=source_key, gateway_id=gateway_id),
             candidate=cast(dict[str, object], redact_source_payload(candidate.to_dict())),
             candidate_digest=candidate.revision,
-            changed_paths=list(changed_json_paths(thaw(service._require_snapshot().effective_values), thaw(candidate.effective_values))),
+            changed_paths=list(workspace_config_policy().changed_paths(
+                thaw(active.effective_values), thaw(candidate.effective_values)
+            )),
             model_options=service._llm_resolution.inspect_model_reference(candidate.graph, model_ref)
                 if model_ref is not None else None,
             active_model_options=service._llm_resolution.inspect_model_reference(active.graph, model_ref)

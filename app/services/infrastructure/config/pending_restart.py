@@ -19,7 +19,6 @@ from app.services.infrastructure.config.state import (
     ConfigPendingCandidateRecord,
     ConfigResult,
     build_snapshot_secret_binding_summary,
-    changed_json_paths,
     dump_json,
     new_config_id,
     prepare_config_for_persistence,
@@ -253,7 +252,7 @@ class PendingRestartCoordinator:
                     source_generation = max(
                         source_generation, int(raw_generation)
                     )
-            changed_paths = changed_json_paths(active.payload, pending.payload)
+            changed_paths = workspace_config_policy().changed_paths(active.payload, pending.payload)
 
             def promote_pending():
                 return self._store.promote_active_config_snapshot(
@@ -385,7 +384,7 @@ class PendingRestartCoordinator:
         )
         if active is None:
             raise ConfigConflictError("Workspace pending discard 缺少 active snapshot")
-        changed_paths = changed_json_paths(active.payload, pending.payload)
+        changed_paths = workspace_config_policy().changed_paths(active.payload, pending.payload)
         self._store.discard_pending_config_candidate(
             candidate_ref=candidate_ref,
             expected_active_revision=expected_active_revision,

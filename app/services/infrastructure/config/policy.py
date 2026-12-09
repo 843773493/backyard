@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from app.services.infrastructure.config.state import changed_json_paths
+
 ConfigActivationPolicy = Literal[
     "immediate_read",
     "next_job",
@@ -169,6 +171,14 @@ class ConfigPolicyRegistry:
             decision.path
             for decision in self.classify(paths)
             if decision.policy == restart_policy
+        )
+
+    def changed_paths(self, previous: object, candidate: object) -> tuple[str, ...]:
+        """没有显式策略的对象增删按实际字段判断；显式登记的对象边界保持不变。"""
+        return changed_json_paths(
+            previous,
+            candidate,
+            expand_object=lambda path: self.classify((path,))[0].policy_missing,
         )
 
     def activation_scope_for(self, paths: tuple[str, ...]) -> str:

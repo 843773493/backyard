@@ -30,10 +30,34 @@ __declspec(dllexport) DWORD WINAPI RmGetList(DWORD session, UINT *needed, UINT *
 }
 `;
 const executable = String.raw`
+#define COBJMACROS
 #include <windows.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <wchar.h>
+
+static int shortcut_arguments(const wchar_t *kind) {
+  BOOL desktop=wcscmp(kind,L"desktop") == 0;
+  WCHAR path[MAX_PATH], args[256];
+  if (FAILED(SHGetFolderPathW(NULL,desktop ? CSIDL_COMMON_DESKTOPDIRECTORY : CSIDL_COMMON_PROGRAMS,
+                              NULL,SHGFP_TYPE_CURRENT,path))) return 20;
+  wcscat(path,desktop ? L"\\BoxTeam.lnk" : L"\\BoxTeam\\BoxTeam.lnk");
+  if (FAILED(CoInitialize(NULL))) return 21;
+  IShellLinkW *link=NULL;
+  IPersistFile *file=NULL;
+  HRESULT result=CoCreateInstance(&CLSID_ShellLink,NULL,CLSCTX_INPROC_SERVER,&IID_IShellLinkW,(void **)&link);
+  if (SUCCEEDED(result)) result=IShellLinkW_QueryInterface(link,&IID_IPersistFile,(void **)&file);
+  if (SUCCEEDED(result)) result=IPersistFile_Load(file,path,STGM_READ);
+  if (SUCCEEDED(result)) result=IShellLinkW_GetArguments(link,args,256);
+  if (SUCCEEDED(result)) wprintf(L"%ls",args);
+  if (file) IPersistFile_Release(file);
+  if (link) IShellLinkW_Release(link);
+  CoUninitialize();
+  return FAILED(result) ? 22 : 0;
+}
+
 int wmain(int argc, wchar_t **argv) {
+  if (argc == 3 && wcscmp(argv[1],L"--shortcut-arguments") == 0) return shortcut_arguments(argv[2]);
   if (argc == 2 && wcscmp(argv[1],L"--version-from-registry") == 0) {
     wchar_t value[128]=L""; DWORD size=sizeof(value);
     LSTATUS result=RegGetValueW(HKEY_LOCAL_MACHINE,L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BoxTeam",L"DisplayVersion",RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,NULL,value,&size);
@@ -89,7 +113,7 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
     const source = path.join(workspace, 'executable.c');
     const binary = path.join(workspace, 'fixture.exe');
     writeFileSync(source, executable);
-    expect(run(compiler32, ['-municode', '-O2', source, '-o', binary, '-ladvapi32']).status).toBe(0);
+    expect(run(compiler32, ['-municode', '-O2', source, '-o', binary, '-ladvapi32', '-lshell32', '-lole32', '-luuid']).status).toBe(0);
     writeFileSync(path.join(workspace, 'restart-manager.c'), restartManager);
     expect(run(compiler32, ['-shared', '-Wl,--kill-at', path.join(workspace, 'restart-manager.c'), '-o', path.join(workspace, 'rstrtmgr.dll')]).status).toBe(0);
     const templates = path.join(workspace, 'packaging/installers');
@@ -145,6 +169,11 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(readFileSync(path.join(unregistered, 'runtime/keep.txt'), 'utf8')).toBe('未登记文件');
     const initial = run(wine, [first, '/S', '/D=' + windowsPath(installed)], environment, 90_000);
     expect(initial.status).toBe(0);
+    for (const shortcut of ['desktop', 'start-menu']) {
+      const args = run(wine, [binary, '--shortcut-arguments', shortcut]);
+      expect(args.status).toBe(0);
+      expect(args.stdout.trim()).toBe('--installed-tray --show-client');
+    }
     const home = path.join(workspace, 'user-home');
     const userFile = path.join(installed, 'user-content/notes.txt');
     for (const file of [path.join(home, 'credentials.txt'), userFile, path.join(workspace, 'project/.boxteam/sessions/keep.json')]) {

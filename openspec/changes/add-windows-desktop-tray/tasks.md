@@ -14,3 +14,4 @@
 - [x] 2.4 对照 Web 和 Windows Electron，验证标题栏材质、图标配色和焦点更新。
 - [x] 2.5 在原生 Windows 验证托盘「退出」等待所属服务组退出，以及工作台拒绝关闭时继续运行。
   - 在同一 VM 的 0.0.47 工作台中，测试在真实 renderer 中登记一次 `beforeunload` 拒绝，点击托盘「退出」触发该拒绝并保留客户端和两个后台 PID。移除测试监听后在同一个工作台再次点「退出」，原 Workspace 后端于 `15:45:42.694Z`、Gateway 于 `15:45:47.107Z` 退出，Electron 于 `15:45:47.588Z` 以退出码 0 结束，三个监听端口均已释放。原件为同目录的 `windows-isolated-vm-debug-tray-veto-observed.log` 和 `windows-isolated-vm-debug-tray-exit-watch.log`。
+- [ ] 2.6 在隔离 Windows 安装中验证桌面和开始菜单快捷方式打开主窗口；已有托盘时复用原实例并恢复或聚焦窗口。保持明确后台启动与安装事务退出行为。

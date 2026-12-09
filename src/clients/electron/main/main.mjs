@@ -23,12 +23,13 @@ const boxteamHome = resolve(update?.boxteamHome || process.env.BOXTEAM_HOME?.tri
 const profile = join(boxteamHome, 'clients/electron');
 const gatewayValue = app.commandLine.getSwitchValue('gateway');
 const trayOnly = trayMode && !gatewayValue;
+const showOnLaunch = !trayOnly || app.commandLine.hasSwitch('show-client') || trial !== null;
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('BoxTeam');
 
-if (!app.requestSingleInstanceLock({ trayOnly, quitToken }) || quitToken) {
+if (!app.requestSingleInstanceLock({ trayOnly, showOnLaunch, quitToken }) || quitToken) {
   app.exit(0);
 } else {
   // 入口求值必须先结束，Electron 才能派发 ready；不能顶层等待 whenReady。
@@ -62,10 +63,11 @@ function connectInstalledGateway() {
 }
 
 async function start() {
-  let showOnReady = !trayOnly || app.commandLine.hasSwitch('show-client') || trial !== null;
+  let showOnReady = showOnLaunch;
   let showClient = () => { showOnReady = true; };
   app.on('second-instance', (_event, _args, _directory, data) => {
-    if (trayMode && data && typeof data === 'object' && 'quitToken' in data && typeof data.quitToken === 'string' && data.quitToken) {
+    if (!data || typeof data !== 'object') return;
+    if (trayMode && 'quitToken' in data && typeof data.quitToken === 'string' && data.quitToken) {
       try {
         if (readWindowsTrial(installRoot, data.quitToken)?.boxteamHome === boxteamHome) app.quit();
       } catch (cause) {
@@ -73,9 +75,11 @@ async function start() {
       }
       return;
     }
-    if (data && typeof data === 'object' && 'trayOnly' in data && data.trayOnly === true) {
-      if (!trayMode) dialog.showErrorBox('BoxTeam', '请关闭当前便携客户端，再启动已安装的 BoxTeam 托盘。');
-    } else showClient();
+    if (!trayMode && 'trayOnly' in data && data.trayOnly === true) {
+      dialog.showErrorBox('BoxTeam', '请关闭当前便携客户端，再启动已安装的 BoxTeam 托盘。');
+      return;
+    }
+    if ('showOnLaunch' in data && data.showOnLaunch === true) showClient();
   });
   await app.whenReady();
   if (!gatewayValue && !trayOnly) throw new Error('请通过 --gateway=<HTTP(S)地址> 指定已有 Workspace Gateway');

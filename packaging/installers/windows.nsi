@@ -548,7 +548,7 @@ Section "BoxTeam" MainSection
   StrCpy $LaunchArguments ""
   ${If} ${FileExists} "$INSTDIR\runtime\desktop\boxteam.exe"
     StrCpy $LaunchPath "$INSTDIR\runtime\desktop\boxteam.exe"
-    StrCpy $LaunchArguments "--installed-tray"
+    StrCpy $LaunchArguments "--installed-tray --show-client"
   ${EndIf}
   !ifdef ONLINE_UPDATE
     StrCpy $TrialStarted 1
@@ -558,7 +558,7 @@ Section "BoxTeam" MainSection
     ${If} $0 != 0
       !insertmacro Fail "" "新版工作台未就绪，将恢复原程序。详见安装日志。"
     ${EndIf}
-    StrCpy $LaunchArguments "--installed-tray"
+    StrCpy $LaunchArguments "--installed-tray --show-client"
   !endif
   ClearErrors
   ${If} $PreviousInstall != ""

@@ -36,6 +36,22 @@ from configs.inheritance import ConfigGraph
 from configs.inheritance.values import ConfigValue, ResolvedNode, json_pointer, thaw
 from configs.network import ExplicitProxy, NetworkSettings
 
+_REASONING_FORMAT = ("model_options", "api_mode", "supports_reasoning")
+_REASONING_CAPABILITY = ("model_options", "api_mode", "model_info", "supports_reasoning")
+
+
+def _reasoning_format_overrides_inherited_capability(node: ResolvedNode) -> bool:
+    """更具体的线格式替换旧的继承能力；同一节点显式声明冲突仍由解析器拒绝。"""
+    try:
+        format_owner = node.origins.locate(_REASONING_FORMAT).node_id
+        capability_owner = node.origins.locate(_REASONING_CAPABILITY).node_id
+    except KeyError:
+        return False
+    if format_owner == capability_owner:
+        return False
+    return next(parent.node_id for parent in reversed(node.chain)
+                if parent.node_id in {format_owner, capability_owner}) == format_owner
+
 
 class LlmResolution:
     """模型身份来自目录；选项、网络与来源只消费同一快照中的已解析节点。"""
@@ -141,8 +157,15 @@ class LlmResolution:
         options = node.settings["model_options"]
         if not isinstance(options, Mapping):
             raise TypeError("模型节点 model_options 必须是对象")
-        resolved = apply_model_metadata(cast(dict[str, object], thaw(options)), model_name, owner_key=graph.owner_id)
+        base = cast(dict[str, Any], thaw(options))
+        api_mode = base.get("api_mode")
+        declared_reasoning_format = isinstance(api_mode, dict) and "supports_reasoning" in api_mode
+        if declared_reasoning_format and _reasoning_format_overrides_inherited_capability(node):
+            del api_mode["model_info"]["supports_reasoning"]
+        resolved = apply_model_metadata(base, model_name, owner_key=graph.owner_id)
         mode = parse_provider_api_mode(resolved)
+        if declared_reasoning_format:
+            resolved["api_mode"]["model_info"]["supports_reasoning"] = mode.model_info.supports_reasoning
         request = resolved.get("request_options", {})
         if not isinstance(request, dict):
             raise TypeError("request_options 必须是对象")
@@ -184,6 +207,10 @@ class LlmResolution:
                    if key not in {"provider_id", "model_id", "model", "credential_source", "network", "proxy_environment", "proxy_routes", "auth_network", "auth_proxy_routes"}}
         origins: list[ConfigModelOptionOriginDTO] = []
         catalog = model_metadata(resolved["custom_llm_provider"], resolved["model"], owner_key=graph.owner_id) if "model" in resolved else None
+        raw_mode = node.settings["model_options"]["api_mode"]
+        derived_capability = "supports_reasoning" in raw_mode and (
+            "supports_reasoning" not in raw_mode.get("model_info", {}) or _reasoning_format_overrides_inherited_capability(node)
+        )
 
         def visit(value: object, path: tuple[str, ...]) -> None:
             if isinstance(value, dict) and value:
@@ -192,15 +219,15 @@ class LlmResolution:
                 return
             canonical = (path[:2] + ("max_output_tokens",) + path[3:]
                          if path[:2] == ("request_options", "parameters") and len(path) >= 3 and path[2] == "max_tokens" else path)
+            if path == _REASONING_CAPABILITY[1:] and derived_capability:
+                origins.append(ConfigModelOptionOriginDTO(path=json_pointer(path), source_key="api_mode.supports_reasoning",
+                    definition="builtin", definition_path="/api_mode/supports_reasoning"))
+                return
             try:
                 origin = node.origins.locate(("model_options", *canonical))
             except KeyError:
                 if path[:2] not in {("api_mode", "model_info"), ("api_mode", "supports_reasoning")}:
                     raise ValueError(f"模型选项缺少可核对来源: {json_pointer(path)}") from None
-                if path == ("api_mode", "model_info", "supports_reasoning") and "supports_reasoning" in node.settings["model_options"].get("api_mode", {}):
-                    origins.append(ConfigModelOptionOriginDTO(path=json_pointer(path), source_key="api_mode.supports_reasoning",
-                        definition="builtin", definition_path="/api_mode/supports_reasoning"))
-                    return
                 automatic = bool(catalog) and (path[:2] == ("api_mode", "supports_reasoning") or len(path) == 3 and path[2] in catalog)
                 origins.append(ConfigModelOptionOriginDTO(path=json_pointer(path), source_key="LiteLLM" if automatic else "builtin",
                     definition="catalog" if automatic else "builtin", definition_path=resolved["custom_llm_provider"] + "/" + resolved.get("model", "")))

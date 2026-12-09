@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.agents.provider_api_mode import parse_provider_api_mode
 from app.runtime import litellm_runtime, model_metadata
 from app.runtime.provider_model import provider_model_capacity
 
@@ -41,7 +42,7 @@ def test_protocol_defaults_and_explicit_disable_do_not_write_request_parameters(
     assert "request_options" not in result
     options["api_mode"]["supports_reasoning"] = {}
     result = model_metadata.apply_model_metadata(options, "same-name")
-    assert result["api_mode"]["model_info"]["supports_reasoning"] is False
+    assert parse_provider_api_mode(result).model_info.supports_reasoning is False
     assert "model_info" not in options["api_mode"]
 
 

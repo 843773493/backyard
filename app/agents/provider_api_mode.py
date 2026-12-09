@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 ApiProtocol = Literal["chat_completions", "responses", "anthropic_messages"]
@@ -103,8 +103,7 @@ def _reject_unknown_fields(
         )
 
 
-def _parse_model_info(raw: object) -> ProviderModelInfo:
-    value = _require_object(raw, "provider.api_mode.model_info")
+def _parse_model_info(value: Mapping[str, object]) -> ProviderModelInfo:
     _reject_unknown_fields(
         value, _MODEL_INFO_FIELDS | {"max_input_tokens", "context_window"}, "provider.api_mode.model_info"
     )
@@ -252,9 +251,10 @@ def parse_provider_api_mode(provider: Mapping[str, object]) -> ProviderApiMode:
             f"provider.api_mode.protocol 不受支持: {protocol!r}；允许值: {supported}"
         )
 
-    model_info = _parse_model_info(raw.get("model_info", {}))
+    raw_model_info = _require_object(raw.get("model_info", {}), "provider.api_mode.model_info")
+    model_info = _parse_model_info(raw_model_info)
     reasoning = _parse_reasoning_support(protocol, raw.get("supports_reasoning", {}))
-    if model_info.supports_reasoning != any(
+    supports_reasoning = any(
         (
             reasoning.reasoning_content,
             reasoning.thinking_blocks,
@@ -263,11 +263,14 @@ def parse_provider_api_mode(provider: Mapping[str, object]) -> ProviderApiMode:
             reasoning.reasoning_items_summary,
             reasoning.reasoning_items_encrypted_content,
         )
-    ):
-        raise ValueError(
-            "provider.api_mode.model_info.supports_reasoning 必须与 "
-            "provider.api_mode.supports_reasoning 中的实际字段一致"
-        )
+    )
+    if model_info.supports_reasoning != supports_reasoning:
+        if "supports_reasoning" in raw_model_info:
+            raise ValueError(
+                "provider.api_mode.model_info.supports_reasoning 必须与 "
+                "provider.api_mode.supports_reasoning 中的实际字段一致"
+            )
+        model_info = replace(model_info, supports_reasoning=supports_reasoning)
 
     _reject_unknown_fields(
         raw,

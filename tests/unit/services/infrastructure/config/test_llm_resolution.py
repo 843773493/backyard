@@ -101,6 +101,26 @@ def test_explicit_capabilities_override_catalog_and_unknown_model_stays_usable(m
     assert resolver.get_model(REF)["api_mode"]["model_info"] == {"supports_vision": False, "max_input_tokens": 64000}
 
 
+def test_model_reasoning_format_derives_capability_without_a_catalog(model_config, resolver_factory, known_model_catalog):
+    local = model_config["profiles"]["model"]["settings"]["model_options"]
+    # 原 Provider 显式启用了推理；模型可只覆盖格式，不必同步写布尔值。
+    local["api_mode"] = {"supports_reasoning": {}}
+    resolver, graph = resolver_factory(model_config)
+    assert resolver.get_model(REF)["api_mode"]["model_info"]["supports_reasoning"] is False
+    receipt = resolver.inspect_model_reference(graph, REF)
+    assert any(item.path == "/api_mode/model_info/supports_reasoning" and item.definition == "builtin"
+               for item in receipt.origins)
+
+    local["api_mode"] = {"protocol": "chat_completions", "supports_reasoning": {"reasoning_content": True}}
+    resolver, _ = resolver_factory(model_config)
+    assert resolver.get_model(REF)["api_mode"]["model_info"]["supports_reasoning"] is True
+
+    local["api_mode"]["model_info"] = {"supports_reasoning": False}
+    resolver, _ = resolver_factory(model_config)
+    with pytest.raises(ValueError, match="supports_reasoning"):
+        resolver.get_model(REF)
+
+
 def test_same_name_providers_keep_distinct_capacity_and_actual_output_aliases(
     model_config, resolver_factory, known_model_catalog, monkeypatch,
 ):

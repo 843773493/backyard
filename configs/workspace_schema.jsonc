@@ -1705,7 +1705,7 @@
                 "supports_reasoning": {
                   "type": "boolean",
                   "default": false,
-                  "description": "模型是否支持 reasoning；必须与 supports_reasoning 下至少一个实际线格式字段一致。"
+                  "description": "有效思考能力由推理格式派生；同一节点显式声明此值时，必须与实际启用的线格式一致。"
                 }
               }
             },

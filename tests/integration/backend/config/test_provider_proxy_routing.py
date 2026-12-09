@@ -46,7 +46,12 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture
-def proxy_endpoint(request: pytest.FixtureRequest):
+def opencode_requests():
+    return []
+
+
+@pytest.fixture
+def proxy_endpoint(request: pytest.FixtureRequest, opencode_requests):
     requests = []
     stream_payloads = {}
     for suffix, scenario_id in (("/chat/completions", "basic-text"), ("/responses", "responses-basic-text"), ("/messages", "anthropic-reasoning-stream")):
@@ -59,6 +64,8 @@ def proxy_endpoint(request: pytest.FixtureRequest):
         def do_POST(self):
             requests.append((self.path, self.headers.get("Proxy-Authorization")))
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if body.get("model") == "boxteam-opencode-proxy-test":
+                opencode_requests.append((self.headers.get("x-opencode-session"), body))
             streaming = body.get("stream", False)
             if streaming:
                 payload = next(value for suffix, value in stream_payloads.items() if self.path.endswith(suffix))
@@ -473,6 +480,44 @@ async def test_authenticated_model_requests_use_instance_proxy_without_model_tes
         other = model.invoke("hi") if asynchronous else await model.ainvoke("hi")
         assert other.text == "ok"
         assert proxy_environment == [("http://upstream.invalid" + path, None)] * 2
+    finally:
+        await model.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_opencode_go_uses_selected_proxy_and_sends_probe_session(
+    proxy_endpoint, opencode_requests, monkeypatch: pytest.MonkeyPatch, asynchronous: bool, streaming: bool,
+):
+    endpoint, incoming = proxy_endpoint
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(key, "http://127.0.0.1:1")
+    model = build_model_from_provider(
+        provider={
+            "provider_id": "go", "model_id": "probe", "model": "boxteam-opencode-proxy-test",
+            "endpoint": "http://upstream.invalid/v1", "api_key": "test-key", "custom_llm_provider": "opencode_go",
+            "api_mode": {"protocol": "chat_completions", "streaming": streaming},
+            "proxy_routes": ProxyRoutes.from_configuration(ExplicitProxy(url=endpoint)),
+            "request_options": {"default_headers": {"x-opencode-session": "shared-static-id"}},
+        },
+        runtime_config={}, invocation_purpose="model_test",
+    )
+    try:
+        for _ in range(2):
+            if streaming:
+                text = "".join([chunk.text async for chunk in model.astream("hi")]) if asynchronous else "".join(
+                    chunk.text for chunk in model.stream("hi")
+                )
+                assert text == "基础回放"
+            else:
+                response = await model.ainvoke("hi") if asynchronous else model.invoke("hi")
+                assert response.text == "ok"
+        assert incoming == [("http://upstream.invalid/v1/chat/completions", None)] * 2
+        (first, first_body), (second, second_body) = opencode_requests
+        assert first and second and first != second
+        assert "shared-static-id" not in {first, second}
+        assert all("litellm_session_id" not in body and "x-opencode-session" not in body for body in (first_body, second_body))
     finally:
         await model.aclose()
 

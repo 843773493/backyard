@@ -5,7 +5,7 @@ import copy
 import logging
 from collections.abc import AsyncIterator, Awaitable, Iterator, Mapping
 from typing import Any, ClassVar, cast
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from langchain_core.callbacks import (
     AsyncCallbackManager,
@@ -87,6 +87,7 @@ from app.agents.providers.wire_finalize import (
 )
 from app.agents.sealed_assembly_dispatch import (
     ProviderInvocationPurpose,
+    SealedAssemblyDispatch,
     read_sealed_assembly_dispatch,
     read_sealed_provider_request,
 )
@@ -133,6 +134,13 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
     _owned_sync_client: Any = PrivateAttr(default=None)
     _owned_async_client: Any = PrivateAttr(default=None)
 
+    @property
+    def _uses_sdk_http_handler(self) -> bool:
+        # 这里按 SDK dispatch 合同选择；Chat Completions 不代表使用 OpenAI client。
+        return self._uses_http_handler or self.custom_llm_provider in {
+            "anthropic", "deepseek", "openrouter", "opencode_go",
+        }
+
     def _provider_http_client(self, *, is_async: bool) -> Any:
         """测试与正式调用复用本实例持有的 HTTP client。
 
@@ -142,10 +150,9 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         client = self._owned_async_client if is_async else self._owned_sync_client
         if client is None:
             anonymous = self.api_key == "" and self.custom_llm_provider in {"openai", "anthropic"}
-            use_handler = self._uses_http_handler or self.custom_llm_provider in {"anthropic", "deepseek", "openrouter"}
             client = (
                 build_provider_http_handler(is_async=is_async, routes=self.proxy_routes, no_auth=anonymous)
-                if use_handler
+                if self._uses_sdk_http_handler
                 else build_provider_openai_client(
                     is_async=is_async, base_url=self.api_base, api_key=self.api_key, routes=self.proxy_routes,
                 )
@@ -158,7 +165,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
 
     async def aclose(self) -> None:
         """关闭本实例创建的连接池；不触碰 LiteLLM 的共享连接。"""
-        use_handler = self._uses_http_handler or self.custom_llm_provider in {"anthropic", "deepseek", "openrouter"}
+        use_handler = self._uses_sdk_http_handler
         try:
             if self._owned_async_client is not None:
                 client = self._owned_async_client
@@ -335,17 +342,32 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
             raise error
         await run_manager.on_llm_end(LLMResult(generations=[[generation]]))
 
-    def _prepare_completion(self, kwargs: dict[str, Any], *, asynchronous: bool) -> None:
+    def _prepare_completion(self, kwargs: dict[str, Any], *, asynchronous: bool) -> SealedAssemblyDispatch | None:
         prepare_model_request()
+        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
         if "client" not in kwargs:
             kwargs["client"] = self._provider_http_client(is_async=asynchronous)
+        if self.custom_llm_provider == "opencode_go":
+            # 仅交给 SDK 的连接路由层；不改变封存正文或 prompt_cache_key。
+            kwargs["litellm_session_id"] = (
+                uuid5(NAMESPACE_URL, f"boxteam:opencode-go:{binding.reference.session_id}:{binding.reference.thread_id}").hex
+                if binding else uuid4().hex
+            )
+            if extra_headers := kwargs.get("extra_headers"):
+                # 同一个静态头不能代替不同 Thread 的独立会话身份。
+                kwargs["extra_headers"] = {
+                    key: value for key, value in extra_headers.items()
+                    if key.casefold() != "x-opencode-session"
+                }
         kwargs["max_retries"] = kwargs["num_retries"] = 0
+        return binding
 
-    def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool) -> None:
-        binding = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
+    def _record_completion(self, kwargs: dict[str, Any], *, asynchronous: bool, binding: SealedAssemblyDispatch | None) -> None:
         record_upstream_request(
-            request=kwargs.get("_anthropic_request", {key: value for key, value in kwargs.items()
-                                                     if key not in {"client", "max_retries", "num_retries"}}),
+            request=kwargs.get("_anthropic_request", {
+                key: value for key, value in kwargs.items()
+                if key not in {"client", "max_retries", "num_retries", "litellm_session_id"}
+            }),
             model=self.model_name or self.model,
             provider=self.custom_llm_provider,
             api_base=self.api_base,
@@ -364,10 +386,10 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Any:
-        self._prepare_completion(kwargs, asynchronous=False)
+        binding = self._prepare_completion(kwargs, asynchronous=False)
 
         def send() -> Any:
-            self._record_completion(kwargs, asynchronous=False)
+            self._record_completion(kwargs, asynchronous=False, binding=binding)
             try:
                 if self.custom_llm_provider == "anthropic":
                     from app.runtime.anthropic_messages import (
@@ -393,10 +415,10 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> Any:
-        self._prepare_completion(kwargs, asynchronous=True)
+        binding = self._prepare_completion(kwargs, asynchronous=True)
 
         async def send() -> Any:
-            self._record_completion(kwargs, asynchronous=True)
+            self._record_completion(kwargs, asynchronous=True, binding=binding)
             try:
                 if self.custom_llm_provider == "anthropic":
                     from app.runtime.anthropic_messages import (

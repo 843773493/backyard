@@ -14,7 +14,10 @@ from app.gateway.federation.messages import (
 from app.gateway.federation.ports import new_origin_nonce
 from app.gateway.federation.protocol import METHOD_SKILL_SOURCES, require_str
 from app.gateway.registry import GatewayWorkspaceRegistry
-from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
+from app.gateway.runtime.skill_sources import (
+    GatewaySkillPublicationsClosed,
+    GatewaySkillSourceOwner,
+)
 from app.protocol.federation import (
     FEDERATION_CAPABILITY_DENIED,
     FEDERATION_MALFORMED_FRAME,
@@ -67,7 +70,10 @@ class GatewaySkillSourcePort:
         kind = require_str(request, "kind")
         if kind == "publication":
             query = GatewaySkillPublicationRequest.model_validate(request.get("publication"))
-            result = await self.owner.wait_for_publication(query, workspace_id=workspace_id)
+            try:
+                result = await self.owner.wait_for_publication(query, workspace_id=workspace_id)
+            except GatewaySkillPublicationsClosed as error:
+                return {**identity, "status": 503, "detail": str(error)}
             if not self.accepts_workspace(workspace_id):
                 return {**identity, "status": 403, "detail": "Workspace is outside Gateway Skill source audience"}
             return {**identity, "status": 200, "data": result.model_dump(mode="json")}

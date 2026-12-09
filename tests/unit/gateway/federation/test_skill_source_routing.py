@@ -257,7 +257,13 @@ async def test_publication_notice_uses_same_authenticated_direct_owner_and_deadl
     with pytest.raises(TimeoutError):
         await relay_gateway_skill_sources(case.hub, case.request(kind="publication",
             publication={"after_cursor": notice.cursor, "wait_ms": 4000}), deadline_at=time.time() + 0.02)
-    assert case.spoke.gateway_skill_sources.owner._publications.subscriber_ids == ()
+    case.spoke.gateway_skill_sources.owner.stop_publication_waits()
+    stopped = await relay_gateway_skill_sources(case.hub, case.request(kind="publication",
+        publication={"after_cursor": notice.cursor, "wait_ms": 4000}))
+    assert stopped == {"status": 503, "detail": "Gateway 已停止等待 Skill 发布",
+                       "gateway_id": SPOKE, "workspace_id": WORKSPACE_ID,
+                       "request_id": case.request()["request_id"]}
+    assert (await relay_gateway_skill_sources(case.hub, case.request()))["status"] == 200
 
 
 @pytest.mark.parametrize("failure", ["unknown", "duplicate", "connection", "credential", "policy"])

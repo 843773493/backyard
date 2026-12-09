@@ -962,15 +962,19 @@ async def _lifespan_owned(
                     await listener_scope.close()
                 except BaseException as error:  # noqa: BLE001 - Backend 原 owner 仍须继续退出。
                     errors.append(error)
-                if not should_preserve_for_handoff():
-                    # Backend 清理资源仍经 Gateway；监听与插件必须存活到实际退出。
-                    async with registry.backend_topology_lock:
-                        for owner in registry.backend_owners():
-                            async with owner.lock:
-                                try:
-                                    await run_sync_shielded(owner.close)
-                                except BaseException as error:  # noqa: BLE001 — 全部原 owner 退出后汇总清理失败。
-                                    errors.append(error)
+                try:
+                    if not should_preserve_for_handoff():
+                        # Backend 清理资源仍经 Gateway；监听与插件必须存活到实际退出。
+                        async with registry.backend_topology_lock:
+                            for owner in registry.backend_owners():
+                                async with owner.lock:
+                                    try:
+                                        await run_sync_shielded(owner.close)
+                                    except BaseException as error:  # noqa: BLE001 — 全部原 owner 退出后汇总清理失败。
+                                        errors.append(error)
+                finally:
+                    # 客户端断开不会取消普通 HTTP 长轮询；交回等待但不提前关闭 Skill 文件 owner。
+                    skill_source_owner.stop_publication_waits()
                 _raise_shutdown_errors(errors)
 
             yield {"after_http_startup": after_http_startup, "before_http_shutdown": before_http_shutdown}

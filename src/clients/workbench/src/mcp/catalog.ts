@@ -30,6 +30,7 @@ export class WorkspaceMcpCatalog {
   snapshot: McpCatalogSnapshot = { operations: [] };
   // 运行状态来自 Gateway 原 SSE；与工作区连接目录分开，断开连接不改变插件实例。
   pluginRuntime?: { snapshot?: PluginRuntimeStatusDTO; error?: unknown };
+  private operationsObserved = false;
   private generation = 0;
   private busy = false;
   private observation?: AbortController;
@@ -42,10 +43,14 @@ export class WorkspaceMcpCatalog {
   }
 
   observe(enabled: boolean): void {
-    if (!enabled) { this.observation?.abort(); this.observation = undefined; return; }
+    if (!enabled) { this.observation?.abort(); this.observation = undefined; this.operationsObserved = false; return; }
     if (this.observation || this.controller.signal.aborted) return;
     const controller = this.observation = new AbortController();
     void watchMcpCatalog(0, this.target, controller.signal, {
+      disconnected: () => {
+        this.operationsObserved = false;
+        this.changed();
+      },
       servers: catalog => {
         if (controller.signal.aborted) return;
         ++this.generation;
@@ -56,6 +61,7 @@ export class WorkspaceMcpCatalog {
       },
       operations: ({ data }) => {
         if (controller.signal.aborted) return;
+        this.operationsObserved = true;
         ++this.generation;
         this.snapshot = { ...this.snapshot, operations: data.filter(operation => this.server(operation.server_id)), error: undefined };
         this.changed();
@@ -64,7 +70,7 @@ export class WorkspaceMcpCatalog {
         if (!controller.signal.aborted && data) this.updateOperation(data);
       },
     }).catch(error => {
-      if (!controller.signal.aborted) { this.snapshot = { ...this.snapshot, error }; this.changed(); }
+      if (!controller.signal.aborted) { this.operationsObserved = false; this.snapshot = { ...this.snapshot, error }; this.changed(); }
     });
   }
 
@@ -79,6 +85,10 @@ export class WorkspaceMcpCatalog {
   server(serverId: string): McpServerDTO | undefined { return this.snapshot.catalog?.data.find(server => server.server_id === serverId); }
   operation(serverId: string): McpConnectionOperationDTO | undefined { return this.snapshot.operations.find(operation => operation.server_id === serverId); }
   get pending(): boolean { return this.snapshot.operations.some(pendingMcpOperation); }
+  get needsAuthorization(): boolean {
+    return this.operationsObserved && !this.snapshot.error
+      && this.snapshot.operations.some(operation => operation.action === 'connect' && operation.status === 'waiting_user');
+  }
   get isBusy(): boolean { return this.busy; }
 
   refresh({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
@@ -162,7 +172,7 @@ export class WorkspaceMcpCatalog {
 
   dispose(): void {
     if (this.controller.signal.aborted) return;
-    ++this.generation; this.controller.abort(); this.observation?.abort();
+    ++this.generation; this.controller.abort(); this.observation?.abort(); this.operationsObserved = false;
     this.snapshot = { ...this.snapshot, error: t('workbench.mcp.workspaceRemoved') }; this.changed();
   }
 }

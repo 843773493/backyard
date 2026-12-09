@@ -5,9 +5,10 @@ import { errorMessage } from "../../utils/errorMessage";
 import { t } from "../../../../shared/core/i18n/index.js";
 
 /** 控制镜像仅来自后端；每次挂载归属独立，迟到回执不得进入另一 Thread。 */
-export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId, active }: {
+export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId, active, requireWrite }: {
   apiPort: number; workspaceId: string | null; sessionId: string | null; threadId: string | null;
   active: boolean;
+  requireWrite?: () => void;
 }) {
   const owner = useMemo(() => ({ apiPort, workspaceId, sessionId, threadId }), [apiPort, workspaceId, sessionId, threadId]);
   const ownerRef = useRef(owner); ownerRef.current = owner;
@@ -57,6 +58,7 @@ export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId
   }, [active, apiPort, workspaceId, sessionId, threadId, owner]);
 
   const control = useCallback(async (action: ExecutionControlAction) => {
+    requireWrite?.();
     const controller = controllerRef.current;
     if (!snapshot || !workspaceId || !activeRef.current || pendingRef.current || ownerRef.current !== owner || !controller || controller.signal.aborted) return;
     pendingRef.current = true;
@@ -76,7 +78,7 @@ export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId
     } finally {
       if (ownerRef.current === owner) pendingRef.current = false;
     }
-  }, [snapshot, workspaceId, owner, apiPort, refresh]);
+  }, [snapshot, workspaceId, owner, apiPort, refresh, requireWrite]);
 
   return { snapshot, pending, error, control, refresh };
 }

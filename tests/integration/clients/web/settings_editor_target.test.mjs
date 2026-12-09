@@ -749,11 +749,14 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     await pane.open(pane.selected, remote, 'gateway');
     expect(pane.selected).toBe('connections');
     expect(pane.supportsSource).toBe(true);
-    await pane.openGatewayConfiguration(remote);
+    const gatewayCapture = { target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } };
+    expect(captures.at(-1)).toEqual(gatewayCapture);
+    const beforeGatewayCategoryChange = captures.length;
+    await pane.openCategory('observability');
     expect(pane.selected).toBe('observability');
-    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } });
+    expect(pane.context.target.location).toEqual({ ...remote, ...gatewayCapture.scope });
     await pane.openCategory('connections');
-    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } });
+    expect(captures).toHaveLength(beforeGatewayCategoryChange);
     await pane.openCategory('client');
     expect(opens.at(-1)).toEqual({ location: undefined });
     expect(pane.selected).toBe('client');
@@ -1878,7 +1881,7 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   const parsed = await source('src/settings/management/management.tsx', true);
   const { SettingsManagementView } = evaluate(parsed, ['SettingsManagementView'], {
     Disposable, isAppearanceSection, workspaceContext: { getSnapshot: () => ({ gatewayId: 'local' }) },
-    pageCategory: { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', appearance: 'client' },
+    pageCategory: { connections: 'connections', credentials: 'connections', appearance: 'client', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows' },
   }, ['show']);
   const view = new SettingsManagementView();
   const bound = { location: { gateway_id: 'local' } };
@@ -1907,15 +1910,6 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   view.show('connections', undefined);
   view.show('connections', bound); // 首次来源晚到时仍使用本地连接管理默认页。
   expect(pages.at(-1)).toBe('connections');
-  view.show('observability', bound, { managementPage: 'diagnostics' });
-  view.show('observability', bound);
-  expect(view.request.managementPage).toBeUndefined();
-  view.show('observability', { location: { gateway_id: 'remote' } });
-  expect(pages.at(-1)).toBe('diagnostics');
-  expect(view.source.location.gateway_id).toBe('remote');
-  view.show('observability', bound, {}, true);
-  expect(pages.at(-1)).toBeUndefined();
-
   view.show('runtime', bound, { settingsSection: 'context' });
   view.show('runtime', bound); // 目标目录晚到只重绘同一来源，不能卸载已选目录区域。
   expect(view.request.settingsSection).toBe('context');

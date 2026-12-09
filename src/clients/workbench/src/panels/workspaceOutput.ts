@@ -18,7 +18,7 @@ import { ITextModelService } from '../../upstream/src/vs/editor/common/services/
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { Extensions, IOutputChannelRegistry, IOutputService, OUTPUT_VIEW_ID, OutputChannelUpdateMode } from '../../upstream/src/vs/workbench/services/output/common/output.js';
 import { IWorkbenchEnvironmentService } from '../../upstream/src/vs/workbench/services/environment/common/environmentService.js';
-import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
+import { getWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import type { OutputViewPane } from '../../upstream/src/vs/workbench/contrib/output/browser/outputView.js';
 import { isOutputLogEntryStart } from '../../upstream/src/vs/workbench/contrib/output/common/outputChannelModel.js';
 import { listGatewayDiagnosticLogs, watchGatewayDiagnosticLog, locateGatewayDiagnosticLog, queryGatewayDiagnosticLogs, readGatewayDiagnosticLogHistory, type GatewayLogTarget } from '../../../web/src/gatewayApi.js';
@@ -65,6 +65,7 @@ export function diagnosticLogSelection(text: string, start: number, end: number)
 
 /** 只消费原诊断能力；原生 OutputService 管理通道、模型和展示态。 */
 class WorkspaceOutput extends Disposable {
+  static readonly ID = 'boxteam.workspaceOutput';
   private readonly registry = Registry.as<IOutputChannelRegistry>(Extensions.OutputChannels);
   private readonly sources = new Map<string, LogSource>();
   private readonly statusAction = this._register(new MutableDisposable());
@@ -111,7 +112,6 @@ class WorkspaceOutput extends Disposable {
       if (source) return this.openLog(source.target, true);
       this.updateScope(true);
     }));
-    this._register(CommandsRegistry.registerCommand('boxteam.output.openLog', (_accessor, request: GatewayLogTarget) => this.openLog(request)));
     for (const [direction, key, title, icon] of [
       ['before', 'boxteamOutputCanPageEarlier', 'bottom.gatewayLog.loadEarlier', 'chevron-up'],
       ['after', 'boxteamOutputCanPageLater', 'bottom.gatewayLog.loadLater', 'chevron-down'],
@@ -571,7 +571,7 @@ class WorkspaceOutput extends Disposable {
     }
   }
 
-  private async openLog(request: GatewayLogTarget, refresh = false): Promise<void> {
+  async openLog(request: GatewayLogTarget, refresh = false): Promise<void> {
     await workspaceContext.ensureReady();
     this.navigation?.abort.abort();
     const navigation = { abort: new AbortController(), channelId: undefined as string | undefined, target: { ...request }, opening: true }; this.navigation = navigation;
@@ -704,4 +704,6 @@ class WorkspaceOutput extends Disposable {
     } finally { signal.removeEventListener('abort', cancel); token.dispose(); }
   }
 }
-registerWorkbenchContribution2('boxteam.workspaceOutput', WorkspaceOutput, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(WorkspaceOutput.ID, WorkspaceOutput, WorkbenchPhase.AfterRestored);
+CommandsRegistry.registerCommand('boxteam.output.openLog', (_accessor, request: GatewayLogTarget) =>
+  getWorkbenchContribution<WorkspaceOutput>(WorkspaceOutput.ID).openLog(request));

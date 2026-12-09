@@ -4,7 +4,7 @@ import { observeThreadExecution } from "../../api/jobs";
 import { queryExecutionSteer, reconcileMessageSubmissions, submitFrozenMessage } from "../../api/session/sessionMessages";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
 import {
-  loadMessageSubmissions, messageSubmissionKey, releaseMessageSubmission, resubmitRejectedMessage, retainSteerInput,
+  loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission, resubmitRejectedMessage, retainSteerInput,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import { errorMessage } from "../../utils/errorMessage";
@@ -23,10 +23,12 @@ export interface SubmissionRecoveryView {
 }
 
 /** 失败输入独立编辑，不覆盖用户后来写下的 Composer 草稿。 */
-export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, conversations, teamId }: {
+export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, conversations, teamId, backendBlocked, requireWrite }: {
   owner: MessageSubmissionOwner | null; port: number; onAccepted: () => void;
   render?: (state: SubmissionRecoveryView) => ReactNode;
   conversations?: readonly ConversationView[];
+  backendBlocked?: boolean;
+  requireWrite?: () => void;
   /** 团队面板观察本团队发出的补充输入，包括原执行结束后仍待处理的回执。 */
   teamId?: string;
 }) {
@@ -119,6 +121,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     return () => controller.abort();
   }, [key, pendingSteersKey, port, report]);
   const menuRecord = records.find(record => record.request.operation_id === menuId);
+  useEffect(() => { if (backendBlocked) setMenuId(null); }, [backendBlocked]);
   useEffect(() => {
     if (loaded?.key === key) for (const record of loaded.records) {
       if (record.error) report(`operation_id=${record.request.operation_id}: ${record.error}`);
@@ -176,25 +179,34 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         {inQueue ? <><span className={`codicon ${statusIcon}`} aria-hidden="true" />
           <span className="chat-pending-state-label">{status}</span></> : status}
       </TooltipText>
-      {!pendingSteer && !notApplied && <TooltipButton type="button" className="composer-submission-action" disabled={busy}
+      {!pendingSteer && !notApplied && <TooltipButton type="button" className="composer-submission-action" disabled={busy || backendBlocked}
         aria-label={actionLabel} tooltip={actionLabel}
         onClick={() => run(record.request.operation_id, async () => {
+        requireWrite?.();
         const input = rejected ? await resubmitRejectedMessage(record,
             edited[record.request.operation_id] ?? record.request.message.content, omitSkills[record.request.operation_id]) : record;
+        if (rejected) {
+          try { requireWrite?.(); }
+          catch (error) {
+            // 新记录尚未发送，保留编辑后的输入为明确未提交而非结果未知。
+            await rejectMessageSubmission(input, errorMessage(error));
+            throw error;
+          }
+        }
         await submitFrozenMessage(port, input); return true;
       })}><span className={`codicon ${rejected ? "codicon-arrow-up" : "codicon-refresh"}`} aria-hidden="true" /></TooltipButton>}
       {rejected || notApplied ? <TooltipButton type="button" className="composer-submission-action" disabled={busy}
         aria-label={t("composer.submission.discard")} tooltip={t("composer.submission.discard")}
         onClick={() => run(record.request.operation_id, () => releaseMessageSubmission(record))}>
         <span className="codicon codicon-trash" aria-hidden="true" /></TooltipButton>
-        : <TooltipButton type="button" className="composer-submission-action" disabled={busy}
+        : <TooltipButton type="button" className="composer-submission-action" disabled={busy || backendBlocked}
           aria-label={t("composer.status.more")} tooltip={t("composer.status.more")} aria-haspopup="menu"
           aria-expanded={menuId === record.request.operation_id}
           onClick={event => { menuAnchor.current = event.currentTarget; setMenuId(current => current === record.request.operation_id ? null : record.request.operation_id); }}>
           <span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>}
     </div>; });
   const menu = (
-    <AnchoredOverlay open={Boolean(menuRecord)} anchorRef={menuAnchor} placement="top-end" manageFocus onClose={() => setMenuId(null)}>
+    <AnchoredOverlay open={!backendBlocked && Boolean(menuRecord)} anchorRef={menuAnchor} placement="top-end" manageFocus onClose={() => setMenuId(null)}>
       {menuRecord ? <div className="composer-view-menu" role="menu" aria-label={t("composer.status.more")}
         onKeyDown={event => {
           if (event.key === "Escape") {

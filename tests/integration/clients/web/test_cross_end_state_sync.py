@@ -70,7 +70,7 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "file_route"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "file_route", "thread_availability"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
 ) -> None:
@@ -89,7 +89,7 @@ async def test_cross_end_state_sync_through_two_gateways(
         ) as nodes:
             source, target, secondary = nodes["a"], nodes["b"], nodes["c"]
             assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
-            if scope == "transcript":
+            if scope in {"transcript", "thread_availability"}:
                 replay.control.bind_process_control("b", target.restart_backend)
             if scope == "queue_configuration":
                 # 管理能力经 B 的原来源 writer 精确授予两端，不改产品默认授权边界。
@@ -129,6 +129,8 @@ async def test_cross_end_state_sync_through_two_gateways(
                 "BOXTEAM_SYNC_BASE_URL": f"http://127.0.0.1:{source.gateway.port}",
                 "BOXTEAM_SYNC_SECONDARY_URL": f"http://127.0.0.1:{secondary.gateway.port}",
                 "BOXTEAM_SYNC_TARGET_GATEWAY": target.gateway_id,
+                "BOXTEAM_SYNC_LOCAL_GATEWAY": source.gateway_id,
+                "BOXTEAM_SYNC_LOCAL_WORKSPACE": source.workspace_id,
                 "BOXTEAM_SYNC_WORKSPACE": target.workspace_id,
                 "BOXTEAM_SYNC_WORKSPACE_PATH": str(target.workspace),
                 "BOXTEAM_SYNC_ARTIFACTS": str(context.artifacts_dir),
@@ -154,6 +156,17 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
+            if scope == "transcript":
+                assert result["offlineComposer"]["postedOnce"] is True
+                assert result["offlineComposer"]["requestId"]
+            if scope == "thread_availability":
+                evidence = result["availability"]
+                assert all(evidence[key] for key in (
+                    "backendRestarted", "staleMenuBlocked", "heldConfirmationBlocked", "draftPreserved",
+                    "noReplay", "archiveProgressAndRestore", "coldIdentityAndTargetIsolation",
+                )), evidence
+                assert evidence["independentWorkspace"] == source.workspace_id
+                assert evidence["realtimeConnections"] == 1
             if scope == "file_route":
                 evidence = result["fileRoute"]
                 assert evidence["reopened"] and evidence["otherSubscriptionUnchanged"], evidence

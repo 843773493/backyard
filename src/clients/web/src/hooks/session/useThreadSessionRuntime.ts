@@ -1,4 +1,4 @@
-import { observeThreadSelection, setThreadArchived } from "../../api/session/sessions";
+import { setThreadArchived } from "../../api/session/sessions";
 import { HttpRequestError } from "../../api/http";
 import type { ThreadArchiveRequest } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { useSessionViewState } from "./useSessionViewState";
@@ -14,6 +14,7 @@ import { useSessionTurnHistory } from "../sessionTurnHistory/useSessionTurnHisto
 import { useSessionEventStream } from "../sessionEventStream/useSessionEventStream";
 import { useSessionMessageStream } from "./useSessionMessageStream";
 import { useSessionJobTurnLoader, useSessionTurnTimeline } from "./useSessionTurnTimeline";
+import { useThreadActionAvailability } from "./useThreadActionAvailability";
 import { useSessionRunActions } from "./useSessionRunActions";
 import { useSessionLifecycleActions } from "./useSessionLifecycleActions";
 import { useSessionExecutionSnapshot } from "./useSessionExecutionSnapshot";
@@ -77,33 +78,18 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     currentSessionId: owner.sessionId, threadId: owner.threadId, scopeKey,
     sessionViewStates: state.sessionViewStates, expandDetails: state.expandDetails }, setState, onError });
   useEffect(() => { void views.loadSessionViewState(owner.workspaceKey, owner.sessionId); }, [views.loadSessionViewState, owner.workspaceKey, owner.sessionId]);
-  const [archiveConfirmed, setArchiveConfirmed] = useState(false);
   const applySelection = useCallback((selection: NonNullable<AppState["threadSelection"]>) => {
     setState(previous => {
       const threadSelection = mergeThreadSelection(previous.threadSelection, selection);
       return threadSelection === previous.threadSelection ? previous : { ...previous, threadSelection };
     });
   }, []);
-  useEffect(() => {
-    setArchiveConfirmed(false);
-    if (!active) return;
-    const abort = new AbortController();
-    void observeThreadSelection(0, owner.workspaceKey, owner.sessionId, owner.threadId, abort.signal, selection => {
-      if (abort.signal.aborted) return;
-      applySelection(selection);
-      setArchiveConfirmed(selection.session_node_revision != null && selection.thread_catalog_revision != null);
-    }, () => setArchiveConfirmed(false)).catch(error => {
-      if (!abort.signal.aborted) {
-        setArchiveConfirmed(false);
-        onError(String(error));
-      }
-    });
-    return () => { abort.abort(); };
-  }, [active, owner.workspaceKey, owner.sessionId, owner.threadId, onError, applySelection]);
+  const { currentTurnTimeline: timeline, getCurrentTurnTimeline } = useSessionTurnTimeline(state, latestStateRef, scopeKey);
+  const availability = useThreadActionAvailability({ ...owner, active,
+    selection: state.threadSelection, cachedHistory: Boolean(timeline?.restoredFromCache), applySelection, onError });
   const archiveRequests = useRef(new Map<string, ThreadArchiveRequest>());
   const setArchived = async (threadId: string, archived: boolean) => {
-    const selected = latestStateRef.current.threadSelection;
-    if (selected?.session_node_revision == null || selected.thread_catalog_revision == null) throw new Error("Thread 归档状态尚未确认");
+    const selected = availability.requireAction("childArchive");
     const pending = archiveRequests.current.get(threadId);
     const request = pending?.archived === archived ? pending : {
       operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
@@ -131,7 +117,6 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   useEffect(() => {
     return () => catalogRuntime.dispose();
   }, [catalogRuntime]);
-  const { currentTurnTimeline: timeline, getCurrentTurnTimeline } = useSessionTurnTimeline(state, latestStateRef, scopeKey);
   const cacheOwner = useMemo(() => ({ gatewayId: owner.gatewayId, workspaceId: owner.workspaceId,
     sessionId: owner.sessionId, threadId: owner.threadId }), [owner.gatewayId, owner.workspaceId, owner.sessionId, owner.threadId]);
   useLayoutEffect(() => {
@@ -147,7 +132,8 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     resumeLoadedWindow: seed.history?.phase === "ready",
     apiPort: 0, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, getCurrentTimeline: getCurrentTurnTimeline,
-    reloadNonce: state.sessionHistoryReloadNonce, setState,
+    reloadNonce: state.sessionHistoryReloadNonce,
+    reconcileOnReload: state.sessionHistoryReconcileNonce === state.sessionHistoryReloadNonce, setState,
   });
   const [streamReloadNonce, setStreamReloadNonce] = useState(0);
   const hasHistory = useRef(false);
@@ -206,7 +192,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     activeGatewayWorkspaceId: owner.workspaceKey, currentSessionGatewayWorkspaceId: owner.workspaceKey,
     defaultGatewayWorkspaceId: owner.workspaceKey, readState, setState, abortCurrentStream,
     invalidateAgentState: content.invalidateAgentState, sessionCatalogOutboxRuntime: catalogRuntime, workspaceRequestTargets: seed.workspaces,
-    selectionIntentRef, onSessionCreated,
+    selectionIntentRef, onSessionCreated, requireThreadAction: availability.requireAction,
   });
   const actions = useSessionRunActions({
     active,
@@ -214,7 +200,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     activeGatewayWorkspaceId: owner.workspaceKey, currentSessionGatewayWorkspaceId: owner.workspaceKey,
     currentSessionCacheKey: scopeKey, defaultGatewayWorkspaceId: owner.workspaceKey,
     contentView: state.contentView, setState, refreshAgentStateSnapshot: content.refreshAgentStateSnapshot,
-    createSession: lifecycle.createSession,
+    createSession: lifecycle.createSession, requireThreadAction: availability.requireAction,
   });
   const applySettings = useCallback(async (uiSettings: WebUiSettings) => {
     setState(previous => ({ ...previous, uiSettings, uiSettingsLoaded: true }));
@@ -228,7 +214,11 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     ...actions, ...goal, switchAgent: lifecycle.switchAgent, switchModelPlan: lifecycle.switchModelPlan,
     switchContentView: content.switchContentView, createSession: lifecycle.createSession, renameSession: lifecycle.renameSession, updateUiSettings,
   });
+  const requireWrite = useCallback(() => { availability.requireAction("write"); }, [availability.requireAction]);
+  const requireSubmit = useCallback(() => { availability.requireAction("submit"); }, [availability.requireAction]);
   const conversations = useMemo(() => getConversationsForSession(owner.sessionId, state, scopeKey), [owner.sessionId, state, scopeKey]);
-  return { state, archiveConfirmed, setArchived, acceptSession, views, setStatus, timeline, conversations, composerValue, history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
+  return { state, availability, setArchived, acceptSession, views, setStatus, timeline, conversations,
+    composerValue: { ...composerValue, threadWrite: { reason: availability.write, require: requireWrite, submitReason: availability.submit, requireSubmit } },
+    history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
     persistentTasks: goal.persistentTasks };
 }

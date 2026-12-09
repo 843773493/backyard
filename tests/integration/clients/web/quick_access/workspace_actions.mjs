@@ -24,7 +24,7 @@ try {
   const browser = await chromium.launch({ executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'),
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   run.addCleanup('workspace-actions-browser', () => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1500, height: 1100 } });
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1100 }, permissions: ['clipboard-read', 'clipboard-write'] });
   run.addCleanup('workspace-actions-context', () => context.close());
   page = await context.newPage();
   page.on('pageerror', error => result.pageErrors.push(String(error)));
@@ -142,11 +142,12 @@ try {
   await checkpoint('open-backend-management');
   await show();
   await choose('管理后端');
-  const runtime = page.locator('[data-management-page=runtime]');
+  const runtime = page.locator('.part.panel').getByTestId('boxteam.gatewayServices.runtime');
   const backend = runtime.locator('article');
   await expect(backend).toHaveCount(1);
   await expect(backend).toContainText('Workspace Actions B');
-  await expect(backend).toContainText(ownerB.workspace_id);
+  await backend.getByRole('button', { name: '复制运行时诊断', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(ownerB.workspace_id);
   expect(phaseWrites(result.phase)).toEqual([]);
   expect((await current()).active_workspace).toEqual(ownerA);
 
@@ -187,7 +188,8 @@ try {
   await expect(menu.getByRole('menuitem', { name: /^(启动|关闭)工作区$/ })).toHaveCount(0);
   await menu.getByRole('menuitem', { name: '管理后端', exact: true }).click();
   await expect(backend).toHaveCount(1);
-  await expect(backend).toContainText(ownerB.workspace_id);
+  await backend.getByRole('button', { name: '复制运行时诊断', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(ownerB.workspace_id);
   expect(phaseWrites(result.phase)).toEqual([]);
   await command('boxteam.workspace.activate', { gatewayId: ownerA.gateway_id, workspaceId: ownerA.workspace_id });
   await expect.poll(async () => (await current()).active_workspace).toEqual(ownerA);

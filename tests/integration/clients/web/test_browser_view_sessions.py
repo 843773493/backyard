@@ -16,6 +16,7 @@ from app.domain.itemized.enums import CanonicalItemStatus, PayloadKind, Semantic
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
 )
@@ -39,12 +40,16 @@ from tests.support.workbench.view_backend import (
 )
 
 
-def _seed_rollout(workspace_root: Path, session_id: str, count: int) -> None:
+def _seed_rollout(workspace_root: Path, session_id: str, count: int, *, failed_turn: int | None = None) -> None:
     """只准备浏览器视图恢复需要的展示历史；后台通知仍通过真实消息入口执行。"""
     sessions_dir = workspace_root / ".boxteam/sessions"
     with fixture_catalog_scope():
         for turn_index in range(1, count + 1):
             turn_id = f"job-{turn_index:04d}"
+            if turn_index == failed_turn:
+                seed_boundary_turn(sessions_dir, session_id=session_id, turn_id=turn_id,
+                    user_content=f"用户问题 {turn_index}", items=(), outcome="failed", turn_status="failed")
+                continue
             call_id = f"call-{turn_index:04d}"
             model_call_id = f"model-call-{turn_id}"
             name = "read_fixture"
@@ -89,13 +94,15 @@ async def _create_session(client: httpx.AsyncClient, title: str) -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["views", "cached-composer"])
 async def test_browser_views_restore_locally_and_isolate_browser_contexts(
     request: pytest.FixtureRequest,
     browser_backend: tuple[str, Path, ModelStreamReplay],
     browser_backend_client: httpx.AsyncClient,
-    web_workbench_assets: Path,
+    scenario: str,
 ) -> None:
     project_root = Path.cwd().resolve()
+    web_workbench_assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
     chromium_path = (
         os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
         or shutil.which("chromium")
@@ -107,7 +114,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
     scope = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     session_id = await _create_session(browser_backend_client, "浏览器本地视图会话")
     unopened_session_id = await _create_session(browser_backend_client, "未打开会话通知")
-    _seed_rollout(browser_backend[1], session_id, count=8)
+    _seed_rollout(browser_backend[1], session_id, count=8, failed_turn=7 if scenario == "cached-composer" else None)
     session = await browser_backend_client.get(f"/api/v1/sessions/{session_id}")
     assert session.status_code == 200, session.text
     session_owner = session.json()["data"]
@@ -146,6 +153,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
             assert health.json()["data"]["gateway_id"] == gateway_id
         environment = os.environ | {
             "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+            "BOXTEAM_BROWSER_VIEW_SCENARIO": scenario,
             "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
             "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
             "BOXTEAM_BROWSER_OWNER": json.dumps(session_owner),
@@ -167,11 +175,6 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
         assert browser_result.returncode == 0, f"浏览器视图集成失败:\n{browser_result.stdout}\n{browser_result.stderr}\n{result_path}\n{screenshot_path}"
         result = json.loads(result_path.read_text(encoding="utf-8"))
         assert result["classification"] == "Integration"
-        for key in ("localCredentialAccess", "viewRestoredAfterReload", "viewRestoredInNewPage", "browserContextsIsolated",
-                    "historyCacheBeforeSync", "historyCacheContextsIsolated", "unopenedSessionUnread",
-                    "openedSessionRead", "unreadPagesIsolated",
-                    "noPrivateActivityContent", "noServerViewWrites"):
-            assert result[key] is True, key
         recovery = result["historyRecovery"]
         assert [item["expectCache"] for item in recovery] == [False, True]
         for item in recovery:
@@ -187,10 +190,18 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
         assert recovery[0]["cachedTurnIds"] == []
         assert recovery[0]["cachedActionsDisabled"] is None
         assert recovery[1]["cachedActionsDisabled"] is True
+        assert recovery[1]["draftPreserved"] is True
         assert recovery[1]["cachedControlCount"] > 0
         assert recovery[1]["cachedTurnIds"]
         assert set(recovery[1]["cachedTurnIds"]) <= {f"job-{index:04d}" for index in range(1, 9)}
         assert result["pageErrors"] == []
+        if scenario == "cached-composer":
+            return
+        for key in ("localCredentialAccess", "viewRestoredAfterReload", "viewRestoredInNewPage", "browserContextsIsolated",
+                    "historyCacheBeforeSync", "historyCacheContextsIsolated", "unopenedSessionUnread",
+                    "openedSessionRead", "unreadPagesIsolated",
+                    "noPrivateActivityContent", "noServerViewWrites"):
+            assert result[key] is True, key
         read_proof = result["unreadReadProof"]
         assert read_proof["retainedUntilEditorOpened"] is True
         assert read_proof["sessionId"] == unopened_session_id

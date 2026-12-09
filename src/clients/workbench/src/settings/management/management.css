@@ -25,7 +25,7 @@
 .gateway-settings-content { box-sizing: border-box; height: 100%; overflow: auto; padding: 0 24px 24px; font-size: 13px; }
 .gateway-settings-content h2, .gateway-settings-content h3 { font-size: 13px; font-weight: 600; margin: 8px 0; }
 .gateway-settings-content p, .gateway-settings-content small { color: var(--bt-text-muted); overflow-wrap: anywhere; }
-.gateway-settings-content :is(.gateway-connection-section,.gateway-device-section,.gateway-federation-peers,.gateway-runtime-group,.gateway-diagnostics-summary article) { background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 8px 0; }
+.gateway-settings-content :is(.gateway-connection-section,.gateway-device-section,.gateway-federation-peers) { background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 8px 0; }
 .gateway-settings-content :is(.gateway-connection-section > article,.gateway-device-list > article) { border: 0; border-bottom: 1px solid var(--vscode-widget-border); border-radius: 0; background: transparent; box-shadow: none; padding: 10px 0; }
 :is(.gateway-settings-content,.settings-network-content,.compaction-policy-catalog) p.bt-error-notice { color: var(--bt-error-foreground); }
 .gateway-settings-content article:hover { background-color: var(--vscode-list-hoverBackground); }
@@ -34,9 +34,7 @@
 .gateway-settings-content code { overflow-wrap: anywhere; }
 .gateway-settings-local { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--vscode-widget-border); }
 .gateway-settings-local small { flex-basis: 100%; }
-.gateway-settings-content .gateway-control-actions { gap: 6px; }
 .gateway-settings-content .gateway-connection-section-heading > span { flex: 0 0 auto; white-space: nowrap; }
-.gateway-settings-content .gateway-diagnostics-summary { display: flex; flex-wrap: wrap; gap: 16px; }
 .appearance-settings {
   box-sizing: border-box; height: 100%; overflow: auto; padding: 0 24px 20px;
   font-size: 13px; color: var(--bt-text-body);

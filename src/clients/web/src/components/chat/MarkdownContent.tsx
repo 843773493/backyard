@@ -10,6 +10,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markd
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import TooltipButton from "../overlays/TooltipButton";
+import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import { errorMessage } from "../../utils/errorMessage";
 import {
@@ -102,6 +103,8 @@ const INLINE_MARKDOWN_COMPONENTS: Components = {
 const MarkdownCodeBlock: NonNullable<Components["pre"]> = ({ node, children }) => {
   const [wrap, setWrap] = useState(false);
   const [copyResult, setCopyResult] = useState({ text: "", error: false });
+  const [showCopyError, setShowCopyError] = useState(false);
+  const copyButton = useRef<HTMLButtonElement>(null);
   const editor = useContext(TranscriptEditorContext);
   const code = node?.children[0];
   const isCode = code?.type === "element" && code.tagName === "code";
@@ -112,11 +115,13 @@ const MarkdownCodeBlock: NonNullable<Components["pre"]> = ({ node, children }) =
     : undefined;
   const language = languageClass?.slice(9);
   const copy = async () => {
+    setShowCopyError(false);
     try {
       await copyTextToClipboard(source);
       setCopyResult({ text: t("chat.markdown.codeCopied"), error: false });
     } catch (error) {
       setCopyResult({ text: t("chat.markdown.codeCopyFailed", errorMessage(error)), error: true });
+      setShowCopyError(true);
     }
   };
   const menu = useChatItemMenu(() => [
@@ -134,13 +139,17 @@ const MarkdownCodeBlock: NonNullable<Components["pre"]> = ({ node, children }) =
         tooltip={t("chat.markdown.codeWrap")} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
         <span className="codicon codicon-word-wrap" aria-hidden="true" />
       </TooltipButton>
-      <TooltipButton type="button" className="button-with-icon" aria-label={t("chat.markdown.codeCopy")}
-        tooltip={copyResult.text && !copyResult.error ? copyResult.text : t("chat.markdown.codeCopy")} onClick={() => void copy()}>
-        <span className={`codicon ${copyResult.text && !copyResult.error ? "codicon-check" : "codicon-copy"}`} aria-hidden="true" />
+      <TooltipButton ref={copyButton} type="button" className={`button-with-icon${copyResult.error ? " chat-code-copy-failed" : ""}`}
+        aria-label={t("chat.markdown.codeCopy")} tooltip={showCopyError ? undefined : copyResult.text || t("chat.markdown.codeCopy")}
+        onClick={() => void copy()}>
+        <span className={`codicon ${copyResult.error ? "codicon-warning" : copyResult.text ? "codicon-check" : "codicon-copy"}`} aria-hidden="true" />
       </TooltipButton>
+      <AnchoredOverlay anchorRef={copyButton} open={showCopyError} placement="bottom-end" onClose={() => setShowCopyError(false)}>
+        <div className="product-tooltip" role="alert">{copyResult.text}</div>
+      </AnchoredOverlay>
+      <span className="visually-hidden" role="status">{copyResult.error ? "" : copyResult.text}</span>
     </div>
     <pre className={wrap ? "chat-code-wrap" : undefined}>{children}</pre>
-    <div className={copyResult.error ? "chat-code-copy-error" : "chat-code-copy-status"} role="status">{copyResult.text}</div>
   </div>;
 };
 

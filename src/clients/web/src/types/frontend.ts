@@ -192,6 +192,7 @@ export interface AppState {
   sessionGatewayWorkspaceById: Map<string, string>;
   removingGatewayWorkspaceIds: Set<string>;
   sessionHistoryReloadNonce: number;
+  sessionHistoryReconcileNonce?: number;
   workspaceSwitching: boolean;
   gatewayError: string | null;
   /** 当前的 gatewayWorkspaces 是否已不可信：Gateway 刷新整体失败或部分工作区

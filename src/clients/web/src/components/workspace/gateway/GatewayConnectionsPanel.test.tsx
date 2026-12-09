@@ -28,7 +28,7 @@ async function render(refresh = noop, reveal?: { id: string }) {
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(<WarmConfirmProvider><GatewayConnectionsPanel apiPort={8014} gatewayId="gateway_local" workspaces={[]}
-      revision={0} reveal={reveal} adding={false} onCloseAdd={() => {}} onAddRemoteGatewayConnection={noop} onRefresh={refresh}
+      revision={0} reveal={reveal} adding={false} onCloseAdd={() => {}} mutateWorkspaceDirectory={noop} refreshWorkspaceDirectory={refresh}
       onRemoteGatewayReconnected={() => {}} onOpenConfiguration={noop} onOpenLogs={() => {}} onShowActions={() => {}} /></WarmConfirmProvider>);
     await flush();
   });
@@ -78,7 +78,7 @@ test("已提交参数与界面刷新失败分开；目录推送不抹掉提示�
   const stream = observe();
   installGatewayFetch(({ path, method }) => path === "/api/gateway/remote-gateways/rgw_manual" && method === "PATCH"
     ? apiSuccessResponse({ ...directory, revision: 2, items: [{ ...directory.items[0], remote_gateway_port: 9914, configuration_revision: "draft-2" }] }) : sshList(path));
-  const renderer = await render(async () => { throw new Error("导航快照失败"); });
+  const renderer = await render(async () => { throw new Error("工作区目录读取失败"); });
   try {
     await act(async () => { button(renderer, "编辑连接").props.onClick(); await flush(); });
     const port = renderer.root.findAllByType("input").find(item => item.props.value === "9014")!;
@@ -87,7 +87,7 @@ test("已提交参数与界面刷新失败分开；目录推送不抹掉提示�
     expect(renderer.root.findAllByType("form")).toHaveLength(0);
     expect(renderer.root.findByProps({ role: "alert" }).children.join("")).toContain("已连接，但界面同步失败");
     await act(async () => { stream.publish({ ...directory, revision: 3 }); });
-    expect(renderer.root.findByProps({ role: "alert" }).children.join("")).toContain("导航快照失败");
+    expect(renderer.root.findByProps({ role: "alert" }).children.join("")).toContain("工作区目录读取失败");
     await act(async () => { stream.publish({ ...directory, revision: 1, items: [] }); });
     expect(button(renderer, "编辑连接")).toBeDefined();
   } finally { await act(async () => renderer.unmount()); }

@@ -28,7 +28,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
   const {
     apiPort, currentSession, activeGatewayWorkspaceId,
     currentSessionGatewayWorkspaceId, setState, sessionCatalogOutboxRuntime,
-    workspaceRequestTargets,
+    workspaceRequestTargets, requireThreadAction,
   } = context;
 
   const workspaceRequestTarget = useCallback(
@@ -80,14 +80,17 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
   }, [sessionCatalogOutboxRuntime, submitCatalogMutation]);
 
   const setSessionArchived = useCallback(async (workspaceId: string, sessionId: string, archived: boolean) => {
+    if (requireThreadAction && (requireThreadAction("archive").session_id !== sessionId
+      || workspaceId !== currentSessionGatewayWorkspaceId)) throw new Error("归档目标与当前会话归属不一致");
     const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, workspaceRequestTarget(workspaceId), sessionId);
     const node = breadcrumb.items.find(item => item.node_id === sessionId);
     if (!node || node.kind !== "session") throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+    requireThreadAction?.("archive");
     await commitCatalogMutation(workspaceId, {
       kind: archived ? "archive_session" : "restore_session", targetNodeId: sessionId,
     }, breadcrumb.catalog_revision, node.node_revision);
     invalidateWorkspaceSessionListSnapshot(apiPort, workspaceId);
-  }, [apiPort, workspaceRequestTarget, commitCatalogMutation]);
+  }, [apiPort, workspaceRequestTarget, commitCatalogMutation, requireThreadAction, currentSessionGatewayWorkspaceId]);
 
   const renameSession = useCallback(
     async (sessionId: string, title: string, workspaceId?: string | null, expectedRevision?: number) => {

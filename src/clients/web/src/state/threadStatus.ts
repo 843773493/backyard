@@ -4,7 +4,7 @@ import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
 
 export interface ThreadSystemNotice {
   id: string;
-  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "history-sync" | "execution-sync";
+  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "history-sync" | "execution-sync";
   message: string;
   diagnostic?: string;
   onDismiss?: () => void;
@@ -12,26 +12,36 @@ export interface ThreadSystemNotice {
   hint?: string;
   details?: Record<string, unknown> | null;
   location?: TranscriptNodeKey;
+  recovery?: true;
 }
+
+const RECOVERY_CODES = ["execution_lost", "execution_cancelled", "tool_dispatch_timeout"];
 
 export function threadExecutionNotice(conversation: ConversationView): ThreadSystemNotice | null {
   const historical = conversation.displayMode === "history";
   const failed = historical ? conversation.turnStatus === "failed" || conversation.turnStatus === "timed_out"
     : conversation.messageStream?.streamStatus === "failed";
-  if (!failed) return null;
   const failure = historical ? conversation.turnFailure : conversation.messageStream?.failure;
+  const interrupted = !conversation.pending && (failed || conversation.status === "error") && conversation.events.findLast(event => {
+    if (event.type !== "session_interrupted") return false;
+    const payload = event.raw?.payload ?? event.payload ?? {};
+    return payload.phase === "process_exit" || RECOVERY_CODES.some(code => code === payload.code);
+  });
+  const recovery = !conversation.pending && (Boolean(interrupted) || RECOVERY_CODES.some(code => code === failure?.code));
+  if (!failed && !recovery) return null;
+  const payload = interrupted ? interrupted.raw?.payload ?? interrupted.payload : undefined;
   return {
     id: conversation.turnId ?? conversation.conversationId,
-    kind: "execution", message: failure?.message ?? "", details: failure?.details,
+    kind: "execution", message: failure?.message || (typeof payload?.message === "string" ? payload.message : ""),
+    details: failure?.details, recovery: recovery ? true : undefined,
     location: conversation.turnId ? { source_ref: { kind: "turn", id: conversation.turnId }, slot: "header" } : undefined,
   };
 }
 
 /** 当前提示随最近一次执行状态更新，排队和接收结果未知各自留在原入口。 */
-export function latestThreadExecutionNotice(conversations: readonly ConversationView[], hasNewerHistory: boolean): ThreadSystemNotice | null {
-  const latest = conversations.findLast(item => item.displayMode === "history"
+export function latestThreadExecution(conversations: readonly ConversationView[], hasNewerHistory: boolean): ConversationView | undefined {
+  return conversations.findLast(item => item.displayMode === "history"
     ? !hasNewerHistory : Boolean(item.jobId && item.status !== "queued"));
-  return latest ? threadExecutionNotice(latest) : null;
 }
 
 export interface ThreadStatusInput {

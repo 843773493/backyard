@@ -76,23 +76,6 @@
   color: var(--gateway-accent-foreground);
 }
 
-.gateway-control-actions button.danger-soft {
-  border-color: color-mix(
-    in srgb,
-    var(--bt-status-danger) 42%,
-    var(--gateway-border)
-  );
-  color: var(--bt-status-danger);
-}
-
-.gateway-control-actions button.danger-soft:hover:not(:disabled) {
-  background: color-mix(
-    in srgb,
-    var(--bt-status-danger) 10%,
-    var(--gateway-input)
-  );
-}
-
 .gateway-control-actions button.icon-only {
   width: 33px;
   padding: 0;
@@ -1126,8 +1109,11 @@
   flex-wrap: wrap;
 }
 
-.gateway-settings-content .gateway-runtime-summary > header > h2 {
+.gateway-runtime-summary > header > h2 {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: inherit;
 }
 
 .gateway-runtime-summary > header > .workspace-add-icon-button {

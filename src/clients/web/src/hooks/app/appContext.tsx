@@ -4,8 +4,6 @@ import React, { createContext, useContext } from "react";
 import type { TurnHistoryInclude } from "../../api/session/sessionTurnHistory";
 import type {
   AddManagedGatewayWorkspaceRequest,
-  AddRemoteGatewayConnectionRequest,
-  GatewayRuntimeRestartResult,
   GatewayRuntimeGroupRequest,
   AttachmentRef,
   MessageReplayRequest,
@@ -143,24 +141,10 @@ export interface AppContextType {
     workspaceId: string,
     preferredSessionId?: string | null,
   ) => Promise<void>;
-  refreshGatewayState: () => Promise<void>;
   reconnectGatewayWorkspace: (workspaceId: string) => Promise<void>;
-  safeRestartManagedGatewayWorkspaceBackend: (
-    workspaceId: string,
-    groupRequest?: GatewayRuntimeGroupRequest,
-  ) => Promise<GatewayRuntimeRestartResult>;
-  forceRestartManagedGatewayWorkspaceBackend: (
-    workspaceId: string,
-    groupRequest?: GatewayRuntimeGroupRequest,
-  ) => Promise<GatewayRuntimeRestartResult>;
-  startManagedGatewayWorkspaceBackend: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest) => Promise<void>;
-  stopManagedGatewayWorkspaceBackend: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest) => Promise<void>;
   probeExternalGatewayWorkspace: (workspaceId: string) => Promise<void>;
   addManagedGatewayWorkspace: (
     payload: AddManagedGatewayWorkspaceRequest,
-  ) => Promise<void>;
-  addRemoteGatewayConnection: (
-    payload: AddRemoteGatewayConnectionRequest,
   ) => Promise<void>;
   removeGatewayWorkspace: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest, force?: boolean) => Promise<void>;
   renameGatewayWorkspace: (workspaceId: string, name: string) => Promise<string>;
@@ -212,6 +196,7 @@ type ComposerContextActions = Pick<
 >;
 
 export interface ComposerContextType extends ComposerContextActions {
+  threadWrite?: { reason: string | null; require: () => void; submitReason: string | null; requireSubmit: () => void };
   state: ComposerStateSnapshot;
   getLatestAssistantContent: () => string | null;
   onPickModel?: (request: ModelPickerRequest) => Promise<void>;

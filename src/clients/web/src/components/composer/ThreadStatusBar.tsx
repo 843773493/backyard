@@ -1,7 +1,7 @@
 import React, { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
-import { queuedThreadMessages, threadStatusSyncError, type ThreadStatusInput } from "../../state/threadStatus";
+import { latestThreadExecution, queuedThreadMessages, threadStatusSyncError, type ThreadStatusInput, type ThreadSystemNotice } from "../../state/threadStatus";
 import QueueDetails from "../chat/pending/PendingQueueBar";
 import { ChatItemMenuContext, type ChatItemMenuAction } from "../chat/itemContextMenu";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
@@ -11,21 +11,25 @@ import type { UserQuestionOwner } from "../../api/userQuestions";
 import type { ChildThreadList } from "../../types/backend";
 import ComposerTaskList, { composerTaskStatus, type ComposerTasks } from "./ComposerTaskList";
 import { ThreadSystemNotices, noticeTitle } from "./ThreadSystemNotices";
-import type { ThreadSystemNotice } from "../../state/threadStatus";
 import { observeThreadCompaction } from "../../api/session/sessions";
 import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
 import TooltipButton from "../overlays/TooltipButton";
 import WarmActionDialog from "../overlays/WarmActionDialog";
+import ToolApprovalPanel from "./ToolApprovalPanel";
+import { isLiveConversationView } from "../../state/trace/traceAggregation";
+import { activityKindLabel } from "../chat/turn/activityRenderers";
 import type { SubmissionRecoveryView } from "./MessageSubmissionRecovery";
 
 export interface ThreadStatusBarProps extends ThreadStatusInput {
+  backendBlocked?: boolean;
   queueActions?: Pick<React.ComponentProps<typeof QueueDetails>, "onRemove" | "onChangePolicy" | "onReorder"> & { onClear: () => Promise<void> };
   queueEditAction?: React.ComponentProps<typeof QueueDetails>["editAction"];
   submission?: Pick<SubmissionRecoveryView, "rows" | "attention" | "feedback">;
   tasks?: ComposerTasks;
   teams?: { items: Pick<ChildThreadList["teams"][number], "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   threadOwner?: UserQuestionOwner;
+  mcpAuthorizationHref?: string;
   historySync?: { error: string | null; onRetry: () => void; cached?: boolean };
   onFocusComposer?: () => void;
   onRetrySync?: () => void;
@@ -34,7 +38,7 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   };
 }
 
-type Section = "tasks" | "queue" | "questions" | "teams" | "system";
+type Section = "tasks" | "queue" | "questions" | "teams" | "system" | "approval" | "mcp-authorization";
 
 interface StatusItem {
   id: Section;
@@ -47,7 +51,10 @@ interface StatusItem {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions, queueEditAction, submission, tasks, teams, threadOwner, historySync, systemNotices, onFocusComposer, onRetrySync, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, submission, tasks, teams, threadOwner, mcpAuthorizationHref, historySync, systemNotices, onFocusComposer, onRetrySync, backendBlocked, ...input }: ThreadStatusBarProps) {
+  const queueActions = backendBlocked ? undefined : queue;
+  const backendBlockedRef = useRef(backendBlocked);
+  backendBlockedRef.current = backendBlocked;
   const queued = queuedThreadMessages(input.conversations);
   const report = useContext(ComposerDiagnosticsContext);
   const showMenu = useContext(ChatItemMenuContext);
@@ -56,7 +63,8 @@ export default function ThreadStatusBar({ queueActions, queueEditAction, submiss
   const [presentation, setPresentation] = useState<{
     ids: Section[]; open?: Section; selected?: ThreadSystemNotice; dismissed: ReadonlySet<string>;
   }>({ ids: [], dismissed: new Set() });
-  const questions = useUserQuestions(threadOwner, presentation.open === "questions", report);
+  const questions = useUserQuestions(backendBlocked ? undefined : threadOwner, presentation.open === "questions", report);
+  useEffect(() => { if (backendBlocked) setConfirmQuestions(false); }, [backendBlocked]);
   const { port, workspaceKey, sessionId, threadId } = threadOwner ?? {};
   const [compactionSnapshot, setCompactionSnapshot] = useState<{
     workspaceKey: string; status: ThreadCompactionStatusDTO;
@@ -93,6 +101,15 @@ export default function ThreadStatusBar({ queueActions, queueEditAction, submiss
     else onFocusComposer?.();
   };
   const sources = [...(systemNotices?.notices ?? [])];
+  const latest = latestThreadExecution(input.conversations, Boolean(input.timeline?.hasAfter));
+  for (const activity of latest?.messageStream?.activities ?? []) {
+    // 压缩由上面的 Thread 状态快照负责，不为同一个错误建立第二条提示。
+    if (activity.kind === "context.compaction" || (activity.status !== "failed" && activity.status !== "unknown")) continue;
+    sources.push({ id: `activity:${latest?.jobId}:${activity.activity_id}`, kind: "activity",
+      message: activity.summary ?? activity.detail_error ?? t("chat.activity.noResult"),
+      hint: `${activityKindLabel(activity.kind)} · ${t(activity.status === "failed" ? "chat.activity.failed" : "chat.activity.unknown")}` });
+  }
+
   if (compaction?.status === "failed") sources.push({
     id: `compaction:${compaction.task_id}`, kind: "compaction", message: compaction.error ?? "",
   });
@@ -130,14 +147,33 @@ export default function ThreadStatusBar({ queueActions, queueEditAction, submiss
     } : undefined,
     content: <ThreadSystemNotices notices={notices} onLocate={systemNotices?.onLocate}
       onPickModel={systemNotices?.onPickModel} onInspectContext={systemNotices?.onInspectContext}
-      onRefreshExecution={systemNotices?.onRefreshExecution} onDismiss={id => dismiss([id])} />,
+      onRefreshExecution={systemNotices?.onRefreshExecution} onDismiss={id => dismiss([id])}
+      retryExecution={backendBlocked ? undefined : systemNotices?.retryExecution} />,
   });
   if (tasks && (tasks.items.length || tasks.error)) items.push({
     id: "tasks", icon: "codicon-checklist", attention: Boolean(tasks.error),
     label: tasks.items.length ? t("composer.tasks.count", formatNumber(tasks.items.length)) : t("thread.status.tasks"),
     hint: [tasks.error ? t("thread.status.tasksFailed") : tasks.items.length === 1 ? composerTaskStatus(tasks.items[0]) : "", t("thread.status.tasksHint")].filter(Boolean).join("\n"),
-    action: { id: "manageTasks", label: t("composer.tasks.manage"), tooltip: t("thread.status.manageTasksHint"), run: tasks.onManage },
-    content: <ComposerTaskList {...tasks} />,
+    action: backendBlocked ? undefined : { id: "manageTasks", label: t("composer.tasks.manage"), tooltip: t("thread.status.manageTasksHint"), run: tasks.onManage },
+    content: <ComposerTaskList {...tasks} disabled={backendBlocked} />,
+  });
+  // 等待事件和恢复快照是唯一入口；空闲 Thread 不读取审批。
+  const approvalWaits = !input.active ? [] : input.conversations.flatMap(conversation =>
+    conversation.sessionId === sessionId && conversation.threadId === threadId
+      && isLiveConversationView(conversation) && conversation.status === "running"
+      ? (conversation.messageStream?.activities ?? [])
+        .filter(activity => activity.kind === "approval.wait" && (activity.status === "running" || activity.status === "waiting"))
+        .map(activity => [conversation.jobId, activity.activity_id])
+      : []);
+  if (approvalWaits.length && port !== undefined && workspaceKey && sessionId && threadId) items.push({
+    id: "approval", label: t("thread.status.approval"), hint: t("chat.approval.panel"), icon: "codicon-shield", attention: true,
+    content: <ToolApprovalPanel key={JSON.stringify([port, workspaceKey, sessionId, threadId, approvalWaits])}
+      apiPort={port} workspaceId={workspaceKey} sessionId={sessionId} threadId={threadId} disabled={backendBlocked} />,
+  });
+  if (mcpAuthorizationHref && !backendBlocked) items.push({
+    id: "mcp-authorization", label: t("thread.status.mcpAuthorization"), icon: "codicon-key", attention: true,
+    content: <a className="thread-status-link" target="_blank" rel="noopener noreferrer"
+      href={mcpAuthorizationHref}>{t("thread.status.openMcpAuthorization")}</a>,
   });
   const recoveryCount = submission?.rows.length ?? 0;
   if (queued.length || recoveryCount) {
@@ -201,9 +237,11 @@ export default function ThreadStatusBar({ queueActions, queueEditAction, submiss
   if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))
     || selected !== presentation.selected || dismissed.length !== presentation.dismissed.size) {
     const added = ids.filter(id => !presentation.ids.includes(id));
+    const suggested = added.includes("approval") ? "approval"
+      : !presentation.open && added.includes("queue") ? "queue" : undefined;
     const open = reveal && ids.includes("system") ? "system"
       : presentation.open && ids.includes(presentation.open) ? presentation.open
-        : !presentation.open && added.includes("queue") ? "queue" : undefined;
+        : suggested;
     setPresentation({ ids: [...presentation.ids.filter(id => ids.includes(id)), ...added], open, selected,
       dismissed: new Set(reveal ? dismissed.filter(id => id !== selected.id) : dismissed) });
   }
@@ -232,7 +270,10 @@ export default function ThreadStatusBar({ queueActions, queueEditAction, submiss
     if (!showMenu || !item.action || event.defaultPrevented) return;
     event.preventDefault();
     event.stopPropagation();
-    showMenu({ source: event.currentTarget, actions: [item.action], anchor: pointer && "clientX" in event
+    const action = item.action;
+    showMenu({ source: event.currentTarget, actions: [{ ...action, run: () => {
+      if (!backendBlockedRef.current || item.id === "system") return action.run();
+    } }], anchor: pointer && "clientX" in event
       ? { x: event.clientX, y: event.clientY } : event.currentTarget });
   };
   return <div className="thread-status-region" data-testid="thread-status" aria-label={t("thread.status.label")}
@@ -277,7 +318,7 @@ export default function ThreadStatusBar({ queueActions, queueEditAction, submiss
       </div>
       <span className="thread-status-announcement" role="status">{noticeSummary || orderedItems.map(item => item.label).join(" · ")}</span>
     </div>
-    {confirmQuestions ? <WarmActionDialog open title={t("composer.questions.clear")} description={t("thread.status.clearQuestionsConfirm")}
+    {!backendBlocked && confirmQuestions ? <WarmActionDialog open title={t("composer.questions.clear")} description={t("thread.status.clearQuestionsConfirm")}
       confirmText={t("composer.questions.clear")} danger onClose={() => setConfirmQuestions(false)}
       onConfirm={async () => {
         const source = triggers.current.questions;

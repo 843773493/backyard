@@ -17,6 +17,7 @@ import type {
   PendingRequestList,
   Session,
 } from "../../types/backend";
+import type { RequireThreadAction } from "../session/useThreadActionAvailability";
 import type { SetAppState } from "../contentViewLoaderTypes";
 
 
@@ -26,6 +27,7 @@ export function usePendingRequestActions({
   currentThreadId,
   currentSessionGatewayWorkspaceId,
   currentSessionCacheKey,
+  requireThreadAction,
   setState,
 }: {
   apiPort: number;
@@ -33,11 +35,13 @@ export function usePendingRequestActions({
   currentThreadId?: string;
   currentSessionGatewayWorkspaceId: string | null;
   currentSessionCacheKey: string | null;
+  requireThreadAction?: RequireThreadAction;
   setState: SetAppState;
 }) {
   const orderRequest = useRef<AbortController | null>(null);
   useEffect(() => () => orderRequest.current?.abort(), [currentSessionCacheKey, currentThreadId]);
   const requireTarget = useCallback(() => {
+    requireThreadAction?.("write");
     if (!currentSession) {
       throw new Error("当前没有可操作的会话");
     }
@@ -54,6 +58,7 @@ export function usePendingRequestActions({
     currentThreadId,
     currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
+    requireThreadAction,
   ]);
 
   const replaceSnapshot = useCallback((

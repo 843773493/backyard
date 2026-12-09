@@ -481,8 +481,9 @@ describe("发送消息状态更新", () => {
     await expect(replay).rejects.toMatchObject({ status: 409, path: REPLAY_PATH });
     expect(errorDiagnostic(await replay.catch(error => error))).toContain("HTTP: 409");
 
-    // 轮次回放失败会改动后端历史投影，必须触发一次历史 bootstrap 重载。
+    // 是否改变历史只能由权威 bootstrap 判断，失败本身不能先卸载编辑窗口。
     expect(mounted.state().sessionHistoryReloadNonce).toBe(1);
+    expect(mounted.state().sessionHistoryReconcileNonce).toBe(mounted.state().sessionHistoryReloadNonce);
     expect(mounted.state().status).toBe("轮次操作失败: 上下文窗口已失效");
     // 此错误属于单次轮次操作，不能写入工作区初始化失败通道并替换整个聊天区。
     expect(mounted.state().error).toBeNull();
@@ -602,6 +603,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     switchedSession: Session;
     switchedWorkspaceId?: string;
     initialState?: AppState;
+    requireThreadAction?: Parameters<typeof useSessionRunActions>[0]["requireThreadAction"];
   }): {
     mirror: { current: () => AppState };
     actions: ReturnType<typeof useSessionRunActions>;
@@ -619,6 +621,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
         apiPort: 8014,
         currentSession: options.startedSession,
         threadSelection: mirror.current().threadSelection,
+        requireThreadAction: options.requireThreadAction,
         activeGatewayWorkspaceId: startedWorkspaceId,
         currentSessionGatewayWorkspaceId: startedWorkspaceId,
         currentSessionCacheKey: sessionScopeKey(
@@ -651,6 +654,19 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
       },
     };
   }
+
+  test("直接调用运行动作时仍须检查当前 Thread 准入，不建立提交或访问后端", async () => {
+    const { actions, mirror } = mountWithSessionSwitch({
+      startedSession: session(),
+      switchedSession: otherSession(),
+      requireThreadAction: () => { throw new Error("Thread 观察已断开"); },
+    });
+    const before = mirror.current();
+    await expect(actions.sendMessage("需要明确提交")).rejects.toThrow("Thread 观察已断开");
+    await expect(actions.replayTurn("old-message", "regenerate", "旧正文")).rejects.toThrow("Thread 观察已断开");
+    await expect(actions.clearPendingRequests()).rejects.toThrow("Thread 观察已断开");
+    expect(mirror.current()).toBe(before);
+  });
 
   test("发送失败回填不得把上一个会话的失败文案写进新会话状态栏", async () => {
     const started = session();

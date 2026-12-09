@@ -10,7 +10,7 @@ type InputProps = ComponentPropsWithoutRef<"textarea"> & { "data-testid"?: strin
 
 export default function ComposerInput({
   input, inputRef, attachments, onAttachFiles, selection, attachButtonId, agentButtonId,
-  beforeInput, afterInput, toolbarLeft, actions, hidden,
+  beforeInput, afterInput, toolbarLeft, actions, hidden, backendBlocked,
 }: {
   input: InputProps;
   inputRef?: RefObject<HTMLTextAreaElement>;
@@ -24,11 +24,12 @@ export default function ComposerInput({
   toolbarLeft?: ReactNode;
   actions: ReactNode;
   hidden?: boolean;
+  backendBlocked?: boolean;
 }) {
   const localInputRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = inputRef ?? localInputRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const disabled = Boolean(input.disabled || input.readOnly);
+  const disabled = Boolean(input.disabled || input.readOnly || backendBlocked);
   const attachLabel = t("composer.attach");
 
   useLayoutEffect(() => {
@@ -79,7 +80,7 @@ export default function ComposerInput({
             onChange={event => {
               const files = Array.from(event.target.files ?? []);
               event.target.value = "";
-              if (files.length) onAttachFiles(files);
+              if (!disabled && files.length) onAttachFiles(files);
             }} />
           <TooltipButton id={attachButtonId} type="button" className="composer-icon-button sessions-chat-attach-button"
             aria-label={attachLabel} tooltip={attachLabel} disabled={disabled} onClick={() => fileInputRef.current?.click()}>

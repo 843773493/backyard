@@ -32,6 +32,7 @@ import { errorMessage } from "../../utils/errorMessage";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import type { useSessionLifecycleActions } from "./useSessionLifecycleActions";
+import type { RequireThreadAction } from "./useThreadActionAvailability";
 import { usePendingRequestActions } from "../runtime/usePendingRequestActions";
 
 function isCurrentSessionOwner(
@@ -63,6 +64,7 @@ export function useSessionRunActions({
   setState,
   refreshAgentStateSnapshot,
   createSession,
+  requireThreadAction,
 }: {
   apiPort: number;
   currentSession: Session | null;
@@ -76,6 +78,7 @@ export function useSessionRunActions({
   contentView: ConversationContentView;
   setState: SetAppState;
   refreshAgentStateSnapshot: (sessionId: string) => Promise<void>;
+  requireThreadAction?: RequireThreadAction;
   createSession: ReturnType<typeof useSessionLifecycleActions>["createSession"];
 }) {
   const pendingRequestActions = usePendingRequestActions({
@@ -84,6 +87,7 @@ export function useSessionRunActions({
     currentThreadId,
     currentSessionGatewayWorkspaceId,
     currentSessionCacheKey,
+    requireThreadAction,
     setState,
   });
   const submissionThread = currentThreadId ?? currentSession?.thread_id;
@@ -174,7 +178,7 @@ export function useSessionRunActions({
       let selection: ThreadSelectionDTO | null | undefined;
       if (currentSession) {
         activeSession = currentSession;
-        selection = threadSelection;
+        selection = requireThreadAction?.("submit") ?? threadSelection;
       } else {
         if (pendingCreation.current?.workspace !== activeSessionGatewayWorkspaceId) {
           pendingCreation.current = { workspace: activeSessionGatewayWorkspaceId, key: crypto.randomUUID() };
@@ -267,6 +271,7 @@ export function useSessionRunActions({
           pendingSubmissionId,
           selection.revision,
           skillRefs,
+          requireThreadAction && (() => { requireThreadAction("submit"); }),
         );
         if (currentThreadId !== undefined && accepted.thread_id !== targetThreadId) throw new Error("消息接受结果的 Thread 归属不一致");
       } catch (error) {
@@ -338,11 +343,13 @@ export function useSessionRunActions({
       currentSessionGatewayWorkspaceId,
       createSession,
       defaultGatewayWorkspaceId,
+      requireThreadAction,
       setState,
     ],
   );
 
   const compactSession = useCallback(async (): Promise<SessionCompactResult> => {
+    requireThreadAction?.("write");
     const session = currentSession;
     if (!session) {
       throw new Error("当前没有可压缩上下文的会话");
@@ -418,6 +425,7 @@ export function useSessionRunActions({
     currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
     refreshAgentStateSnapshot,
+    requireThreadAction,
     setState,
   ]);
 
@@ -433,6 +441,7 @@ export function useSessionRunActions({
     if (!session) {
       throw new Error("当前没有可操作的会话");
     }
+    const selection = requireThreadAction?.("submit") ?? threadSelection;
     const workspaceId = currentSessionGatewayWorkspaceId;
     const sessionCacheKey = currentSessionCacheKey ?? session.session_id;
     setState((prev) => ({
@@ -447,7 +456,7 @@ export function useSessionRunActions({
     try {
       // TODO: 回放 API 当前只支持主线程，接通精确 Thread 合同后移除此限制。
       if (currentThreadId && currentThreadId !== session.thread_id) throw new Error("子线程轮次回放尚未接入");
-      if (!threadSelection || threadSelection.thread_id !== session.thread_id) throw new Error("回放前需确认主 Thread 的选择");
+      if (!selection || selection.thread_id !== session.thread_id) throw new Error("回放前需确认主 Thread 的选择");
       const accepted = await apiReplayMessageTurn(
         apiPort,
         session.session_id,
@@ -460,7 +469,7 @@ export function useSessionRunActions({
             : undefined,
           skill_selection: action === "edit_and_continue" && skillRefs !== undefined ? { skill_refs: skillRefs } : undefined,
           acknowledge_context_only: true,
-          selection_revision: threadSelection.revision,
+          selection_revision: selection.revision,
         },
         workspaceId,
       );
@@ -529,19 +538,11 @@ export function useSessionRunActions({
       const message = errorMessage(error);
       // 轮次回放失败只是当前会话的一次动作失败，不属于「工作区初始化失败」；
       // 只写 status，绝不能写 error —— 那是初始化失败出口的专属状态。
-      // 这里也不做待处理队列重取：与 sendMessage 不同，replay
-      // 没有任何乐观的本地 pending/运行态可失配——乐观回放态只在 apiReplayMessageTurn
-      // 成功后才写入，失败发生在请求阶段时前端从未改动队列或 activeJob。后端 replay
-      // 是「移除目标消息之后上下文 + 新建替换消息 + 创建新 Job」的多步非原子流程，
-      // 中途失败可能已留下半更新（例如替换消息 message_service.create 已提交、
-      // checkpoint 回退或相关 Job 因对账被标失败，详见 app/services/business/
-      // session_turn_replay_service.py），因此这里不做「一次性多余探测」，避免空快照
-      // 结果误覆盖后端真值；而是触发一次历史 bootstrap（sessionHistoryReloadNonce）
-      // 让权威历史接管收敛。若将来 replay 引入乐观态，必须改为后端权威校准而非此处
-      // 的一次探测。
+      // 未收到接受回执，继续由历史 owner 校准。若权威窗口未变，不卸载仍打开的编辑框。
       setState((prev) => ({
         ...prev,
         sessionHistoryReloadNonce: prev.sessionHistoryReloadNonce + 1,
+        sessionHistoryReconcileNonce: prev.sessionHistoryReloadNonce + 1,
         // 历史 bootstrap 属于会话作用域，必须触发；失败文案属于当前会话事实，
         // 会话已切走时不得写进新会话状态栏。
         ...(isCurrentSessionOwner(prev, session.session_id, workspaceId)
@@ -557,6 +558,7 @@ export function useSessionRunActions({
     threadSelection,
     currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
+    requireThreadAction,
     setState,
   ]);
 

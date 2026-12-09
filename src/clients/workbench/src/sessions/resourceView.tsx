@@ -89,13 +89,13 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
   const filePreviewVisible = tab === 'files' && filePreview.visible;
   const threadsVisible = visible && tab === 'threads';
   const selection = state.threadSelection;
-  const sessionArchived = Boolean(selection?.session_archived_at);
+  const sessionArchived = runtime.availability.archived === "session";
   const showDirectory = archiveScope || sessionArchived;
   const { filter, setFilter, query } = useArchiveFilter();
   const readArchive = useCallback((cursor: string | undefined, signal: AbortSignal) =>
     listThreadDirectory(0, owner.workspaceKey, owner.sessionId, { scope: archiveScope ? 'archived' : 'all', query, cursor, signal }),
     [owner.workspaceKey, owner.sessionId, archiveScope, query]);
-  const archive = useArchivePage(threadsVisible && showDirectory && runtime.archiveConfirmed,
+  const archive = useArchivePage(threadsVisible && showDirectory && runtime.availability.connection === null,
     `${selection?.session_node_revision}:${selection?.thread_catalog_revision}`, readArchive);
   const { setArchived } = runtime;
   const archiveButton = <div className="child-thread-team-actions">
@@ -217,7 +217,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
             <div className="child-thread-row">
               <ChildThreadRowButton type="button" className="child-thread-main button-with-icon" title={row.thread_id}
                 aria-current={row.thread_id === owner.threadId ? 'page' : undefined} onClick={() => openThread(row.thread_id, row.title)}
-                actions={!sessionArchived && row.archived_at ? () => [{
+                actions={runtime.availability.childArchive === null && row.archived_at ? () => [{
                   id: 'restoreThread', label: t('thread.archive.restoreThread'), tooltip: t('thread.archive.restoreThread'), run: () => setArchived(row.thread_id, false),
                 }] : undefined}>
                 <span className={`child-thread-icon codicon ${row.archived_at ? 'codicon-archive' : 'codicon-git-branch'}`} aria-hidden="true" />
@@ -229,7 +229,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, activ
         </div>
         {archive.cursor ? <button type="button" disabled={archive.loading} onClick={() => void archive.read(archive.cursor)}>{t('thread.archive.more')}</button> : null}
       </section> : <ChildThreadPanel {...children} archiveButton={archiveButton}
-        onArchiveThread={runtime.archiveConfirmed ? threadId => setArchived(threadId, true) : undefined} sessionId={owner.sessionId}
+        onArchiveThread={runtime.availability.childArchive === null ? threadId => setArchived(threadId, true) : undefined} sessionId={owner.sessionId}
         teamFilter={teamFilter} onTeamFilterChange={onTeamFilterChange}
         onCreateTeam={async name => {
           try {

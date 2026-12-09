@@ -76,7 +76,6 @@ function ChatTurn({
           conversation={conversation}
           workspaceId={workspaceId}
           showRawDetails={showRawDetails}
-          actions={actions}
           onLoadTurnDetails={onLoadTurnDetails}
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}

@@ -2,8 +2,8 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import { onGatewayTokenInvalidated } from '../../../api/http';
 import { listGatewayManagementTargets, watchGatewayManagementTargets, updateRemoteGatewayConnection,
-  reconnectRemoteGatewayConnection, removeRemoteGatewayConnection } from '../../../gatewayApi';
-import type { AddRemoteGatewayConnectionRequest, GatewayWorkspace } from '../../../types/backend';
+  addRemoteGatewayConnection, reconnectRemoteGatewayConnection, removeRemoteGatewayConnection } from '../../../gatewayApi';
+import type { AddRemoteGatewayConnectionRequest, GatewayWorkspace, GatewayWorkspaceList } from '../../../types/backend';
 import type { GatewayManagementDirectoryDTO } from '../../../types/protocol_generated/boxteam/gateway/v2/public';
 import { errorDiagnostic, errorMessage } from '../../../utils/errorMessage';
 import { failureSummary } from '../../../../../shared/core/failurePresentation';
@@ -16,15 +16,15 @@ interface GatewayConnectionsPanelProps {
   apiPort: number; gatewayId: string; workspaces: GatewayWorkspace[]; revision: number;
   reveal?: { id: string };
   adding: boolean; onCloseAdd: () => void;
-  onAddRemoteGatewayConnection: (payload: AddRemoteGatewayConnectionRequest) => Promise<void>;
-  onRefresh: () => Promise<void>; onRemoteGatewayReconnected: (id: string) => void;
+  mutateWorkspaceDirectory: (operation: () => Promise<GatewayWorkspaceList>, signal: AbortSignal, replaceMissingActive?: boolean) => Promise<void>;
+  refreshWorkspaceDirectory: () => Promise<void>; onRemoteGatewayReconnected: (id: string) => void;
   onOpenConfiguration: () => Promise<void>; onOpenLogs: (id: string) => void;
   onShowActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
 }
 
 /** 编辑草稿属于当前 Pane；业务目录只消费原 registry 的完整快照。 */
 export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces, revision, reveal, adding, onCloseAdd,
-  onAddRemoteGatewayConnection, onRefresh, onRemoteGatewayReconnected, onOpenConfiguration, onOpenLogs, onShowActions,
+  mutateWorkspaceDirectory, refreshWorkspaceDirectory, onRemoteGatewayReconnected, onOpenConfiguration, onOpenLogs, onShowActions,
 }: GatewayConnectionsPanelProps) {
   const confirm = useWarmConfirm(), diagnostics = useContext(ComposerDiagnosticsContext);
   const [directory, setDirectory] = useState<GatewayManagementDirectoryDTO>();
@@ -73,30 +73,29 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
   const connectionId = target?.gateway_connection_id ?? (editing ? selected : undefined);
   const members = connectionId ? workspaces.filter(item => item.remote_gateways.some(remote => remote.gateway_connection_id === connectionId)) : [];
   const navigate = (id: string) => { onCloseAdd(); setEditing(false); setSelected(id); setCompactDetail(true); setError(undefined); };
-  const run = async (operation: () => Promise<unknown>) => {
+  const run = async (operation: (signal: AbortSignal) => Promise<unknown>) => {
     if (!scope || scope.signal.aborted || busy) return;
     setBusy(true); setError(undefined);
     let failure: string | undefined;
-    try { await operation(); } catch (cause) {
+    try { await operation(scope.signal); } catch (cause) {
       failure = errorMessage(cause); diagnostics(errorDiagnostic(cause));
       // 写入失败才补读目录；成功结果由响应和原 registry 事件更新。
       try { await load(); } catch (readError) { failure += `\n${errorMessage(readError)}`; diagnostics(errorDiagnostic(readError)); }
     }
-    if (scope.signal.aborted) return;
-    try { await onRefresh(); } catch (cause) {
-      const detail = t('gateway.workspace.readGatewayWorkspaceListFailed', errorMessage(cause));
-      failure = failure ? `${failure}\n${detail}` : detail; diagnostics(errorDiagnostic(cause));
-    }
     if (!scope.signal.aborted) { if (failure) setError(failure); setBusy(false); }
   };
-  const reconnect = () => void run(async () => {
-    await reconnectRemoteGatewayConnection(apiPort, connectionId!); onRemoteGatewayReconnected(connectionId!);
+  const reconnect = () => void run(async signal => {
+    await mutateWorkspaceDirectory(() => reconnectRemoteGatewayConnection(apiPort, connectionId!), signal);
+    if (!signal.aborted) onRemoteGatewayReconnected(connectionId!);
   });
   const remove = async () => {
     if (!target || !connectionId) return;
     const accepted = await confirm({ title: t('gateway.connections.removeTitle'), message: t('gateway.connections.removeDetail', target.name, target.gateway_id),
       confirmText: t('gateway.connections.remove'), danger: true });
-    if (accepted && scope && !scope.signal.aborted) await run(async () => { await removeRemoteGatewayConnection(apiPort, connectionId); setSelected(undefined); setCompactDetail(false); });
+    if (accepted && scope && !scope.signal.aborted) await run(async () => {
+      await mutateWorkspaceDirectory(() => removeRemoteGatewayConnection(apiPort, connectionId), scope.signal, true);
+      if (!scope.signal.aborted) { setSelected(undefined); setCompactDetail(false); }
+    });
   };
   const save = async (name: string, connection: AddRemoteGatewayConnectionRequest | undefined, expectedRevision?: string) => {
     if (!scope || scope.signal.aborted) return;
@@ -104,7 +103,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
     try {
       if (adding) {
         if (!connection) throw new Error(t('gateway.connection.selectSshConnection'));
-        await onAddRemoteGatewayConnection({ ...connection, name });
+        await mutateWorkspaceDirectory(() => addRemoteGatewayConnection(apiPort, { ...connection, name }), scope.signal);
         if (!scope.signal.aborted) { onCloseAdd(); setCompactDetail(false); }
       } else {
         if (!connectionId || !expectedRevision) throw new Error(t('gateway.connections.ownerUnavailable'));
@@ -113,7 +112,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
         accept(result); setEditing(false);
         if (connection) {
           onRemoteGatewayReconnected(connectionId);
-          try { await onRefresh(); } catch (cause) {
+          try { await refreshWorkspaceDirectory(); } catch (cause) {
             if (!scope.signal.aborted) { setError(t('gateway.workspace.remoteGatewayConnectedButSyncFailed', errorMessage(cause))); diagnostics(errorDiagnostic(cause)); }
           }
         }
@@ -131,9 +130,12 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
     ];
     if (target?.source_owner === 'manual') actions.push({ id: 'remove', label: t('gateway.connections.remove'), enabled: !busy, run: () => void remove() });
     if (target?.source_owner === 'manual') actions.unshift({ id: 'enabled', label: t(target.enabled ? 'gateway.connections.disable' : 'gateway.connections.enable'), enabled: !busy,
-      run: () => void run(async () => {
-        accept(await updateRemoteGatewayConnection(apiPort, connectionId!, { name: target.name, expected_revision: target.configuration_revision!, enabled: !target.enabled, connection: undefined }));
+      run: () => void run(async signal => {
+        const result = await updateRemoteGatewayConnection(apiPort, connectionId!, { name: target.name, expected_revision: target.configuration_revision!, enabled: !target.enabled, connection: undefined });
+        if (signal.aborted) return;
+        accept(result);
         if (!target.enabled) onRemoteGatewayReconnected(connectionId!);
+        await refreshWorkspaceDirectory();
       }) });
     onShowActions(anchor, actions);
   };

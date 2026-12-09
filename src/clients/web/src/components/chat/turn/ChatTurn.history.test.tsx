@@ -57,6 +57,9 @@ describe("ChatTurn 历史的三层过程", () => {
     const body = renderer.root.findByProps({className: "chat-thinking-body"});
     const bubble = body.findByProps({"data-chat-item-id": itemId});
     expect(bubble.findByType("mark").children).toEqual(["😀"]);
+    expect(bubble.findAllByProps({ role: "status" })).toHaveLength(0);
+    expect(bubble.findAllByProps({ role: "img" }).some(node =>
+      node.props["aria-label"] === "补充输入：已加入请求")).toBe(true);
     const groups = body.findAllByProps({className: "chat-activity-group"});
     expect(groups).toHaveLength(2);
     expect(renderer.root.findAllByType("mark")).toHaveLength(1);

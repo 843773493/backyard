@@ -41,6 +41,7 @@ from tests.support.processes.workspace import (
 FINAL_RESPONSE = (
     "浏览器 SSE 工具调用已完成。\n\n"
     "[查看说明](<README.md#L2>) · [交付报告](<交付 报告.bin>)"
+    "\n\n```sh\necho BoxTeam\n```"
 )
 
 

@@ -9,19 +9,28 @@ export type SupplementalInput = NonNullable<ConversationView["supplementalInputs
 export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] }
   | { kind: "response"; id: string; item: TimelineItem }
   | { kind: "supplemental"; id: string; input: SupplementalInput };
-export type HistoricalBoundaryStatus = { kind: "user-interrupted" | "cancelled" | "turn-failed" | "turn-timed-out"; role: "status" | "alert"; className: string; icon: string; title: string; detail?: string };
+export type TurnBoundaryStatus = { kind: string; icon: string; title: string; detail?: string; role?: "alert" };
 
-export function historicalBoundaryStatus(conversation: ConversationView): HistoricalBoundaryStatus | null {
-  if (conversation.displayMode !== "history") return null;
-  const responseItems = conversation.responseItems ?? [];
-  const userInterrupted = responseItems.some((part) => part.partial === true && part.completion_reason === "user_interrupt");
-  if (userInterrupted) return { kind: "user-interrupted", role: "status", className: "chat-inline-cancelled", icon: "codicon-debug-stop", title: t("chat.status.interrupted"), detail: t("chat.status.contentKept") };
-  if (conversation.turnStatus === "cancelled") return { kind: "cancelled", role: "status", className: "chat-inline-cancelled", icon: "codicon-debug-stop", title: t("chat.status.cancelled"), detail: t("chat.status.contentKept") };
-
-  // 工具 attempt 的失败留在对应工具行；整轮状态只取权威终态。
-  if (conversation.turnStatus === "failed") return { kind: "turn-failed", role: "alert", className: "chat-inline-error chat-inline-tool-status bt-error-notice", icon: "codicon-error", title: t("chat.status.turnFailed"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
-  if (conversation.turnStatus === "timed_out") return { kind: "turn-timed-out", role: "alert", className: "chat-inline-error chat-inline-tool-status bt-error-notice", icon: "codicon-watch", title: t("chat.status.timedOut"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
-  return null;
+export function turnBoundaryStatus(conversation: ConversationView): TurnBoundaryStatus | null {
+  const historical = conversation.displayMode === "history";
+  const stream = conversation.messageStream;
+  const interrupted = historical
+    ? conversation.responseItems?.some(part => part.partial === true && part.completion_reason === "user_interrupt")
+    : stream?.streamStatus === "interrupted";
+  if (interrupted) return { kind: "user-interrupted", icon: "codicon-debug-stop", title: t("chat.status.interrupted") };
+  if (conversation.turnStatus === "cancelled") return { kind: "cancelled", icon: "codicon-debug-stop", title: t("chat.status.cancelled") };
+  // 工具 attempt 的失败留在工具行；整轮状态只取权威终态。
+  const failure = historical ? conversation.turnFailure : stream?.failure;
+  if (conversation.turnStatus === "timed_out" || failure?.code === "job_timeout") {
+    return { kind: "turn-timed-out", icon: "codicon-watch", title: t("chat.status.timedOut"),
+      detail: failure?.message ?? t("chat.status.noDetails"), role: "alert" };
+  }
+  if (conversation.turnStatus !== "failed" && (historical || stream?.streamStatus !== "failed")) return null;
+  const title = failure?.code === "execution_lost" ? "chat.status.lost"
+    : failure?.code === "tool_dispatch_timeout" ? "chat.status.dispatchTimeout"
+      : failure?.code === "execution_cancelled" ? "chat.status.internalCancel" : "chat.status.turnFailed";
+  return { kind: "turn-failed", icon: "codicon-error", title: t(title),
+    detail: failure?.message ?? t(historical ? "chat.status.noDetails" : "chat.status.noFailureDetail"), role: "alert" };
 }
 
 export function responseItemsForConversation(conversation: ConversationView): TimelineItem[] {

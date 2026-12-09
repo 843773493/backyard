@@ -224,7 +224,7 @@ async def section8_product_nodes(
     context = section8_context
     selected = section8_selection_contract["selected"]
     assert isinstance(selected, list)
-    transcript_focus = set(selected) <= {"basic_chat", "message_stream_after20"}
+    transcript_focus = set(selected) <= {"basic_chat", "message_stream_after20", "execution_recovery_notice"}
     context.artifacts_dir.mkdir(parents=True, exist_ok=True)
     phase_path = section8_context.artifacts_dir / "basic-chat-tool-loop-phases.log"
     with phase_path.open("a") as phase_output:

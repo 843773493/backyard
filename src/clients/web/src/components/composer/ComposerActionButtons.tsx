@@ -26,10 +26,11 @@ const CONTROL_DECORATION = {
 export default function ComposerActionButtons({
   hasContent, sendBlocked, slashSubmitLabel, hasActiveJob, stopPending, pausing, canResume,
   controlReady, defaultStopAction, onSetDefaultStopAction, onControl, onRefreshControl,
-  defaultEnterAction, onSetDefaultEnterAction, ordinaryDelivery, onSetOrdinaryDelivery, onSend, onSupplement,
+  defaultEnterAction, onSetDefaultEnterAction, ordinaryDelivery, onSetOrdinaryDelivery, onSend, onSupplement, backendBlocked,
 }: {
   hasContent: boolean;
   sendBlocked: boolean;
+  backendBlocked?: boolean;
   slashSubmitLabel?: string;
   hasActiveJob: boolean;
   stopPending: boolean;
@@ -51,16 +52,16 @@ export default function ComposerActionButtons({
   const [menuOpen, setMenuOpen] = useState(false);
   const controlDisabled = !controlReady || stopPending;
   const canSend = hasContent && !sendBlocked;
-  const busy = stopPending || pausing;
-  const action = canResume && !pausing ? "resume" : hasActiveJob ? defaultStopAction : "send";
+  const busy = !backendBlocked && (stopPending || pausing);
+  const action = backendBlocked ? "send" : canResume && !pausing ? "resume" : hasActiveJob ? defaultStopAction : "send";
   const sendLabel = slashSubmitLabel ?? t("composer.actions.send");
   const passiveDelivery = ordinaryDelivery === "after_execution_interrupt";
   const label = busy ? t(pausing ? "composer.execution.pausing" : "composer.execution.applying")
     : action === "send" ? hasContent ? sendLabel : t("composer.actions.emptySend")
       : t(`composer.execution.${action}`);
-  const primaryEnabled = !busy && (action === "send" ? canSend : !controlDisabled);
+  const primaryEnabled = !backendBlocked && !busy && (action === "send" ? canSend : !controlDisabled);
   const hasExecutionMenu = Boolean(onSetDefaultStopAction || hasActiveJob || canResume);
-  const menuAvailable = Boolean(showMenu && (hasExecutionMenu || hasContent));
+  const menuAvailable = !backendBlocked && Boolean(showMenu && (hasExecutionMenu || hasContent));
   const primaryHint = busy || action === "send"
     ? (canSend && !busy ? t("composer.execution.sendHint", label) : label)
     : t(`composer.execution.hint.${action}`);
@@ -120,7 +121,7 @@ export default function ComposerActionButtons({
 
   return (
     <ComposerSendButton
-      id={hasActiveJob && action !== "resume" ? "interruptButton" : "sendButton"}
+      id={action === "pause" || action === "interrupt" ? "interruptButton" : "sendButton"}
       data-testid="composer-send"
       type="button"
       label={label}

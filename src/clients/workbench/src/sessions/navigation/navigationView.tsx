@@ -22,7 +22,7 @@ import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/work
 import { getSession } from '../../../../web/src/api.js';
 import { isSessionUnavailableError } from '../../../../web/src/api/session/sessions.js';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
-import type { AddRemoteGatewayConnectionRequest, GatewayRuntimeGroupRequest, GatewayWorkspace, Session } from '../../../../web/src/types/backend.js';
+import type { GatewayWorkspace, Session } from '../../../../web/src/types/backend.js';
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { EditorsOrder, type IEditorIdentifier } from '../../../upstream/src/vs/workbench/common/editor.js';
 import type { IEditorGroupsService } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
@@ -37,7 +37,6 @@ import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { ReactSurface } from '../../react/surface.js';
 import { productStyles } from '../../react/productStyles.js';
 import { useNavigationRuntime } from './useNavigationRuntime.js';
-import { useManagedBackendConfirmation } from '../../../../web/src/hooks/gatewayWorkspace/useManagedBackendConfirmation.js';
 import { sessionScopeKey } from '../../../../web/src/state/session/sessionScope.js';
 import style from './navigationView.css?text';
 import type { CatalogRevealRequest } from '../../../../web/src/hooks/sessionResourceExplorer/useCatalogReveal.js';
@@ -46,13 +45,12 @@ import { sessionActionCommands, type SessionAction, type SessionActionHandlers }
 import type { SessionForkSourceSelection } from '../../../../web/src/hooks/shell/useSessionForkDialog.js';
 import { formatDateTime } from '../../../../web/src/utils/format.js';
 
-function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindGatewayActions, bindNavigationActions, catalogReveal, archiveMount, revealFolder }: {
+function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindNavigationActions, catalogReveal, archiveMount, revealFolder }: {
   editors: IEditorService; groups: IEditorGroupsService; notifications: INotificationService;
   storage: IStorageService;
   commands: ICommandService;
   bindWorkspaceActions: (actions?: WorkspaceActionHandlers) => void;
   bindSessionActions: (actions?: SessionActionHandlers) => void;
-  bindGatewayActions: (actions?: GatewayNavigationActions) => void;
   bindNavigationActions: (actions?: SessionNavigationActions) => void;
   catalogReveal?: CatalogRevealRequest;
   archiveMount?: HTMLElement;
@@ -165,19 +163,10 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   useEffect(() => {
     if (channelTarget && state.browserViewScope !== channelTarget.entryGatewayId) setChannelTarget(null);
   }, [state.browserViewScope, channelTarget]);
-  const backendActions = useManagedBackendConfirmation({ apiPort: 0,
-    onStart: runtime.startManagedGatewayWorkspaceBackend, onStop: runtime.stopManagedGatewayWorkspaceBackend,
-    onSafeRestart: runtime.safeRestartManagedGatewayWorkspaceBackend, onForceRestart: runtime.forceRestartManagedGatewayWorkspaceBackend,
-    onRefresh: runtime.refreshGatewayState });
   useEffect(() => {
-    bindWorkspaceActions({ activate: id => runtime.activateGatewayWorkspace(id), reconnect: runtime.reconnectGatewayWorkspace, start: backendActions.start,
-      stop: backendActions.stop, safeRestart: backendActions.safeRestart, forceRestart: backendActions.forceRestart, details: showWorkspaceDetails });
+    bindWorkspaceActions({ activate: id => runtime.activateGatewayWorkspace(id), reconnect: runtime.reconnectGatewayWorkspace, details: showWorkspaceDetails });
     return () => bindWorkspaceActions();
-  }, [bindWorkspaceActions, runtime.activateGatewayWorkspace, runtime.reconnectGatewayWorkspace, backendActions.start, backendActions.stop, backendActions.safeRestart, backendActions.forceRestart, showWorkspaceDetails]);
-  useEffect(() => {
-    bindGatewayActions({ addRemoteGatewayConnection: runtime.addRemoteGatewayConnection, refresh: runtime.refreshGatewayState });
-    return () => bindGatewayActions();
-  }, [bindGatewayActions, runtime.addRemoteGatewayConnection, runtime.refreshGatewayState]);
+  }, [bindWorkspaceActions, runtime.activateGatewayWorkspace, runtime.reconnectGatewayWorkspace, showWorkspaceDetails]);
   const activateWorkspace = useCallback((id: string) => commands.executeCommand<void>(workspaceActionCommands.activate, workspaceOwnerFromKey(id)), [commands]);
   const reconnectWorkspace = useCallback((id: string) => commands.executeCommand<void>(workspaceActionCommands.reconnect, workspaceOwnerFromKey(id)), [commands]);
   const manageBackend = useCallback((id: string) => commands.executeCommand<void>(workspaceActionCommands.manageBackend, workspaceOwnerFromKey(id)), [commands]);
@@ -391,19 +380,12 @@ function ArchivedSessionList({ target, revision, onOpen, onRestore, onDelete }: 
   </>;
 }
 
-export interface GatewayNavigationActions {
-  addRemoteGatewayConnection: (payload: AddRemoteGatewayConnectionRequest) => Promise<void>;
-  refresh: () => Promise<void>;
-}
-
 export class NavigationSurface {
   private navigationActions?: SessionNavigationActions;
   private catalogReveal?: CatalogRevealRequest;
   private archiveMount?: HTMLElement;
   private readonly surface: ReactSurface;
   private readonly render: (request?: CatalogRevealRequest) => void;
-  private gatewayActions?: GatewayNavigationActions;
-  private gatewayReady?: DeferredPromise<GatewayNavigationActions>;
   private reveal?: AbortController;
   private workspaceActions?: WorkspaceActionHandlers;
   private actionsReady?: DeferredPromise<WorkspaceActionHandlers>;
@@ -420,14 +402,10 @@ export class NavigationSurface {
       this.sessionActions = actions;
       if (actions && this.sessionActionsReady) { void this.sessionActionsReady.complete(actions); this.sessionActionsReady = undefined; }
     };
-    const bindGatewayActions = (actions?: GatewayNavigationActions) => {
-      this.gatewayActions = actions;
-      if (actions && this.gatewayReady) { void this.gatewayReady.complete(actions); this.gatewayReady = undefined; }
-    };
     const bindNavigationActions = (actions?: SessionNavigationActions) => { this.navigationActions = actions; };
     this.render = (catalogReveal = this.catalogReveal) => { this.catalogReveal = catalogReveal; this.surface.render(<WarmConfirmProvider><NavigationView editors={editors} groups={groups}
       notifications={notifications} storage={storage} commands={commands} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
-      bindGatewayActions={bindGatewayActions} bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal}
+      bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal}
       archiveMount={this.archiveMount}
       revealFolder={(target, nodeId, revision) => this.revealFolder(target, nodeId, true, revision)} /></WarmConfirmProvider>); };
     this.render();
@@ -443,18 +421,11 @@ export class NavigationSurface {
     if (!this.navigationActions) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
     await this.navigationActions[action]();
   }
-  async runWorkspaceAction(action: keyof WorkspaceActionHandlers, workspaceKey: string, assertAccess: () => void, request?: GatewayRuntimeGroupRequest): Promise<void> {
+  async runWorkspaceAction(action: keyof WorkspaceActionHandlers, workspaceKey: string, assertAccess: () => void): Promise<void> {
     if (!this.workspaceActions) await (this.actionsReady ??= new DeferredPromise<WorkspaceActionHandlers>()).p;
     assertAccess();
     if (!this.workspaceActions) throw new Error(t('navigation.workspace.navigationClosedAction'));
-    await this.workspaceActions[action](workspaceKey, request);
-  }
-  async runGatewayAction(action: 'refresh' | AddRemoteGatewayConnectionRequest, assertAccess: () => void): Promise<void> {
-    if (!this.gatewayActions) await (this.gatewayReady ??= new DeferredPromise<GatewayNavigationActions>()).p;
-    assertAccess();
-    if (!this.gatewayActions) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
-    if (action === 'refresh') await this.gatewayActions.refresh();
-    else await this.gatewayActions.addRemoteGatewayConnection(action);
+    await this.workspaceActions[action](workspaceKey);
   }
   async runSessionAction(action: SessionAction, sessionId: string, title: string, workspaceKey: string, assertAccess: () => void, source?: SessionForkSourceSelection): Promise<void> {
     if (!this.sessionActions) await (this.sessionActionsReady ??= new DeferredPromise<SessionActionHandlers>()).p;
@@ -478,8 +449,6 @@ export class NavigationSurface {
     this.reveal?.abort(new Error(t('navigation.sessions.navigationClosed')));
     if (this.actionsReady) void this.actionsReady.error(new Error(t('navigation.workspace.navigationClosedAction')));
     if (this.sessionActionsReady) void this.sessionActionsReady.error(new Error(t('navigation.sessions.navigationClosedAction')));
-    if (this.gatewayReady) void this.gatewayReady.error(new Error(t('workbench.workspaceAction.navigationUnavailable')));
-    this.gatewayActions = undefined;
     this.sessionActions = undefined;
     this.workspaceActions = undefined;
     this.surface.dispose();

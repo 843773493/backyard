@@ -7,6 +7,7 @@ import { ChatHoverContext } from "../itemContextMenu";
 import { formatDateTime } from "../../../utils/format";
 import OriginalChatTurn from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
+import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
 
 describe("ChatTurn response 展示", () => {
   test("气泡悬停使用发送、执行开始和最终输出的独立时间", async () => {
@@ -256,12 +257,15 @@ describe("ChatTurn response 展示", () => {
     expect(html).toContain("已由用户中断");
     expect(html).not.toContain("运行失败");
     expect(html.match(/>已由用户中断</g)?.length).toBe(1);
+    expect(html).toContain('data-status-kind="user-interrupted"');
+    expect(html).not.toContain("chat-inline-cancelled");
   });
 
-  test("压缩 Activity 的终态保留在消息正文下方", () => {
+  test("压缩 Activity 的终态只在展开该轮过程后显示", async () => {
     const value = conversation("done");
     value.displayMode = "live";
     value.source = "pending";
+    value.turnStatus = undefined;
     value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
@@ -307,14 +311,15 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("第一次压缩完成");
-    expect(html).toContain("上下文压缩失败");
-    expect(html).toContain('data-activity-id="compaction_1"');
-    expect(html).toContain('data-activity-id="compaction_2"');
-    // 终态 active_state 的 kind 由后端 _set_terminal_active_state 恒写作
-    // "terminal"。这条断言把 fixture 钉在后端真实字面量上，防止它再次回退到
-    // 已下线的 "stream"（组件当前不读该字段，故渲染结果不能发现回退）。
-    expect(value.messageStream.activeState?.kind).toBe("terminal");
+    expect(html).not.toContain("第一次压缩完成");
+    expect(html).not.toContain("上下文压缩失败");
+    const renderer = create(<ChatTurn {...chatTurnProps(value)} />);
+    const heading = renderer.root.find(node => node.type === "button" && node.props.className === "chat-thinking-toggle");
+    await act(async () => heading.props.onClick());
+    const details = renderer.root.findByProps({ className: "chat-thinking-body" });
+    const activities = details.findAllByType("li");
+    expect(activities.map(item => item.props["data-activity-id"])).toEqual(["compaction_1", "compaction_2"]);
+    act(() => renderer.unmount());
   });
 
   test("进行中的 Activity 不再占用消息正文", () => {
@@ -355,14 +360,15 @@ describe("ChatTurn response 展示", () => {
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
     expect(html).not.toContain("正在压缩上下文");
-    expect(html).not.toContain('class="chat-inline-activity is-running"');
+    expect(html).not.toContain('class="chat-activity-result is-running"');
     expect(html).not.toContain('data-activity-id="compaction_running"');
   });
 
-  test("终态消息流展示所有通用 Activity 的结果", () => {
+  test("通用终态明细不平铺，仍可展开查看原结果", async () => {
     const value = conversation("done");
     value.displayMode = "live";
     value.source = "pending";
+    value.turnStatus = undefined;
     value.responseItems = [];
     value.assistantMessages = [];
     value.messageStream = {
@@ -399,10 +405,13 @@ describe("ChatTurn response 展示", () => {
 
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
-    expect(html).toContain("审批已完成");
-    expect(html).toContain("结果未知 provider.private");
-    expect(html).toContain('data-activity-id="approval_done"');
-    expect(html).toContain('data-activity-id="unknown_provider"');
+    expect(html).not.toContain("审批已完成");
+    expect(html).not.toContain("结果未知 provider.private");
+    const renderer = create(<ChatTurn {...chatTurnProps(value)} />);
+    await act(async () => renderer.root.find(node => node.type === "button" && node.props.className === "chat-thinking-toggle").props.onClick());
+    const details = renderer.root.findByProps({ className: "chat-thinking-body" });
+    expect(details.findAllByType("li").map(item => item.props["data-activity-id"])).toEqual(["approval_done", "unknown_provider"]);
+    act(() => renderer.unmount());
   });
 
   test("正在中断提示移入状态栏，正文不提前显示已中断", () => {
@@ -448,8 +457,19 @@ describe("ChatTurn response 展示", () => {
     const lostHtml = renderToStaticMarkup(<ChatTurn {...chatTurnProps(lost)} />);
     expect(lostHtml).toContain("执行丢失");
     expect(lostHtml).toContain("工作区后端已退出");
-    expect(lostHtml).toContain("重试本轮");
-    expect(lostHtml).toContain("原 AgentLoop 已安全终止");
+    expect(lostHtml).not.toContain("重试本轮");
+    expect(lostHtml).not.toContain("原 AgentLoop 已安全终止");
+
+    const historical = conversation("error", "session_interrupted");
+    historical.turnStatus = "cancelled";
+    historical.events[0].payload = { phase: "process_exit" };
+    const historyHtml = renderToStaticMarkup(<ThreadSystemNoticeContext.Provider value={() => {}}>
+      <ChatTurn {...chatTurnProps(historical)} />
+    </ThreadSystemNoticeContext.Provider>);
+    expect(historyHtml).toContain("任务已取消");
+    expect(historyHtml).toContain("原始回答");
+    expect(historyHtml).not.toContain("已保留本轮已经生成的内容");
+    expect(historyHtml).not.toContain("重试本轮");
 
     const missing = conversation("error");
     missing.displayMode = "live";
@@ -598,10 +618,12 @@ describe("ChatTurn response 展示", () => {
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
 
     expect(html.match(/>已由用户中断</g)?.length).toBe(1);
+    expect(html).toContain('data-status-kind="user-interrupted"');
+    expect(html).not.toContain("chat-inline-cancelled");
     expect(html).not.toContain("生成已中断");
   });
 
-  test("完成态工具只显示统计而不暴露结果正文", () => {
+  test("仅关联 Job 完成时过程保持打开，工具不暴露未经展开的结果", () => {
     const value = conversation("running");
     value.displayMode = "live";
     value.source = "pending";
@@ -631,7 +653,8 @@ describe("ChatTurn response 展示", () => {
     const html = renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
     expect(html).not.toContain("耗时 —");
     expect(html).not.toContain("shell 结果未知");
-    expect(html).not.toContain("chat-thinking-body");
+    expect(html).toContain("chat-thinking-body");
+    expect(html).toContain('aria-expanded="true"');
   });
 
   test("完成态 reasoning 折叠行只显示耗时和 Item 计数", () => {

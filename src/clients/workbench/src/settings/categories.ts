@@ -1,5 +1,4 @@
 import type { GatewaySettingsPage } from '../../../web/src/components/workspace/gateway/GatewaySettingsContent.js';
-import type { WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
 export type SettingsScope = 'gateway' | 'backend' | 'workspace';
@@ -29,7 +28,6 @@ export interface SettingsCategoryOptions {
   managementPage?: ManagementPage;
   revealAppearance?: 'advanced' | 'images';
   revealConnection?: { id: string };
-  revealRuntimeWorkspace?: WorkspaceOwner;
 }
 
 export function settingsCategory(id: string | undefined) {

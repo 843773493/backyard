@@ -75,7 +75,14 @@ try {
   assert.equal(messageHeaders["x-boxteam-workspace-id"], acceptedOwner.workspace_id);
   await expect(thread).toHaveAttribute("data-workspace-id", fixture.workspaceId);
   const jobId = (await acceptance.json()).data.job_id;
-  const panel = thread.getByRole("complementary", { name: "待确认的工具操作" });
+  const trigger = thread.locator('.composer [data-status-section="approval"]');
+  const panel = thread.locator('.composer [data-status-panel="approval"]').getByRole("complementary", { name: "待确认的工具操作" });
+  // 首次模型调用冷启动后，状态栏才会收到真实的 approval.wait 事件。
+  await expect(trigger).toHaveAttribute("aria-expanded", "true", { timeout: 60000 });
+  await expect(thread.locator('.chat-stream-shell').getByRole("heading", { name: "确认工具操作" })).toHaveCount(0);
+  await trigger.click();
+  await expect(panel).not.toBeVisible();
+  await trigger.click();
   await panel.getByRole("heading", { name: "确认工具操作" }).waitFor({ timeout: 60000 });
   // 刷新后从目标后端重新读取同一检查点，不依赖内存表单状态。
   await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
@@ -102,7 +109,8 @@ try {
   assert.equal(request.responses[0].decisions[0].type, "edit");
   assert.equal(request.responses[0].decisions[1].type, "reject");
   await thread.getByText("工具审批已按原调用逐一结算。", { exact: false }).first().waitFor({ timeout: 60000 });
-  assert.equal(await panel.count(), 0);
+  await expect(trigger).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   assert.deepEqual(errors, []);
   await page.screenshot({ path: path.join(artifacts, "approval-complete.png"), fullPage: true });
   await writeFile(path.join(artifacts, "approval-result.json"), JSON.stringify({ jobId, request, body, initialization, errors }, null, 2));

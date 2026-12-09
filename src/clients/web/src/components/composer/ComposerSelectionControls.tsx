@@ -8,12 +8,13 @@ import ComposerAgentControl from "./ComposerAgentControl";
 import ComposerModelControl from "./ComposerModelControl";
 
 export function useComposerSelection({
-  sessionId, threadId, workspaceId, setError,
+  sessionId, threadId, workspaceId, setError, backendBlocked = false,
 }: {
   sessionId: string | null;
   threadId?: string | null;
   workspaceId?: string | null;
   setError: (message: string) => void;
+  backendBlocked?: boolean;
 }) {
   const { state, switchAgent, switchModelPlan, onPickModel, onManageConfiguration } = useComposerState();
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -21,6 +22,8 @@ export function useComposerSelection({
   const selectionKey = sessionId ? JSON.stringify([workspaceId, sessionId, threadId]) : null;
   const currentScope = useRef(selectionKey);
   currentScope.current = selectionKey;
+  const backendBlockedRef = useRef(backendBlocked);
+  backendBlockedRef.current = backendBlocked;
   useEffect(() => setAgentMenuOpen(false), [selectionKey]);
 
   const selection = (state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId) === workspaceId
@@ -40,13 +43,14 @@ export function useComposerSelection({
   function selectAgent(nextAgentId: string) {
     setAgentMenuOpen(false);
     setError("");
-    if (!selectionKey || !selection) return;
+    if (!selectionKey || !selection || backendBlockedRef.current) return;
     void withPlanSelection(selectionKey, () => switchAgent(nextAgentId)).catch(error => {
       if (currentScope.current === selectionKey) setError(t("composer.agentFailed", errorMessage(error)));
     });
   }
 
   async function openModelPicker(anchor?: HTMLButtonElement) {
+    if (backendBlockedRef.current) return;
     setError("");
     try {
       if (!onPickModel) throw new Error(t("composer.model.pickerMissing"));
@@ -60,7 +64,7 @@ export function useComposerSelection({
       await onPickModel({
         anchor, directory, currentPlanId: planId, agentId: selection.agent_id,
         onSelect: nextPlanId => withPlanSelection(selectionKey, async () => {
-          if (currentScope.current !== selectionKey) throw new Error(t("composer.model.sourceGone"));
+          if (currentScope.current !== selectionKey || backendBlockedRef.current) throw new Error(t("composer.model.sourceGone"));
           await switchModelPlan(nextPlanId);
         }).catch(error => { throw new Error(t("composer.plan.switchFailed", errorMessage(error)), { cause: error }); }),
         onManage: onManageConfiguration ? id => onManageConfiguration("modelPlans", id ?? planId ?? "") : undefined,

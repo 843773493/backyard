@@ -21,7 +21,7 @@ function menuEvent(selectedText = "") {
 }
 
 describe("Item 原生菜单接线", () => {
-  test("持久失败的短摘要仍通过原菜单复制完整安全原因，不依赖内存异常", async () => {
+  test("持久失败的原因默认折叠，展开后通过原菜单复制完整安全原因", async () => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
     const writeText = mock(async (_text: string) => {});
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText } } });
@@ -36,10 +36,13 @@ describe("Item 原生菜单接线", () => {
       <ChatTurn {...chatTurnProps(JSON.parse(JSON.stringify(value)))} />
     </ChatItemMenuContext.Provider>); });
     try {
-      const status = renderer.root.findByProps({ className: "chat-working-detail" });
-      const summary = status.children.join("");
-      expect(Array.from(summary).length).toBeLessThanOrEqual(160);
-      expect(summary).not.toContain("private-value");
+      const disclosure = renderer.root.findByType("details");
+      expect(disclosure.props.open).toBeUndefined();
+      expect(disclosure.findByType("summary").props["aria-label"]).not.toContain("配置失败");
+      const status = disclosure.findByProps({ className: "chat-process-failure-detail" });
+      const reason = status.children.join("");
+      expect(reason).toContain("末尾证据");
+      expect(reason).not.toContain("private-value");
       status.props.onKeyDown(menuEvent());
       await menu!.actions.find(action => action.id === "copyItem")!.run();
       expect(writeText.mock.calls[0][0]).toContain("末尾证据");

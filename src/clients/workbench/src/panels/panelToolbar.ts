@@ -17,6 +17,7 @@ import type { PanelToolbarControl } from '../../../web/src/components/panels/bot
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { createManagementTargetLifecycle, listManagementTargets, managementGateway, managementWorkspace,
   managementTargetDisplayName, onDidChangePanelManagementTarget, selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
+import { gatewayDiagnosticsWorkspaceScoped, gatewayServicePanels } from './gatewayServiceScope.js';
 import './panelToolbar.css';
 
 const changed = new Emitter<string>();
@@ -34,12 +35,14 @@ export function releasePanelToolbar(owner: object): void {
 const selectTargetCommand = 'boxteam.panel.selectTarget';
 const selectWorkspaceCommand = 'boxteam.panel.selectWorkspace';
 // 原生窗口、插件等通道有明确来源，不为它们增加与当前内容无关的范围选择。
-const scopeWhen = ContextKeyExpr.or(
-  ...['terminal', 'boxteam.browser', 'boxteam.automation', 'boxteam.mcp']
+const workspaceScopeWhen = ContextKeyExpr.or(
+  ...['terminal', 'boxteam.browser', 'boxteam.automation', 'boxteam.mcp', gatewayServicePanels.runtime]
     .map(id => ContextKeyExpr.equals('activePanel', id)),
+  ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics), gatewayDiagnosticsWorkspaceScoped),
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', 'workbench.panel.output'),
     ContextKeyExpr.equals('boxteamOutputWorkspaceScoped', true)),
 );
+const targetScopeWhen = ContextKeyExpr.or(workspaceScopeWhen, ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics));
 
 /** 鼠标和键盘均由原生动作运行器执行，触发按钮同时是菜单锚点。 */
 class ScopeActionViewItem extends MenuEntryActionViewItem {
@@ -186,12 +189,12 @@ class PanelToolbar extends Disposable {
     this.scopeSignature = signature; this.scopeMenu.clear();
     this.scopeMenu.add(MenuRegistry.appendMenuItem(MenuId.PanelTitle, {
       command: { id: selectTargetCommand, title: targetLabel,
-        tooltip: `${t('workbench.panel.selectTarget')} · ${targetLabel} / ${workspaceLabel}` }, when: scopeWhen, group: 'navigation', order: -2,
+        tooltip: `${t('workbench.panel.selectTarget')} · ${targetLabel}` }, when: targetScopeWhen, group: 'navigation', order: -2,
     }));
     this.scopeMenu.add(MenuRegistry.appendMenuItem(MenuId.PanelTitle, {
       command: { id: selectWorkspaceCommand, title: workspaceLabel,
         tooltip: `${t('workbench.panel.selectWorkspace')} · ${workspaceLabel}\n${workspace?.workspace_id ?? ''}`,
-        precondition: available ? undefined : ContextKeyExpr.false() }, when: scopeWhen, group: 'navigation', order: -1,
+        precondition: available ? undefined : ContextKeyExpr.false() }, when: workspaceScopeWhen, group: 'navigation', order: -1,
     }));
   }
 

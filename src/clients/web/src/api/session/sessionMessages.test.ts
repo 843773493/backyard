@@ -4,6 +4,7 @@ import {
   getLLMRequestLogs,
   getSessionAttachmentTextPreview,
   listMessages,
+  MessageSubmissionRejectedError,
   replayMessageTurn,
   sendUserMessage,
   reconcileMessageSubmissions,
@@ -328,6 +329,51 @@ describe("发送按原操作对账，重放保留原执行准入", () => {
     await sendUserMessage(48_311, "session-accepted", "读取附件", undefined, [uploaded], WORKSPACE_KEY, "after_execution", "thread-accepted", MESSAGE_OPERATION_ID);
     await discardSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY, uploaded.file_id);
     expect(requests.map(request => request.split(" ")[0])).toEqual(["POST", "POST", "POST", "POST", "POST", "GET", "POST", "DELETE"]);
+  });
+  test("异步附件准备后失去确认时不提交消息，也不留下结果未知记录", async () => {
+    const root = "/api/v1/workspace/files/transfers";
+    const owner = { workspaceKey: WORKSPACE_KEY, sessionId: "session-accepted", threadId: "thread-accepted" };
+    let ready = true;
+    installSessionApiFetchMock(({ path }) => {
+      if (path === root + "/attachments/from-file") return Response.json({
+        data: { state: "committed" }, request_id: "req-attachment-committed",
+      });
+      expect(path.startsWith(root + "/")).toBe(true);
+      ready = false;
+      return Response.json({ data: { result: {
+        file_id: "boxteam://gateway-test/workspaces/ws/attachments/att_test/original/content",
+        directory_uri: "boxteam://gateway-test/workspaces/ws/attachments/att_test",
+      } }, request_id: "req-attachment-reference" });
+    });
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => "test-transfer-client" } });
+    try {
+      await expect(sendUserMessage(48_311, owner.sessionId, "不应派发", undefined, [{ file_id: "example.txt" }],
+        owner.workspaceKey, "after_execution", owner.threadId, MESSAGE_OPERATION_ID, 4, [], () => {
+          if (!ready) throw new Error("精确 Thread 确认已失效");
+        })).rejects.toThrow("精确 Thread 确认已失效");
+      expect(businessRequests).toHaveLength(2);
+      expect(await loadMessageSubmissions(owner)).toEqual([]);
+    } finally {
+      restoreGlobalDescriptor("sessionStorage", storage);
+    }
+  });
+  test("发送准入通过后若后端明确拒绝，保留原输入及拒绝原因，不自动重发", async () => {
+    const owner = { workspaceKey: WORKSPACE_KEY, sessionId: "session-accepted", threadId: "thread-accepted" };
+    installSessionApiFetchMock(({ path }) => {
+      expect(path).toBe("/api/v1/sessions/session-accepted/threads/thread-accepted/messages");
+      return Response.json({ detail: "Thread 已归档，不能发送消息" }, { status: 400 });
+    });
+    await expect(sendUserMessage(48_313, owner.sessionId, "拒绝后仍可取回的草稿", undefined, [],
+      owner.workspaceKey, "after_execution", owner.threadId, MESSAGE_OPERATION_ID, 4, [], () => {}))
+      .rejects.toBeInstanceOf(MessageSubmissionRejectedError);
+    const [retained] = await loadMessageSubmissions(owner);
+    expect(retained.state).toBe("rejected");
+    expect(retained.error).toContain("Thread 已归档");
+    expect(retained.request.message.content).toBe("拒绝后仍可取回的草稿");
+    expect(retained.request.operation_id).toBe(MESSAGE_OPERATION_ID);
+    await reconcileMessageSubmissions(48_313, owner);
+    expect(businessRequests).toHaveLength(2);
   });
   const replay = () => replayMessageTurn(48_311, "session-accepted", "message-original", { action: "regenerate" }, WORKSPACE_KEY);
   test(`重放消息保留后端独立的 message/Job/Turn/thread`, async () => {

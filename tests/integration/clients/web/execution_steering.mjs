@@ -542,6 +542,8 @@ try {
     await openProcess(target, c);
     await expect(steerBubble(target, c)).toContainText('C 第一个补充');
     await expect(steerBubble(target, c)).toContainText('补充附件.txt');
+    await expect(steerBubble(target, c).getByRole('img', { name: '补充输入：已加入请求' })).toBeVisible();
+    await expect(steerBubble(target, c).getByRole('status')).toHaveCount(0);
     await expect(steerBubble(target, { ...appliedD, item_id: `item-${appliedD.message_id}` })).toContainText('D 第二个补充');
   }
   await expect(composer(pages[1])).toHaveValue('观察端独立草稿');

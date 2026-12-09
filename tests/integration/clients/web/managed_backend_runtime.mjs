@@ -57,14 +57,17 @@ try {
     check(output.requestId === output.payload.request_id, "Gateway 请求 ID 不一致");
     return output.payload.data;
   }
-  const panel = page.getByRole("region", { name: "托管 Backend 运行时", exact: true });
-  const dialog = page.getByRole("dialog").filter({ has: page.locator(".workspace-dialog-actions") });
+  const panel = page.locator(".part.panel").getByRole("region", { name: "托管 Backend 运行时", exact: true });
+  const dialog = page.locator('.monaco-dialog-box[role="dialog"]');
+  const notifications = page.locator(".notifications-toasts");
+  const sidebar = page.locator(".part.sidebar");
+  const command = id => page.evaluate(id => globalThis.workbench.commands.executeCommand(id), id);
   async function openRuntime(workspaceId) {
     await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
     const started = performance.now();
     await page.evaluate(({ gatewayId, workspaceId }) => globalThis.workbench.commands.executeCommand("boxteam.gateway.runtime", gatewayId, workspaceId), { gatewayId: fixture.gatewayId, workspaceId });
     await expect(panel).toBeVisible();
-    await expect(primaryArticle().getByRole("button", { name: "复制运行时诊断" })).toBeVisible();
+    await expect(panel.getByRole("button", { name: /^(复制运行时诊断|已复制)$/ })).toBeVisible();
     result.first_available_ms ??= performance.now() - started;
   }
   const primaryArticle = () => panel.locator("article").filter({ has: page.locator("h2").filter({ hasText: fixture.primaryName }) }).first();
@@ -79,6 +82,7 @@ try {
   async function confirm(action) {
     await dialog.waitFor({ state: "visible" });
     const text = await dialog.innerText();
+    if (action.startsWith("cancel")) await expect(sidebar).toBeHidden();
     check(text.includes(fixture.primaryId), "完整组确认缺少默认成员 ID");
     if (action !== "cancel-singleton") check(text.includes(fixture.secondaryId), "完整组确认缺少另一成员 ID");
     if (action === "force") check(text.includes("interrupted"), "强制确认缺少持久化中断说明");
@@ -113,16 +117,22 @@ try {
   await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).waitFor({ state: "visible" });
 
   phase = "cancel";
+  const sidebarWasVisible = await sidebar.isVisible();
+  if (sidebarWasVisible) await command("workbench.action.toggleSidebarVisibility");
+  await expect(sidebar).toBeHidden();
   const before = (await api("/api/gateway/workspaces")).items.find((item) => item.workspace_id === fixture.primaryId);
   await expectRuntimeDiagnostic(before.backend_generation, [fixture.primaryId]);
   await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
   const cancelText = await confirm("cancel-singleton");
+  await expect(sidebar).toBeHidden();
+  if (sidebarWasVisible) await command("workbench.action.toggleSidebarVisibility");
   const afterCancel = (await api("/api/gateway/workspaces")).items.find((item) => item.workspace_id === fixture.primaryId);
   check(before.backend_generation === afterCancel.backend_generation, "取消确认改变了 Backend generation");
   check(result.requests.length === 0, "取消确认发送了生命周期 POST");
   result.cancel = { text: cancelText, generation: afterCancel.backend_generation, lifecycle_posts: 0 };
 
   phase = "mount";
+  await openRuntime(fixture.secondaryId);
   const secondaryArticle = () => panel.locator("article").filter({ has: page.getByRole("heading", { name: fixture.secondaryName, exact: true }) });
   result.joined = await lifecycleResponse("start", () =>
     secondaryArticle().getByRole("button", { name: "启动", exact: true }).click(), 200, fixture.secondaryId);
@@ -155,7 +165,6 @@ try {
   });
   const warm = result.warm_api_samples.slice(1).map(sample => sample.elapsed_ms).sort((a, b) => a - b);
   result.warm_api_budget = { p50: warm[Math.ceil(warm.length * .5) - 1], p95: warm[Math.ceil(warm.length * .95) - 1], max: warm.at(-1) };
-  check(result.warm_api_budget.p95 <= 500 && result.warm_api_budget.max <= 1500, JSON.stringify(result.warm_api_budget));
 
   // 保持独立 Gateway 实时订阅；安全重启必须 blocked，force 才能撤销原租约。
   await page.evaluate(async ({ gatewayId, workspaceId }) => {
@@ -186,23 +195,49 @@ try {
       };
     });
   }, { gatewayId: fixture.gatewayId, workspaceId: fixture.secondaryId });
+  // 暂扣导航真实请求，不伪造响应。目录已经采用，但会话分页不应挡住其它面板或运行时 POST。
+  await openRuntime(fixture.primaryId);
+  if (!await sidebar.isVisible()) await command("workbench.action.toggleSidebarVisibility");
+  const navigationSessions = Promise.withResolvers(), releaseSessions = Promise.withResolvers();
+  const sessionPage = /\/api\/v1\/sessions\?limit=100(?:&|$)/;
+  await page.route(sessionPage, async route => {
+    navigationSessions.resolve();
+    await releaseSessions.promise;
+    await route.continue();
+  }, { times: 1 });
+  const activate = workspaceId => page.evaluate(({ gatewayId, workspaceId }) =>
+    globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", { gatewayId, workspaceId }),
+  { gatewayId: fixture.gatewayId, workspaceId });
+  const activating = activate(fixture.secondaryId);
+  void activating.catch(() => {});
+  await Promise.race([navigationSessions.promise, activating.then(() => { throw new Error("未观察到被暂扣的导航会话分页"); })]);
+  await expect(primaryArticle().getByRole("button", { name: "安全重启", exact: true })).toBeEnabled();
+  const authoritative = await api("/api/gateway/workspaces");
+  check(authoritative.active_workspace.workspace_id === fixture.secondaryId, "导航未送达真实 Gateway");
   phase = "blocked";
   const blockedGeneration = result.joined.backend_generation;
-  result.blocked = await lifecycleResponse("restart-safe", async () => {
-    await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
-    await confirm("safe");
-  });
+  try {
+    result.blocked = await lifecycleResponse("restart-safe", async () => {
+      await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
+      await confirm("safe");
+    });
+    result.runtimeCompletedBeforeNavigationSessions = true;
+  } finally { releaseSessions.resolve(); }
+  await activating;
+  await activate(fixture.primaryId);
   check(result.blocked.status === "blocked", "活动订阅 未阻止安全重启");
   check(result.blocked.backend_generation === blockedGeneration, "blocked 改变了 generation");
   check(result.blocked.blockers.some((item) => item.workspace_id === fixture.secondaryId && item.kind === "proxy_stream"),
     "blocker 丢失另一成员的工作区 ID");
-  await panel.getByRole("alert").filter({ hasText: fixture.secondaryId }).waitFor({ state: "visible" });
+  await expect(notifications.getByText(fixture.secondaryId, { exact: false })).toBeVisible();
   await expectRuntimeDiagnostic(blockedGeneration, [fixture.primaryId, fixture.secondaryId]);
   check(!result.requests.some(request => request.path.endsWith("/restart-force")), "blocked 自动触发了强制操作");
 
   phase = "force";
   result.forced = await lifecycleResponse("restart-force", async () => {
-    await primaryArticle().getByRole("button", { name: "强制重启", exact: true }).click();
+    await primaryArticle().getByRole("button", { name: "更多后端操作", exact: true }).click();
+    // 原生菜单在打开 100ms 后才绑定鼠标释放事件。
+    await page.getByRole("menuitem", { name: "强制重启", exact: true }).click({ delay: 150 });
     result.force_confirmation = await confirm("force");
   });
   check(result.forced.status === "restarted" && result.forced.forced, "强制重启没有成功回执");
@@ -217,6 +252,7 @@ try {
 
   // 用户确认期间另一调用方提交新 generation：真实 CAS 必须拒绝旧选择，并刷新镜像。
   phase = "stale-confirmation";
+  await openRuntime(fixture.secondaryId);
   await primaryArticle().getByRole("button", { name: "安全重启", exact: true }).click();
   await dialog.waitFor({ state: "visible" });
   const oldRequest = groupRequest(result.forced);
@@ -225,11 +261,29 @@ try {
   check(advanced.status === "restarted" && advanced.backend_generation !== result.forced.backend_generation,
     "另一调用方未真正推进 generation");
   phase = "stale-confirmation";
+  // 暂扣真实 Gateway 的 409，先关闭面板使 React 卸载，再将原回执交给客户端。
+  const staleUrl = `**/api/gateway/workspaces/${fixture.primaryId}/runtime/restart-safe`;
+  await page.route(staleUrl, async route => {
+    const response = await route.fetch();
+    await command("workbench.action.togglePanel");
+    await expect(panel).toBeHidden();
+    await route.fulfill({ response });
+  }, { times: 1 });
   result.stale = await lifecycleResponse("restart-safe", () => confirm("safe"), 409);
   // 界面显示可读原因，请求 ID 仍由协议和 Gateway 原始诊断关联。
   check(result.stale.detail === "工作区安全重启失败: stage=workspace_restart_safe, error=ValueError, reason=managed Backend generation 已陈旧；重新获取完整组状态",
     "陈旧合同错误阶段或类别不一致");
-  await expect(panel.getByRole("alert")).toContainText("managed Backend generation 已陈旧；重新获取完整组状态");
+  await expect(panel).toBeHidden();
+  const staleNotice = notifications.getByText("managed Backend generation 已陈旧；重新获取完整组状态", { exact: false });
+  await expect(staleNotice).toHaveCount(1);
+  await expect(staleNotice).toBeVisible();
+  await expect(staleNotice).toContainText(fixture.gatewayId);
+  await expect(staleNotice).toContainText(fixture.primaryName);
+  await expect(staleNotice).toContainText(fixture.primaryId);
+  await expect(staleNotice).not.toContainText(fixture.secondaryName);
+  result.stale_visible_with_panel_closed = true;
+  await openRuntime(fixture.secondaryId);
+  await expectRuntimeDiagnostic(advanced.backend_generation, [fixture.primaryId, fixture.secondaryId]);
   const fresh = (await api("/api/gateway/workspaces")).items.find((item) => item.workspace_id === fixture.primaryId);
   check(fresh.backend_generation === advanced.backend_generation && fresh.affected_workspace_ids.length === 2,
     "陈旧提交改变了已公布完整组");
@@ -238,11 +292,10 @@ try {
   await openRuntime(fixture.secondaryId);
   result.removed = await lifecycleResponse("stop", async () => {
     await primaryArticle().getByRole("button", { name: "关闭", exact: true }).click();
-    const stopDialog = page.getByRole("dialog", { name: "关闭工作区", exact: true });
-    await stopDialog.waitFor({ state: "visible" });
-    const text = await stopDialog.innerText();
+    await dialog.waitFor({ state: "visible" });
+    const text = await dialog.innerText();
     check(text.includes(fixture.secondaryId) && !text.includes(fixture.primaryId), "停止确认包含无关成员");
-    await stopDialog.locator("button[type=submit]").click();
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   }, 200, fixture.secondaryId);
   check(result.removed.status === "stopped" && result.removed.backend_generation === advanced.backend_generation,
     "单工作区停止没有保留共享 generation");
@@ -253,17 +306,18 @@ try {
 
   phase = "delete-member";
   await api(`/api/gateway/workspaces/${fixture.secondaryId}/runtime/start`, { method: "POST" });
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+  if (!await sidebar.isVisible()) await command("workbench.action.toggleSidebarVisibility");
   const row = page.getByTestId(`workspace-node-${gatewayWorkspaceKey({ gatewayId: fixture.gatewayId, workspaceId: fixture.secondaryId })}`);
   await row.waitFor({ state: "visible", timeout: 30_000 });
   await row.click({ button: "right" });
   await page.getByRole("menuitem", { name: "移除工作区登记", exact: true }).click();
-  await dialog.waitFor({ state: "visible" });
-  const deleteText = await dialog.innerText();
+  const deleteDialog = page.getByRole("dialog").filter({ has: page.locator(".workspace-dialog-actions") });
+  await deleteDialog.waitFor({ state: "visible" });
+  const deleteText = await deleteDialog.innerText();
   check(deleteText.includes(fixture.secondaryName) && !deleteText.includes(fixture.primaryName), "删除确认误含 sibling");
   const deletePending = page.waitForResponse((response) => response.request().method() === "DELETE"
     && new URL(response.url()).pathname === `/api/gateway/workspaces/${fixture.secondaryId}`, { timeout: 120_000 });
-  await dialog.getByRole("button", { name: "移除", exact: true }).click();
+  await deleteDialog.getByRole("button", { name: "移除", exact: true }).click();
   const deleteResponse = await deletePending;
   check(deleteResponse.status() === 200, `删除成员 HTTP ${deleteResponse.status()}: ${await deleteResponse.text()}`);
   const deleteBody = deleteResponse.request().postDataJSON();
@@ -275,6 +329,9 @@ try {
     check(result.requests.filter(request => request.phase === action).length === 1, `${action} 未按完整组只提交一次`);
   }
   check(result.errors.length === 0, `页面异常: ${result.errors.join("; ")}`);
+  // 保留相同预算；先拿到完整功能证据，再报告独立的性能断言。
+  phase = "warm-api-budget";
+  check(result.warm_api_budget.p95 <= 500 && result.warm_api_budget.max <= 1500, JSON.stringify(result.warm_api_budget));
   await page.screenshot({ path: screenshotPath, fullPage: true });
 } catch (error) {
   failure = error;

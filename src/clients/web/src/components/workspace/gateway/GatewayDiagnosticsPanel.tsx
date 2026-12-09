@@ -18,8 +18,8 @@ import GatewayInstanceResourcesView from "./GatewayInstanceResourcesView";
 interface GatewayDiagnosticsPanelProps {
   apiPort: number;
   target?: GatewayRequestTarget;
-  onOpenRetention?: (target: GatewayRequestTarget) => Promise<void>;
-  onOpenLog: (target: GatewayLogTarget & { log_id: string }) => Promise<void>;
+  onOpenRetention?: (target: GatewayRequestTarget) => void;
+  onOpenLog: (target: GatewayLogTarget & { log_id: string }) => void;
 }
 
 function formatTime(value: string | null): string {
@@ -181,7 +181,7 @@ export default function GatewayDiagnosticsPanel({
             <p>{t("gateway.storage.pathBoundary")}</p>
             <p>{t("gateway.storage.retentionBoundary")}</p>
             {onOpenRetention ? <button type="button" className="gateway-compact-button" onClick={() => {
-              void onOpenRetention({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined }).catch(cause => setError(cause));
+              onOpenRetention({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined });
             }}>{t("gateway.storage.retentionSettings")}</button> : null}
           </details>
 
@@ -226,10 +226,9 @@ export default function GatewayDiagnosticsPanel({
             {diagnostics.logs.map(log => <div key={log.log_id}>
               <strong>{log.label}</strong><span>{diagnosticLogStatusLabel(log)}</span>
               <button type="button" className="gateway-compact-button" disabled={log.status === 'unavailable'} onClick={() => {
-                void onOpenLog({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined,
-                  workspace_id: log.source === 'workspace' ? log.workspace_id ?? undefined : undefined, log_id: log.log_id })
-                  .catch(cause => setError(cause));
-              }}>{t('gateway.settings.openOutput')}</button>
+                onOpenLog({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined,
+                  workspace_id: log.source === 'workspace' ? log.workspace_id ?? undefined : undefined, log_id: log.log_id });
+              }}>{t('gateway.diagnostics.openOutput')}</button>
             </div>)}
           </section>
         </>

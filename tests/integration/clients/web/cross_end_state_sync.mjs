@@ -10,6 +10,7 @@ import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
 import { planChatCalls, testControl } from "../../../support/e2e_control/browser_client.mjs";
 import { countFileIntentReads, observeRealtime } from "../../../support/workbench/realtime.mjs";
+import { observeThreadAvailabilityWire, verifyThreadActionAvailability } from "./thread_action_availability.mjs";
 import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
 const required = name => { assert(process.env[name], `缺少 ${name}`); return process.env[name]; };
@@ -22,12 +23,14 @@ const context = await TestRunContext.fromTestFile(fileURLToPath(import.meta.url)
 const perf = new Perf(context, { mode: "core" });
 const scope = required("BOXTEAM_SYNC_SCOPE");
 const result = { status: "running", phase: "launch", owner, scope,
-  fault: scope === "messages" ? "真实 POST 已提交后丢弃响应，并暂时阻断原身份 GET；不伪造业务响应" : "第二观察者真实断网后重连；不伪造业务响应" };
+  fault: scope === "thread_availability" ? "真正停止目标 Backend，并仅延迟精确 Thread 的真实选择帧"
+    : scope === "messages" ? "真实 POST 已提交后丢弃响应，并暂时阻断原身份 GET；不伪造业务响应" : "第二观察者真实断网后重连；不伪造业务响应" };
 const errors = [];
 const pages = [];
 const closeObservers = [];
 const transcriptFrames = [[], []];
 const transcriptSubscriptions = [[], []];
+const selectionFrames = [[], []];
 const transcriptRequests = { initialize: [], activity: [], recovery: [] };
 let transcriptPhase = "initialize";
 
@@ -104,6 +107,7 @@ async function thread(page) {
 async function slash(pane, command) {
   const input = pane.getByTestId("composer-input");
   await input.fill(command);
+  await expect(pane.getByTestId("composer-send")).toBeEnabled();
   await input.press("Enter");
   await expect(input).toHaveValue("");
 }
@@ -138,6 +142,7 @@ async function navigation(page, kind, fields, targetThread = owner.threadId) {
 }
 
 let failure;
+let availabilityWire;
 try {
   const browser = await chromium.launch({ executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true });
   context.addCleanup("同步验收 Chromium", () => browser.close());
@@ -157,6 +162,7 @@ try {
     context.addCleanup(`独立观察者 ${index}`, () => profile.close());
     const page = await profile.newPage();
     pages.push(page);
+    if (scope === "thread_availability" && index === 0) availabilityWire = await observeThreadAvailabilityWire(page);
     if (scope === "transcript") {
       page.on("request", request => {
         const pathname = new URL(request.url()).pathname;
@@ -173,6 +179,11 @@ try {
         },
         data(request, frame) {
           if (isTranscript(request) && frame.type === "event") transcriptFrames[index].push(frame);
+          if (frame.event === "thread_selection" && request.headers["x-boxteam-workspace-id"] === owner.workspaceId
+            && frame.data.session_id === owner.sessionId && frame.data.thread_id === owner.threadId
+            && frame.data.session_node_revision != null && frame.data.thread_catalog_revision != null) {
+            selectionFrames[index].push(frame);
+          }
         },
       });
       context.addCleanup(`正文流观察 ${index}`, monitor.dispose);
@@ -440,6 +451,7 @@ try {
     const send = async tag => {
       const input = first.getByTestId("composer-input");
       await input.fill(tag);
+      await expect(first.getByTestId("composer-send")).toBeEnabled();
       const posted = pages[0].waitForResponse(response => response.request().method() === "POST"
         && new URL(response.url()).pathname === root + "/messages");
       await input.press("Enter");
@@ -529,6 +541,16 @@ try {
     ], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
     await testControl({ action: "arm", operation_id: lostCall, phase });
     await testControl({ action: "arm", operation_id: nextCall, phase });
+    const composer = first.getByTestId("composer-input");
+    const sendButton = first.getByTestId("composer-send");
+    const attachment = first.locator("#attachButton");
+    const draft = "后端离线时编辑的草稿";
+    const submissionRequests = [];
+    pages[0].on("request", request => {
+      if (request.method() === "POST" && [root + "/messages", root + "/attachments",
+        `${root}/threads/${owner.threadId}/messages`, "/api/v1/workspace/files/transfers/attachments", "/api/v1/jobs/control"]
+        .includes(new URL(request.url()).pathname)) submissionRequests.push(request);
+    });
     let resumed;
     try {
       const original = await send("跨进程继续的原消息");
@@ -542,8 +564,41 @@ try {
         action, expected_execution_id: execution,
       }) });
       await change("pause", oldStream.execution_id);
-      const restart = await testControl({ action: "process", name: "b", operation: "restart" });
+      await expect(attachment).toBeEnabled();
+      await composer.fill("停机前草稿");
+      const mountedComposer = await composer.elementHandle();
+      const killed = await testControl({ action: "process", name: "b", operation: "kill" });
+      const status = first.locator(".composer-connection-status");
+      await expect(status).toContainText("仍可编辑草稿", { timeout: 20_000 });
+      await expect(first.locator(".composer-read-only")).toHaveCount(0);
+      await expect(composer).toBeEditable();
+      await expect(composer).toHaveValue("停机前草稿");
+      await expect(attachment).toBeDisabled();
+      await expect(sendButton).toHaveAttribute("aria-disabled", "true");
+      await api(pages[0], "/api/gateway/health");
+      const beforeDraftAttempt = submissionRequests.length;
+      await composer.fill(draft);
+      await composer.press("Enter");
+      await composer.press("Control+Enter");
+      await sendButton.evaluate(button => button.click());
+      await expect(composer).toHaveValue(draft);
+      const oldSelectionCount = selectionFrames[0].length;
+      const started = await testControl({ action: "process", name: "b", operation: "start" });
+      const restart = { ...started, before_pid: killed.before_pid };
       assert.notEqual(restart.before_pid, restart.after_pid);
+      // 可恢复传输靠原 WS 重订阅；终止的观察则使用 Composer 中明确的重试入口。
+      const retry = status.getByRole("button", { name: "重试同步" });
+      await expect.poll(async () => selectionFrames[0].length > oldSelectionCount || await retry.isVisible(),
+        { timeout: 25_000 }).toBe(true);
+      if (await retry.isVisible()) await retry.click();
+      await expect.poll(() => selectionFrames[0].length, { timeout: 25_000 }).toBeGreaterThan(oldSelectionCount);
+      await expect(status).toHaveCount(0);
+      await expect(attachment).toBeEnabled();
+      await expect(composer).toHaveValue(draft);
+      assert(await composer.evaluate((element, original) => element === original, mountedComposer),
+        "后端掉线和恢复不得替换输入框");
+      assert.equal(submissionRequests.length, beforeDraftAttempt, "离线发送或重连后自动提交了草稿");
+      await mountedComposer.dispose();
       const control = (await api(pages[0], controlPath)).body.data;
       assert.equal(control.execution_id, oldStream.execution_id);
       assert.equal(control.state, "paused");
@@ -570,6 +625,22 @@ try {
     }
     await Promise.all([display(first, "继续原轮次完成"), display(second, "继续原轮次完成")]);
     await Promise.all([settled(0, resumed.job_id), settled(1, resumed.job_id)]);
+    result.phase = "transcript-send-recovered-draft";
+    await plan(draft, "断线草稿已手动发送");
+    await expect(sendButton).toBeEnabled();
+    const countPosts = () => submissionRequests.filter(request => new URL(request.url()).pathname === root + "/messages").length;
+    const beforeManualSend = countPosts();
+    const receipt = pages[0].waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === root + "/messages");
+    await composer.press("Enter");
+    const posted = await receipt;
+    assert.equal(posted.status(), 200, await posted.text());
+    const payload = await posted.json();
+    assert.equal(posted.headers()["x-request-id"], payload.request_id);
+    await Promise.all([display(first, "断线草稿已手动发送"), display(second, "断线草稿已手动发送")]);
+    await Promise.all([settled(0, payload.data.job_id), settled(1, payload.data.job_id)]);
+    assert.equal(countPosts(), beforeManualSend + 1);
+    result.offlineComposer = { draft, recoveredJob: payload.data.job_id, requestId: payload.request_id, postedOnce: true };
 
     result.phase = "transcript-goal-before-first-item";
     transcriptPhase = "activity";
@@ -597,6 +668,14 @@ try {
     await display(second, "Goal 正文已交付");
     result.transcriptRequests = transcriptRequests;
     result.transcriptSubscriptions = transcriptSubscriptions;
+  }
+  if (scope === "thread_availability") {
+    result.phase = "thread-action-availability";
+    result.availability = await verifyThreadActionAvailability({
+      page: pages[0], first, owner, api, openThread: thread, wire: availabilityWire,
+      interactions: JSON.parse(required("BOXTEAM_SYNC_MODEL_INTERACTIONS")),
+      local: { gatewayId: required("BOXTEAM_SYNC_LOCAL_GATEWAY"), workspaceId: required("BOXTEAM_SYNC_LOCAL_WORKSPACE") },
+    });
   }
   if (scope === "archive") {
     const pageSize = 24;

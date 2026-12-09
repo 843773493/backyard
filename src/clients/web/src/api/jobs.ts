@@ -143,10 +143,10 @@ export async function getThreadToolApprovals(
 }
 
 export async function submitToolApprovals(
-  port: number, workspaceId: string | null | undefined, jobId: string, payload: ToolApprovalSubmitRequest, signal?: AbortSignal,
+  port: number, workspaceId: string | null | undefined, jobId: string, payload: ToolApprovalSubmitRequest,
 ): Promise<ToolApprovalCommand> {
   return unwrapApiData(await requestJson<APIResponse<ToolApprovalCommand>>(port, `/api/v1/jobs/${encodeURIComponent(jobId)}/approvals`, {
-    method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload), signal,
+    method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload),
     timeoutMs: AGENT_STATE_TIMEOUT_MS,
   }));
 }

@@ -1,10 +1,11 @@
-import { createContext } from "react";
+import { createContext, useState } from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
+import WarmActionDialog from "../overlays/WarmActionDialog";
 
 /** 当前编辑器把历史失败交给同一会话状态栏呈现。 */
 export const ThreadSystemNoticeContext = createContext<((notice: ThreadSystemNotice) => void) | null>(null);
@@ -14,6 +15,7 @@ const failureTitles = {
   execution: "chat.status.turnFailed",
   "execution-control": "thread.status.executionControlFailed",
   navigation: "thread.status.navigationFailed",
+  activity: "thread.status.activityFailed",
   compaction: "thread.status.compactionFailed",
   "history-sync": "thread.status.historySyncFailed",
   "execution-sync": "thread.status.executionSyncFailed",
@@ -41,16 +43,20 @@ function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
     : <TooltipText tooltip={notice.message}>{summary}</TooltipText>}</p>;
 }
 
-export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel, onInspectContext, onRefreshExecution }: {
+export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel, onInspectContext, onRefreshExecution, retryExecution }: {
   notices: readonly ThreadSystemNotice[];
   onDismiss: (id: string) => void;
   onLocate?: (location: TranscriptNodeKey) => void;
   onPickModel?: (anchor: HTMLButtonElement) => void;
   onInspectContext?: () => void;
   onRefreshExecution?: () => void;
+  retryExecution?: { noticeId: string; run: () => Promise<void> };
 }) {
   const dismissLabel = t("child.dismiss");
-  return <ul className="thread-system-notices">
+  const [confirmRetry, setConfirmRetry] = useState<string>();
+  const retry = retryExecution?.noticeId === confirmRetry ? retryExecution : undefined;
+  if (confirmRetry && (!retry || !notices.some(notice => notice.id === confirmRetry))) setConfirmRetry(undefined);
+  return <><ul className="thread-system-notices">
     {notices.map(notice => {
       const budget = contextBudget(notice);
       const input = budget?.input_tokens;
@@ -58,6 +64,7 @@ export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel,
       const hasBudget = typeof input === "number" && typeof available === "number";
       const location = notice.location;
       const refresh = notice.onRetry ?? (notice.kind === "execution-control" ? onRefreshExecution : undefined);
+      const canRetry = retryExecution?.noticeId === notice.id;
       return <li key={notice.id} className={`thread-system-notice${notice.kind === "feedback" ? "" : " needs-attention"}`}>
         <div className="thread-system-notice-heading">
           <strong>{noticeTitle(notice)}</strong>
@@ -67,13 +74,16 @@ export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel,
         {notice.kind === "feedback" ? null : hasBudget
           ? <p>{t("thread.status.modelRequestBlocked")}</p> : <NoticeMessage notice={notice} />}
         {notice.hint ? <p>{notice.hint}</p> : null}
-        {(hasBudget && (onPickModel || onInspectContext) || location && onLocate || refresh) ? <div className="thread-system-notice-actions">
+        {notice.recovery ? <p>{t("chat.status.stoppedLoop")}</p> : null}
+        {(hasBudget && (onPickModel || onInspectContext) || location && onLocate || refresh || canRetry) ? <div className="thread-system-notice-actions">
           {hasBudget && onInspectContext ? <button className="thread-status-link" type="button" onClick={onInspectContext}>
             {t("thread.status.inspectContext")}</button> : null}
           {hasBudget && onPickModel ? <button className="thread-status-link" type="button" onClick={event => onPickModel(event.currentTarget)}>
             {t("thread.status.switchModelPlan")}</button> : null}
           {location && onLocate ? <button className="thread-status-link" type="button" onClick={() => onLocate(location)}>{t("thread.status.locateExecution")}</button> : null}
           {refresh ? <button className="thread-status-link" type="button" onClick={refresh}>{t("thread.status.refresh")}</button> : null}
+          {canRetry ? <button className="thread-status-link" type="button" onClick={() => setConfirmRetry(notice.id)}>
+            {t("chat.status.retryTurn")}</button> : null}
         </div> : null}
         {hasBudget ? <details className="thread-notice-budget">
           <summary>{t("thread.status.budgetDetails")}</summary>
@@ -89,5 +99,7 @@ export function ThreadSystemNotices({ notices, onDismiss, onLocate, onPickModel,
         </details> : null}
       </li>;
     })}
-  </ul>;
+  </ul>
+  {retry ? <WarmActionDialog open title={t("chat.status.retryTurn")} description={t("chat.turn.rewindWarning")}
+    confirmText={t("chat.turn.retry")} onClose={() => setConfirmRetry(undefined)} onConfirm={retry.run} /> : null}</>;
 }

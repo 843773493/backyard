@@ -30,12 +30,11 @@ try {
     return observed;
   });
   const applied = JSON.parse(await readFile(path.join(artifacts, "runtime-logging-reload.json"), "utf8"));
-  await page.keyboard.press("F1");
+  await page.getByRole("button", { name: "连接：本地", exact: true }).click();
   const quick = page.locator(".quick-input-widget:visible");
-  await quick.locator("input").first().fill(">日志与诊断");
   const [response] = await Promise.all([
     page.waitForResponse((item) => new URL(item.url()).pathname === "/api/gateway/diagnostics"),
-    quick.getByText("日志与诊断", { exact: true }).click(),
+    quick.getByRole("option", { name: /日志与诊断/ }).click(),
   ]);
   const diagnostics = (await response.json()).data;
   assert.equal(response.status(), 200);

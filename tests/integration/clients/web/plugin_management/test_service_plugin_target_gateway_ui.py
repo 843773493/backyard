@@ -325,7 +325,7 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     assert result["activeWorkspaceUnchanged"] is True
     if not result["navigationOnly"]:
         assert result["detailLog"]["gateway_id"] == result["managementLog"]["gateway_id"] == gateway_b
-        assert result["settingsLog"]["gateway_id"] == gateway_b
+        assert result["diagnosticsLog"]["gateway_id"] == gateway_b
     assert result["location"]["copied_selection"] == result["location"]["query"]
     assert result["lateLocation"]["old_operation"]["ok"] is False
     assert result["lateLocation"]["visible_gateway_id"] == gateway_a

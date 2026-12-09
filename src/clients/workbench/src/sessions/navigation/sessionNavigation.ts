@@ -11,7 +11,6 @@ import type { WorkspaceActionHandlers } from '../../search/workspaceActions.js';
 import type { SessionAction } from '../../search/sessionActions.js';
 import type { SessionForkSourceSelection } from '../../../../web/src/hooks/shell/useSessionForkDialog.js';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { AddRemoteGatewayConnectionRequest, GatewayRuntimeGroupRequest } from '../../../../web/src/types/backend.js';
 import type { SessionNavigationActions } from '../../../../web/src/components/panels/sessionPanels/AgentSessionsPanel.js';
 import { Action2, MenuId, registerAction2 } from '../../../upstream/src/vs/platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../upstream/src/vs/platform/contextkey/common/contextkey.js';
@@ -55,13 +54,9 @@ export class SessionNavigation extends ViewPane {
     if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
     return this.surface.runNavigationAction(action);
   }
-  runWorkspaceAction(action: keyof WorkspaceActionHandlers, workspaceKey: string, assertAccess: () => void, request?: GatewayRuntimeGroupRequest): Promise<void> {
+  runWorkspaceAction(action: keyof WorkspaceActionHandlers, workspaceKey: string, assertAccess: () => void): Promise<void> {
     if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
-    return this.surface.runWorkspaceAction(action, workspaceKey, assertAccess, request);
-  }
-  runGatewayAction(action: 'refresh' | AddRemoteGatewayConnectionRequest, assertAccess: () => void): Promise<void> {
-    if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
-    return this.surface.runGatewayAction(action, assertAccess);
+    return this.surface.runWorkspaceAction(action, workspaceKey, assertAccess);
   }
   runSessionAction(action: SessionAction, sessionId: string, title: string, workspaceKey: string, assertAccess: () => void, source?: SessionForkSourceSelection): Promise<void> {
     if (!this.surface) throw new Error(t('workbench.sessionAction.navigationUnavailable'));

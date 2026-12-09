@@ -74,6 +74,7 @@ function section8ScenarioRegistry(surfaces, facts) {
     navigation_dates: { default: true, run: () => runNavigationDates(surfaces) },
     navigation_optimism: { default: true, run: () => runNavigationOptimism(surfaces) },
     initial_admission_recovery: { default: true, run: () => runInitialAdmissionRecovery(surfaces) },
+    execution_recovery_notice: { default: false, run: () => runExecutionRecoveryNotice(surfaces.a) },
     generated_internal_history: { default: true, run: () => runGeneratedInternalHistory(surfaces) },
     owner_turns_navigation_smoke: { default: false, run: () => runOwnerTurnsNavigationSmoke(surfaces.a) },
     fork_successor_rewind: { default: false, run: () => runForkSuccessorRewind(surfaces) },
@@ -9539,6 +9540,54 @@ async function runWaitRecovery(surfaces) {
     facts[changeOrigin ? "changed_origin" : "same_origin"] = { sourceCallId, before, frozen, saved, future, killed, restarted, recovered, targetEvidence };
   }
   return facts;
+}
+
+async function runExecutionRecoveryNotice(surface) {
+  const owner = await createProductSession(surface, "执行失联提示归属");
+  const prompt = "从工作区读取 README.md。";
+  const [call] = await planChatCalls(owner.sessionId, owner.threadId, [
+    toolResponse("recovery-notice-read", "read_file", { path: "README.md" }),
+  ]);
+  const barrier = { operation_id: call, phase: "model.response_ready" };
+  await testControl({ action: "arm", ...barrier });
+  await openOwner(owner);
+  const sent = await acceptOwnerPrompt(owner, prompt);
+  await testControl({ action: "acknowledged", ...barrier });
+  const reopen = await replaceNodePage(surface, [owner]);
+  const killed = await testControl({ action: "process", name: surface.name, operation: "kill" });
+  await testControl({ action: "release", ...barrier });
+  const started = await testControl({ action: "process", name: surface.name, operation: "start" });
+  assert.notEqual(killed.before_pid, started.after_pid);
+  await reopen();
+  // 验证刚恢复的编辑器，不重新加载页面打断其主题与历史初始化。
+  await activateOwnerTab(owner);
+  const { items } = await loadThreadHistory(owner, { turn_ids: [sent.turnId] });
+  assert.equal(items[0]?.failure?.code, "execution_lost");
+  const row = threadSurface(owner).locator(`.chat-turn[data-turn-id="${sent.turnId}"]`);
+  await expect(row.getByText(prompt, { exact: true })).toBeVisible();
+  await expect(row.getByText(/本轮已停止，不能续接/)).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "重试本轮", exact: true })).toHaveCount(0);
+  const notice = await openSystemNotices(owner);
+  await expect(notice.getByText("本轮已停止，不能续接。已生成的内容和工作区修改仍保留。")).toBeVisible();
+  await notice.getByRole("button", { name: "重试本轮", exact: true }).click();
+  const dialog = owner.page.getByRole("dialog", { name: "重试本轮" });
+  const reply = "已通过状态栏重试。";
+  await planChatCalls(owner.sessionId, owner.threadId, [finalResponse("recovery-notice-retry", reply)]);
+  const path = `/api/v1/sessions/${owner.sessionId}/messages/${sent.accepted.message_id}/replay`;
+  const [response] = await Promise.all([
+    owner.page.waitForResponse(item => item.request().method() === "POST" && new URL(item.url()).pathname === path),
+    dialog.getByRole("button", { name: "确认重试", exact: true }).click(),
+  ]);
+  assert.equal(response.status(), 200, await response.text());
+  const { data: retried } = await response.json();
+  assert.deepEqual([retried.action, retried.thread_id, retried.replaced_message_id], ["retry_failed", owner.threadId, sent.accepted.message_id]);
+  await waitForJobStatus(owner, retried.job_id);
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  await expect(threadSurface(owner).locator(`.chat-turn[data-turn-id="${retried.turn_id}"]`)
+    .getByText(reply, { exact: true })).toBeVisible();
+  return { turnId: sent.turnId, failure: items[0].failure.code, retryTurnId: retried.turn_id,
+    beforePid: killed.before_pid, afterPid: started.after_pid };
 }
 
 async function runInitialAdmissionRecovery(surfaces) {

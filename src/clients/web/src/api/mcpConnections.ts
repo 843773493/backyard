@@ -84,6 +84,7 @@ export async function writeMcpPrivateHeader(port: number, target: GatewayWorkspa
 /** 重连读取当前基线，连接操作变化只更新一个已配置的 Server。 */
 export async function watchMcpCatalog(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal,
   handlers: {
+    disconnected?: () => void;
     servers: (value: McpServerListResponseDTO) => void;
     operations: (value: McpConnectionOperationListResponseDTO) => void;
     operation: (value: McpConnectionOperationResponseDTO) => void;
@@ -99,7 +100,7 @@ export async function watchMcpCatalog(port: number, target: GatewayWorkspaceRequ
     return snapshot;
   };
   await consumeRealtimeSubscription(port, () => ({ path: '/api/v1/mcp/events', headers: gatewayWorkspaceRequestHeaders(target) }), {
-    signal, events: {
+    signal, onDisconnected: handlers.disconnected, events: {
       servers: defineRealtimeEvent(decode, value => handlers.servers(value as McpServerListResponseDTO)),
       operations: defineRealtimeEvent(decode, value => handlers.operations(value as McpConnectionOperationListResponseDTO)),
       operation: defineRealtimeEvent(decode, value => handlers.operation(value as McpConnectionOperationResponseDTO)),

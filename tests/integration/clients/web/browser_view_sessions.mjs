@@ -165,14 +165,18 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
     await expect(thread).toBeVisible();
     await waitUntil(() => heldRequests.length > 0, "精确 Thread 历史 bootstrap 请求进入延迟点");
     const cached = thread.locator(".native-thread-cached-history");
+    const composer = thread.getByTestId("composer-input");
+    const offlineDraft = "历史校准前编辑的本地草稿";
+    let initialDraft;
+    let mountedComposer;
     let cachedTurnIds = [];
     let cachedControlCount = 0;
     if (expectCache) {
       await expect(cached).toBeVisible();
-      const sync = cached.locator('[data-status-section="system"]');
+      const sync = thread.locator('[data-status-section="system"]');
       await expect(sync).toHaveText("提示 1");
       await sync.click();
-      await expect(cached.locator('[data-status-panel="system"]')).toContainText("正在显示本机历史缓存");
+      await expect(thread.locator('[data-status-panel="system"]')).toContainText("正在显示本机历史缓存");
       assert.equal(await cached.locator(".native-thread-status").count(), 0, "同步状态不插入 transcript 顶部");
       // Playwright 的 disabled matcher 只识别表单控件，不识别 fieldset 自身。
       await expect(cached.locator("fieldset")).toHaveJSProperty("disabled", true);
@@ -186,7 +190,24 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
       assert.ok(cachedTurnIds.length > 0);
       assert.ok(cachedTurnIds.every(id => /^job-000[1-8]$/.test(id)), "缓存正文必须来自当前 owner 已加载的真实历史");
       assert.match(await cached.innerText(), /用户问题 [1-8]/);
-      await expect(thread.getByTestId("composer-input")).toHaveCount(0);
+      if (process.env.BOXTEAM_BROWSER_VIEW_SCENARIO === "cached-composer") {
+        const failure = cached.locator('.chat-turn[data-turn-id="job-0007"] .chat-process-failure');
+        const failureDetails = failure.locator('.chat-process-failure-detail');
+        await expect(failureDetails).toBeHidden();
+        const failureToggle = failure.locator('summary');
+        await failureToggle.focus();
+        await expect(failureToggle).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(failureDetails).toBeVisible();
+        await expect(failureDetails).toHaveText('该记录未保存失败详情');
+        await page.keyboard.press('Enter');
+        await expect(failureDetails).toBeHidden();
+      }
+      await expect(composer).toBeEditable();
+      initialDraft = await composer.inputValue();
+      mountedComposer = await composer.elementHandle();
+      await composer.fill(offlineDraft);
+      await expect(thread.getByTestId("composer-send")).toHaveAttribute("aria-disabled", "true");
     } else {
       await expect(cached).toHaveCount(0);
       await expect(thread.locator(".chat-turn")).toHaveCount(0);
@@ -207,9 +228,17 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
     assert.equal(payload.data.thread_id, owner.thread_id);
     assert.ok(payload.request_id);
     assert.equal(response.headers()["x-request-id"], payload.request_id);
-    await expect(thread.getByTestId("composer-input")).toBeVisible({ timeout: 30_000 });
+    await expect(composer).toBeVisible({ timeout: 30_000 });
     await expect(cached).toHaveCount(0);
     await expect(thread.locator(".chat-turn").first()).toBeVisible();
+    if (mountedComposer) {
+      await expect(composer).toHaveValue(offlineDraft);
+      assert(await composer.evaluate((element, original) => element === original, mountedComposer));
+      await mountedComposer.dispose();
+      await expect(thread.getByTestId("composer-send")).toHaveAttribute("aria-disabled", "false");
+      await composer.fill(initialDraft);
+      evidence.draftPreserved = true;
+    }
     Object.assign(evidence, { cachedTurnIds, cachedControlCount, requestId: payload.request_id,
       cachedActionsDisabled: expectCache ? true : null, liveAfterSync: true });
     return thread;
@@ -219,20 +248,25 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
   }
 }
 
-try {
-  const browser = await chromium.launch({ executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true });
-  scope.addCleanup("视图 Chromium", () => browser.close());
-  const contextA = await browser.newContext({ viewport: { width: 1440, height: 700 } });
-  scope.addCleanup("浏览器 A", () => contextA.close());
-  const contextB = await browser.newContext({ viewport: { width: 1440, height: 700 } });
-  scope.addCleanup("浏览器 B", () => contextB.close());
-  pageA = await contextA.newPage();
-  observe(pageA, "A");
-  await initialize(pageA);
-  assert.equal((await api(pageA, "/api/gateway/health")).gateway_id, gatewayId);
-  let threadA = await openThread(pageA);
-  await expect(threadA.locator('.chat-turn[data-turn-id="job-0008"]')).toBeVisible();
-  await threadA.locator("#input").fill(draftA);
+async function openWithColdHistory(context) {
+  const page = await context.newPage();
+  observe(page, "B");
+  const thread = await verifyHistoryBootstrap(page, false, async () => {
+    await initialize(page);
+    await page.locator(`button[data-session-id="${owner.session_id}"]`).dblclick();
+  });
+  return { page, thread };
+}
+
+async function reopenWithCachedHistory(context) {
+  await pageA.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await pageA.close();
+  pageA = await context.newPage();
+  observe(pageA, "A-reopened");
+  return verifyHistoryBootstrap(pageA, true, () => initialize(pageA));
+}
+
+async function verifyBrowserViews(contextA, contextB, threadA) {
   await threadA.getByRole("button", { name: "切换会话资源", exact: true }).click();
   await threadA.getByRole("tab", { name: "更改", exact: true }).click();
   const scroller = threadA.locator(".chat-virtual-list");
@@ -263,12 +297,7 @@ try {
   await expect(threadA.locator("#input")).toBeVisible({ timeout: 30_000 });
   await assertRestored(threadA, saved);
 
-  const pageB = await contextB.newPage();
-  observe(pageB, "B");
-  const threadB = await verifyHistoryBootstrap(pageB, false, async () => {
-    await initialize(pageB);
-    await pageB.locator(`button[data-session-id="${owner.session_id}"]`).dblclick();
-  });
+  const { page: pageB, thread: threadB } = await openWithColdHistory(contextB);
   await expect(threadB.locator('.chat-turn[data-turn-id="job-0008"]')).toBeVisible();
   await expect(threadB.locator("#input")).toHaveValue("");
   await expect(threadB.getByRole("button", { name: "切换会话资源", exact: true })).toHaveAttribute("aria-expanded", "false");
@@ -276,11 +305,7 @@ try {
   await threadB.locator("#input").fill(draftB);
   await expect(threadA.locator("#input")).toHaveValue(draftA);
 
-  await pageA.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
-  await pageA.close();
-  pageA = await contextA.newPage();
-  observe(pageA, "A-reopened");
-  threadA = await verifyHistoryBootstrap(pageA, true, () => initialize(pageA));
+  threadA = await reopenWithCachedHistory(contextA);
   await assertRestored(threadA, saved);
   await expect(threadB.locator("#input")).toHaveValue(draftB);
 
@@ -408,6 +433,31 @@ try {
     unopenedSessionUnread: true, openedSessionRead: true, unreadPagesIsolated: true,
     noPrivateActivityContent: true, noServerViewWrites: true,
     owner, gatewayId, workspaceId, savedView: saved, historyRecovery, unreadReadProof, pageErrors, requests, scrollMeasurements }, null, 2));
+}
+
+try {
+  const browser = await chromium.launch({ executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true });
+  scope.addCleanup("视图 Chromium", () => browser.close());
+  const contextA = await browser.newContext({ viewport: { width: 1440, height: 700 } });
+  scope.addCleanup("浏览器 A", () => contextA.close());
+  const contextB = await browser.newContext({ viewport: { width: 1440, height: 700 } });
+  scope.addCleanup("浏览器 B", () => contextB.close());
+  pageA = await contextA.newPage();
+  observe(pageA, "A");
+  await initialize(pageA);
+  assert.equal((await api(pageA, "/api/gateway/health")).gateway_id, gatewayId);
+  const threadA = await openThread(pageA);
+  await expect(threadA.locator('.chat-turn[data-turn-id="job-0008"]')).toBeVisible();
+  await threadA.locator("#input").fill(draftA);
+  if (process.env.BOXTEAM_BROWSER_VIEW_SCENARIO === "cached-composer") {
+    const { thread: cold } = await openWithColdHistory(contextB);
+    await expect(cold.getByTestId("composer-input")).toHaveValue("");
+    const warm = await reopenWithCachedHistory(contextA);
+    await expect(warm.getByTestId("composer-input")).toHaveValue(draftA);
+    await writeFile(resultPath, JSON.stringify({ classification: "Integration", historyRecovery, pageErrors }, null, 2));
+  } else {
+    await verifyBrowserViews(contextA, contextB, threadA);
+  }
 } catch (error) {
   failure = error;
 } finally {

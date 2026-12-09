@@ -285,7 +285,7 @@ export class SettingsEditor2 extends EditorPane {`);
         this.rootElement.classList.toggle('boxteam-settings-management', active);
         if (!active && wasActive) this.refreshTree();
         if (this.dimension) this.layoutSplitView(this.dimension);
-      }, target => this.settingsNavigation.openGatewayConfiguration(target),
+      },
       () => {
         const options: ISettingsEditorOptions & DefinitionEditorOptions = {
           settingsCategory: 'client', settingsSection: 'appearance', revealAppearance: 'images',

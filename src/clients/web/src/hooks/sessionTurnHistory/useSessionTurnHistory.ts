@@ -41,6 +41,7 @@ export function useSessionTurnHistory({
   sessionCacheKey,
   getCurrentTimeline,
   reloadNonce,
+  reconcileOnReload,
   setState,
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
@@ -52,6 +53,7 @@ export function useSessionTurnHistory({
   sessionCacheKey: string | null;
   getCurrentTimeline: () => SessionTurnTimeline | null;
   reloadNonce: number;
+  reconcileOnReload?: boolean;
   setState: SetAppState;
 }) {
   const generationRef = useRef(0);
@@ -251,6 +253,7 @@ export function useSessionTurnHistory({
     workspaceId,
     sessionCacheKey,
     reloadNonce,
+    reconcileOnReload,
     manualReloadNonce,
     getCurrentTimeline,
     generationRef,

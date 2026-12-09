@@ -289,9 +289,10 @@ export async function getAttachmentTransfer(port: number, workspace: string, ope
 }
 
 export async function sendAttachmentTransfer(port: number, workspace: string, operationId: string, file: File,
-  target: { sessionId: string; threadId: string; resultKey: string } | undefined, signal?: AbortSignal) {
+  target: { sessionId: string; threadId: string; resultKey: string } | undefined, signal?: AbortSignal, beforeWrite?: () => void) {
   const entry = { file, name: file.name, relativePath: file.name };
   const manifest = await uploadManifest(entry, signal);
+  beforeWrite?.();
   const client_id = fileTransferClientId();
   if (target) {
     const receipt = await request<AttachmentTransferReceipt>(port, workspace, "/attachments", {

@@ -47,11 +47,11 @@ class GatewayClient {
     if (workspace.workspace_id !== owner.workspaceId) throw new Error(t('workbench.panel.ownerChanged'));
   }
 
-  async sessions(workspaceKey: string): Promise<Session[]> {
+  async sessions(workspaceKey: string, signal: AbortSignal): Promise<Session[]> {
     const items: Session[] = [];
     let cursor: string | undefined;
     do {
-      const page = await this.request<Page<Session>>(`/api/v1/sessions?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {}, workspaceKey);
+      const page = await this.request<Page<Session>>(`/api/v1/sessions?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal }, workspaceKey);
       items.push(...page.items);
       cursor = page.next_cursor ?? undefined;
     } while (cursor);

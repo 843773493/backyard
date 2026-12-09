@@ -61,6 +61,8 @@ import { sessionActionCommands } from '../search/sessionActions.js';
 import { taskActionCommand } from '../automation/actions.js';
 import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
 import type { InternalDisplayProvenance } from '../../../web/src/types/backend.js';
+import { IMcpService } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
+import { WorkspaceMcpService } from '../mcp/service.js';
 
 
 type SearchNavigation = Exclude<ThreadLocation, { kind: 'viewport' }>;
@@ -69,9 +71,9 @@ interface ThreadViewportController extends TranscriptViewportController {
   showConversation(preview?: boolean): void;
 }
 
-function ThreadConversation({ input, seed, active, editors, groupId, commands, onPickModel, onUpdate, onFileOpenMenu, onError, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, toolbar }: {
+function ThreadConversation({ input, seed, active, editors, groupId, commands, mcp, onPickModel, onUpdate, onFileOpenMenu, onError, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, toolbar }: {
   input: ThreadInput; seed: ThreadSessionSeed; active: boolean; editors: IEditorService; groupId: number; onUpdate: () => void;
-  commands: ICommandService;
+  commands: ICommandService; mcp: WorkspaceMcpService;
   onPickModel(request: ModelPickerRequest): Promise<void>;
   onFileOpenMenu: FileOpenMenuHandler;
   onError: (message: string) => void;
@@ -161,34 +163,42 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     const timer = setTimeout(() => setReplayFeedback(undefined), 7000);
     return () => clearTimeout(timer);
   }, [replayFeedback]);
-  const sessionArchived = Boolean(state.threadSelection?.session_archived_at);
-  const childArchived = Boolean(state.threadSelection?.archived_at);
-  const stopping = [state.threadSelection?.session_archive_operation, state.threadSelection?.thread_archive_operation]
-    .find(operation => operation?.state === 'running');
-  const readOnlyComposer = !runtime.archiveConfirmed ? { message: t('thread.archive.checking') }
-    : stopping ? { message: stopping.error_detail ?? t('thread.archive.stopping') }
-    : sessionArchived || childArchived ? {
-      message: t(sessionArchived ? 'thread.archive.sessionArchived' : 'thread.archive.threadArchived'),
-      action: {
-        label: t(sessionArchived ? 'thread.archive.restoreSession' : 'thread.archive.restoreThread'),
-        run: () => {
-          const restore = sessionArchived
-            ? runtime.lifecycle.setSessionArchived(owner.workspaceKey, owner.sessionId, false)
-            : runtime.setArchived(owner.threadId, false);
-          void restore.catch(error => onError(String(error)));
-        },
+  const { availability } = runtime;
+  const { archive } = availability;
+  const readOnlyComposer = archive ? {
+    message: archive.message,
+    action: archive.restore ? {
+      label: t(archive.restore === 'session' ? 'thread.archive.restoreSession' : 'thread.archive.restoreThread'),
+      run: () => {
+        const restore = archive.restore === 'session'
+          ? runtime.lifecycle.setSessionArchived(owner.workspaceKey, owner.sessionId, false)
+          : runtime.setArchived(owner.threadId, false);
+        void restore.catch(error => onError(String(error)));
       },
-    } : undefined;
+    } : undefined,
+  } : undefined;
+  const composerUnavailable = availability.connection ? {
+    message: availability.connection.message,
+    onRetry: availability.connection.status === 'failed' ? availability.retry : undefined,
+  } : undefined;
   const threadsVisible = active && input.resourcesVisible && input.resourceTab === 'threads';
   const [archiveScope, setArchiveScope] = useState(false);
   const children = useChildThreadLoader({ apiPort: 0, workspaceId: owner.workspaceKey, sessionId: owner.sessionId,
-    enabled: active && !timeline?.restoredFromCache, teamsOnly: !threadsVisible || archiveScope || sessionArchived });
+    enabled: active && !timeline?.restoredFromCache, teamsOnly: !threadsVisible || archiveScope || availability.archived === "session" });
   const currentChildTitle = state.threadSelection?.display_title;
   useEffect(() => { if (currentChildTitle) input.refreshChildTitle(currentChildTitle); }, [input, currentChildTitle]);
   const openThreadList = (filter: string) => {
     setArchiveScope(false);
     setTeamFilter(filter); input.resourcesVisible = true; input.resourceTab = 'threads'; onUpdate();
   };
+  const [mcpAuthorizationHref, setMcpAuthorizationHref] = useState<string>();
+  const observeMcpAuthorization = active && !readOnlyComposer && !composerUnavailable;
+  useEffect(() => {
+    setMcpAuthorizationHref(undefined);
+    if (!observeMcpAuthorization) return;
+    const subscription = mcp.observeAuthorization(owner.workspaceKey, setMcpAuthorizationHref);
+    return () => subscription.dispose();
+  }, [mcp, observeMcpAuthorization, owner.workspaceKey]);
   const requestNavigation = useRequestLogNavigation(0, owner.workspaceKey, owner.sessionId, requestLogNavigation);
   const traceLocation = useTraceNavigation(0, owner.workspaceKey, owner.sessionId, owner.threadId, traceNavigation);
   const [outlinePreview, setOutlinePreview] = useState(false);
@@ -230,9 +240,6 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         .catch(error => onError(error instanceof Error ? error.message : String(error)));
     },
   }), [runtime.composerValue, onPickModel, commands, owner.gatewayId, owner.workspaceId, onError]);
-  if (timeline?.restoredFromCache) return <div className="native-thread-conversation">{toolbar(sessionArchived || childArchived)}<CachedThreadHistory owner={owner} timeline={timeline}
-    error={timeline.error}
-    onRetry={history.refreshTurnHistory} /></div>;
   return <ContextNoticeContinuationContext.Provider value={history.loadMoreContext}><ComposerContext.Provider value={composerValue}>
     <TranscriptEditorContext.Provider value={transcriptEditor}>
     <WorkspaceFileReferenceProvider apiPort={0} workspaceId={owner.workspaceKey} onOpen={async reference => {
@@ -253,13 +260,14 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
       filePreview.openWorkspaceFileReference(file, reference);
       onUpdate();
     }}>
-    <div className="native-thread-content">{toolbar(sessionArchived || childArchived)}
+    <div className="native-thread-content">{toolbar(availability.archived !== null)}
     <div className={`native-thread-layout${input.resourcesVisible ? ' has-resources' : ''}${maximizingBrowser ? ' browser-maximized' : ''}`}><div className="native-thread-conversation" style={{ flexGrow: input.resourcesVisible ? 1 - splitRatio : 1 }}>
-      {contentView === 'agent' || contentView === 'requests' ? <div className="native-inspection-scope" role="note">
+      {!timeline?.restoredFromCache && (contentView === 'agent' || contentView === 'requests') ? <div className="native-inspection-scope" role="note">
         {t(contentView === 'agent' ? 'thread.host.mainContextScope' : 'thread.host.requestScope', state.currentSession?.title ?? owner.title)}
       </div> : null}
       <ThreadSystemNoticeContext.Provider value={openSystemNotice}>
-      <ContentViewSlots error={null} isBootstrapping={false} onRetryGatewayState={async () => { history.refreshTurnHistory(); }}
+      {timeline?.restoredFromCache ? <CachedThreadHistory owner={owner} timeline={timeline} />
+        : <ContentViewSlots error={null} isBootstrapping={false} onRetryGatewayState={async () => { history.refreshTurnHistory(); }}
         contentView={contentView} apiPort={0} workspaceId={owner.workspaceKey}
         session={state.currentSession} sessionId={owner.sessionId} hasActiveSession activeSessionCacheKey={runtime.scopeKey}
         expandedDetails={state.expandDetails}
@@ -283,8 +291,8 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
         onLoadTurnDetails={history.loadTurnDetails}
         onRetainTurnBodies={history.retainTurnBodies}
         onLoadAgentStateMessageRawContent={content.loadAgentStateMessageRawContent}
-        onReplayTurn={readOnlyComposer ? undefined : replayWithFeedback}
-        onForkConversation={point => {
+        onReplayTurn={availability.submit === null ? replayWithFeedback : undefined}
+        onForkConversation={availability.history ? undefined : point => {
           if (point.workspaceId !== owner.workspaceKey || point.sessionId !== owner.sessionId || point.threadId !== owner.threadId) throw new Error(t('thread.host.forkOwnerMismatch'));
           fork(point);
         }}
@@ -297,11 +305,13 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
             name: value.name ?? undefined, content_type: value.content_type ?? undefined };
           filePreview.setVisible(false);
           input.resourcesVisible = true; input.resourceTab = 'files'; onUpdate();
-        }} />
+        }} />}
       </ThreadSystemNoticeContext.Provider>
-      <Composer readOnly={readOnlyComposer} threadId={owner.threadId} onDraftReady={onDraftReady}
+      <Composer readOnly={readOnlyComposer} unavailable={composerUnavailable} threadId={owner.threadId} onDraftReady={onDraftReady}
+        onReplayTurn={availability.submit === null ? replayWithFeedback : undefined}
         status={{ conversations: runtime.conversations, timeline,
-          historySync: timeline?.error ? { error: timeline.error, onRetry: history.refreshTurnHistory } : undefined,
+          historySync: timeline && (timeline.error || timeline.restoredFromCache)
+            ? { error: timeline.error, onRetry: history.refreshTurnHistory, cached: timeline.restoredFromCache } : undefined,
           systemNotices: { selected: selectedSystemNotice,
             notices: [navigationNotice, replayFeedback?.owner === owner ? replayFeedback.notice : undefined]
               .filter(notice => notice !== undefined),
@@ -323,6 +333,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
               });
             },
           },
+          mcpAuthorizationHref: observeMcpAuthorization ? mcpAuthorizationHref : undefined,
           threadOwner: { port: 0, workspaceKey: owner.workspaceKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onClear: actions.clearPendingRequests,
             onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} />
@@ -361,7 +372,7 @@ function ThreadConversation({ input, seed, active, editors, groupId, commands, o
     </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
 }
 
-function ChatView({ input, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, onPickModel, onUpdate, onFileOpenMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice }: { input: ThreadInput; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; onFileOpenMenu: FileOpenMenuHandler; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void }) {
+function ChatView({ input, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, mcp, onPickModel, onUpdate, onFileOpenMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice }: { input: ThreadInput; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; onFileOpenMenu: FileOpenMenuHandler; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerDraftController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void }) {
   const owner = input.owner;
   const { gatewayId, workspaceId, sessionId, threadId, workspaceKey } = owner;
   const subscribeLabel = useCallback((notify: () => void) => {
@@ -447,8 +458,9 @@ function ChatView({ input, initialSession, initialWorkspaces, presentation, acti
     </button>
   </header>;
   return <div className="thread-history-host">
-    {seed ? <WarmConfirmProvider><ThreadConversation input={input} seed={seed} active={active} editors={editors} groupId={groupId} commands={commands} onPickModel={onPickModel} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError} navigation={navigation} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} toolbar={toolbar} /></WarmConfirmProvider>
-      : <div className="native-thread-conversation">{toolbar()}{cached ? <CachedThreadHistory owner={owner} timeline={cached} error={error ? t('thread.host.syncFailed', error) : null} onRetry={retry} />
+    {seed ? <WarmConfirmProvider><ThreadConversation input={input} seed={seed} active={active} editors={editors} groupId={groupId} commands={commands} mcp={mcp} onPickModel={onPickModel} onUpdate={onUpdate} onFileOpenMenu={onFileOpenMenu} onError={onError} navigation={navigation} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} toolbar={toolbar} /></WarmConfirmProvider>
+      : <div className="native-thread-conversation">{toolbar()}{cached ? <CachedThreadHistory owner={owner} timeline={cached}
+          sync={{ error: error ? t('thread.host.syncFailed', error) : null, onRetry: retry }} />
         : error ? <p className="bt-error-notice" role="alert">{t('thread.host.initializeFailed', error)}</p> : <p role="status">{t('thread.host.restoring')}</p>}</div>}</div>;
 }
 
@@ -457,6 +469,7 @@ const composerSteerPreference = 'boxteam.composer.steerOnEnter';
 
 export class ChatSurface {
   private readonly log: ILogService;
+  private readonly mcp: WorkspaceMcpService;
   private readonly storage: IStorageService;
   private readonly preferenceBindings = new DisposableStore();
   private readonly setDefaultStopAction = (action: 'pause' | 'interrupt') =>
@@ -486,6 +499,9 @@ export class ChatSurface {
     private readonly onSelectionChange: (reason: EditorPaneSelectionChangeReason) => void,
     private readonly initialSession?: Session,
     private readonly presentation?: ReturnType<ThreadInput['getPresentation']>) {
+    const mcp = instantiation.invokeFunction(accessor => accessor.get(IMcpService));
+    if (!(mcp instanceof WorkspaceMcpService)) throw new Error(t('workbench.mcp.sharedOwnerRequired'));
+    this.mcp = mcp;
     this.log = instantiation.invokeFunction(accessor => accessor.get(ILogService));
     this.storage = instantiation.invokeFunction(accessor => accessor.get(IStorageService));
     this.preferenceBindings.add(this.storage.onDidChangeValue(StorageScope.PROFILE, undefined, this.preferenceBindings)(({ key }) => {
@@ -635,7 +651,7 @@ export class ChatSurface {
       setDefaultStopAction: this.setDefaultStopAction,
       setDefaultEnterAction: this.setDefaultEnterAction,
     }}>
-      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
+      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ChatView input={this.input} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} mcp={this.mcp} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} onFileOpenMenu={this.onFileOpenMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={this.location?.kind === 'viewport' ? undefined : this.location} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
     </ComposerUserPreferencesContext.Provider>);
   }
 }

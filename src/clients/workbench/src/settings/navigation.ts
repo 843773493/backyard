@@ -19,7 +19,6 @@ import { createManagementTargetLifecycle, managementGateway, managementWorkspace
   selectManagementTarget, managementTargetDisplayName, type ManagementTarget } from '../workspace/managementTarget.js';
 import { ManagementTargetSelect } from '../workspace/managementTargetSelect.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import type { GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import './navigation.css';
 
 type ScopeChoice = ISelectOptionItem & { scope: SettingsScope; workspaceId?: string };
@@ -232,10 +231,6 @@ export class SettingsCategoryNavigation extends Disposable {
   private selectTarget(target: ManagementTarget): Promise<void> {
     const workspaceId = this.scope === 'workspace' ? this.rememberedWorkspaces.get(targetKey(target)) : undefined;
     return this.open(this.category, target, this.scope, workspaceId);
-  }
-  async openGatewayConfiguration(target: GatewayRequestTarget): Promise<void> {
-    return this.open('observability', { ...managementGateway('settings', target.gateway_id),
-      gateway_connection_id: target.gateway_connection_id }, 'gateway');
   }
   private async open(category: SettingsCategory, target: ManagementTarget | undefined, scope: SettingsScope, workspaceId?: string, select = true, section?: string): Promise<void> {
     this.opening.value?.cancel();

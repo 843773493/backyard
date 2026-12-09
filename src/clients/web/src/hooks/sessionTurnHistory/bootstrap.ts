@@ -45,6 +45,7 @@ export function useTurnBootstrap({
   workspaceId,
   sessionCacheKey,
   reloadNonce,
+  reconcileOnReload,
   manualReloadNonce,
   getCurrentTimeline,
   generationRef,
@@ -60,6 +61,7 @@ export function useTurnBootstrap({
   workspaceId: string | null;
   sessionCacheKey: string | null;
   reloadNonce: number;
+  reconcileOnReload?: boolean;
   manualReloadNonce: number;
   getCurrentTimeline: () => SessionTurnTimeline | null;
   generationRef: MutableRefObject<number>;
@@ -93,15 +95,14 @@ export function useTurnBootstrap({
     const hasReadyCachedTimeline = cachedTimeline?.scopeKey === sessionCacheKey
       && cachedTimeline.phase === "ready"
       && cachedTimeline.projectionState === "ready";
-    const reloadRequested = (
-      previousReloadNonce !== undefined
-      && previousReloadNonce !== reloadNonce
-    ) || (
+    const automaticReload = previousReloadNonce !== undefined && previousReloadNonce !== reloadNonce;
+    const reloadRequested = automaticReload || (
       previousManualReloadNonce !== undefined
       && previousManualReloadNonce !== manualReloadNonce
     );
     const shouldLoadInitialHistory = !hasReadyCachedTimeline || reloadRequested;
     const reconcilingWindow = isInitialScope && resumeLoadedWindow && hasReadyCachedTimeline;
+    const checkingCurrentWindow = reconcileOnReload && automaticReload && !isNewScope && hasReadyCachedTimeline;
     const canReuseCachedTimeline = isNewScope
       && !isInitialScope
       && hasReadyCachedTimeline
@@ -150,7 +151,7 @@ export function useTurnBootstrap({
         };
       }
       const previousTimeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
-      const timeline = shouldLoadInitialHistory && !cachedTimeline?.restoredFromCache
+      const timeline = shouldLoadInitialHistory && !cachedTimeline?.restoredFromCache && !checkingCurrentWindow
         // 清空历史窗口时保留已确认的 owner 与 epoch，供 bootstrap 识别真实回退。
         ? { ...createSessionTurnTimeline(sessionCacheKey),
             threadId: previousTimeline.threadId, projectionEpoch: previousTimeline.projectionEpoch }
@@ -184,7 +185,7 @@ export function useTurnBootstrap({
           throw new Error("Turn bootstrap 的 Session／Thread 归属与请求不一致");
         }
         const projectionState = bootstrap.projection_state ?? "ready";
-        const reuseWindow = reconcilingWindow
+        const reuseWindow = (reconcilingWindow || checkingCurrentWindow)
           && cachedTimeline.projectionEpoch === bootstrap.projection_epoch
           && (bootstrap.latest_turn
             ? cachedTimeline.historyViewRevision === bootstrap.latest_turn.source_view_revision
@@ -213,7 +214,11 @@ export function useTurnBootstrap({
           if (selection?.session_id === sessionId && selection.thread_id === bootstrap.thread_id) {
             next.threadSelection = mergeThreadSelection(next.threadSelection, selection);
           }
-          const timeline = timelineForScope(next.turnTimelinesBySession, sessionCacheKey);
+          const currentTimeline = timelineForScope(next.turnTimelinesBySession, sessionCacheKey);
+          const timeline = checkingCurrentWindow && !reuseWindow
+            ? { ...createSessionTurnTimeline(sessionCacheKey, targetGeneration),
+                threadId: currentTimeline.threadId, projectionEpoch: currentTimeline.projectionEpoch }
+            : currentTimeline;
           if (timeline.projectionEpoch !== null && bootstrap.projection_epoch > timeline.projectionEpoch) {
             // 当前 view 变更后，旧终态不能再从实时覆盖层补进时间线。
             // 当前最新 Turn 与仍待处理的消息继续由各自的权威快照接管。
@@ -315,7 +320,7 @@ export function useTurnBootstrap({
           });
         }
         if (
-          (shouldLoadInitialHistory || reconcilingWindow && !reuseWindow)
+          (shouldLoadInitialHistory || reconcilingWindow) && !reuseWindow
           && (
             !bootstrap.latest_turn
             || !invalidatedTurnIdsRef.current.has(bootstrap.latest_turn.turn_id)
@@ -368,7 +373,8 @@ export function useTurnBootstrap({
         setState((previous) => {
           const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
-          const unavailable = reconcilingWindow && error instanceof HttpRequestError && (error.status === 404 || error.status === 410);
+          const unavailable = (reconcilingWindow || checkingCurrentWindow)
+            && error instanceof HttpRequestError && (error.status === 404 || error.status === 410);
           const hasVisibleContent = !unavailable && (timeline.orderedTurnIds.length > 0
             || timeline.internalExecutions.length > 0);
           return {
@@ -381,7 +387,7 @@ export function useTurnBootstrap({
                     ...timeline,
                     loadingBefore: false,
                     loadingAfter: false,
-                    error: timeline.restoredFromCache || reconcilingWindow ? message : null,
+                    error: timeline.restoredFromCache || reconcilingWindow || checkingCurrentWindow ? message : null,
                   }
                 : failTurnTimeline(
                     unavailable ? createSessionTurnTimeline(sessionCacheKey, targetGeneration) : timeline,
@@ -421,6 +427,7 @@ export function useTurnBootstrap({
     resumeLoadedWindow,
     getCurrentTimeline,
     reloadNonce,
+    reconcileOnReload,
     sessionCacheKey,
     sessionId,
     threadId,

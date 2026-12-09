@@ -197,7 +197,7 @@ async function verifyPreviewTabs(page, owner) {
     lateNavigationPreservedActiveTab: true };
 }
 
-async function verifyClipboardFailure(page, owner, composer) {
+async function verifyClipboardFailure(page, owner, composer, codeBlock) {
   const detail = "fixture-clipboard-operation-rejected";
   const draft = "右键操作失败后保留的聊天草稿";
   await composer.fill(draft);
@@ -236,14 +236,27 @@ async function verifyClipboardFailure(page, owner, composer) {
     await expect(notice).toContainText(`复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId})`);
     const counts = await page.evaluate(() => ({ ...globalThis.clipboardFailureFixture.counts }));
     expect(counts).toEqual({ write: 1, fallback: 1 });
+    const copy = codeBlock.getByRole("button", { name: "复制代码", exact: true });
+    const height = await codeBlock.evaluate(block => block.offsetHeight);
+    await copy.click();
+    const copyError = page.getByRole("alert").filter({ hasText: /复制代码失败/ });
+    await expect(copyError).toContainText(detail);
+    await expect(codeBlock.getByRole("alert")).toHaveCount(0);
+    expect(await codeBlock.evaluate(block => block.offsetHeight)).toBe(height);
+    await page.keyboard.press("Escape");
+    await expect(copyError).toHaveCount(0);
     await page.evaluate(() => globalThis.clipboardFailureFixture.acceptDiagnostic());
+    await copy.click();
+    await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic?.trimEnd())).toBe("echo BoxTeam");
+    await expect(copy.locator(".codicon-check")).toBeVisible();
+    expect(await codeBlock.evaluate(block => block.offsetHeight)).toBe(height);
     await notice.hover();
     await notice.getByRole("button", { name: /^(?:More Actions|更多操作)/ }).click();
     await page.getByRole("menuitem", { name: "复制安全诊断", exact: true }).click();
     await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic)).toContain(message);
     await expect(composer).toHaveValue(draft);
     await composer.fill("");
-    return { boundary: "浏览器Clipboard API及兼容复制为显式拒绝替身，无业务HTTP替身",
+    return { boundary: "浏览器Clipboard API及兼容复制为显式拒绝替身，无业务HTTP替身", codeBlockHeight: height,
       gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, sessionId: owner.sessionId,
       message, counts, errorVisible: true, draftPreserved: true };
   } finally {
@@ -503,9 +516,12 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     await turn.locator(".chat-user-bubble").click({ button: "right" });
     // 原生菜单保留 100ms 的防误触窗口，鼠标松开须晚于此窗口。
     await page.getByRole("menuitem", { name: "编辑并从此处继续", exact: true }).click({ delay: 120 });
-    const edit = turn.getByRole("textbox", { name: "编辑用户消息", exact: true });
+    const form = turn.locator(".chat-request-edit-form");
+    const edit = form.getByRole("textbox", { name: "编辑用户消息", exact: true });
+    const submit = form.getByRole("button", { name: "编辑并从此处继续", exact: true });
     await expect(edit).toHaveValue(userMessage);
     await edit.fill(edited);
+    const editor = await edit.elementHandle();
     const recovery = page.waitForResponse(response => {
       const request = response.request();
       const url = new URL(request.url());
@@ -514,7 +530,7 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
         && hasWorkspaceOwner(request, owner) && response.status() === 200;
     }, { timeout: 30_000 });
     const [response] = await Promise.all([
-      recovery, turn.getByRole("button", { name: "编辑并从此处继续", exact: true }).click(),
+      recovery, submit.click(),
     ]);
     const refreshed = await response.json();
     expect(response.headers()["x-request-id"]).toBe(refreshed.request_id);
@@ -523,12 +539,17 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     expect(refreshed.data.session.workspace_id).toBe(owner.workspaceId);
     expect(refreshed.data.thread_id).toBe(owner.threadId);
     expect(refreshed.data.latest_turn.turn_id).toBe(turnId);
+    expect(refreshed.data.latest_turn.source_view_revision).toBe(before.latest_turn.source_view_revision);
     expect(refreshed.data.projection_epoch).toBe(before.projection_epoch);
     expect(refreshed.data.active_job_id ?? null).toBeNull();
-    await expect(turn.getByRole("alert")).toContainText(detail);
+    await expect(form.getByRole("alert")).toContainText(detail);
+    await expect(turn.locator(".chat-assistant-content").getByRole("alert")).toHaveCount(0);
     await expect(turn.getByText(expectedFinalText, { exact: true })).toBeVisible();
     await expect(edit).toHaveValue(edited);
+    expect(await edit.evaluate((element, originalEditor) => element === originalEditor, editor)).toBe(true);
+    await editor.dispose();
     await expect(edit).toBeEnabled();
+    await expect(submit).toBeEnabled();
     await expect(composer).toHaveValue(draft);
     await expect(composer).toBeEnabled();
     await expect(thread.locator(webSelectors.sendButton)).toBeEnabled();
@@ -692,9 +713,6 @@ try {
   const tabs = await verifyPreviewTabs(page, owner);
   await observer.checkpoint("tabs.after_switches");
   result.tabs = tabs;
-
-  result.phase = "navigation-clipboard-failure";
-  result.clipboardFailure = await verifyClipboardFailure(page, owner, composer);
 
   // 持有真实第二次模型响应：过程已运行，终态尚未提交。
   heldFinalCall = modelCallIds[1];
@@ -875,6 +893,8 @@ try {
   } finally {
     await historyContext.close();
   }
+  result.phase = "clipboard-failure";
+  result.clipboardFailure = await verifyClipboardFailure(page, owner, composer, turn.locator(".chat-code-block").filter({ hasText: "echo BoxTeam" }));
   result.phase = "replay-failure";
   result.replayFailure = await verifyReplayFailure(page, owner, turnId, accepted.message_id, accepted.job_id);
   result.phase = "parallel-threads";

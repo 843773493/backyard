@@ -11,6 +11,7 @@ export default function ComposerViewControl({
   controlRef,
   currentView,
   selectedView,
+  disabled,
   open,
   onToggle,
   onClose,
@@ -20,6 +21,7 @@ export default function ComposerViewControl({
   controlRef: React.RefObject<HTMLDivElement>;
   currentView: ViewOption;
   selectedView: ConversationContentView;
+  disabled?: boolean;
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -36,6 +38,7 @@ export default function ComposerViewControl({
         id="viewModeButton"
         type="button"
         className="composer-icon-button composer-view-button"
+        disabled={disabled}
         onClick={onToggle}
         title={t("composer.view.openDetail", currentView.label, currentView.description)}
         aria-label={t("composer.view.open", currentView.label)}

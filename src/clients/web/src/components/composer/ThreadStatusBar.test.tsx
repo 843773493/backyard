@@ -79,6 +79,29 @@ test("运行阶段不生成入口，已确认的执行同步失败归入提示",
   act(() => renderer.unmount());
 });
 
+test("运行操作的未知和失败结果进入提示，正常完成不占用状态栏", () => {
+  const latest = conversation("done");
+  const activity = { activity_id: "resource", kind: "resource.operation", scope_ref: "turn",
+    cancellable: false, resumable: false, side_effect_policy: "unknown", resource_refs: [], detail_available: true };
+  const view = (status: "completed" | "unknown" | "failed") => <ThreadStatusBar {...props()}
+    conversations={[{ ...latest, messageStream: {
+      connectionStatus: "terminal", streamStatus: "completed", lastEventSeq: 4, failure: null, resumable: false,
+      activities: [{ ...activity, status, summary: "工作区操作结果待确认" }],
+    } }]} />;
+  const renderer = create(view("completed"));
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view("unknown")));
+  const trigger = () => renderer.root.findByProps({ "data-status-section": "system" });
+  expect(trigger().props.className).toContain("needs-attention");
+  click(renderer, "system");
+  expect(panel(renderer, "system").findAllByType("p").flatMap(node => node.children)).toContain("工作区操作结果待确认");
+  act(() => renderer.update(view("failed")));
+  expect(panel(renderer, "system").findAllByType("p").flatMap(node => node.children)).toContain("工作区资源操作 · 处理失败");
+  act(() => renderer.update(view("completed")));
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.unmount());
+});
+
 test("只读缓存的说明与历史同步失败共用提示，失败可重试", () => {
   let retried = 0;
   let renderer!: ReactTestRenderer;

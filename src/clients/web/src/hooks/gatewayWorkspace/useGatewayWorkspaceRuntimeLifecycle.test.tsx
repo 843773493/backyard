@@ -4,15 +4,10 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as gatewayApi from "../../gatewayApi";
 import type {
-  GatewayRuntimeBlocker,
-  GatewayRuntimeGroupRequest,
-  GatewayRuntimeRestartResult,
-  GatewayRuntimeStateResult,
   GatewayWorkspace,
   GatewayWorkspaceList,
 } from "../../types/backend";
 import type { AppState } from "../../types/frontend";
-import { registerWorkspaceObservation } from "../workspace/workspaceObservationLifecycle";
 import { useGatewayWorkspaceRuntimeLifecycle } from "./useGatewayWorkspaceRuntimeLifecycle";
 import { createSerialTaskQueue } from "../runtime/serialTaskQueue";
 
@@ -22,11 +17,6 @@ const workspaceTarget = (key: string) => { const owner = workspaceOwnerFromKey(k
 const API_PORT = 49_630;
 const WORKSPACE_ID = workspaceKey("ws-action");
 const SIBLING_WORKSPACE_ID = workspaceKey("ws-sibling");
-const GROUP_REQUEST: GatewayRuntimeGroupRequest = {
-  expected_backend_generation: "generation-1",
-  expected_workspace_ids: [workspaceOwnerFromKey(WORKSPACE_ID).workspaceId, workspaceOwnerFromKey(SIBLING_WORKSPACE_ID).workspaceId],
-};
-
 function gatewayWorkspace(
   overrides: Partial<GatewayWorkspace> = {},
 ): GatewayWorkspace {
@@ -67,54 +57,6 @@ function responseWorkspaces(): GatewayWorkspaceList {
   ]);
 }
 
-function blocker(
-  workspaceId: string,
-  kind: GatewayRuntimeBlocker["kind"],
-  resourceId: string,
-): GatewayRuntimeBlocker {
-  return {
-    gateway_id: "gateway-test",
-    workspace_id: workspaceOwnerFromKey(workspaceId).workspaceId,
-    kind,
-    resource_id: resourceId,
-    session_id: "session-running",
-    status: "running",
-    detail: "仍在运行",
-  };
-}
-
-function restartResult(
-  forced: boolean,
-  status: GatewayRuntimeRestartResult["status"] = "restarted",
-  blockers: GatewayRuntimeBlocker[] = [],
-): GatewayRuntimeRestartResult {
-  return {
-    gateway_id: "gateway-test",
-    workspace_id: workspaceOwnerFromKey(WORKSPACE_ID).workspaceId,
-    backend_generation: "generation-2",
-    affected_workspace_ids: [workspaceOwnerFromKey(WORKSPACE_ID).workspaceId, workspaceOwnerFromKey(SIBLING_WORKSPACE_ID).workspaceId],
-    status,
-    forced,
-    blockers,
-    workspaces: responseWorkspaces(),
-  };
-}
-
-function stateResult(
-  status: GatewayRuntimeStateResult["status"] = "stopped",
-  blockers: GatewayRuntimeBlocker[] = [],
-): GatewayRuntimeStateResult {
-  return {
-    gateway_id: "gateway-test",
-    workspace_id: workspaceOwnerFromKey(WORKSPACE_ID).workspaceId,
-    backend_generation: "generation-2",
-    affected_workspace_ids: [workspaceOwnerFromKey(WORKSPACE_ID).workspaceId, workspaceOwnerFromKey(SIBLING_WORKSPACE_ID).workspaceId],
-    status,
-    blockers,
-    workspaces: responseWorkspaces(),
-  };
-}
-
 function appState(): AppState {
   return {
     activeGatewayWorkspaceId: workspaceKey("ws-old"),
@@ -133,7 +75,6 @@ interface MountOptions {
     gatewayListRequestRef: { current: number };
   }) => Promise<string | null>;
   finishUsesQueue?: boolean;
-  refreshGatewayState?: () => Promise<void>;
 }
 
 interface MountedHook {
@@ -143,7 +84,7 @@ interface MountedHook {
   deferNextStateUpdater: (afterEnqueue: () => void) => void;
   flushDeferredStateUpdaters: () => void;
   deferredStateUpdaterCount: () => number;
-  calls: { finish: number; refresh: number };
+  calls: { finish: number };
   refs: {
     selectionIntentRef: { current: number };
     gatewayListRequestRef: { current: number };
@@ -153,12 +94,11 @@ interface MountedHook {
 
 const mountedRenderers: ReactTestRenderer[] = [];
 const restoreSpies: Array<() => void> = [];
-const releaseObservations: Array<() => void> = [];
 
 async function mountHook(options: MountOptions = {}): Promise<MountedHook> {
   let current = appState();
   let hook: ReturnType<typeof useGatewayWorkspaceRuntimeLifecycle> | undefined;
-  const calls = { finish: 0, refresh: 0 };
+  const calls = { finish: 0 };
   const selectionIntentRef = { current: 0 };
   const gatewayListRequestRef = { current: 0 };
   const queue = createSerialTaskQueue();
@@ -205,10 +145,6 @@ async function mountHook(options: MountOptions = {}): Promise<MountedHook> {
         }
         return null;
       },
-      refreshGatewayState: async () => {
-        calls.refresh += 1;
-        await options.refreshGatewayState?.();
-      },
     });
     return null;
   }
@@ -239,77 +175,7 @@ function spyOnGatewayApi<Name extends keyof typeof gatewayApi>(
   return spy;
 }
 
-type RuntimeAction = "safe-restart" | "force-restart" | "stop";
-
-function mockActionResult(
-  action: RuntimeAction,
-  result: GatewayRuntimeRestartResult | GatewayRuntimeStateResult,
-): void {
-  switch (action) {
-    case "safe-restart":
-      spyOnGatewayApi("safeRestartManagedGatewayWorkspaceBackend").mockResolvedValue(
-        result as GatewayRuntimeRestartResult,
-      );
-      return;
-    case "force-restart":
-      spyOnGatewayApi("forceRestartManagedGatewayWorkspaceBackend").mockResolvedValue(
-        result as GatewayRuntimeRestartResult,
-      );
-      return;
-    case "stop":
-      spyOnGatewayApi("stopManagedGatewayWorkspaceBackend").mockResolvedValue(
-        result as GatewayRuntimeStateResult,
-      );
-  }
-}
-
-function mockActionFailure(action: RuntimeAction, failure: Error): void {
-  switch (action) {
-    case "safe-restart":
-      spyOnGatewayApi("safeRestartManagedGatewayWorkspaceBackend").mockRejectedValue(failure);
-      return;
-    case "force-restart":
-      spyOnGatewayApi("forceRestartManagedGatewayWorkspaceBackend").mockRejectedValue(failure);
-      return;
-    case "stop":
-      spyOnGatewayApi("stopManagedGatewayWorkspaceBackend").mockRejectedValue(failure);
-  }
-}
-
-function invokeAction(
-  action: RuntimeAction,
-  hook: ReturnType<typeof useGatewayWorkspaceRuntimeLifecycle>,
-): Promise<unknown> {
-  switch (action) {
-    case "safe-restart":
-      return hook.safeRestartManagedGatewayWorkspaceBackend(WORKSPACE_ID, GROUP_REQUEST);
-    case "force-restart":
-      return hook.forceRestartManagedGatewayWorkspaceBackend(WORKSPACE_ID, GROUP_REQUEST);
-    case "stop":
-      return hook.stopManagedGatewayWorkspaceBackend(WORKSPACE_ID, GROUP_REQUEST);
-  }
-}
-
-function registerObservations(): AbortController[] {
-  const controllers = [new AbortController(), new AbortController()];
-  [WORKSPACE_ID, SIBLING_WORKSPACE_ID].forEach((workspaceId, index) => {
-    releaseObservations.push(
-      registerWorkspaceObservation(workspaceId, controllers[index]!),
-    );
-  });
-  return controllers;
-}
-
-function expectObservationsResumed(): void {
-  for (const workspaceId of [WORKSPACE_ID, SIBLING_WORKSPACE_ID]) {
-    const controller = new AbortController();
-    releaseObservations.push(registerWorkspaceObservation(workspaceId, controller));
-    expect(controller.signal.aborted).toBe(false);
-  }
-}
-
 afterEach(() => {
-  for (const release of releaseObservations.splice(0)) release();
   for (const renderer of mountedRenderers.splice(0)) {
     act(() => renderer.unmount());
   }
@@ -579,99 +445,5 @@ describe("Gateway 工作区 reconnect 权威收敛", () => {
     expect(state().activeGatewayWorkspaceId).toBe(workspaceKey("ws-old"));
     expect(state().gatewayError).toContain("活动工作区不在工作区列表中");
     expect(calls.finish).toBe(0);
-  });
-});
-
-describe("Gateway 工作区运行时生命周期收尾", () => {
-  for (const action of ["safe-restart", "force-restart", "stop"] as const) {
-    test(`${action} 的后继刷新失败保留成功 DTO 并抛出刷新原错误`, async () => {
-      const refreshFailure = new Error("界面刷新失败");
-      const result = action === "stop"
-        ? stateResult()
-        : restartResult(action === "force-restart");
-      mockActionResult(action, result);
-      const { hook, state, calls } = await mountHook({
-        finishWorkspaceRefresh: async () => {
-          throw refreshFailure;
-        },
-      });
-      const observations = registerObservations();
-
-      await expect(invokeAction(action, hook)).rejects.toBe(refreshFailure);
-
-      expect(observations.map((controller) => controller.signal.aborted)).toEqual([true, true]);
-      expectObservationsResumed();
-      expect(state().gatewayWorkspaces).toBe(result.workspaces.items);
-      expect(state().activeGatewayWorkspaceId).toBe(nullableGatewayWorkspaceKey(result.workspaces.active_workspace));
-      expect(state().gatewayWorkspacesStale).toBe(false);
-      expect(state().gatewayError).toContain("刷新 Gateway 状态失败");
-      expect(state().gatewayError).toContain(refreshFailure.message);
-      expect(state().gatewayError).toBe(state().status);
-      expect(calls.finish).toBe(1);
-      expect(calls.refresh).toBe(1);
-    });
-
-    test(`${action} 的 API 真失败仍按操作失败重取状态并保留原错误`, async () => {
-      const apiFailure = new Error("Gateway 操作被拒绝");
-      mockActionFailure(action, apiFailure);
-      const { hook, state, calls } = await mountHook();
-      const originalWorkspaces = state().gatewayWorkspaces;
-      const observations = registerObservations();
-
-      await expect(invokeAction(action, hook)).rejects.toBe(apiFailure);
-
-      expect(observations.map((controller) => controller.signal.aborted)).toEqual([true, true]);
-      expectObservationsResumed();
-      expect(state().gatewayWorkspaces).toBe(originalWorkspaces);
-      expect(state().gatewayError).toBe(apiFailure.message);
-      expect(state().status).toContain(action === "stop" ? "关闭工作区失败：Gateway 操作被拒绝" : "失败: Gateway 操作被拒绝");
-      expect(calls.finish).toBe(0);
-      expect(calls.refresh).toBe(1);
-    });
-  }
-
-  for (const action of ["safe-restart", "force-restart"] as const) {
-    test(`${action} 返回 blocked 时仍保留阻塞状态和完整 DTO`, async () => {
-      const blockers = [
-        blocker(WORKSPACE_ID, "job", "job-1"),
-        blocker(SIBLING_WORKSPACE_ID, "proxy_stream", "stream-2"),
-      ];
-      const result = restartResult(action === "force-restart", "blocked", blockers);
-      mockActionResult(action, result);
-      const { hook, state, calls } = await mountHook();
-      const observations = registerObservations();
-
-      await expect(invokeAction(action, hook)).resolves.toBe(result);
-
-      expect(observations.map((controller) => controller.signal.aborted)).toEqual([true, true]);
-      expectObservationsResumed();
-      expect(state().gatewayWorkspaces).toBe(result.workspaces.items);
-      expect(state().activeGatewayWorkspaceId).toBe(nullableGatewayWorkspaceKey(result.workspaces.active_workspace));
-      expect(state().status).toContain("ws-action: 仍在运行");
-      expect(state().status).toContain("ws-sibling: 仍在运行");
-      expect(state().gatewayError).toBeNull();
-      expect(calls.finish).toBe(1);
-      expect(calls.refresh).toBe(0);
-    });
-  }
-
-  test("stop 返回 blocked 时保留未关闭错误、完整 DTO 并释放观察暂停", async () => {
-    const result = stateResult("blocked", [
-      blocker(WORKSPACE_ID, "job", "job-1"),
-    ]);
-    mockActionResult("stop", result);
-    const { hook, state, calls } = await mountHook();
-    const observations = registerObservations();
-
-    await expect(invokeAction("stop", hook)).rejects.toThrow("工作区仍有 1 个活动任务，未关闭");
-
-    expect(observations.map((controller) => controller.signal.aborted)).toEqual([true, true]);
-    expectObservationsResumed();
-    expect(state().gatewayWorkspaces).toBe(result.workspaces.items);
-    expect(state().activeGatewayWorkspaceId).toBe(nullableGatewayWorkspaceKey(result.workspaces.active_workspace));
-    expect(state().gatewayError).toContain("未关闭");
-    expect(state().status).toContain("关闭工作区失败：工作区仍有");
-    expect(calls.finish).toBe(0);
-    expect(calls.refresh).toBe(1);
   });
 });

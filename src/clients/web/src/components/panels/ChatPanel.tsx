@@ -20,7 +20,6 @@ import type { TurnProjectionState } from "../../state/session/turnTimeline";
 import type { ExecutionItemReference, InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
 import { isLiveConversationView } from "../../state/trace/traceAggregation";
 import ChatHistoryEmptyState from "../chat/ChatHistoryEmptyState";
-import ToolApprovalPanel from "./ToolApprovalPanel";
 import ChatHistoryPageHeader from "../chat/ChatHistoryPageHeader";
 import ChatTurn from "../chat/turn/ChatTurn";
 import InternalExecutionTranscriptItem from "../chat/InternalExecutionTranscriptItem";
@@ -317,16 +316,6 @@ export default function ChatPanel({
     items: transcriptItems, scopeKey, retain: onRetainTurnBodies,
     onRendered: scheduleAnchorAlignment,
   });
-  // 等待事件及其恢复快照是入口；普通会话不查询工具确认。
-  const approvalWaits = conversations.flatMap((conversation) =>
-    conversation.sessionId === sessionId && conversation.threadId === threadId
-      && isLiveConversationView(conversation) && conversation.status === "running"
-      ? (conversation.messageStream?.activities ?? [])
-        .filter((activity) => activity.kind === "approval.wait"
-          && (activity.status === "running" || activity.status === "waiting"))
-        .map((activity) => [conversation.jobId, activity.activity_id])
-      : [],
-  );
   const renderStateRef = React.useRef<ChatPanelRenderState | null>(null);
   const virtuosoContext = React.useMemo<ChatPanelVirtuosoContext>(
     () => ({ stateRef: renderStateRef }),
@@ -363,8 +352,6 @@ export default function ChatPanel({
     <TranscriptViewContext.Provider value={transcriptView}><MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, item: locatedItem,
       close: closeNavigation, onMount: scheduleAnchorAlignment, watchDetailFailure }}><section className="chat-stream-shell" aria-busy={loadingOlderMessages || historyLoading}>
       {navigation && !failedNavigation ? <p className="visually-hidden" role="status">{navigation.message}</p> : null}
-      {hasActiveSession && sessionId && threadId && approvalWaits.length > 0 ? <ToolApprovalPanel key={JSON.stringify([apiPort, workspaceId, sessionId, threadId, approvalWaits])}
-        apiPort={apiPort} workspaceId={workspaceId} sessionId={sessionId} threadId={threadId} /> : null}
       <section
         data-expand-details={String(expandDetails)}
         data-owner-session-id={sessionId ?? ""}

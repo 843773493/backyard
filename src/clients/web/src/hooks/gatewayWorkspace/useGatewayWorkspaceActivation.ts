@@ -279,33 +279,8 @@ export function useGatewayWorkspaceActivation({
     ],
   );
 
-  const refreshGatewayState = useCallback(async (expectedSelectionIntent?: number) => {
-    const selectionIntent = expectedSelectionIntent ?? selectionIntentRef.current;
-    if (selectionIntent !== selectionIntentRef.current) return;
-    setState((prev) => ({
-      ...prev,
-      gatewayError: null,
-      error: null,
-      isBootstrapping: prev.isBootstrapping || Boolean(prev.error),
-        status: t("gateway.workspace.refreshingGatewayStatus"),
-    }));
-    try {
-      await finishWorkspaceRefresh(currentSessionId, { selectionIntent });
-    } catch (error) {
-      const message = errorMessage(error);
-      setState((prev) => selectionIntent === selectionIntentRef.current ? ({
-        ...prev,
-        gatewayError: message,
-        error: message,
-        status: t("gateway.workspace.refreshGatewayStatusFailed", message),
-      }) : prev);
-      throw error;
-    }
-  }, [currentSessionId, finishWorkspaceRefresh, setState]);
-
   return {
     activateGatewayWorkspace,
     activateGatewayWorkspaceInBackground,
-    refreshGatewayState,
   };
 }

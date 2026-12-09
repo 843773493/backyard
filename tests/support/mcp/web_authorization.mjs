@@ -54,7 +54,7 @@ try {
   const target = new URL(fixture.baseUrl);
   await page.goto(target.href, { waitUntil: "domcontentloaded" });
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible();
+  await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30000 });
   stage = "prepare-target-api-readiness";
   // 完整页面初始化之后，经实际同源 Gateway 再核对目标和 request_id。
   const initialization = await page.evaluate(async (workspaceId) => {
@@ -237,18 +237,30 @@ try {
       disconnectVerified: true, siblingReady: true, noPageErrors: errors.length === 0,
     }, null, 2));
   } else if (fixture.mode === "authorize") {
+    const authorization = thread.locator('.composer [data-status-section="mcp-authorization"]');
+    await expect(authorization).toHaveCount(0);
     const jobId = await send("发现 secure 工具并发起工作区连接，等待用户授权。");
+    await expect(authorization).toBeVisible({ timeout: 60000 });
+    await expect(thread.locator('.chat-stream-shell a[href*="mcp_workspace"]')).toHaveCount(0);
+    await authorization.click();
     const managementPromise = page.waitForEvent("popup");
-    await thread.getByRole("link", { name: "查看此工作区的 MCP 授权与连接状态" }).first().click({ timeout: 60000 });
+    await thread.locator('.composer [data-status-panel="mcp-authorization"]').getByRole("link", { name: "打开此工作区的 MCP 授权" }).click();
     const management = await managementPromise;
     stage = "authorization-workbench-initialization";
     await expect(management.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30000 });
     assert.deepEqual(JSON.parse(new URL(management.url()).searchParams.get("mcp_workspace")), [initialization.owner.gateway_id, initialization.owner.workspace_id]);
     stage = "initial-catalog-error-visible";
-    await expect(management.locator('.notifications-toasts')).toContainText(initialCatalogError);
+    // 跨 Gateway 页面初始化可能超过通知浮层停留时间；在原通知中心验证同一条错误。
+    await expect.poll(() => initialCatalogFailures).toBeGreaterThan(0);
+    await management.evaluate(() => globalThis.workbench.commands.executeCommand("notifications.showList"));
+    await expect(management.locator('.notifications-center .notification-list-item-message')
+      .filter({ hasText: initialCatalogError }).first()).toBeVisible();
+    await management.evaluate(() => globalThis.workbench.commands.executeCommand("notifications.hideList"));
     initialCatalogUnavailable = false;
     stage = "initial-catalog-recovery";
-    // 深链只打开原workspace对象；普通管理列表继续保持本地Gateway选择。
+    // 首次打开明确失败后，用户可以重新打开同一个深链。
+    await management.reload({ waitUntil: "domcontentloaded" });
+    // 深链按当前面板合同选中精确目标，但不改变导航工作区。
     const secure = management.locator('.mcp-server-editor').filter({ has: management.getByRole('heading', { name: 'secure', exact: true }) }).filter({ visible: true });
     await expect(secure).toBeVisible({ timeout: 30000 });
     await expect(detailsBody(management)).toContainText('等待用户授权');
@@ -257,7 +269,9 @@ try {
     assert(initialCatalogFailures >= 1);
     if (initialization.owner.gateway_id !== initialization.relayGatewayId) {
       const panel = management.locator('.part.panel .mcp-servers-list').filter({ visible: true });
-      await expect(serverRow(panel, 'secure')).toHaveCount(0);
+      await expect(serverRow(panel, 'secure')).toContainText('等待用户授权');
+      await expect(management.getByRole('button', { name: /^选择面板工作区/ }))
+        .toHaveAccessibleName(new RegExp(initialization.owner.workspace_id));
     }
     stage = "authorize-from-original-details";
     const details = detailsBody(management);
@@ -268,6 +282,7 @@ try {
     const popup = await popupPromise;
     if (!popup.isClosed()) await popup.waitForEvent("close", { timeout: 30000 });
     await expect(details).toContainText("连接可用", { timeout: 30000 });
+    await expect(authorization).toHaveCount(0, { timeout: 30000 });
     // 面板与独立入口读取同一后端事实，原版布局持久化在当前浏览器。
     const panel = await mcpPanel();
     stage = "main-panel-shares-ready-owner";
@@ -282,9 +297,11 @@ try {
     await expect(quick.getByText("显示详情", { exact: true })).toBeVisible();
     await quick.locator("input").press("Escape");
     await expect(quick).not.toBeVisible();
+    stage = "reject-unwired-legacy-mcp-commands";
     const unavailableCommands = await page.evaluate(async () => {
       const results = [];
-      for (const command of ["workbench.mcp.addConfiguration", "workbench.mcp.openUserMcpJson", "workbench.mcp.setOAuthClientSecret"]) {
+      // Add 已接入真实交互流程，不是旧配置接口，也不能无交互地等待其返回。
+      for (const command of ["workbench.mcp.openUserMcpJson", "workbench.mcp.setOAuthClientSecret"]) {
         try {
           await globalThis.workbench.commands.executeCommand(command);
           results.push({ command, error: null });
@@ -302,6 +319,7 @@ try {
     await expect(panel).toBeVisible();
     await expect(serverRow(panel, "secure")).toContainText("连接可用");
     await expect(thread).toBeVisible();
+    await expect(authorization).toHaveCount(0);
     assert.equal(callbacks.length, 1);
     assert.equal(callbackPosts.length, 1);
     const callback = callbacks[0];

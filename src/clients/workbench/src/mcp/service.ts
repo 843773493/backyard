@@ -19,7 +19,7 @@ import { McpServerEditorInput } from '../../upstream/src/vs/workbench/contrib/mc
 import { IWorkbenchLocalMcpServer } from '../../upstream/src/vs/workbench/services/mcp/common/mcpWorkbenchManagementService.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { managementGateway, managementWorkspace, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
@@ -48,6 +48,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   private authorizationOpening = false;
   private readonly authorizationController = new AbortController();
   private visibleLists = 0;
+  private readonly authorizationObservers = new Map<WorkspaceMcpCatalog, number>();
   private readonly visibleDetails = new Map<WorkspaceMcpCatalog, number>();
   private readonly pluginRuntimes = new Map<string, NonNullable<WorkspaceMcpCatalog['pluginRuntime']> & { controller: AbortController }>();
   readonly enablementModel: IEnablementModel = {
@@ -153,13 +154,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     for (const workspace of [selectedWorkspace]) {
       const route = { gateway_id: workspace.gateway_id, workspace_id: workspace.workspace_id,
         backend_id: workspace.backend_id, gateway_connection_id: target.gateway_connection_id };
-      const key = mcpCatalogKey(route);
-      let scope = this.scopes.get(key);
-      if (!scope) {
-        scope = { catalog: new WorkspaceMcpCatalog(route, workspace.name, () => this.publish()), models: new Map() };
-        this.scopes.set(key, scope);
-      }
-      selected.add(scope.catalog);
+      selected.add(this.scopeFor(route, workspace.name).catalog);
     }
     if (selected.size !== this.selected.size || [...selected].some(catalog => !this.selected.has(catalog))) {
       this.selected = selected;
@@ -191,12 +186,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     } else if (explicit) throw new Error(t('workbench.mcp.localAuthorizationConnection'));
     const target = { gateway_id: workspace.gateway_id, workspace_id: workspace.workspace_id,
       backend_id: workspace.backend_id, gateway_connection_id: connection };
-    const key = mcpCatalogKey(target);
-    let scope = this.scopes.get(key);
-    if (!scope) {
-      scope = { catalog: new WorkspaceMcpCatalog(target, workspace.name, () => this.publish()), models: new Map() };
-      this.scopes.set(key, scope);
-    }
+    const scope = this.scopeFor(target, workspace.name);
     this.authorizationCatalog = scope.catalog;
     await scope.catalog.refresh();
     await this.openAuthorizationCatalog(scope.catalog);
@@ -230,7 +220,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
 
   private publish(): void {
     for (const { catalog } of this.scopes.values()) catalog.observe(
-      (this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog) || catalog.pending || catalog === this.authorizationCatalog,
+      (this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog) || this.authorizationObservers.has(catalog) || catalog.pending || catalog === this.authorizationCatalog,
     );
     this.synchronizePluginRuntimes();
     const models: WorkspaceMcpServer[] = [];
@@ -290,15 +280,68 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
     const workspace = requireGatewayWorkspaceRequestTarget(snapshot.workspaces,
       { gatewayId: target.gateway_id, workspaceId: target.workspace_id });
     if (workspace.status !== 'ready' || workspace.backend_id !== target.backend_id) throw new Error(t('workbench.mcp.backendChanged'));
+    const scope = this.scopeFor(target, workspace.name);
+    await scope.catalog.refresh();
+    if (this.scopes.get(scope.catalog.key) !== scope || workspaceContext.getSnapshot().gatewayId !== snapshot.gatewayId) throw new CancellationError();
+    return this.servers.get().filter(server => server.catalog === scope.catalog);
+  }
+
+  /** 会话只展示精确工作区的待授权操作，和管理视图共用同一目录观察。 */
+  observeAuthorization(workspaceKey: string, onChange: (href?: string) => void): IDisposable {
+    let current: WorkspaceMcpCatalog | undefined;
+    const update = () => {
+      const { gatewayId, workspaces, error } = workspaceContext.getSnapshot();
+      const workspace = error || !gatewayId ? undefined
+        : workspaces.find(item => gatewayWorkspaceKey(item) === workspaceKey && item.status === 'ready');
+      let next: WorkspaceMcpCatalog | undefined;
+      if (workspace) {
+        const remote = workspace.gateway_id !== gatewayId;
+        const gateway_connection_id = remote && workspace.remote_gateways.length === 1
+          ? workspace.remote_gateways[0].gateway_connection_id : undefined;
+        if (!remote || gateway_connection_id) {
+          const target = { gateway_id: workspace.gateway_id, workspace_id: workspace.workspace_id,
+            backend_id: workspace.backend_id, gateway_connection_id };
+          next = this.scopeFor(target, workspace.name).catalog;
+        }
+      }
+      if (next !== current) {
+        release();
+        current = next;
+        if (next) this.authorizationObservers.set(next, (this.authorizationObservers.get(next) ?? 0) + 1);
+        this.publish();
+      }
+      emit();
+    };
+    const release = () => {
+      if (!current) return;
+      const count = this.authorizationObservers.get(current)! - 1;
+      if (count) this.authorizationObservers.set(current, count);
+      else this.authorizationObservers.delete(current);
+    };
+    const emit = () => {
+      if (!current || this.scopes.get(current.key)?.catalog !== current || !current.needsAuthorization) {
+        onChange(undefined); return;
+      }
+      const query = new URLSearchParams({ mcp_workspace: workspaceKey });
+      if (current.target.gateway_connection_id) query.set('gateway_connection_id', current.target.gateway_connection_id);
+      onChange(`/?${query}`);
+    };
+    const store = new DisposableStore();
+    store.add(this.onChange(emit));
+    store.add(toDisposable(workspaceContext.subscribe(update)));
+    store.add(toDisposable(() => { release(); this.publish(); }));
+    update();
+    return store;
+  }
+
+  private scopeFor(target: McpWorkspaceRequestTarget, label: string) {
     const key = mcpCatalogKey(target);
     let scope = this.scopes.get(key);
     if (!scope) {
-      scope = { catalog: new WorkspaceMcpCatalog(target, workspace.name, () => this.publish()), models: new Map() };
+      scope = { catalog: new WorkspaceMcpCatalog(target, label, () => this.publish()), models: new Map() };
       this.scopes.set(key, scope);
     }
-    await scope.catalog.refresh();
-    if (this.scopes.get(key) !== scope || workspaceContext.getSnapshot().gatewayId !== snapshot.gatewayId) throw new CancellationError();
-    return this.servers.get().filter(server => server.catalog === scope.catalog);
+    return scope;
   }
 
   private report(catalog: WorkspaceMcpCatalog, error: unknown): void {

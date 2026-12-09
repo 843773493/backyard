@@ -29,6 +29,7 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
   let stream!: ReadableStreamDefaultController<Uint8Array>;
   let cancelled = 0;
   let failControl = true;
+  let threadConfirmed = true;
   const requests: string[] = [];
   installGatewayFetch(({ path, method }) => {
     requests.push(`${method} ${path}`);
@@ -43,13 +44,19 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
   let controls!: ReturnType<typeof useExecutionControls>;
   function Probe({ active }: { active: boolean }) {
     controls = useExecutionControls({ apiPort: 49961, workspaceId: TEST_GATEWAY_WORKSPACE_KEY,
-      sessionId: snapshot.session_id, threadId: snapshot.thread_id, active });
+      sessionId: snapshot.session_id, threadId: snapshot.thread_id, active,
+      requireWrite: () => { if (!threadConfirmed) throw new Error("Thread 观察已断开"); } });
     return null;
   }
   await act(async () => { renderer = create(<Probe active />); });
   await until(() => controls.snapshot?.can_resume === true);
   expect(RealtimeTestSocket.sockets).toHaveLength(1);
   expect(requests).toEqual(["GET /api/v1/jobs/control/events"]);
+  threadConfirmed = false;
+  // 旧菜单可能仍握有可暂停的执行快照；快照不替代当前 Thread 准入。
+  await expect(controls.control("resume")).rejects.toThrow("Thread 观察已断开");
+  expect(requests).toEqual(["GET /api/v1/jobs/control/events"]);
+  threadConfirmed = true;
   await act(async () => { await controls.control("resume"); });
   expect(controls.snapshot).toEqual(snapshot);
   expect(controls.error).toContain("后端重启中");

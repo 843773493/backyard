@@ -12,6 +12,8 @@ import { WorkspaceFilesView, filesViewId } from './workspace/filesView.js';
 import './workspace/sourceControl.js';
 import { PortsView } from './ports/view.js';
 import './panels/workspaceOutput.js';
+import './panels/gatewayServiceViews.js';
+import { registerManagedBackendCommands } from './workspace/managedBackendCommands.js';
 import { registerAction2, Action2 } from '../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IViewsService } from '../upstream/src/vs/workbench/services/views/common/viewsService.js';
@@ -19,9 +21,12 @@ import { McpServersListView } from '../upstream/src/vs/workbench/contrib/mcp/bro
 import './panels/workspacePanelState.js';
 import './workspace/workspaceIdentityRecovery.js';
 import './workspace/workspaceFileLabels.js';
+import './shell/developmentRuntime.js';
 import './shell/localData.js';
 import './search/searchService.js';
 import './settings/sources/commands.js';
+
+registerManagedBackendCommands();
 
 const views = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
 // 原生文件树替换为走工作区 owner、按层读取的共享文件树。

@@ -83,3 +83,32 @@
 .composer-question-heading { display: flex; align-items: center; justify-content: space-between; color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
 .composer-question .markdown-content { color: var(--bt-text); }
 .thread-status .chat-pending-drag-handle { cursor: grab; touch-action: none; }
+
+.composer-tool-approvals fieldset {
+  margin: 8px 0;
+  min-width: 0;
+  border: 1px solid var(--bt-overlay-border);
+}
+
+.composer-tool-approvals label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.composer-tool-approvals pre {
+  max-height: 120px;
+  overflow: auto;
+}
+
+.composer-tool-approvals input,
+.composer-tool-approvals textarea,
+.composer-tool-approvals select {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px;
+  color: var(--bt-text-primary);
+  background: var(--bt-overlay-background);
+  border: 1px solid var(--bt-overlay-border);
+}

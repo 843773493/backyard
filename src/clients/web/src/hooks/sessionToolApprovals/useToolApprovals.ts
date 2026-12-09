@@ -36,7 +36,8 @@ export function useToolApprovals(port: number, workspaceId: string | null | unde
     setBusy(true);
     setError(null);
     try {
-      const accepted = await submitToolApprovals(port, workspaceId, jobId, payload, signal);
+      // 审批完成事件可能先关闭表单；卸载不取消已向原 Job 发出的决定。
+      const accepted = await submitToolApprovals(port, workspaceId, jobId, payload);
       if (!signal.aborted) setReceipt(accepted);
     } catch (failure) {
       if (!signal.aborted) setError(errorMessage(failure));

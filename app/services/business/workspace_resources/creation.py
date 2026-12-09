@@ -109,9 +109,11 @@ async def create_resource(
             except BaseException as error:
                 lease_id = operation._lease_refs.get(record.resource_id)
                 if callback_entered and not isinstance(error, ResourceRequestNotDispatched):
-                    receipt = error.creation_receipt if isinstance(error, ResourceRequestError) else None
-                    assert lease_id is not None
-                    await _record_creation_failure(owner, record, receipt, lease_id, error)
+                    if isinstance(error, ResourceRequestError):
+                        assert lease_id is not None
+                        error.operation_confirmed = await _record_creation_failure(
+                            owner, record, error.creation_receipt, lease_id, error,
+                        )
                 elif (saved := owner._store.get(record.resource_id)) is None:
                     del owner._resource_locks[record.resource_id]
                 else:

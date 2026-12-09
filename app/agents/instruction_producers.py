@@ -183,10 +183,12 @@ def assert_toolset_policy_binding(
 
 def build_toolset_policy_keys(
     enabled_tool_names: Sequence[str],
+    *,
+    goal_control: bool = False,
 ) -> tuple[SourcePolicyKey, ...]:
     """从最终可见工具名解析条件化 policy key。
 
-    判定只使用工具名这一 ToolSet 事实，producer 正文不参与；返回顺序固定，
+    判定使用可见工具和主 Thread 的 Goal 能力，producer 正文不参与；返回顺序固定，
     因此同一 ToolSet 得到逐字节一致的 policy 集合。
     """
     names = {name for name in enabled_tool_names if isinstance(name, str) and name}
@@ -199,6 +201,8 @@ def build_toolset_policy_keys(
         keys.append("compact_conversation")
     if names & {"read_file", "write_file", "edit_file", "glob", "grep"}:
         keys.append("filesystem_rules")
+    if goal_control and "manage_task" in names:
+        keys.append("goal_control")
     return tuple(keys)
 
 

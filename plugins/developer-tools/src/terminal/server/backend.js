@@ -309,6 +309,8 @@ async function main() {
       sendJson(response, status, {
         error: message,
         ...(error.creationReceipt ? { creation_receipt: error.creationReceipt } : {}),
+        ...(error.code === "terminal_workspace_execution_limit_exceeded" ? { code: error.code, limit: error.limit } : {}),
+        ...(error.code === "terminal_input_not_accepted" ? { code: error.code } : {}),
       });
     }
   });

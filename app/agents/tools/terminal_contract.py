@@ -149,6 +149,9 @@ def tool_output(
     elif terminal.get("status") == "running" and terminal.get("last_command_status") in {None, "running"}:
         result["session_id"] = terminal_id
         result["status"] = "interactive" if terminal.get("last_command") is None else "running"
+        if not output:
+            result["hint"] = ("暂无新增输出，交互 Shell 仍活动。" if result["status"] == "interactive" else
+                              "暂无新增输出，原命令仍在运行。")
     else:
         result["status"] = "error"
         result["terminal_status"] = terminal["status"]

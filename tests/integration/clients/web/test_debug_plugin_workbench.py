@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
+from xml.etree import ElementTree
 from zipfile import ZIP_STORED, ZipFile
 
 import commentjson
@@ -69,6 +71,8 @@ def _native_collaboration_interactions() -> dict[str, list[dict[str, object]]]:
             _extension_call("start_debugging", fileFullPath="debug-ui.mjs", workingDirectory=".",
                 debugConfigurationId="THREAD_CONFIGURATION_REFERENCE"),
         ], prefix="debug-native-thread"),
+        "afterStop": _model_interactions([], prefix="debug-native-after-stop"),
+        "unchanged": _model_interactions([], prefix="debug-native-unchanged"),
     }
 
 
@@ -220,6 +224,23 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
             assert receipt["nativeCollaboration"]["retainedAfterWindowClosed"]
             assert receipt["nativeCollaboration"]["concurrentWorkspaceRun"]
             assert not psutil.pid_exists(receipt["nativeCollaboration"]["threadPid"])
+            captures = receipt["manualControlModelCalls"]
+
+            def debug_notices(call_id: str) -> list[str]:
+                captured = json.loads((debug_model.artifacts / f"{call_id}.json").read_text(encoding="utf-8"))
+                return [
+                    notice for message in captured["request"]["messages"] if isinstance(message.get("content"), str)
+                    for notice in re.findall(r"<system_reminder>.*?</system_reminder>", message["content"], re.DOTALL)
+                    if "node_debug_human_control" in notice
+                ]
+
+            assert all(not debug_notices(call_id) for call_id in captures["otherOwner"])
+            first_notices = debug_notices(captures["afterStop"])
+            assert len(first_notices) == 1
+            assert json.loads(ElementTree.fromstring(first_notices[0]).findtext("control_context") or "") == {
+                "source": "node_debug_human_control", "action": "stop", "outcome": "success",
+            }
+            assert debug_notices(captures["unchanged"]) == first_notices
             claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
                 / f"{receipt['workspaceRun']['configurationId']}.json").read_text(encoding="utf-8"))
             assert claim["run_id"] == receipt["workspaceRun"]["runId"] and claim["phase"] == "settled"

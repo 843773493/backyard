@@ -6,13 +6,18 @@ import asyncio
 import json
 import sqlite3
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
 import pytest
 
+from app.agents import agent_factory, tool_set_producer
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import thread_resource_uri
+from app.domain.itemized.epoch.prefix_epoch import EpochReason
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
+from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -745,6 +750,7 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id,outcome FROM executions") == [("turn", goal_turn[0], "completed")]
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
     assert case.call_count(session_id, thread_id) == 3 and len(case.requests()) == 3
+    system_root = case.request(first_call)["input"][0]
     for call in (first_call, second_call, third_call):
         root, = case.sql(session_id, thread_id,
             "SELECT item.turn_id,item.wire_role,item.execution_id FROM context_assemblies assembly "
@@ -753,6 +759,16 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
             "WHERE assembly.model_call_id=? AND selected.included=1 AND item.semantic_kind='task_input'", (call,))
         assert root[:2] == (goal_turn[0], "user") and root[2]
         native = case.request(call)["input"]
+        assert native[0] == system_root and system_root["role"] == "system"
+        sources = [
+            (entry["role"], block)
+            for entry in native if entry.get("role") in {"system", "user"}
+            for part in entry["content"] if part.get("text", "").startswith("<context_sources ")
+            for block in parse_source_blocks(part["text"])
+            if block.source_identity == "instruction:goal-control"
+        ]
+        (role, policy), = sources
+        assert role == "system" and policy.root_placement == "root_eligible"
         task_position, = [index for index, entry in enumerate(native)
                           if "本轮由任务运行时启动" in _wire_text(entry)]
         assert native[task_position]["role"] == root[1]
@@ -771,6 +787,73 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     # 显式验证 worker 排空，而不是把测试函数结束误记为生命周期完成。
     await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
     assert case.container.persistent_task_runtime._worker is None
+
+
+async def test_goal_policy_moves_legacy_tail_to_system_at_toolset_boundary(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    session, thread, _ = await _target(case)
+    register = agent_factory.register_instruction_producer
+    policy_keys = tool_set_producer.build_toolset_policy_keys
+    source_id = "instruction:goal-control"
+
+    def register_legacy(manager, spec):
+        if spec.source_id == source_id:
+            revision = sha256_jcs({"content": spec.content})
+            spec = replace(spec, root_placement="tail_only", policy_key=None, revision=revision,
+                           update_binding=replace(spec.update_binding, publication_revision=revision))
+        register(manager, spec)
+
+    def goal_policy_frames(call):
+        return [
+            (message["role"], block)
+            for message in case.request(call)["messages"]
+            if message["role"] in {"system", "user"} and message["content"].startswith("<context_sources ")
+            for block in parse_source_blocks(message["content"])
+            if block.source_identity == source_id
+        ]
+
+    def assembly(call):
+        (assembly_id,), = case.sql(session, thread, "SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (call,))
+        return case.container.checkpointer.get_context_assembly(session, thread, assembly_id=assembly_id)
+
+    with monkeypatch.context() as old_release:
+        old_release.setattr(agent_factory, "register_instruction_producer", register_legacy)
+        old_release.setattr(tool_set_producer, "build_toolset_policy_keys", lambda names, **_: policy_keys(names))
+        old_call, = await case.plan(session, [{"content": "旧版正常结束"}], thread_id=thread)
+        await _job(case, (await _send(case, session, "旧版用户消息"))["job_id"])
+    (role, old_policy), = goal_policy_frames(old_call)
+    assert role == "user" and old_policy.root_placement == "tail_only"
+    old_seal = assembly(old_call).to_dict()
+    await case.container.agent_execution_service._residency_tracker.close(session_id=session)
+
+    original_body = old_policy.body
+    updated_body = original_body + "\nR12 软件规则更新验收。"
+    for index, (prompt, body) in enumerate((
+        ("换版后的用户正文", original_body), ("同一前缀继续", original_body), ("规则升级后续发", updated_body),
+    )):
+        if index == 2:
+            await case.container.agent_execution_service._residency_tracker.close(session_id=session)
+            monkeypatch.setattr(agent_factory, "GOAL_CONTROL_SYSTEM_PROMPT", body)
+        call, = await case.plan(session, [{"content": "新版正常结束"}], thread_id=thread)
+        await _job(case, (await _send(case, session, prompt))["job_id"])
+        (role, policy), = goal_policy_frames(call)
+        assert role == "system" and policy.root_placement == "root_eligible"
+        assert policy.revision != old_policy.revision and policy.body == body
+        messages = case.request(call)["messages"]
+        assert messages[-1] == {"role": "user", "content": prompt}
+        assert case.request(old_call)["tools"] == case.request(call)["tools"]
+        binding = assembly(call).seal_binding
+        assert binding.prefix.state.epoch.reason == EpochReason.TOOLSET_CHANGED
+        if index == 0:
+            new_root = messages[0]
+            new_epoch = binding.prefix.state.epoch
+        elif index == 1:
+            assert messages[0] == new_root and binding.prefix.state.epoch == new_epoch
+        else:
+            assert binding.prefix.state.epoch.ordinal == new_epoch.ordinal + 1
+    assert assembly(old_call).to_dict() == old_seal
 
 
 @pytest.mark.asyncio

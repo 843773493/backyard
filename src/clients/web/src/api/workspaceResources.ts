@@ -8,6 +8,7 @@ import { validateResourceChanges } from "../../../../shared/sseRuntime.js";
 export type { ResourceThreadRef, WorkspaceResourceDTO };
 export type ResourceAction = "promote" | "attach" | "detach" | "stop" | "delete";
 export type WorkspaceConnectionKind = "terminal" | "browser";
+export type BrowserResourcePolicy = "automatic" | "keep_alive";
 
 interface ResourceObserver { changed: (ids: string[] | null) => void; finish: (error?: unknown) => void }
 interface ResourceObservation { controller: AbortController; observers: Set<ResourceObserver>; connected: boolean }
@@ -100,6 +101,17 @@ export async function openPersistentWorkspaceBrowser(port: number, workspaceId: 
       method: "POST", headers: workspaceHeader(workspaceId), timeoutMs: 35_000,
     },
   ));
+}
+
+export async function setWorkspaceBrowserPolicy(port: number, workspaceId: string, resource: WorkspaceResourceDTO,
+  policy: BrowserResourcePolicy): Promise<WorkspaceResourceDTO> {
+  const result = unwrapApiData(await requestJson<APIResponse<{ browser: WorkspaceResourceDTO }>>(
+    port, `/api/v1/resources/${encodeURIComponent(resource.resource_id)}/browser-operation`, {
+      method: "POST", headers: workspaceHeader(workspaceId),
+      body: JSON.stringify({ expected_revision: resource.owner_revision, action: "resource-policy", payload: { policy } }),
+    },
+  ));
+  return result.browser;
 }
 
 export async function controlWorkspaceResource(

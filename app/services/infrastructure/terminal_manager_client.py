@@ -11,10 +11,14 @@ from boxteam_plugin_sdk.request_context import get_current_request_id
 from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
 
 from app.abstractions.terminal.resources import (
+    TERMINAL_EXECUTION_CAPACITY_CODE,
     TerminalPluginDisabled,
     TerminalRequestError,
 )
-from app.abstractions.workspace_resources import ResourceChanges
+from app.abstractions.workspace_resources import (
+    ResourceChanges,
+    ResourceRequestNotDispatched,
+)
 from app.core.failures import mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.workspace_identity import validate_workspace_id
@@ -360,6 +364,16 @@ class TerminalManagerClient:
                     payload = None
                 if isinstance(payload, dict):
                     error.creation_receipt = payload.get("creation_receipt")
+                    limit = payload.get("limit")
+                    if payload.get("code") == TERMINAL_EXECUTION_CAPACITY_CODE and type(limit) is int and limit > 0:
+                        error.capacity_limit = limit
+            elif method == "POST" and path.endswith("/write") and exc.response.status_code == 409:
+                try:
+                    payload = json.loads(detail)
+                except json.JSONDecodeError:
+                    payload = None
+                if isinstance(payload, dict) and payload.get("code") == "terminal_input_not_accepted":
+                    raise ResourceRequestNotDispatched("原终端当前不能接纳输入，请查询其状态。") from exc
             raise error from exc
         except TimeoutException as exc:
             raise TimeoutError("终端管理器传输超时") from exc

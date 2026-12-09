@@ -137,8 +137,8 @@ async def test_inspect_frozen_contribution_from_real_dispatched_request(
         goal = next(part for part in parts if part["context_source_id"] == "instruction:goal-control")
         assert marker["context_anchor"] == "before_user_message"
         assert marker["context_anchor_ordinal"] == turn["root_logical_item_ordinal"]
-        assert goal["context_anchor"] == "before_model_call"
-        assert goal["context_anchor_ordinal"] == turn["root_logical_item_ordinal"] + 1
+        assert goal["context_anchor"] == "before_user_message"
+        assert goal["context_anchor_ordinal"] == turn["root_logical_item_ordinal"]
         assert goal["context_call_order"] == marker["context_call_order"]
         assert marker["source"]["item_id"] is None
         assert marker["text"] == ""

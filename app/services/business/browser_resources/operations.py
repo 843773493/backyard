@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.abstractions.browser_resources import BrowserAction, BrowserRequestError
-from app.abstractions.workspace_resources import ResourceSnapshot, RetentionScope
+from app.abstractions.workspace_resources import (
+    ResourceRequestNotDispatched,
+    ResourceSnapshot,
+    RetentionScope,
+)
 from app.services.business.workspace_resources.facts import (
     observe_resource,
     resource_projection,
@@ -63,6 +67,17 @@ class BrowserOperations(ResourceOperations):
                 self._holder_id, self._operation_id, self._lease_refs[browser_id],
             )
 
+    async def stop_browser(self, browser_id: str) -> ResourceSnapshot:
+        async with self._resource(browser_id) as record:
+            if record.retention_scope != "thread" or record.source_thread != self._thread:
+                raise ResourceRequestNotDispatched("未停止：只能停止当前 Thread 的普通浏览器；工作区资源请由用户管理")
+            lease_id = self._lease_refs[browser_id]
+            if any(lease.lease_id != lease_id for lease in self._owner._leases.leases_for_resource(browser_id)):
+                raise ResourceRequestNotDispatched("未停止：浏览器有其它有效或待核实的操作；请等待或请用户查看")
+            result = await self.call_locked(self._owner, record, "close", {"owner_revision": record.owner_revision},
+                                            actor="agent", lease_id=lease_id, operation=self)
+            return {"resource_id": browser_id, "status": result["browser"]["status"]}
+
     @staticmethod
     async def call_locked(
         owner: BrowserResourceOwner, record: OwnedResourceRecord,
@@ -71,7 +86,7 @@ class BrowserOperations(ResourceOperations):
     ) -> ResourceSnapshot:
         failure: BrowserRequestError | None = None
         try:
-            async with resource_operation_dispatch(owner, record, lease_id, operation=operation):
+            async with resource_operation_dispatch(owner, record, lease_id, operation=operation, single_request=True):
                 try:
                     result = await owner._transport.perform(record.resource_id, action, payload, actor=actor)
                 except BrowserRequestError as error:
@@ -91,6 +106,8 @@ class BrowserOperations(ResourceOperations):
                     # 正式失败仍可能报告未核实的页面转换；保留其原HTTP错误和待核实占用。
                     raise failure
                 owner._verified(record)
+                if failure is None and action == "close" and record.status != "closed":
+                    raise RuntimeError("Browser 停止回执没有已核实的关闭终态")
                 await owner._store.save(record)
                 await owner._sync_ledger(record)
                 projected = {**result, "browser": resource_projection(record, runtime, owner.kind)}

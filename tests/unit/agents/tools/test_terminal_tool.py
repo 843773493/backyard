@@ -14,6 +14,7 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.terminal.resources import (
+    TERMINAL_EXECUTION_CAPACITY_CODE,
     TerminalPluginDisabled,
     TerminalRequestError,
 )
@@ -652,7 +653,9 @@ def test_write_stdin_schema_uses_trained_session_id_parameter(terminal_env: Term
 
 
 @pytest.mark.asyncio
-async def test_terminal_extension_tools_are_scoped_to_owner_session(terminal_env: TerminalEnvironment) -> None:
+async def test_terminal_extension_tools_are_scoped_to_owner_session(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     owned = await terminal_env.owner.create_terminal(
         session_id=SESSION_A,
         thread_id=SOURCE_THREAD_ID,
@@ -735,10 +738,28 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(terminal_env
     assert already_exited["status"] == "exited"
     assert already_exited["release_reason"] is None
     assert already_exited["output"] == ""
+    client.terminals[rid]["status"] = "running"
+    stop = client.stop_resource
+
+    async def lose_receipt(terminal_id: str, *, reason: str | None = None) -> None:
+        await stop(terminal_id, reason=reason)
+        raise ConnectionError("丢弃原停止回执")
+
+    stop_once = AsyncMock(side_effect=lose_receipt)
+    monkeypatch.setattr(client, "stop_resource", stop_once)
+    kill = next(tool for tool in tools if tool.name == "kill_terminal")
+    failed = await kill.ainvoke({
+        "name": kill.name, "id": call_id, "type": "tool_call", "args": {"session_id": rid},
+    })
+    assert isinstance(failed, ToolMessage) and failed.status == "error"
+    receipt = json.loads(failed.content)
+    assert (receipt["stage"], receipt["outcome"], receipt["terminal_id"]) == ("stop", "unknown", rid)
+    assert client.terminals[rid]["status"] == "terminated"
+    stop_once.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["disabled", "create", "disabled_before_write", "write"])
+@pytest.mark.parametrize("stage", ["disabled", "create", "capacity", "disabled_before_write", "write"])
 async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, stage: str,
 ) -> None:
@@ -758,6 +779,14 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
         monkeypatch.setattr(terminal_env.client, "create_terminal", AsyncMock(side_effect=TerminalRequestError(
             method="POST", path="/api/terminals", status=409, response_body="",
         )))
+    elif stage == "capacity":
+        async def reject(*, terminal_id: str, owner_revision: int, **_: object) -> None:
+            error = TerminalRequestError(method="POST", path="/api/terminals", status=409,
+                                         response_body="", capacity_limit=64)
+            error.creation_receipt = {"resource_id": terminal_id, "workspace_id": WORKSPACE_ID,
+                                      "owner_revision": owner_revision, "outcome": "not_created"}
+            raise error
+        monkeypatch.setattr(terminal_env.client, "create_terminal", reject)
     terminal_tool = create_exec_command_tool(
         session_id=SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
@@ -772,7 +801,7 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     assert result.status == "error"
     record, = terminal_env.owner._store.all()
     leases = terminal_env.owner._leases.leases_for_resource(record.resource_id)
-    if stage == "disabled":
+    if stage in {"disabled", "capacity"}:
         assert (record.status, record.reconciliation_status) == ("deleted", "verified")
         assert record.thread_associations == []
         assert not leases
@@ -782,18 +811,25 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     else:
         assert record.reconciliation_status == "unknown"
         assert [lease.status for lease in leases] == ["reconcile_required"]
+    receipt = json.loads(result.content)
     if stage == "write":
         write.assert_awaited_once()
-        assert "先核实原终端" in result.content
-        assert "命令尚未提交" not in result.content
+        assert (receipt["stage"], receipt["submission"], receipt["terminal_id"]) == ("write", "unknown", record.resource_id)
+        assert "勿重复发送" in receipt["error"]
     elif stage == "disabled_before_write":
         write.assert_awaited_once()
-        assert "命令尚未提交" in result.content
+        assert (receipt["stage"], receipt["submission"], receipt["terminal_id"]) == ("write", "not_dispatched", record.resource_id)
         assert "启用终端插件" in result.content
     else:
         write.assert_not_awaited()
-        assert "命令尚未提交" in result.content
-        assert ("启用终端插件" if stage == "disabled" else "检查当前工作区的终端插件运行状态") in result.content
+        assert (receipt["stage"], receipt["submission"]) == ("create", "not_dispatched")
+        if stage == "disabled":
+            assert "启用终端插件" in receipt["error"]
+        elif stage == "capacity":
+            assert receipt["code"] == TERMINAL_EXECUTION_CAPACITY_CODE
+            assert receipt["limit"] == 64 and receipt["creation_outcome"] == "not_created"
+        else:
+            assert receipt["creation_outcome"] == "unknown"
 
 
 @pytest.mark.asyncio
@@ -821,3 +857,66 @@ async def test_write_stdin_with_disabled_plugin_preserves_original_terminal(
     assert result.status == "error"
     assert terminal_env.owner._store.get(terminal_id) == original
     assert not terminal_env.owner._leases.leases_for_resource(terminal_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["exec_command", "write_stdin", "read_only"])
+async def test_read_failure_does_not_hide_confirmed_input(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, action: str,
+) -> None:
+    if action == "exec_command":
+        tool = create_exec_command_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        )
+        args = {"cmd": "printf test"}
+    else:
+        terminal = await terminal_env.owner.create_terminal(
+            session_id=SESSION_A, thread_id=SOURCE_THREAD_ID, retention_scope="thread",
+            title="original terminal", holder_id="request:terminal-setup", operation_id="terminal-setup",
+        )
+        tool = create_write_stdin_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        )
+        args = {"session_id": terminal["terminal_id"], "chars": "test" if action == "write_stdin" else ""}
+    monkeypatch.setattr(terminal_env.client, "read_terminal", AsyncMock(side_effect=ConnectionError("输出响应丢失")))
+    result = await tool.ainvoke({
+        "name": tool.name, "id": terminal_env.context.require_tool_call_id(), "type": "tool_call", "args": args,
+    })
+    assert isinstance(result, ToolMessage) and result.status == "error"
+    record, = terminal_env.owner._store.all()
+    receipt = json.loads(result.content)
+    assert receipt["stage"] == "read" and receipt["terminal_id"] == record.resource_id
+    assert receipt["submission"] == ("not_requested" if action == "read_only" else "accepted")
+    assert len(terminal_env.client.writes) == (0 if action == "read_only" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completed", [False, True])
+async def test_exec_retains_known_command_facts_when_terminal_settlement_fails(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, completed: bool,
+) -> None:
+    terminal_env.client.complete_commands = completed
+    method = "delete_resource" if completed else "mark_terminal_backgrounded"
+    failed_settlement = AsyncMock(side_effect=ConnectionError("收尾响应丢失"))
+    monkeypatch.setattr(terminal_env.client, method, failed_settlement)
+    tool = create_exec_command_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    result = await tool.ainvoke({
+        "name": tool.name, "id": terminal_env.context.require_tool_call_id(), "type": "tool_call",
+        "args": {"cmd": "printf test", "yield_time_ms": 0},
+    })
+    assert isinstance(result, ToolMessage) and result.status == "error"
+    receipt = json.loads(result.content)
+    record, = terminal_env.owner._store.all()
+    assert receipt["terminal_id"] == record.resource_id
+    assert receipt["submission"] == "accepted"
+    assert receipt["stage"] == ("complete" if completed else "background")
+    assert "alpha beta gamma delta epsilon" in receipt["output"]
+    if completed:
+        assert receipt["exit_code"] == 0 and "不要重发命令" in receipt["error"]
+    else:
+        assert receipt["session_id"] == record.resource_id
+        assert "exit_code" not in receipt
+    failed_settlement.assert_awaited_once()
+    assert len(terminal_env.client.writes) == 1

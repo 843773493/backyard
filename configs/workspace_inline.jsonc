@@ -228,6 +228,9 @@
                 "tool_id": "openBrowserPage"
               },
               {
+                "tool_id": "closeBrowser"
+              },
+              {
                 "tool_id": "readPage"
               },
               {

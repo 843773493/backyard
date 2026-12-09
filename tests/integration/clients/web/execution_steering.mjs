@@ -331,14 +331,31 @@ try {
       await testControl({ action: 'release', operation_id: followup, phase: 'model.response_frame/1' });
       await expect(section(page)).toContainText('显式控制不会中断这一轮', { timeout: 30_000 });
       await expect.poll(async () => (await api(control)).state).toBe('idle');
-      const marker = turnFor(page, active).locator(':scope > .chat-context-notice .chat-context-marker');
-      await marker.click();
-      const goals = marker.locator('..').locator('.chat-context-heading').filter({ hasText: /Goal/ });
-      await expect(goals).toHaveText([
-        'Goal 推进指令',
-        'Goal 控制规则',
-        'Goal 状态快照',
-      ]);
+      const turn = turnFor(page, active);
+      const { items } = await api(`${threadRoot}/history`, { direction: 'tail' });
+      const notices = items.find(item => item.turn_id === active.turn_id).response_items;
+      const policy = notices.find(item => item.context_source_id === 'instruction:goal-control');
+      const state = notices.find(item => item.context_source_id === 'persistent-task:goal-control'
+        && item.context_model_call_id === policy.context_model_call_id);
+      expect(policy.context_anchor).toBe('before_user_message');
+      expect(state.context_anchor).toBe('before_model_call');
+      const marker = notice => turn.locator(`[data-context-marker~="${notice.id}"]`);
+      const root = marker(policy);
+      await root.locator('.chat-context-marker').click();
+      const goals = root.locator('.chat-context-heading').filter({ hasText: /Goal/ });
+      await expect(goals).toHaveText(['Goal 控制规则', 'Goal 推进指令']);
+      const stateMarker = marker(state);
+      if (!await stateMarker.isVisible()) {
+        const process = processHeader(page, active);
+        await expect(process).toHaveAttribute('aria-expanded', 'false');
+        await process.click();
+      }
+      await stateMarker.locator('.chat-context-marker').click();
+      await expect(stateMarker.getByText('Goal 状态快照', { exact: true })).toBeVisible();
+      const outbound = (await modelRequest(original)).messages;
+      const withPolicy = outbound.filter(message => String(message.content).includes('instruction:goal-control'));
+      expect(withPolicy).toHaveLength(1);
+      expect(withPolicy[0].role).toBe('system');
       result.goalExplicitControl = { active, queued, steer, paused, cleared, contextLabels: await goals.allTextContents(),
         observed: goalEvents.filter(event => event.client === 1) };
       result.phase = 'warm-receipts';

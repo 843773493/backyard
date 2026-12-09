@@ -80,6 +80,8 @@ def _breakpoint(path: str, line: int) -> NodeDebugBreakpointDTO:
 
 
 class _BlockingPluginRun:
+    process_instance_id = "op_" + "6" * 32
+
     def __init__(self) -> None:
         self.stop_called = asyncio.Event()
         self.release_stop = asyncio.Event()
@@ -92,7 +94,8 @@ class _BlockingPluginRun:
         return await self.status()
 
     async def status(self) -> dict[str, object]:
-        return {"run_id": "op_stop", "status": "exited" if self.exited else "running", "exit_code": 0}
+        return {"run_id": "op_stop", "process_instance_id": self.process_instance_id,
+                "status": "exited" if self.exited else "running", "exit_code": 0}
 
     async def close(self) -> None:
         assert self.exited
@@ -235,6 +238,7 @@ async def test_stopping_state_remains_visible_until_process_exits(workspace_root
         script_path=workspace_root / "entry.mjs",
         relative_script_path="entry.mjs",
         run_id="op_stop",
+        process_instance_id=plugin.process_instance_id,
         plugin_runtime=plugin,  # type: ignore[arg-type]
         status="running",
     )

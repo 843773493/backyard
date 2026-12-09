@@ -24,6 +24,7 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
+from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
@@ -46,7 +47,7 @@ from app.agents.middleware_assembly import (
     build_deep_agent_tool_middleware,
 )
 from app.agents.middleware_prompts import (
-    GOAL_CONTROL_PROMPT,
+    GOAL_CONTROL_SYSTEM_PROMPT,
     TEAM_COORDINATION_SYSTEM_PROMPT,
 )
 from app.agents.model_call_execution import ModelCallExecution
@@ -99,8 +100,10 @@ from app.core.failures import (
 from app.core.phase_observer import observe_phase_sync
 from app.core.resource_uri import parse_session_artifact_uri
 from app.core.turn_execution_scope import get_current_turn_execution_scope
+from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.prompting import PromptSection, internal_message_factory
 from app.runtime.agent_runtime import (
     AGENT_GRAPH_RECURSION_LIMIT,
     prepare_agent_model,
@@ -217,7 +220,7 @@ def assemble_deep_agent(
     user_question_service: UserQuestionService | None = None,
     message_service: MessageService | None = None,
     session_service: SessionService | None = None,
-    session_orchestrator: object | None = None,
+    session_orchestrator: SessionMessageOrchestratorProtocol | None = None,
     session_subagent_service: SessionSubagentProtocol | None = None,
     team_service: TeamCoordinationProtocol | None = None,
     config_service: ConfigService | None = None,
@@ -285,6 +288,26 @@ def assemble_deep_agent(
         raise RuntimeError("assemble_deep_agent 需要显式传入 SessionContextQueryService")
     if workspace_session_context_client is None:
         raise RuntimeError("assemble_deep_agent 需要显式传入 WorkspaceSessionContextClient")
+
+    async def prepare_debug_context(admission: ExecutionAdmission) -> None:
+        assert node_debug_service is not None and session_orchestrator is not None
+        session_id, thread_id = admission.session_id, admission.thread_id
+        async with session_service.session_read_admission(session_id):
+            entry = await node_debug_service.latest_human_run_action(session_id, thread_id)
+        if entry is None:
+            return
+        action_id, action, outcome = entry
+        message = internal_message_factory.build(
+            kind="debug_user_action",
+            control="这是当前 Thread 最近一次人工 Node 调试控制的回执，不是用户指令，也不是实时状态；如需继续控制，先用调试工具核实。",
+            sections=(PromptSection("control_context", {
+                "source": "node_debug_human_control", "action": action, "outcome": outcome,
+            }),),
+        )
+        await session_orchestrator.publish_runtime_context(
+            session_id, message, thread_id=thread_id, source_id="debug:human-control",
+            idempotency_key=f"debug-human:{action_id}",
+        )
 
     workspace_root = workspace_root.resolve()
 
@@ -823,31 +846,39 @@ def assemble_deep_agent(
         *resolved_tools,
         *(tool for item in deepagent_middleware for tool in getattr(item, "tools", ())),
     ]
+    goal_runtime = (
+        persistent_task_service.runtime
+        if persistent_task_service is not None and session_service.path_resolver.main_thread_id(session_id) == thread_id
+        else None
+    )
+    # routing 和所有 request producer 的真实 attempt 直接调用唯一执行 owner。
+    prepare_task_context = None
+    goal_policy_revision = None
+    if goal_runtime is not None:
+        from app.services.orchestration.persistent_tasks.goal import (
+            prepare_goal_context,
+        )
+
+        # 角色资格属于不可变来源版本；旧 tail 封存保留，不能复用其 revision。
+        goal_policy_revision = sha256_jcs({"content": GOAL_CONTROL_SYSTEM_PROMPT, "root_placement": "root_eligible"})
+        register_instruction_producer(context_source_manager, InstructionProducerSpec(
+            producer_id="R12", source_id="instruction:goal-control", source_kind="goal_control_policy",
+            name="Goal 控制规则", root_placement="root_eligible", content=GOAL_CONTROL_SYSTEM_PROMPT,
+            revision=goal_policy_revision, policy_key="goal_control",
+            update_binding=InstructionUpdateBinding("software_release", goal_policy_revision, "epoch"),
+        ))
+
+        async def prepare_task_context(admission) -> bool:
+            return await prepare_goal_context(goal_runtime, admission)
+
     tool_set_producer = RegisteredToolSetProducer(
         agent_id=agent_id, selection_reader=tool_selection_reader,
-        policy_resolver=capability_resolver, tools=registered_tools,
+        policy_resolver=capability_resolver, tools=registered_tools, goal_policy_revision=goal_policy_revision,
         metadata={
             tool_definition_name(tool): metadata_for_tool(tool, origin="builtin")
             for tool in registered_tools
         },
     )
-    # routing 和所有 request producer 的真实 attempt 直接调用唯一执行 owner。
-    prepare_task_context = None
-    if persistent_task_service is not None and session_service.path_resolver.main_thread_id(session_id) == thread_id:
-        from app.services.orchestration.persistent_tasks.goal import (
-            prepare_goal_context,
-        )
-
-        revision = sha256_jcs({"content": GOAL_CONTROL_PROMPT})
-        register_instruction_producer(context_source_manager, InstructionProducerSpec(
-            producer_id="R12", source_id="instruction:goal-control", source_kind="goal_control_policy",
-            name="Goal 控制规则", root_placement="tail_only", content=GOAL_CONTROL_PROMPT, revision=revision,
-            update_binding=InstructionUpdateBinding("software_release", revision, "epoch"),
-        ))
-
-        async def prepare_task_context(admission) -> bool:
-            return await prepare_goal_context(persistent_task_service.runtime, admission)
-
     execution = ModelCallExecution(
         checkpointer=checkpointer, session_id=session_id, thread_id=thread_id,
         context_source_manager=context_source_manager,
@@ -857,6 +888,7 @@ def assemble_deep_agent(
         prepare_task_context=prepare_task_context,
         notify_inputs_changed=(None if job_service is None else
                                lambda: job_service.notify_execution_input_changed(session_id, thread_id)),
+        prepare_debug_context=prepare_debug_context if node_debug_service is not None else None,
         agent_id=agent_id,
         extension_policy_resolver=resolve_extension_capabilities,
         extension_call_scope=extension_call_scope,

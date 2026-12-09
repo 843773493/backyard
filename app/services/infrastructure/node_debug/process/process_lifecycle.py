@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Literal
 
+from websockets.exceptions import WebSocketException
+
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.node_debug import NodeDebugRunClaim
 from app.services.infrastructure.node_debug.process.launch_claim import (
@@ -130,6 +132,7 @@ class NodeDebugProcessLifecycle:
         runtime: NodeDebugRuntime,
         *,
         clear_error: bool = True,
+        actor: Literal["human", "ai", "system"] = "system",
     ) -> Literal["stopped", "reconcile_required"]:
         already_settled = runtime.plugin_runtime is None and runtime.target_exited
         if not already_settled and runtime.plugin_runtime is None:
@@ -178,7 +181,7 @@ class NodeDebugProcessLifecycle:
             runtime.error_message = f"停止调试进程失败，目标状态仍可通过原插件查询: {failure_reason}"
             self._append_action(
                 runtime, "stop_result_unknown", runtime.error_message,
-                actor="system", result="error",
+                actor=actor, result="error",
             )
         return "reconcile_required"
 
@@ -186,21 +189,29 @@ class NodeDebugProcessLifecycle:
         plugin = runtime.plugin_runtime
         if plugin is None:
             return "当前Backend没有原Debug插件run连接；拒绝按本机PID停止目标"
+
+        def exit_not_confirmed(result: dict[str, object]) -> str | None:
+            if (not runtime.process_instance_id or result.get("run_id") != runtime.run_id
+                    or result.get("process_instance_id") != runtime.process_instance_id):
+                return "回执不属于原run"
+            if result.get("status") != "exited":
+                return f"未确认目标进程退出: status={result.get('status')!r}"
+            return None
+
         try:
             result = await plugin.stop()
-        except (ConnectionError, TimeoutError, OSError) as error:
+            stop_failure = exit_not_confirmed(result)
+        except (OSError, WebSocketException) as error:
+            stop_failure = type(error).__name__
+        if stop_failure is not None:
+            # 未获终态不证明停止未执行。只从原绑定查同一实例，不能再发 stop。
             try:
                 result = await plugin.status()
-            except (ConnectionError, TimeoutError, OSError) as status_error:
-                return (
-                    "停止结果未知，且无法通过原Debug插件查询run状态: "
-                    f"stop={type(error).__name__}, status={type(status_error).__name__}"
-                )
-        if (result.get("run_id") != runtime.run_id
-                or result.get("process_instance_id") != runtime.process_instance_id):
-            return "Debug插件状态回执不属于原run"
-        if result.get("status") != "exited":
-            return f"Debug插件未确认目标进程退出: status={result.get('status')!r}"
+                status_failure = exit_not_confirmed(result)
+            except (OSError, WebSocketException, RuntimeError, TypeError) as error:
+                status_failure = type(error).__name__
+            if status_failure is not None:
+                return f"停止结果未知: stop={stop_failure}, status={status_failure}"
         code = result.get("exit_code")
         confirm_target_exit(runtime, code if type(code) is int else None)
         return None

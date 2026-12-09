@@ -42,10 +42,10 @@ from app.domain.itemized.hashing import (
 from app.domain.itemized.validation import _non_empty_string
 
 SourcePolicyKey = Literal[
-    "team_coordination", "todo_list", "compact_conversation", "filesystem_rules",
+    "team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "goal_control",
 ]
 SOURCE_POLICY_KEYS: frozenset[str] = frozenset(
-    {"team_coordination", "todo_list", "compact_conversation", "filesystem_rules"}
+    {"team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "goal_control"}
 )
 
 RootPlacement = Literal["root_eligible", "tail_only"]

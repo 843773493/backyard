@@ -39,7 +39,7 @@ _ACTION_METHODS = {
     "read": "GET", "navigate": "POST", "click": "POST", "hover": "POST", "type": "POST",
     "drag": "POST", "dialog": "POST", "screenshot": "POST", "run": "POST",
     "resource-policy": "PATCH", "freeze": "POST", "wake": "POST", "discard": "POST",
-    "device-profile": "PATCH", "agent-lock": "PATCH", "recording": "POST", "open-html": "POST", "start": "POST",
+    "device-profile": "PATCH", "agent-lock": "PATCH", "recording": "POST", "open-html": "POST", "start": "POST", "close": "POST",
 }
 
 
@@ -328,10 +328,10 @@ class BrowserManagerClient:
                     "error": (
                         "浏览器管理器操作超时: "
                         f"method={method}, timeoutMs={timeout_ms}；"
-                        "浏览器页面可能已重置，请重新 readPage 后重试"
+                        "没有原 owner 的结果回执，请先核实原资源，不要盲目重试"
                     ),
-                    "retryable": True,
-                    "recovery": "page_reset",
+                    "retryable": False,
+                    "recovery": "inspect_resource",
                     "timeout_ms": timeout_ms,
                 },
             ) from exc

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources, openPersistentWorkspaceBrowser } from "../../api/workspaceResources";
-import type { ResourceAction, ResourceThreadRef, WorkspaceConnectionKind, WorkspaceResourceDTO } from "../../api/workspaceResources";
+import { controlWorkspaceResource, createWorkspaceBrowser, createWorkspaceTerminal, listWorkspaceResources, observeWorkspaceResources, openPersistentWorkspaceBrowser, setWorkspaceBrowserPolicy } from "../../api/workspaceResources";
+import type { BrowserResourcePolicy, ResourceAction, ResourceThreadRef, WorkspaceConnectionKind, WorkspaceResourceDTO } from "../../api/workspaceResources";
 import { errorMessage } from "../../utils/errorMessage";
 import { HttpRequestError } from "../../api/http";
 import { settleWorkspaceResourceOperation, type DispatchWorkspaceResourceAction } from "./resourceActions";
@@ -120,7 +120,10 @@ export function useWorkspaceResources(apiPort: number, workspaceId: string | nul
     mutate(() => (kind === "terminal" ? createWorkspaceTerminal : createWorkspaceBrowser)(apiPort, workspaceId!, thread, retentionScope)), [apiPort, mutate, workspaceId, kind]);
   const openPersistentBrowser = useCallback(() => mutate(() => openPersistentWorkspaceBrowser(apiPort, workspaceId!)),
     [apiPort, mutate, workspaceId]);
-  return { openPersistentBrowser, items, loading, mutating, error: [operationError, readError].filter(Boolean).join("；") || null, refresh, control, create };
+  const setBrowserPolicy = useCallback((resource: WorkspaceResourceDTO, policy: BrowserResourcePolicy) =>
+    mutate(() => setWorkspaceBrowserPolicy(apiPort, workspaceId!, resource, policy)), [apiPort, mutate, workspaceId]);
+  return { openPersistentBrowser, setBrowserPolicy, items, loading, mutating,
+    error: [operationError, readError].filter(Boolean).join("；") || null, refresh, control, create };
 }
 
 export type WorkspaceResourcesController = ReturnType<typeof useWorkspaceResources>;

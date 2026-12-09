@@ -2,7 +2,7 @@ import { PanelToolbar, type RenderPanelToolbar } from "./PanelToolbar";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import type { ResourceAction, ResourceThreadRef, WorkspaceResourceDTO } from "../../../api/workspaceResources";
+import type { BrowserResourcePolicy, ResourceAction, ResourceThreadRef, WorkspaceResourceDTO } from "../../../api/workspaceResources";
 import type { WorkspaceResourcesController } from "../../../hooks/workspace/useWorkspaceResources";
 import WarmConfirmProvider from "../../shell/WarmConfirmProvider";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
@@ -35,9 +35,14 @@ function resource(overrides: Partial<WorkspaceResourceDTO> = {}): WorkspaceResou
 
 function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = currentThread, selectedId: string | null = null) {
   const calls: Array<{ resource: WorkspaceResourceDTO; action: ResourceAction; thread?: ResourceThreadRef }> = [];
+  const policies: Array<{ resource: WorkspaceResourceDTO; policy: BrowserResourcePolicy }> = [];
   const controller: WorkspaceResourcesController = {
     items: [item], loading: false, mutating: false, error: null,
     openPersistentBrowser: async () => { throw new Error("本场景不得打开持久 Chromium"); },
+    setBrowserPolicy: async (target, policy) => {
+      policies.push({ resource: target, policy });
+      return target;
+    },
     refresh: async () => {}, create: async () => { throw new Error("本场景不得创建浏览器"); },
     control: async (target, action, ref) => {
       calls.push({ resource: target, action, thread: ref });
@@ -52,8 +57,28 @@ function mount(item: WorkspaceResourceDTO, thread: ResourceThreadRef | null = cu
   });
   renderers.push(renderer);
   act(() => renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick());
-  return { renderer, calls, attach: () => renderer.root.findAllByProps({ children: "关联当前会话" }) };
+  return { renderer, calls, policies, attach: () => renderer.root.findAllByProps({ children: "关联当前会话" }) };
 }
+
+test("后台保活继承 owner 的策略与冷回收事实，按钮只提交原资源和新策略", async () => {
+  const item = resource({ available_actions: ["resource-policy"], metadata: { resource_policy: "keep_alive", resource_state: "discarded" } });
+  const { renderer, calls, policies } = mount(item);
+  const toggle = renderer.root.findByProps({ "aria-pressed": true });
+  expect(toggle.props.children).toBe("后台保持运行");
+  expect(renderer.root.findByProps({ children: "运行内存已释放；打开可尝试从检查点恢复" })).toBeDefined();
+  await act(async () => { toggle.props.onClick(); });
+  expect(policies).toEqual([{ resource: item, policy: "automatic" }]);
+  expect(calls).toEqual([]);
+  expect(toggle.props["aria-pressed"]).toBe(true);
+});
+
+test.each([
+  { retention_scope: "thread", source_thread: currentThread },
+  { retention_scope: "workspace", source_thread: undefined },
+] as const)("没有 owner 保活动作的资源不向用户提供保活开关", (overrides) => {
+  const { renderer } = mount(resource(overrides));
+  expect(renderer.root.findAllByProps({ children: "后台保持运行" })).toHaveLength(0);
+});
 
 /** 仅替换浏览器能力；复制仍经过真实资源行和共享剪贴板实现。 */
 function fallbackClipboard(succeeds: boolean) {

@@ -160,7 +160,8 @@ async def test_text_file_errors_keep_uri_original_bytes_and_effects(
         assert file["path"] == uri and file["state"] == "not_published"
         snapshot, = result.json()["data"]["snapshots"]
         assert snapshot["uri"] == uri
-        assert snapshot["before_content"] == snapshot["after_content"] == "before\n"
+        assert snapshot["before_content"] == "before\n"
+        assert snapshot["after_error"] == "not_published" and "after_content" not in snapshot
         assert list(target.parent.glob(".notes.txt.*.tmp")) == []
     receipts.append({"mutation": result.json()})
 

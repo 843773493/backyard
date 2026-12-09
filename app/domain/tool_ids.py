@@ -6,6 +6,7 @@ from enum import StrEnum
 class BrowserToolId(StrEnum):
     LIST_PAGE = "listBrowserPage"
     OPEN_PAGE = "openBrowserPage"
+    CLOSE = "closeBrowser"
     READ_PAGE = "readPage"
     NAVIGATE_PAGE = "navigatePage"
     CLICK_ELEMENT = "clickElement"

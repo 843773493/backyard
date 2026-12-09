@@ -54,7 +54,37 @@ async def terminal_runtime(
 ) -> AsyncIterator[WorkspaceToolRuntime]:
     root = Path(terminal_workspace_root_path)
     startup_mode = getattr(request, "param", None)
-    if startup_mode is not None:
+    run = TestRunContext.from_test_file(Path(request.node.path))
+    if startup_mode == "capacity":
+        preload = run.runtime_root_for_node(request.node.nodeid) / "terminal-capacity.mjs"
+        preload.parent.mkdir(parents=True, exist_ok=True)
+        preload.write_text("""
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const entry = process.argv[1] ?? '';
+if (entry.split(path.sep).slice(-3).join('/') === 'terminal/server/backend.js') {
+  const { TerminalManager, MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE } = await import(
+    pathToFileURL(path.join(path.dirname(entry), 'terminalManager.js'))
+  );
+  const check = TerminalManager.prototype.ensureExecutionCapacity;
+  TerminalManager.prototype.ensureExecutionCapacity = function () {
+    if (!existsSync(path.join(this.workspaceRoot, 'terminal-capacity-full'))) return check.call(this);
+    // 只为真实容量检查补足背景占用，不启动或持久化另外 63 个 PTY。
+    const records = this.terminalsById;
+    records.values = function* () {
+      yield* Map.prototype.values.call(this);
+      for (let i = 1; i < MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE; i += 1) yield { status: 'running' };
+    };
+    try { return check.call(this); }
+    finally { delete records.values; }
+  };
+}
+""", encoding="utf-8")
+        previous = os.environ.get("NODE_OPTIONS", "")
+        monkeypatch.setenv("NODE_OPTIONS", f"{previous} --import={preload.as_uri()}".strip())
+    elif startup_mode is not None:
         if sys.platform != "linux":
             pytest.skip("真实 Linux forkpty 启动退出与 SID 后代核实")
         if startup_mode == "missing":
@@ -71,7 +101,6 @@ async def terminal_runtime(
             shell.chmod(0o700)
             monkeypatch.setenv("SHELL", "./startup-shell")
     port = integration_ports_for_file(Path(request.node.path)).port(40)
-    run = TestRunContext.from_test_file(Path(request.node.path))
     home = run.boxteam_home_for_node(request.node.nodeid)
     monkeypatch.setenv("BOXTEAM_HOME", str(home))
     try:

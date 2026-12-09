@@ -31,8 +31,10 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
 )
 from app.schemas.internal_v2.node_debug import (
+    NodeDebugActionRecordDTO,
     NodeDebugConfigurationCreateRequest,
     NodeDebugControlActionRequest,
+    NodeDebugSessionManifestDTO,
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
 )
@@ -207,6 +209,31 @@ def test_explicit_owner_requires_canonical_thread_id() -> None:
     for alias in ("main", _PARENT_SESSION_ID, _CHILD_SESSION_ID, " "):
         with pytest.raises(ValueError, match="thread_id 形态非法"):
             normalize_node_debug_owner(_PARENT_SESSION_ID, alias)
+
+
+async def test_model_feedback_reads_only_exact_thread_and_latest_human_control(
+    session_tree: tuple[object, Path, Path], workspace_root: Path,
+) -> None:
+    resolver, _, _ = session_tree
+    service = _service(workspace_root, resolver)
+    store = NodeDebugSessionStore(resolver)
+    owner = (_PARENT_SESSION_ID, _PARENT_MAIN_THREAD_ID)
+    moment = datetime.now(UTC)
+    initial = NodeDebugActionRecordDTO(
+        session_id=owner[0], thread_id=owner[1], action_id="first", action="step_into",
+        message="不应放进模型请求的原始调试内容", actor="human", created_at=moment,
+    )
+    actions = [initial, initial.model_copy(update={"action_id": "latest", "action": "step_over"}),
+               initial.model_copy(update={"action_id": "ignored", "action": "evaluate"})]
+    manifest = NodeDebugSessionManifestDTO(session_id=owner[0], thread_id=owner[1], actions=actions, updated_at=moment)
+    store.write_manifest(manifest)
+    assert await service.latest_human_run_action(*owner) == ("latest", "step_over", "success")
+    assert await service.latest_human_run_action(_CHILD_SESSION_ID, _CHILD_MAIN_THREAD_ID) is None
+
+    # AI 控制已改变执行状态，读取或求值则不应掩盖一次真正的人工控制。
+    ai_control = initial.model_copy(update={"action_id": "ai", "action": "continue", "actor": "ai"})
+    store.write_manifest(manifest.model_copy(update={"actions": [*actions, ai_control]}))
+    assert await service.latest_human_run_action(*owner) is None
 
 
 def test_launch_profile_name_resolution_matches_start_semantics(

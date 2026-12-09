@@ -23,6 +23,7 @@ from app.services.business.browser_resources.html_preview import PreviewSource
 from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.business.workspace_resources.creation import create_resource
 from app.services.business.workspace_resources.facts import (
+    can_change_browser_policy,
     observe_resource,
     resource_projection,
 )
@@ -187,6 +188,11 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
                         raise ResourceConflict("临时 Browser 操作必须绑定有效关联 Thread")
                     if thread is not None and thread not in record.thread_associations:
                         raise ResourceConflict("Thread 尚未关联 Browser")
+                    if action == "resource-policy":
+                        if not can_change_browser_policy(record):
+                            raise ResourceConflict("只有已核实运行且保留到工作区的普通浏览器可以设置后台运行")
+                        if payload.get("policy") not in ("automatic", "keep_alive"):
+                            raise ValueError("未知浏览器运行策略")
                     lease_id = await access.enter_async_context(
                         self._management_lease(record, thread, holder_id, operation_id),
                     )

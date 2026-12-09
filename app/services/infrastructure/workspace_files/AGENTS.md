@@ -11,11 +11,11 @@
 - 既有 create 文件/目录、paste 文本、copy、multipart upload 四入口所需的存储与文件执行闭包。
 - `receiving.py` 装配共同传输记录与接收状态；纯分片协议、完整性验证及暂存原语归 `file_transfers`。
 - `attachment_transfers.py` 按固定会话与 Thread 准入、交付和恢复；附件引用和原件由附件 catalog 权威持有。目录 revision、冲突和发布继续由原文件操作 owner 负责。
-- `mutation_lock.py` 提供正文保存与模型文本工具共用的短写入临界区；`text_publication.py` 负责有界原字节读取、发布前重核和单文件发布后核实，不自动恢复旧内容。
+- `mutation_lock.py` 提供正文保存与模型文本工具共用的写入临界区；`text_publication.py` 提供有界读取及单文件原子发布。只有带显式版本的正文 PUT 做发布前后复核；模型工具不在成功写入前后复读，不自动恢复旧内容。
 - `text_owner.py` 是容器装配并经 runtime 显式注入的唯一模型文本入口，接受具名 create/edit/patch 请求；创建与精确替换的内容准备不留在工具层。
 - `gateway_text_mutation.py` 只通过既有签名联邦 relay 传输固定 Workspace files URI；`text_transfer.py` 核逐路径归属与目标观察，禁止 source 文件代执行或自动重放。响应不确认时保留空观察 journal 和 unknown 逐路径结果，不猜原件或 diff。
-- `text_mutation.py` 唯一执行模型 write/edit/patch 的整批路径、权限、当前文本匹配预检和逐文件发布；`text_patch/` 唯一准备 V4A 补丁内容，目标端不依赖 Agent 或复制语法。
-- `text_journal.py` 保存临界区内原件、最终观察到的后件与逐路径发布结果；SessionChanges 直接消费这些 URI/内容事实，不在事件到达时重读当前文件。有会话的调用通过统一解析器聚合到所属会话 `changes/text_mutations`，无会话独立工具调用只写显式工作区缓存。
+- `text_mutation.py` 唯一执行模型 write/edit/patch 的路径、权限、匹配和逐文件发布；补丁整批预检后逐项重读源文件并重新匹配，移动目的仅在执行时读取，精确编辑直接用一次读取。普通成功写入不读回；只有删除失败需要回读判定效果时读回目标。`text_patch/` 唯一准备 V4A 补丁内容，目标端不依赖 Agent 或复制语法。
+- `text_journal.py` 保存实际执行时读取的原件、成功发布的后件与逐路径结果；SessionChanges 直接消费这些 URI/内容事实，不在事件到达时重读当前文件。有会话的调用通过统一解析器聚合到所属会话 `changes/text_mutations`，无会话独立工具调用只写显式工作区缓存。
 
 # 不可修改内容
 

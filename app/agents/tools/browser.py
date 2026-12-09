@@ -11,10 +11,10 @@ from pydantic import BaseModel, Field
 
 from app.abstractions.browser_resources import (
     BrowserAction,
-    BrowserPluginDisabled,
     BrowserRequestError,
 )
 from app.abstractions.workspace_resources import (
+    ResourceAdmissionTimeout,
     ResourceAssociationMissing,
     ResourceRequestNotDispatched,
     RetentionScope,
@@ -62,16 +62,20 @@ class OpenBrowserPageInput(BaseModel):
     )
     forceNew: bool = Field(
         default=False,
-        description="为 false 时优先接管当前精确 Thread 已关联且可用的运行中浏览器；为 true 时新建浏览器。",
+        description="false 优先复用当前 Thread 已关联的普通实例并导航；true 强制新建。只查询请用 listBrowserPage。",
     )
     retention_scope: RetentionScope = Field(
         default="thread",
-        description="thread 为来源 Thread 的临时浏览器；workspace 为持久浏览器，复用临时浏览器时会提升保留范围。",
+        description="thread 随来源 Thread 保留，可跨轮复用；workspace 显式保留到工作区，可提升原实例，不开启保活或切换原生 profile。",
     )
 
 
 class ListBrowserPageInput(BaseModel):
     """只读浏览器页面列表无需调用参数。"""
+
+
+class CloseBrowserInput(BaseModel):
+    resource_id: str = Field(description="整个浏览器的精确 browserId，不是 tabId、URL 或当前焦点。")
 
 
 class PageIdInput(BaseModel):
@@ -89,7 +93,7 @@ class PageIdInput(BaseModel):
 class NavigatePageInput(PageIdInput):
     type: NavigatePageType = Field(
         default="url",
-        description="new_tab 新开标签页；activate_tab 切换已存在的标签页；url 在当前标签页跳转。",
+        description="new_tab 新开标签；activate_tab 切换已有标签；url 导航目标标签；close_tab 不可关闭普通实例的最后一页。",
     )
     url: str | None = Field(default=None, description="type=url 时必填；new_tab 时可选，省略将打开空白页。")
 
@@ -176,6 +180,7 @@ def _browser_page_summary(
         if observation is not None:
             result["tabId"] = observation["page_id"]
     if include_tabs:
+        result["reconciliationStatus"] = browser["reconciliation_status"]
         result["pages"] = [
             {"tabId": tab["page_id"], **_page_label(tab), "active": tab.get("active") is True}
             for tab in (browser.get("pages") or [])
@@ -194,20 +199,55 @@ def _browser_page_summary(
     return result
 
 
-def _retryable_browser_error_result(error: BrowserRequestError) -> str:
+def _browser_failure(error: BrowserRequestError | ConnectionError | TimeoutError, stage: str) -> dict[str, object]:
+    remote = error if isinstance(error, BrowserRequestError) else None
     payload: dict[str, object] = {
         "status": "error",
-        "error": bounded_failure_text(str(error), max_bytes=_MODEL_ERROR_BYTES),
-        "retryable": True,
+        "stage": stage,
     }
-    if isinstance(error.code, str) and error.code:
-        payload["code"] = error.code
-    if isinstance(error.recovery, str) and error.recovery:
-        payload["recovery"] = error.recovery
-    timeout_ms = getattr(error, "timeout_ms", None)
-    if isinstance(timeout_ms, int) and timeout_ms > 0:
-        payload["timeoutMs"] = timeout_ms
-    return _json_result(payload)
+    if isinstance(error, ResourceAdmissionTimeout):
+        return {
+            **payload, "outcome": "not_dispatched",
+            "error": "等待原资源的操作准入超时；未派发本次动作，请先查询原资源。",
+        }
+    if remote is None or not remote.operation_confirmed:
+        payload.update(outcome="unknown", retryable=False, recovery="inspect_resource",
+                       error="未获得核实回执。请先查原资源和操作结果，不要重发来探测。")
+        if remote is not None and remote.code == "browser_tool_timeout":
+            payload.update(code=remote.code, timeoutMs=remote.timeout_ms)
+        return payload
+    payload["outcome"] = "not_accepted" if remote.code in (
+        "browser_last_tab_requires_stop", "browser_agent_stop_unavailable",
+        "browser_agent_stop_protected", "browser_agent_access_locked",
+    ) else "failed"
+    if stage == "create" and isinstance(remote.creation_receipt, dict):
+        payload["outcome"] = remote.creation_receipt["outcome"]
+        if payload["outcome"] == "failed":
+            payload["resource_id"] = remote.creation_receipt["resource_id"]
+    code = remote.code
+    if isinstance(code, str):
+        payload["code"] = code
+    guidance = {
+        "browser_workspace_logical_limit_exceeded": "未新建浏览器。复用当前 Thread 可用实例，或由获授权者停止不需要的实例；断开或冷回收不释放逻辑名额。",
+        "browser_checkpoint_workspace_quota_exceeded": "工作区检查点预算不足。复用可用实例，或请用户检查并停止不再需要的实例；不要手工删除检查点。",
+        "browser_creation_paused_memory_pressure": "目标机器可用内存不足。复用可用实例，或等待压力缓解后再试，不要连续重试。",
+        "browser_stale_element_ref": "引用已失效；请重新读取同一目标标签并获取 ref。",
+        "browser_tab_stale": "标签或运行代次已失效；请重新查询同一浏览器并确认目标标签。",
+    }.get(code) if isinstance(code, str) else None
+    payload["error"] = bounded_failure_text(str(remote), max_bytes=_MODEL_ERROR_BYTES)
+    if guidance is not None:
+        payload["hint"] = guidance
+    if remote.confirmed_capacity_code is not None and remote.capacity_limit is not None:
+        payload["limit"] = remote.capacity_limit
+    if isinstance(remote.retryable, bool):
+        payload["retryable"] = remote.retryable
+    if isinstance(remote.recovery, str) and remote.recovery:
+        payload["recovery"] = remote.recovery
+        if code == "browser_tool_timeout" and remote.recovery == "page_reset":
+            payload["hint"] = "页面已重置；请重新读取目标。先前操作可能已有部分副作用，不要直接重发。"
+    if isinstance(remote.timeout_ms, int) and remote.timeout_ms > 0:
+        payload["timeoutMs"] = remote.timeout_ms
+    return payload
 
 
 @asynccontextmanager
@@ -231,12 +271,8 @@ async def _browser_operation(context: CustomToolFactoryContext) -> AsyncIterator
                              "session_id": admission.session_id, "thread_id": admission.thread_id},
         ) as operations:
             yield operations
-    except (BrowserPluginDisabled, ResourceAssociationMissing, ResourceRequestNotDispatched) as error:
+    except (ResourceAssociationMissing, ResourceRequestNotDispatched) as error:
         raise ToolException(bounded_failure_text(str(error), max_bytes=_MODEL_ERROR_BYTES)) from error
-    except BrowserRequestError as error:
-        if error.operation_confirmed and not error.retryable:
-            raise ToolException(bounded_failure_text(str(error), max_bytes=_MODEL_ERROR_BYTES)) from error
-        raise
 
 
 async def _run_browser_action(
@@ -252,10 +288,12 @@ async def _run_browser_action(
     try:
         async with _browser_operation(context) as operations:
             receipt = await operations.perform(browser_id, action, values)
-    except BrowserRequestError as error:
-        if error.retryable is True:
-            return _retryable_browser_error_result(error)
-        raise
+    except (BrowserRequestError, ConnectionError, TimeoutError) as error:
+        result = _browser_failure(error, action)
+        raise ToolException(_json_result({**result, "resource_id": browser_id})) from error
+    except ToolException as error:
+        raise ToolException(_json_result({"status": "error", "stage": action, "outcome": "not_dispatched",
+                                         "resource_id": browser_id, "error": str(error)})) from error
 
     # 完整回执已由资源 owner 核验并发布；这里只投影本次操作需要的模型观察数据。
     result = _browser_page_summary(
@@ -312,36 +350,82 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
     async def open_browser_page(
         url: str, forceNew: bool = False, retention_scope: RetentionScope = "thread",
     ) -> str:
-        async with _browser_operation(context) as operations:
-            browser = None if forceNew else next((
-                candidate for candidate in await operations.list_resources()
-                if candidate["source_thread"] is not None
-                and candidate["status"] == "running" and candidate["reconciliation_status"] == "verified"
-            ), None)
-            reused = browser is not None
-            if browser is None:
-                browser = await operations.create_browser(url=url, retention_scope=retention_scope)
-            else:
-                browser_id = str(browser["browser_id"])
-                if retention_scope == "workspace" and browser["retention_scope"] == "thread":
-                    browser = await operations.promote(browser_id)
-                receipt = await operations.perform(browser_id, "navigate", {"type": "url", "url": url})
-                browser = receipt["browser"]
-            return _json_result({
-                **_browser_page_summary(browser), "forceNew": forceNew, "reused": reused,
-                "retention_scope": browser["retention_scope"],
-            })
+        stage = "discover"
+        browser = None
+        promoted = False
+        try:
+            async with _browser_operation(context) as operations:
+                browser = None if forceNew else next((
+                    candidate for candidate in await operations.list_resources()
+                    if candidate["source_thread"] is not None
+                    and candidate["status"] == "running" and candidate["reconciliation_status"] == "verified"
+                ), None)
+                reused = browser is not None
+                if browser is None:
+                    stage = "create"
+                    browser = await operations.create_browser(url=url, retention_scope=retention_scope)
+                else:
+                    browser_id = str(browser["browser_id"])
+                    if retention_scope == "workspace" and browser["retention_scope"] == "thread":
+                        stage = "promote"
+                        browser = await operations.promote(browser_id)
+                        promoted = True
+                    stage = "navigate"
+                    receipt = await operations.perform(browser_id, "navigate", {"type": "url", "url": url})
+                    browser = receipt["browser"]
+                return _json_result({
+                    **_browser_page_summary(browser), "forceNew": forceNew, "reused": reused,
+                    "retention_scope": browser["retention_scope"],
+                })
+        except (BrowserRequestError, ConnectionError, TimeoutError, ToolException) as error:
+            result = (
+                {"status": "error", "stage": stage, "outcome": "not_dispatched", "error": str(error)}
+                if isinstance(error, ToolException) else _browser_failure(error, stage)
+            )
+            if browser is not None:
+                result["resource_id"] = browser["browser_id"]
+            if promoted and browser is not None:
+                result.update(status="partial", retention_scope=browser["retention_scope"], promoted=True)
+            raise ToolException(_json_result(result)) from error
 
     return StructuredTool.from_function(
         coroutine=open_browser_page, name="openBrowserPage",
         metadata={"product_tool_contract": ("openBrowserPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("openBrowserPage", plugin_id="browser", service_id="http")},
         description=(
-            "打开 URL；默认复用当前精确 Thread 已关联的页面，forceNew=true 时新建。"
-            "默认 thread 临时保留，retention_scope=workspace 创建或提升为工作区持久浏览器。"
+            "打开 URL；默认复用当前 Thread 已关联的普通浏览器并导航，不是只读发现。"
+            "只查找请用 listBrowserPage；forceNew=true 强制新建。普通浏览器可跨轮复用。"
+            "retention_scope=workspace 保留到工作区，不开启保活或原生 Chromium profile。"
             "返回页面身份，不自动读取正文；使用任务提供的地址，不猜测端口。"
         ),
         args_schema=OpenBrowserPageInput,
+    )
+
+
+def create_close_browser_tool(context: CustomToolFactoryContext) -> BaseTool:
+    async def close_browser(resource_id: str) -> str:
+        # TODO：仅在明确模型删除权限、用户协作与历史保留语义后评估删除；本入口只停止。
+        browser_id = resource_id.strip()
+        if not browser_id:
+            raise ToolException("resource_id 不能为空")
+        try:
+            async with _browser_operation(context) as operations:
+                return _json_result(await operations.stop_browser(browser_id))
+        except (BrowserRequestError, ConnectionError, TimeoutError) as error:
+            raise ToolException(_json_result({**_browser_failure(error, "stop"), "resource_id": browser_id})) from error
+        except ToolException as error:
+            raise ToolException(_json_result({"status": "error", "stage": "stop", "outcome": "not_dispatched",
+                                             "resource_id": browser_id, "error": str(error)})) from error
+
+    return StructuredTool.from_function(
+        coroutine=close_browser, name="closeBrowser",
+        metadata={"product_tool_contract": ("closeBrowser", 1),
+                  "ui": context.config_service.get_plugin_tool_ui("closeBrowser", plugin_id="browser", service_id="http")},
+        description=(
+            "停止当前 Thread 所属且仍已关联的普通 Thread 浏览器及其所有标签，保留记录，不删除。"
+            "不要停止工作区资源、原生持久浏览器或用户正在连接的实例；保护拒绝后等待或与用户协调。"
+        ),
+        args_schema=CloseBrowserInput,
     )
 
 
@@ -356,7 +440,7 @@ def create_read_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         name="readPage",
         metadata={"product_tool_contract": ("readPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("readPage", plugin_id="browser", service_id="http")},
-        description="读取标签页（普通浏览器默认读取活动标签，持久 Chromium 必须指定 tabId 和 runtimeGeneration）；summary 提供有界正文和元素 ref；只在需要内容或新 ref 时读取。",
+        description="读取标签页（普通实例默认活动标签；持久 Chromium 必须指定 tabId 和 runtimeGeneration）。冻结或冷回收后可按原入口恢复，不保证连接和网页内存续跑；失效时先核对原目标。",
         args_schema=PageIdInput,
     )
 

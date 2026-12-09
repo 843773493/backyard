@@ -173,15 +173,18 @@ def test_registration_rejects_untracked_instruction_source(
 
 def test_toolset_policy_keys_are_deterministic_and_content_free() -> None:
     keys = build_toolset_policy_keys(
-        ("grep", "write_todos", "create_team", "compact_conversation", "skill_load")
+        ("grep", "write_todos", "create_team", "compact_conversation", "skill_load", "manage_task"),
+        goal_control=True,
     )
     assert keys == (
         "team_coordination",
         "todo_list",
         "compact_conversation",
         "filesystem_rules",
+        "goal_control",
     )
-    assert build_toolset_policy_keys(("skill_load",)) == ()
+    assert build_toolset_policy_keys(("skill_load",), goal_control=True) == ()
+    assert build_toolset_policy_keys(("manage_task",)) == ()
     assert build_toolset_policy_keys(()) == ()
 
 

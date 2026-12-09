@@ -535,7 +535,7 @@ async function main() {
                     ? browser.viewSnapshot(browser.snapshot(), entry.pageId) : browser.activatePage(payload.tab_id);
                 }
                 if (type === "close_tab") {
-                  return browser.closePage(payload.tab_id);
+                  return browser.closePage(payload.tab_id, { agent: isAgentRequest(request) });
                 }
                 return browser.navigate(type, payload.url, entry);
               },
@@ -610,8 +610,9 @@ async function main() {
 
         if (request.method === "POST" && action === "close") {
           const browser = manager.get(browserId);
+          const options = isAgentRequest(request) ? { agentOwnerRevision: (await readJson(request)).owner_revision ?? null } : undefined;
           sendJson(response, 200, {
-            data: await runHttpOperation(request, browser, "close", () => manager.close(browserId), { queued: false }),
+            data: await runHttpOperation(request, browser, "close", () => manager.close(browserId, options), { queued: false }),
           });
           return;
         }
@@ -675,6 +676,7 @@ async function main() {
       sendJson(response, status, {
         error: message,
         ...(error?.creationReceipt ? { creation_receipt: error.creationReceipt } : {}),
+        ...(Number.isSafeInteger(error?.limit) ? { limit: error.limit } : {}),
         ...(error?.browser ? { browser: error.browser, operation_outcome: error.operationOutcome } : {}),
         ...(error?.code
           ? { code: error.code }
@@ -692,6 +694,9 @@ async function main() {
               timeout_ms: error.timeout_ms,
               ...(error.recovery_error ? { recovery_error: error.recovery_error } : {}),
             }
+          : {}),
+        ...(error?.code === "browser_creation_paused_memory_pressure"
+          ? { retryable: error.retryable, recovery: error.recovery }
           : {}),
       });
     }

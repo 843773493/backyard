@@ -93,9 +93,11 @@ async def test_close_reuses_confirmed_exit_without_persistent_claim(
 ) -> None:
     """实际退出回执可供重复关闭使用，信号退出也不依赖退出码。"""
     runtime = runtimes[0]
+    runtime.process_instance_id = "op_" + "5" * 32
     plugin = SimpleNamespace(
         stop=AsyncMock(return_value={
-            "run_id": runtime.run_id, "status": "exited", "exit_code": exit_code,
+            "run_id": runtime.run_id, "process_instance_id": runtime.process_instance_id,
+            "status": "exited", "exit_code": exit_code,
         }),
         close=AsyncMock(),
     )
@@ -131,6 +133,51 @@ async def test_close_without_exit_observation_still_rejects_unknown_target(
     assert not runtime.target_exited
     assert runtime.status == "reconcile_required"
     assert events.pending_count == 0, "停止结果未知不能伪造终态"
+
+
+@pytest.mark.parametrize(("stop_reply", "status_proves_exit"), [
+    ("missing_identity", True), ("missing_identity", False), ("nonterminal", True), ("lost", True),
+])
+async def test_first_stop_queries_original_run_when_receipt_does_not_prove_exit(
+    service: NodeDebugService, runtimes: tuple[NodeDebugRuntime, NodeDebugRuntime],
+    stop_reply: str, status_proves_exit: bool,
+) -> None:
+    runtime = runtimes[0]
+    runtime.process_instance_id = "op_" + "5" * 32
+    receipt = {"run_id": runtime.run_id, "status": "exited"}
+    if stop_reply == "nonterminal":
+        receipt.update(process_instance_id=runtime.process_instance_id, status="stopping")
+    plugin = SimpleNamespace(
+        stop=AsyncMock(return_value=receipt, side_effect=TimeoutError if stop_reply == "lost" else None),
+        status=AsyncMock(return_value={
+            "run_id": runtime.run_id,
+            "process_instance_id": runtime.process_instance_id if status_proves_exit else "另一个进程",
+            "status": "exited",
+        }),
+        close=AsyncMock(),
+    )
+    runtime.plugin_runtime = cast(NodeDebugPluginRuntimeProtocol, plugin)
+    service._runtimes[_OWNER] = runtime
+
+    await service._control_run(runtime, "stop")
+
+    plugin.stop.assert_awaited_once()
+    plugin.status.assert_awaited_once()
+    assert runtime.target_exited is status_proves_exit
+    if status_proves_exit:
+        assert runtime.status == "exited" and runtime.error_message is None
+        plugin.close.assert_awaited_once()
+        first_action = await service.latest_human_run_action(*_OWNER)
+        assert first_action is not None and first_action[1:] == ("stop", "success")
+        await service._control_run(runtime, "stop")
+        assert await service.latest_human_run_action(*_OWNER) == first_action
+        assert len(runtime.actions) == 1
+    else:
+        assert runtime.status == "reconcile_required"
+        assert "status=回执不属于原run" in (runtime.error_message or "")
+        plugin.close.assert_not_awaited()
+        action = await service.latest_human_run_action(*_OWNER)
+        assert action is not None and action[1:] == ("stop_result_unknown", "error")
 
 
 async def test_dap_receives_exit_published_during_websocket_handshake(

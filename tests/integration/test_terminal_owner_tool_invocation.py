@@ -7,16 +7,25 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI, HTTPException
+from langchain_core.messages import ToolMessage
 
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.agents.tools.terminal import create_exec_command_tool, create_write_stdin_tool
+from app.api.deps import get_terminal_resource_owner, verify_local_token
+from app.api.resources import router as resource_router
+from app.core.execution_admission_context import require_current_execution_admission
 from app.core.resource_uri import resource_display_uri
+from app.core.trace_middleware import TraceMiddleware
+from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.main import workspace_http_exception_handler
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
 )
@@ -396,6 +405,104 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     assert completed["chunk_id"] != result["chunk_id"]
     assert (await owner.get_resource(result["terminal_id"]))["status"] == "deleted"
     assert owner._leases.leases_for_resource(result["terminal_id"]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="以 /proc 核实真正持有 PTY 的原生进程")
+async def test_retained_command_keeps_same_pty_after_thread_idle_unload(
+    terminal_runtime: WorkspaceToolRuntime, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container, session_id, context = terminal_runtime
+    thread_id = context.thread_binding.thread_id
+    tracker = container.thread_residency_tracker
+    clock = [0.]
+    monkeypatch.setattr(tracker, "_clock", lambda: clock[0])
+    lease = await tracker.acquire(
+        MutationIntentOwner(session_id, thread_id), require_current_execution_admission(),
+        "retained-terminal", lambda _session, _thread, _scope: object(),
+    )
+    lease.release()
+    owner = container.terminal_resource_owner
+    execute = create_exec_command_tool(session_id, terminal_owner=owner, invocation_context=context)
+    release = owner.workspace_root / "terminal-finish"
+    started = await execute.ainvoke({
+        "cmd": "while [ ! -f terminal-finish ]; do sleep 0.1; done; printf 'UNLOAD_KEPT_PTY\\n'; exit 9",
+        "retention_scope": "workspace", "yield_time_ms": 250,
+    })
+    rid = started["terminal_id"]
+    assert started["session_id"] == rid and started["status"] == "running"
+    before = await owner.get_resource(rid)
+    pid = int(before["os_pid"])
+    assert pid > 0 and pid == before["os_pid"]
+    proc_stat = Path(f"/proc/{pid}/stat")
+    start_time = proc_stat.read_text().rsplit(") ", 1)[1].split()[19]
+    temporary = await owner.create_terminal(
+        session_id=session_id, thread_id=thread_id, holder_id="request:temporary", operation_id="temporary",
+    )
+    clock[0] = 1800.
+    assert len(await tracker.sweep()) == 1
+    assert tracker.snapshot(session_id, thread_id).residency == "cold"
+    assert (await owner.get_resource(temporary["resource_id"]))["status"] == "deleted"
+    kept = await owner.get_resource(rid)
+    assert kept["thread_associations"] == [] and kept["status"] == "running" and kept["os_pid"] == pid
+    assert proc_stat.read_text().rsplit(") ", 1)[1].split()[19] == start_time
+    release.touch()
+    async with asyncio.timeout(10):
+        while True:
+            finished = await owner.get_resource(rid)
+            if finished["status"] == "completed" and finished["reconciliation_status"] == "verified":
+                break
+            await asyncio.sleep(0.1)
+    assert finished["last_command_exit_code"] == 9
+    native = await owner._transport.read_terminal(rid)
+    assert "UNLOAD_KEPT_PTY" in native["output"]
+    if proc_stat.exists():
+        fields = proc_stat.read_text().rsplit(") ", 1)[1].split()
+        assert fields[19] != start_time or fields[0] in {"Z", "X"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_runtime", ["capacity"], indirect=True)
+async def test_capacity_refusal_from_real_terminal_owner_reaches_user_and_agent(
+    terminal_runtime: WorkspaceToolRuntime,
+) -> None:
+    container, session_id, context = terminal_runtime
+    thread_id = context.thread_binding.thread_id
+    owner = container.terminal_resource_owner
+    first = await owner.create_terminal(
+        session_id=session_id, thread_id=thread_id, retention_scope="workspace",
+        holder_id="request:capacity-existing", operation_id="capacity-existing",
+    )
+    first_id = first["resource_id"]
+    assert first["status"] == "running"
+    (owner.workspace_root / "terminal-capacity-full").touch()
+    app = FastAPI()
+    app.add_middleware(TraceMiddleware)
+    app.add_exception_handler(HTTPException, workspace_http_exception_handler)
+    app.include_router(resource_router, prefix="/api/v1")
+    app.dependency_overrides[get_terminal_resource_owner] = lambda: owner
+    app.dependency_overrides[verify_local_token] = lambda: "local-test-token"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://terminal.test") as client:
+        denied = await client.post("/api/v1/resources/terminals", json={"session_id": session_id, "thread_id": thread_id})
+    assert denied.status_code == 409, denied.text
+    assert denied.headers["X-Request-ID"] == denied.json()["request_id"]
+    detail = denied.json()["detail"]
+    assert detail["code"] == "terminal_workspace_execution_limit_exceeded"
+    assert detail["outcome"] == "not_created" and detail["limit"] == 64
+    execute = create_exec_command_tool(session_id, terminal_owner=owner, invocation_context=context)
+    rejected = await execute.ainvoke({
+        "name": execute.name, "type": "tool_call", "id": context.require_tool_call_id(),
+        "args": {"cmd": "echo must-not-run > terminal-forbidden"},
+    })
+    assert isinstance(rejected, ToolMessage) and rejected.status == "error"
+    feedback = json.loads(rejected.content)
+    assert (feedback["code"], feedback["limit"], feedback["submission"]) == (
+        detail["code"], detail["limit"], "not_dispatched",
+    )
+    assert not (owner.workspace_root / "terminal-forbidden").exists()
+    remaining, = await owner.list_resources()
+    assert remaining["resource_id"] == first_id and remaining["status"] == "running"
+    assert remaining["os_pid"] == first["os_pid"]
 
 
 @pytest.mark.asyncio

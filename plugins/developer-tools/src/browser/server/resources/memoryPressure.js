@@ -230,6 +230,11 @@ export class BrowserMemoryPressureMonitor {
     };
   }
 
+  async availableMemoryBytes() {
+    const [host, cgroup] = await Promise.all([this.hostMemory(), this.cgroupMemory()]);
+    return Math.min(host.availableBytes, cgroup?.availableBytes ?? host.availableBytes);
+  }
+
   async sample() {
     const sampledAtUnixMs = this.now();
     const sampledAtMonotonicMs = this.monotonicNow();

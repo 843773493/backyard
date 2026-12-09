@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Self
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import (
+    ResourceAdmissionTimeout,
     ResourceAssociationMissing,
     ResourceRequestNotDispatched,
 )
@@ -162,11 +163,15 @@ class ResourceOperations:
             budget = timeout(OPERATION_ADMISSION_WAIT_SECONDS)
             try:
                 async with budget:
+                    try:
+                        lock = self._owner._resource_lock(resource_id)
+                    except KeyError as error:
+                        raise ResourceRequestNotDispatched("找不到指定资源；请重新查询当前 Thread 的资源身份。") from error
                     await self._owner.recover((resource_id,))
-                    await access.enter_async_context(self._owner._resource_lock(resource_id))
+                    await access.enter_async_context(lock)
                     self._assert_open()
                     record = self._owner._require_owned_resource_record(resource_id)
-                    self._owner._verified(record)
+                    self._owner._verified(record, before_dispatch=True)
                     if self._thread not in record.thread_associations:
                         raise ResourceAssociationMissing(f"外部资源 不属于当前精确 Thread 关联: {resource_id}")
                     if resource_id not in self._lease_refs:
@@ -175,7 +180,7 @@ class ResourceOperations:
             except TimeoutError as error:
                 if not budget.expired():
                     raise
-                raise TimeoutError(
+                raise ResourceAdmissionTimeout(
                     "外部资源 operation 准入等待超过 30 秒: "
                     f"operation_id={self._operation_id}, holder_id={self._holder_id}, resource_id={resource_id}"
                 ) from error

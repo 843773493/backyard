@@ -1439,6 +1439,7 @@
                       "fetch_webpage",
                       "listBrowserPage",
                       "openBrowserPage",
+                      "closeBrowser",
                       "readPage",
                       "navigatePage",
                       "clickElement",

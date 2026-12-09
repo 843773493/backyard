@@ -119,7 +119,7 @@ def test_known_transport_timeout_keeps_recovery_message_when_diagnostics_fail(
     assert failed.status_code == 408, failed.text
     detail = failed.json()["detail"]
     assert "浏览器管理器操作超时" in detail and "timeoutMs=25" in detail
-    assert "code=browser_tool_timeout" in detail and "retryable=true" in detail and "recovery=page_reset" in detail
+    assert "code=browser_tool_timeout" in detail and "retryable=false" in detail and "recovery=inspect_resource" in detail
     assert "transport-state.json" not in detail
     if resource_failure_sink is not None:
         _, diagnostics = resource_failure_sink

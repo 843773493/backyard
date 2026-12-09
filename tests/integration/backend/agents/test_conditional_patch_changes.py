@@ -119,22 +119,23 @@ async def test_changeset_uses_owner_postimage_when_later_writer_precedes_tool_ev
     assert (root / "src/observed.txt").read_bytes() == b"later"
 
 
-async def test_unknown_non_utf8_postimage_is_visible_without_fabricated_changeset(text_mutations_factory, patch_changes_case, monkeypatch):
+async def test_unknown_delete_effect_does_not_attribute_external_content_to_agent(text_mutations_factory, patch_changes_case, monkeypatch):
     root, sessions, changes = patch_changes_case
     text_mutations = text_mutations_factory(root)
     session = await sessions.create(SessionCreateRequest(title="未知非文本后件"))
-    original = text_mutation.publish_file_content
+    target = root / "unknown.txt"
+    target.write_bytes(b"original\n")
 
-    def external_writer(path, content, **kwargs):
-        result = original(path, content, **kwargs)
+    def external_writer(path, **_kwargs):
         path.write_bytes(b"\xffEXTERNAL")
-        return result
+        raise PermissionError("删除调用失败，外部进程改写了目标")
 
-    monkeypatch.setattr(text_mutation, "publish_file_content", external_writer)
-    receipt = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Add File: unknown.txt\n+intended\n*** End Patch", explanation="观察非文本后件", target="."))
+    monkeypatch.setattr(text_mutation, "delete_file_content", external_writer)
+    receipt = text_mutations.execute(PatchText(input="*** Begin Patch\n*** Delete File: unknown.txt\n*** End Patch",
+        explanation="删除失败后不能确认原件未变", target="."))
     assert receipt["effect"] == "unknown" and receipt["status"] == "error" and receipt["retryable"] is False
     assert receipt["files"][0]["state"] == "unknown"
-    assert receipt["files"][0]["content_observation_error"] == "invalid_encoding"
+    assert receipt["files"][0]["content_hash"] is None
 
     class UnknownToolEvent:
         async def astream_events(self, _input, **kwargs):

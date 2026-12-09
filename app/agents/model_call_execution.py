@@ -409,6 +409,7 @@ class ModelCallExecution:
         extension_call_scope: Callable[[ResourceActivationSnapshotRef, str, str], AbstractContextManager[CallRetention]] | None = None,
         compaction_runtime: AgentSummarizationCompactor | None = None,
         prepare_task_context: Callable[[ExecutionAdmission], Awaitable[bool]] | None = None,
+        prepare_debug_context: Callable[[ExecutionAdmission], Awaitable[None]] | None = None,
         agent_id: str | None = None,
         notify_inputs_changed: Callable[[], None] | None = None,
     ) -> None:
@@ -428,6 +429,7 @@ class ModelCallExecution:
         self._extension_call_scope = extension_call_scope
         self._compaction_runtime = compaction_runtime
         self._prepare_task_context = prepare_task_context
+        self._prepare_debug_context = prepare_debug_context
         self._agent_id = agent_id
         self._notify_inputs_changed = notify_inputs_changed
         self._graph_request: ContextVar[_GraphRequestState | None] = ContextVar("graph_request", default=None)
@@ -993,6 +995,8 @@ class ModelCallExecution:
                 # to_thread 继承本次 ContextVar owner；取消后仍须等真实读取
                 # 结束再退出 read gate，不能让删除提前隔离 worker 的目录。
                 await run_cleanup_shielded(settle_read)
+        if sealed is None and self._prepare_debug_context is not None:
+            await self._prepare_debug_context(context.admission)
         if sealed is None and self._prepare_task_context is not None:
             wrap_up = await self._prepare_task_context(context.admission)
             if wrap_up and state is not None:

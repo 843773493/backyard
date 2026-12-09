@@ -373,7 +373,10 @@ test("工作区达到 64 个 PTY 时拒绝创建且不隐式终止任何资源",
     });
   }
 
-  await assert.rejects(manager.ensureExecutionCapacity(), /工作区终端进程已达到上限/);
+  await assert.rejects(manager.ensureExecutionCapacity(), {
+    code: "terminal_workspace_execution_limit_exceeded",
+    limit: MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE,
+  });
   assert.ok([...manager.terminalsById.values()].every(terminal => terminal.status === "running"));
   assert.equal(manager.terminalsById.size, MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE);
 });
@@ -391,7 +394,25 @@ test("已完成命令的存活 shell 仍占用 PTY 上限", async () => {
     });
   }
 
-  await assert.rejects(manager.ensureExecutionCapacity(), /工作区终端进程已达到上限/);
+  await assert.rejects(manager.ensureExecutionCapacity(), {
+    code: "terminal_workspace_execution_limit_exceeded",
+    limit: MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE,
+  });
+});
+
+test("状态待核实或 PTY 正在释放时拒绝输入，不写入也不更新最后输入", () => {
+  const manager = createManager({ workspaceRoot: createTerminalTestWorkspace(), workspaceId: "00000000-0000-4000-8000-000000000001" });
+  const terminal = new TerminalSession({ manager, record: {
+    terminal_id: `term_${randomUUID().replaceAll("-", "")}`, workspace_id: manager.workspaceId,
+    transport_owner_revision: 1, cwd_relative: ".", status: "running", reconciliation_status: "unknown",
+  } });
+  terminal.lifecycle.ptyProcess = { write: () => assert.fail("未接纳的输入不能到达 PTY") };
+  const refusal = { code: "terminal_input_not_accepted", statusCode: 409 };
+  assert.throws(() => terminal.write("test\r"), refusal);
+  terminal.reconciliationStatus = "verified";
+  terminal.lifecycle.releasePromise = Promise.resolve();
+  assert.throws(() => terminal.write("test\r"), refusal);
+  assert.equal(terminal.lastInput, null);
 });
 
 test("终端管理器只保留有界的近期终态历史", async () => {
@@ -820,5 +841,8 @@ test("状态订阅只在已提交的资源/命令状态变化时通知，输出�
     });
     manager.observe(slow);
     assert.equal(manager.stateObservers.size, 0);
-  } finally { stop(); }
+  } finally {
+    stop();
+    await manager.shutdown();
+  }
 });

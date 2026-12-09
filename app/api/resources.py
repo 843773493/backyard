@@ -14,8 +14,16 @@ from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.abstractions.browser_resources import BrowserRequestError
+from app.abstractions.browser_resources import (
+    BrowserPluginDisabled,
+    BrowserRequestError,
+)
 from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.abstractions.terminal.resources import (
+    TERMINAL_EXECUTION_CAPACITY_CODE,
+    TerminalPluginDisabled,
+    TerminalRequestError,
+)
 from app.api.browser_preview import preview_callback
 from app.api.deps import (
     get_browser_resource_owner,
@@ -273,7 +281,7 @@ async def mutate_text(
 
 
 @contextmanager
-def _owner_errors() -> Iterator[None]:
+def _owner_errors(*, creating: bool = False) -> Iterator[None]:
     try:
         yield
     except SessionArchiveConflictError as error:
@@ -282,11 +290,42 @@ def _owner_errors() -> Iterator[None]:
         raise HTTPException(409, detail=str(error)) from error
     except KeyError as error:
         raise HTTPException(404, detail=public_error(error)) from error
+    except (BrowserPluginDisabled, TerminalPluginDisabled) as error:
+        raise HTTPException(503, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(400, detail=public_error(error)) from error
     except BrowserRequestError as error:
+        if (code := error.confirmed_capacity_code) is not None:
+            raise HTTPException(error.status, detail={
+                "code": code, "stage": "create", "outcome": "not_created", "message": public_error(error),
+                **({"limit": error.capacity_limit} if error.capacity_limit is not None else {}),
+            }) from error
+        if error.method == "POST" and error.path == "/api/browsers" and not error.operation_confirmed:
+            raise HTTPException(error.status, detail={
+                "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",
+                "message": "浏览器是否创建尚未核实。请查询目标工作区资源，不要重复创建来探测。",
+            }) from error
+        raise HTTPException(error.status, detail=public_error(error)) from error
+    except TerminalRequestError as error:
+        if (limit := error.confirmed_capacity_limit) is not None:
+            raise HTTPException(error.status, detail={
+                "code": TERMINAL_EXECUTION_CAPACITY_CODE, "stage": "create", "outcome": "not_created",
+                "limit": limit,
+                "message": "当前目标工作区终端执行已满，未创建新终端。请在目标工作区查询并处理不再需要的终端。",
+            }) from error
+        if error.method == "POST" and error.path == "/api/terminals" and not error.operation_confirmed:
+            raise HTTPException(error.status, detail={
+                "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",
+                "message": "终端是否创建尚未核实。请查询目标工作区资源，不要重复创建来探测。",
+            }) from error
         raise HTTPException(error.status, detail=public_error(error)) from error
     except (ConnectionError, TimeoutError, URLError) as error:
+        if creating:
+            public_error(error)
+            raise HTTPException(503, detail={
+                "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",
+                "message": "资源是否创建尚未核实。请查询目标工作区资源，不要重复创建来探测。",
+            }) from error
         raise HTTPException(503, detail=public_error(error)) from error
 
 
@@ -326,7 +365,7 @@ async def create_terminal(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     owner: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
 ):
-    with _owner_errors():
+    with _owner_errors(creating=True):
         result = await owner.create_terminal(
             session_id=body.session_id, thread_id=body.thread_id,
             retention_scope=body.retention_scope, title=body.title,
@@ -342,7 +381,7 @@ async def create_browser(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
 ):
-    with _owner_errors():
+    with _owner_errors(creating=True):
         result = await owner.create_browser(
             **body.model_dump(), holder_id=f"request:{request_id}", operation_id=request_id,
         )

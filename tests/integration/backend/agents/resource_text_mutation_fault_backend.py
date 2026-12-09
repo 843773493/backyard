@@ -17,7 +17,7 @@ from tests.support.e2e_control.backend_app import app
 
 __all__ = ["app"]
 
-_publish = text_mutation.publish_file_content
+_publish = text_mutation.write_file_content
 _transfer = WorkspaceTextMutationOwner.execute_transfer
 
 
@@ -114,6 +114,6 @@ def _fault_transfer(owner, payload):
     return result
 
 
-text_mutation.publish_file_content = _fault_publish
+text_mutation.write_file_content = _fault_publish
 WorkspaceTextMutationOwner.execute_transfer = _fault_transfer
 app.add_middleware(_FaultMutationResponse)

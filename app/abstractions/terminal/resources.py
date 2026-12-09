@@ -15,6 +15,7 @@ from app.abstractions.workspace_resources import (
 )
 
 TerminalSnapshot = dict[str, object]
+TERMINAL_EXECUTION_CAPACITY_CODE = "terminal_workspace_execution_limit_exceeded"
 
 
 class TerminalPluginDisabled(ResourceRequestNotDispatched):
@@ -36,16 +37,23 @@ class TerminalRequestError(ResourceRequestError):
 
     def __init__(
         self, *, method: str, path: str, status: int, response_body: str,
-        package_version: str | None = None,
+        package_version: str | None = None, capacity_limit: int | None = None,
     ) -> None:
         self.method = method
         self.path = path
         self.status = status
         self.response_body = response_body
+        self.capacity_limit = capacity_limit
         message = f"终端管理器请求失败: method={method}, status={status}"
         if package_version is not None:
             message += f", package_version={package_version}"
         super().__init__(message + "；请查看工作区终端服务日志")
+
+    @property
+    def confirmed_capacity_limit(self) -> int | None:
+        if self.operation_confirmed and isinstance(self.creation_receipt, dict) and self.creation_receipt.get("outcome") == "not_created":
+            return self.capacity_limit
+        return None
 
 
 class TerminalTransport(ResourceTransport, Protocol):

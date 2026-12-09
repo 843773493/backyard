@@ -1,6 +1,25 @@
 import { listWorkspaceResources, type ResourceAction, type ResourceThreadRef, type WorkspaceConnectionKind, type WorkspaceResourceDTO } from "../../api/workspaceResources";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { errorMessage } from "../../utils/errorMessage";
+import { HttpRequestError } from "../../api/http";
+
+const resourceErrorMessages = {
+  browser_workspace_logical_limit_exceeded: "resources.errors.browserLogicalCapacity",
+  browser_checkpoint_workspace_quota_exceeded: "resources.errors.browserCheckpointCapacity",
+  browser_creation_paused_memory_pressure: "resources.errors.browserMemoryCapacity",
+  terminal_workspace_execution_limit_exceeded: "resources.errors.terminalCapacity",
+  resource_creation_unknown: "resources.errors.creationUnknown",
+} as const;
+
+function resourceOperationError(cause: unknown) {
+  if (cause instanceof HttpRequestError && cause.detail && typeof cause.detail === "object" && "code" in cause.detail) {
+    const code = cause.detail.code;
+    if (typeof code === "string" && Object.hasOwn(resourceErrorMessages, code)) {
+      return t(resourceErrorMessages[code as keyof typeof resourceErrorMessages]);
+    }
+  }
+  return errorMessage(cause);
+}
 
 export const resourceActionMessageKeys = {
   promote: "resources.keep", attach: "resources.attachThread", detach: "resources.detach",
@@ -28,7 +47,7 @@ export async function settleWorkspaceResourceOperation(apiPort: number, workspac
   operation: () => Promise<WorkspaceResourceDTO>, canRead: () => boolean) {
   try { return { succeeded: true as const, resource: await operation() }; }
   catch (cause) {
-    let error = errorMessage(cause);
+    let error = resourceOperationError(cause);
     if (!canRead()) return { succeeded: false as const, cause, error, snapshot: null };
     try {
       const snapshot = await listWorkspaceResources(apiPort, workspaceKey, kind);

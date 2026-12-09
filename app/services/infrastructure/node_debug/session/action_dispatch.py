@@ -227,7 +227,9 @@ class NodeDebugActionDispatchMixin:
                 and runtime.pause_generation != expected_pause_generation):
             raise ValueError("Node Debug 暂停代际已失效")
         if action == "stop":
-            outcome = await self._lifecycle.stop_runtime(runtime)
+            if runtime.status == "exited" and runtime.target_exited and runtime.plugin_runtime is None:
+                return
+            outcome = await self._lifecycle.stop_runtime(runtime, actor=actor)
             if outcome != "reconcile_required":
                 async with runtime.state_lock:
                     runtime.status = "exited"

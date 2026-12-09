@@ -1,5 +1,5 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   SessionResourceAction,
   SessionResourceKind,
@@ -41,6 +41,7 @@ export default function ResourceTreeRow({
   extensionWindow = false,
   previewContext,
   canAttachCurrent = false,
+  lifecycleControl,
 }: {
   resource: ResourceDisplay;
   selected: boolean;
@@ -59,6 +60,7 @@ export default function ResourceTreeRow({
   extensionWindow?: boolean;
   previewContext?: "thread" | "workspace";
   canAttachCurrent?: boolean;
+  lifecycleControl?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const metadataRows = expanded ? resourceMetadataRows(resource) : [];
@@ -202,7 +204,8 @@ export default function ResourceTreeRow({
               {onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "detach", ref)}>{t("resources.detach")}</button> : null}
             </span>)}
             {canAttachCurrent && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "attach")}>{t("resources.attach")}</button> : null}
-            {typeof resource.metadata.reclaim_at === "string" ? <span>{t("resources.reclaim", formatDateTime(resource.metadata.reclaim_at))}</span> : null}
+            {typeof resource.metadata.reclaim_at === "string" ? <span>{t("resources.reclaim", formatDateTime(resource.metadata.reclaim_at))} {t("resources.reclaimCancelHint")}</span> : null}
+            {lifecycleControl}
             {typeof resource.metadata.error === "string" && resource.metadata.error ? <span className="failure-summary" role="alert">{failureSummary(resource.metadata.error)}</span> : null}
           </div> : null}
           {metadataRows.length > 0 ? (

@@ -212,17 +212,38 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
   const reopened = await attachFromCleanWindow();
   try {
     // 调用栈返回后，等待新窗口已经绑定原生焦点及可以使用的控制条。
-    await expect(reopened.locator('.debug-toolbar .codicon-debug-step-over:visible')).toBeVisible();
+    const step = reopened.locator('.debug-toolbar .codicon-debug-step-over:visible');
+    for (const line of [3, 4]) {
+      await step.click();
+      await expect.poll(() => received.findLast(frame => frame.command === 'stackTrace' && frame.success)
+        ?.body.stackFrames[0].line).toBe(line);
+    }
     await reopened.locator('.debug-toolbar .debug-stop-actions.codicon-chevron-down:visible').click();
     await reopened.getByRole('menuitem', { name: /^停止(?:$| )/ }).click();
     try {
-      await expect.poll(async () => (await observeThread()).status, { timeout: 15_000 }).toBe('exited');
+      let stopped;
+      await expect.poll(async () => {
+        stopped = await observeThread();
+        return stopped.status;
+      }, { timeout: 15_000 }).toBe('exited');
+      const stopRequests = sent.filter(frame => frame.command === 'terminate'
+        || (frame.command === 'disconnect' && frame.arguments?.terminateDebuggee === true));
+      assert.equal(stopRequests.length, 1);
+      await expect.poll(() => received.find(frame => frame.type === 'response'
+        && frame.request_seq === stopRequests[0].seq)?.success).toBe(true);
+      assert.equal(stopped.run_id, paused.run_id);
+      assert.equal(stopped.error_message ?? null, null);
+      assert.deepEqual(stopped.actions.filter(item => item.actor === 'human').slice(-3).map(item => item.action),
+        ['step_over', 'step_over', 'stop']);
     } finally {
       result.reattachedDap = { sent, received };
     }
   } finally {
     await reopened.close();
   }
+  const afterStop = await executeAgent(replay.afterStop, '汇报调试情况。', 'debug-native-after-stop-');
+  const unchanged = await executeAgent(replay.unchanged, '继续说明。', 'debug-native-unchanged-');
+  result.manualControlModelCalls = { otherOwner: shared.planned, afterStop: afterStop.planned[0], unchanged: unchanged.planned[0] };
   assert.equal((await api(runRoute, {}, owner)).run_id, first.run_id);
   await page.locator('.debug-toolbar .codicon-debug-disconnect:visible').click();
   await expect(page.locator('.debug-toolbar:visible')).toHaveCount(0);

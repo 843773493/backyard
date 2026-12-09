@@ -7,6 +7,8 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from app.abstractions.terminal.resources import TerminalRequestError
+from app.abstractions.workspace_resources import ResourceRequestNotDispatched
 from app.protocol.event_stream import encode_event
 from app.schemas.gateway.service_plugin import PluginBinding, PluginServiceReference
 from app.services.infrastructure.config_service import ConfigService
@@ -265,10 +267,25 @@ async def test_changes_reject_invalid_resource_identity(
 async def test_changes_preserve_http_error_status(
     terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.abstractions.terminal.resources import TerminalRequestError
     monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
     terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(503, json={"detail": "plugin stopped"})))
     with pytest.raises(TerminalRequestError) as caught:
         await anext(terminal_manager_client.changes())
     assert caught.value.status == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["terminal_input_not_accepted", "unrecognized_error"])
+async def test_write_reports_not_dispatched_only_with_explicit_proof(
+    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch, code: str,
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST" and request.url.path.endswith(f"/{TERMINAL_ID}/write")
+        return httpx.Response(409, json={"code": code, "error": "终端无法交付本次输入"})
+
+    monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token", lambda: "test-token")
+    terminal_manager_client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    expected = ResourceRequestNotDispatched if code == "terminal_input_not_accepted" else TerminalRequestError
+    with pytest.raises(expected):
+        await terminal_manager_client.write_terminal(terminal_id=TERMINAL_ID, data="test", source="agent")

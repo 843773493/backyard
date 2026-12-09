@@ -4,7 +4,7 @@ RUNTIME_IDENTITY_HEADER = "## 当前运行时身份与路径边界（系统权�
 RUNTIME_WORKSPACE_SCOPE_FIELD = "- workspace 根目录（exec_command 未提供 workdir 时的 cwd）："
 RUNTIME_IDENTITY_PROTOCOL = "boxteam-runtime-identity:v1"
 
-GOAL_CONTROL_PROMPT = (
+GOAL_CONTROL_SYSTEM_PROMPT = (
     "Goal 是跨轮次持续的目标。以当前线程的最新控制状态和用户意图为准，不把历史续跑当成当前授权。"
     "用户明确要求暂停时，如果控制工具可用就直接暂停，不需要先查状态或等待工作完成；"
     "只有实际收到成功回执才答复已暂停。如果无法操作，说明原因，不假称成功。"
@@ -110,6 +110,7 @@ __all__ = [
     "COMPACT_CONVERSATION_SYSTEM_PROMPT",
     "FILESYSTEM_SYSTEM_PROMPT",
     "FILESYSTEM_TOOL_DESCRIPTIONS",
+    "GOAL_CONTROL_SYSTEM_PROMPT",
     "SKILLS_SYSTEM_PROMPT",
     "TEAM_COORDINATION_SYSTEM_PROMPT",
     "TODO_SYSTEM_PROMPT",

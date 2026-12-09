@@ -453,9 +453,11 @@ export class TerminalManager {
     }
 
     // PTY 进程上限只阻断创建；停止/删除由 Python owner 核对关联与 lease 后决定。
-    throw new Error(
-      `工作区终端进程已达到上限: workspace_id=${this.workspaceId}, limit=${MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE}；请通过工作区 Terminal owner 停止资源`,
-    );
+    throw Object.assign(new Error("当前工作区终端执行已满"), {
+      code: "terminal_workspace_execution_limit_exceeded",
+      statusCode: 409,
+      limit: MAX_ACTIVE_EXECUTIONS_PER_WORKSPACE,
+    });
   }
 
   async pruneTerminalHistory() {

@@ -224,9 +224,11 @@ export class TerminalSession {
   }
 
   write(data, { source = "user", command = null } = {}) {
-    this.assertPtyConnected("write");
-    if (!this.lifecycle.ptyProcess || this.status !== "running" || this.lifecycle.releasePromise) {
-      throw new Error(`终端未运行: terminal_id=${this.id}, status=${this.status}`);
+    if (this.reconciliationStatus !== "verified" || !this.lifecycle.ptyProcess
+        || this.status !== "running" || this.lifecycle.releasePromise) {
+      throw Object.assign(new Error(`终端未接纳输入: terminal_id=${this.id}, status=${this.status}, reconciliation_status=${this.reconciliationStatus}`), {
+        code: "terminal_input_not_accepted", statusCode: 409,
+      });
     }
     if (command) {
       const markers = commandMarkersFromInput(data);

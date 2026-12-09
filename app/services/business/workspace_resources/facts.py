@@ -144,6 +144,11 @@ def public_error(
     return message
 
 
+def can_change_browser_policy(record: OwnedResourceRecord) -> bool:
+    return (record.source_thread is not None and record.retention_scope == "workspace"
+            and record.status == "running" and record.reconciliation_status == "verified")
+
+
 def resource_projection(
     record: OwnedResourceRecord, runtime: ResourceSnapshot | None, kind: ResourceKind,
 ) -> ResourceSnapshot:
@@ -158,6 +163,8 @@ def resource_projection(
             actions.append("delete")
         if record.retention_scope == "thread":
             actions.insert(0, "promote")
+        if kind == "browser" and runtime is not None and can_change_browser_policy(record):
+            actions.append("resource-policy")
     elif record.reconciliation_status != "verified" and runtime is not None and runtime.get("transport_owner_revision") == record.owner_revision:
         # 候选动作仍须核版本与原 lease；未知状态不允许重新使用或关联资源。
         if record.status not in {"deleted", "deleting"}:

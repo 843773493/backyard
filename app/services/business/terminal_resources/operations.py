@@ -6,7 +6,10 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from app.abstractions.terminal.resources import TerminalSnapshot
-from app.abstractions.workspace_resources import RetentionScope
+from app.abstractions.workspace_resources import (
+    ResourceRequestNotDispatched,
+    RetentionScope,
+)
 from app.services.business.workspace_resources.facts import (
     observe_resource,
     resource_projection,
@@ -100,10 +103,10 @@ class TerminalOperations(ResourceOperations):
             if record.retention_scope == "workspace":
                 return await self._call_locked(record, lambda: self._owner._transport.get_resource(terminal_id))
             if record.source_thread != self._thread:
-                raise ValueError("只有来源 Thread 能回收临时命令执行")
+                raise ResourceRequestNotDispatched("只有来源 Thread 能回收临时命令执行")
             if any(lease.lease_id != self._lease_refs[terminal_id]
                    for lease in self._owner._leases.leases_for_resource(terminal_id)):
-                raise ValueError("临时命令仍有其它 operation lease，不能回收")
+                raise ResourceRequestNotDispatched("临时命令仍有其它 operation lease，不能回收")
             record.thread_associations = []
             return await self._owner._stop_or_delete(record, delete=True, lease_id=self._lease_refs[terminal_id])
 

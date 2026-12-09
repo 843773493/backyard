@@ -34,8 +34,7 @@ try {
   await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
-  // 全新浏览器会在工作台恢复后打开欢迎页，先等这次编辑器切换完成。
-  await expect(page.locator('.gettingStartedContainer')).toBeVisible({ timeout: 30_000 });
+  // 欢迎页取决于工作台设置；用原生命令统一清理初始编辑器。
   await command('workbench.action.closeAllEditors');
   const api = async (path, init = {}) => {
     const receipt = await page.evaluate(async ({ path, init }) => {
@@ -201,20 +200,16 @@ try {
   const firstPage = await history(), initial = markers(firstPage);
   result.initial = initial;
   expect(initial.map(part => part.context_source_id)).toEqual(expect.arrayContaining([
-    'instruction:agent-instructions', 'mcp-tool-guidance:v1', 'agents:workspace',
+    'instruction:agent-instructions', 'mcp-tool-guidance:v1', 'agents:workspace', 'instruction:goal-control',
   ]));
   expect(initial.every(part => part.turn_id === first.turn_id)).toBe(true);
-  const firstTail = initial.find(part => part.context_source_id === 'instruction:goal-control');
-  const leading = initial.filter(part => part.context_source_id !== 'instruction:goal-control');
-  // 未启用 Goal 时仍会在 U1 后消费一条 tail-only 提示，不能凭首轮身份抬到 U1 前。
-  expect(firstTail?.context_anchor).toBe('before_model_call');
-  expect(leading.every(part => part.context_anchor === 'before_user_message')).toBe(true);
+  expect(initial.every(part => part.context_anchor === 'before_user_message')).toBe(true);
   await markerLatency(initial[0], 3000);
-  await afterUser(firstTail);
+  await beforeUser(initial.find(part => part.context_source_id === 'instruction:goal-control'));
   await verifyOrder(initial[0]);
   expect(result.reads).toHaveLength(0);
   await page.screenshot({ path: join(artifacts, '01-first-running.png') });
-  await viewSource(leading.find(part => part.context_source_id === 'instruction:agent-instructions'), leading, /^Agent 指令/);
+  await viewSource(initial.find(part => part.context_source_id === 'instruction:agent-instructions'), initial, /^Agent 指令/);
   // 复制与查看复用原动作 owner；选择来源、取消均不读正文，接受后只读所选一份。
   const copiedSource = initial.find(part => part.context_source_id === 'instruction:agent-instructions');
   const beforeCopy = result.reads.length;
@@ -222,7 +217,7 @@ try {
   await acceptMenu('复制原文');
   const sourcePicker = page.locator('.quick-input-widget');
   await expect(sourcePicker).toBeVisible();
-  await expect(sourcePicker.locator('.monaco-list-row').nth(leading.indexOf(copiedSource))).toContainText('Agent 指令');
+  await expect(sourcePicker.locator('.monaco-list-row').nth(initial.indexOf(copiedSource))).toContainText('Agent 指令');
   await expect(sourcePicker).not.toContainText(/sha256|source-full:|instruction:/);
   expect(result.reads).toHaveLength(beforeCopy);
   await page.keyboard.press('Escape');
@@ -232,7 +227,7 @@ try {
   await expect(page.locator('.quick-input-widget')).toBeVisible();
   expect(result.reads).toHaveLength(beforeCopy);
   await page.evaluate(() => navigator.clipboard.writeText('等待上下文复制'));
-  await page.locator('.quick-input-widget .monaco-list-row').nth(leading.indexOf(copiedSource)).click();
+  await page.locator('.quick-input-widget .monaco-list-row').nth(initial.indexOf(copiedSource)).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe('等待上下文复制');
   expect(result.reads).toHaveLength(beforeCopy + 1);
   expect(result.reads.at(-1)).toEqual({ operation: 'content', content_ref: copiedSource.context_content_ref });

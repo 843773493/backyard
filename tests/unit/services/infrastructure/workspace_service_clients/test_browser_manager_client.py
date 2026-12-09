@@ -181,7 +181,7 @@ async def test_revision_sync_consumes_the_complete_successful_snapshot(
 
 
 @pytest.mark.asyncio
-async def test_async_transport_timeout_becomes_retryable_browser_error(
+async def test_async_transport_timeout_does_not_confirm_recovery(
     browser_manager_client: BrowserManagerClient, resource_http,
 ) -> None:
     def timed_out(request: httpx.Request) -> httpx.Response:
@@ -192,7 +192,8 @@ async def test_async_transport_timeout_becomes_retryable_browser_error(
         await browser_manager_client.perform("browser_1", "read", {}, actor="agent")
     error = error_info.value
     assert error.status == 408 and error.code == "browser_tool_timeout"
-    assert error.retryable is True and error.recovery == "page_reset"
+    assert error.retryable is False and error.recovery == "inspect_resource"
+    assert not error.operation_confirmed
     assert error.timeout_ms == 30_000
 
 

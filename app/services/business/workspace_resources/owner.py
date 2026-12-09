@@ -17,6 +17,7 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from app.abstractions.workspace_resources import (
     ResourceChanges,
     ResourceKind,
+    ResourceRequestNotDispatched,
     ResourceSessionAccess,
     ResourceSnapshot,
     ResourceThreadResolver,
@@ -1131,8 +1132,12 @@ class WorkspaceResourceOwner:
             self._leases.release(lease_id)
 
     @staticmethod
-    def _verified(record: OwnedResourceRecord) -> None:
+    def _verified(record: OwnedResourceRecord, *, before_dispatch: bool = False) -> None:
         if record.reconciliation_status != "verified":
+            if before_dispatch:
+                raise ResourceRequestNotDispatched(
+                    f"原资源 {record.resource_id} 的状态尚未核实；先读取该资源，不要重发原操作。"
+                )
             raise ResourceConflict(
                 f"外部资源 尚待 owner 核实: {record.resource_id}, {record.error}"
             )

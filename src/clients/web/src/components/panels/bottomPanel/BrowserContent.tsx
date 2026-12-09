@@ -12,6 +12,23 @@ import WorkspaceRuntimePreviewArea from "../../workspace/WorkspaceRuntimePreview
 import { BrowserActivityList } from "../../workspace/BrowserActivity";
 import { useWarmConfirm } from "../../shell/WarmConfirmProvider";
 
+function browserRuntimeLabel(resource: WorkspaceResourceDTO) {
+  if (resource.reconciliation_status !== "verified") return t("bottom.browser.runtimeUnknown");
+  if (resource.status === "creating") return t("bottom.browser.runtimeCreating");
+  if (resource.status === "stopping" || resource.status === "deleting") return t("bottom.browser.runtimeStopping");
+  if (resource.status !== "running") return t("bottom.browser.runtimeStopped");
+  switch (resource.metadata?.resource_state) {
+    case "frozen": return t("bottom.browser.runtimeFrozen");
+    case "discarded": return t("bottom.browser.runtimeDiscarded");
+    case "freezing":
+    case "discarding":
+    case "restoring": return t("bottom.browser.runtimeChanging");
+    case "active":
+    case "background": return t("bottom.browser.runtimeRunning");
+    default: return t("bottom.browser.runtimeUnknown");
+  }
+}
+
 /** 工作区 Browser 入口；资源行、预览与权威控制器均和现有产品共用。 */
 export function BrowserContent({ controller, workspaceId, currentThread, active, selectedId, onSelect, renderToolbar,
   onOpenEditor, onChooseHtml, onBrowseCaptures }: {
@@ -89,6 +106,20 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
       <div className="resource-tree workspace-browser-list" role="tree" aria-label={t("bottom.browser.list")}>
         {controller.items.map(resource => <ResourceTreeRow key={resource.resource_id} resource={workspaceResourceDisplay(resource)}
           selected={resource.resource_id === selectedId} busy={controller.mutating} previewContext="workspace"
+          lifecycleControl={resource.source_thread ? <>
+            <span>{browserRuntimeLabel(resource)}</span>
+            {resource.available_actions.includes("resource-policy") ? <>
+              <button type="button" disabled={controller.mutating} aria-pressed={resource.metadata?.resource_policy === "keep_alive"}
+                onClick={() => { void controller.setBrowserPolicy(resource,
+                  resource.metadata?.resource_policy === "keep_alive" ? "automatic" : "keep_alive").catch(() => {
+                    // 控制器保留错误并补读，不能在此把按钮当作成功回执。
+                  }); }}>
+                {t("bottom.browser.keepRunning")}
+              </button>
+              <span>{t("bottom.browser.keepRunningHint")}</span>
+            </> : resource.retention_scope === "thread" && resource.status === "running" && resource.reconciliation_status === "verified"
+              ? <span>{t("bottom.browser.keepRunningPromote")}</span> : null}
+          </> : null}
           onControl={(_, id, action) => {
             if (id !== resource.resource_id || (action !== "cancel" && action !== "delete")) throw new Error(t("bottom.browser.actionMismatch"));
             void control(resource, action === "cancel" ? "stop" : "delete");

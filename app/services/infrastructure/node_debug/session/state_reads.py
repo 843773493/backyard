@@ -9,15 +9,23 @@ _admit_mutation、_reconcile_run_sources 与快照装配），
 
 from __future__ import annotations
 
+from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.node_debug import (
+    NodeDebugActionRecordDTO,
     NodeDebugStateDTO,
     NodeDebugThreadSummaryDTO,
     NodeDebugVariableDTO,
     NodeDebugWorkspaceStateDTO,
 )
 from app.services.infrastructure.node_debug.session.snapshot import (
+    MAX_NODE_DEBUG_ACTIONS,
     build_node_debug_snapshot,
 )
+
+_MODEL_RUN_ACTIONS = frozenset({
+    "start", "start_failed", "stop", "stop_result_unknown",
+    "continue", "pause", "step_over", "step_into", "step_out",
+})
 
 
 class NodeDebugStateReadMixin:
@@ -28,6 +36,28 @@ class NodeDebugStateReadMixin:
     ) -> NodeDebugStateDTO:
         async with self._admit_mutation(session_id, thread_id) as owner, self._owner_lock(owner):
             return await self._get_state_admitted(*owner)
+
+    async def latest_human_run_action(
+        self, session_id: str, thread_id: str,
+    ) -> tuple[str, str, str] | None:
+        """只读原审计；调用方持 Session 读准入，不对账进程或加载配置。"""
+        owner = (session_id, thread_id)
+        runtime = self._runtimes.get(owner)
+        if runtime is not None:
+            async with runtime.state_lock:
+                actions = runtime.actions[-MAX_NODE_DEBUG_ACTIONS:]
+        elif self._session_store is not None:
+            manifest = await run_sync_shielded(self._session_store.read_manifest, *owner)
+            actions = manifest.actions[-MAX_NODE_DEBUG_ACTIONS:] if manifest is not None else ()
+        else:
+            return None
+        for entry in reversed(actions):
+            if (isinstance(entry, NodeDebugActionRecordDTO)
+                    and (entry.session_id, entry.thread_id) == owner
+                    and entry.action in _MODEL_RUN_ACTIONS):
+                # AI 已控制过该 run 时，不把更早的人工动作当作新情况。
+                return (entry.action_id, entry.action, entry.result) if entry.actor == "human" else None
+        return None
 
     async def _get_state_admitted(
         self, session_id: str, thread_id: str

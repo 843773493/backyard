@@ -6,6 +6,7 @@ from app.domain.tool_ids import SEND_CHANNEL_MESSAGE_TOOL_ID, BrowserToolId
 
 _BROWSER_TOOL_FACTORIES = MappingProxyType({
     BrowserToolId.LIST_PAGE.value: "app.agents.tools.browser:create_list_browser_page_tool",
+    BrowserToolId.CLOSE.value: "app.agents.tools.browser:create_close_browser_tool",
     BrowserToolId.OPEN_PAGE.value: "app.agents.tools.browser:create_open_browser_page_tool",
     BrowserToolId.READ_PAGE.value: "app.agents.tools.browser:create_read_page_tool",
     BrowserToolId.NAVIGATE_PAGE.value: "app.agents.tools.browser:create_navigate_page_tool",

@@ -457,8 +457,8 @@ def test_transport_timeout_api_preserves_recovery_details_and_durable_unknown(
     assert "浏览器管理器操作超时" in detail
     assert "timeoutMs=25" in detail
     assert "code=browser_tool_timeout" in detail
-    assert "retryable=true" in detail
-    assert "recovery=page_reset" in detail
+    assert "retryable=false" in detail
+    assert "recovery=inspect_resource" in detail
     assert failed.headers["X-Request-ID"]
     browser_owner_bundle.restart()
     observed = resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]

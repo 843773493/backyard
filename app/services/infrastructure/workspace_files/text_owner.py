@@ -41,9 +41,8 @@ from app.services.infrastructure.workspace_files.text_journal import (
     write_text_mutation_journal,
 )
 from app.services.infrastructure.workspace_files.text_mutation import (
-    FileSnapshot,
+    TextEdit,
     TextMutationOutputLimitError,
-    TextPublication,
     execute_text_mutation,
     resolve_text_target,
     text_mutation_failure,
@@ -54,7 +53,6 @@ from app.services.infrastructure.workspace_files.text_patch.executor import (
 from app.services.infrastructure.workspace_files.text_patch.models import DiffError
 from app.services.infrastructure.workspace_files.text_publication import (
     FilePreimage,
-    WorkspaceFileConflictError,
 )
 from app.services.infrastructure.workspace_files.text_transfer import (
     mutation_file_uris,
@@ -142,8 +140,7 @@ class WorkspaceTextMutationOwner:
             preparation = PatchPreparation(request.input)
             try:
                 result = execute_text_mutation(
-                    paths=self._paths, target=request.target, declared=preparation.declared,
-                    prepare=preparation.prepare,
+                    paths=self._paths, target=request.target, edits=preparation.edits, patch=True,
                     explanation=request.explanation, authorize=authorize, max_journal_bytes=max_journal_bytes,
                 )
             except ValueError as error:
@@ -158,14 +155,12 @@ class WorkspaceTextMutationOwner:
         parsed = parse_resource_uri(uri)
         parent_uri = file_uri_child(file_uri_root(uri), *parsed.tail_segments[1:-1])
 
-        def prepare(snapshots: dict[str, FileSnapshot]) -> list[TextPublication]:
-            snapshot = snapshots[relative]
-            content = _create(request, snapshot.before) if isinstance(request, CreateText) else _edit(request, snapshot.before)
-            return [TextPublication(snapshot, content, "add" if isinstance(request, CreateText) else "update")]
+        def prepare(before: FilePreimage | None) -> bytes:
+            return request.content.encode("utf-8") if isinstance(request, CreateText) else _edit(request, before)
 
         result = execute_text_mutation(
-            paths=self._paths, target=parent_uri, declared=[relative],
-            prepare=prepare, authorize=authorize, max_journal_bytes=max_journal_bytes,
+            paths=self._paths, target=parent_uri, authorize=authorize, max_journal_bytes=max_journal_bytes,
+            edits=[TextEdit(relative, "add" if isinstance(request, CreateText) else "update", prepare)],
         )
         result["target"] = uri
         return result
@@ -183,12 +178,6 @@ class WorkspaceTextMutationOwner:
             receipt.update(code="cancellation_requested", error="文件调用等待已取消，目标尚未确认停止")
             # 保留标准 CancelledError，asyncio.timeout 才能正确收敛自身的超时。
             raise asyncio.CancelledError(TextMutationReceiptDTO.model_validate(receipt)) from error
-
-
-def _create(request: CreateText, before: FilePreimage | None) -> bytes:
-    if before is not None:
-        raise WorkspaceFileConflictError("创建目标已存在；修改现有文件请使用 edit_file 或 apply_patch")
-    return request.content.encode("utf-8")
 
 
 def _edit(request: EditText, before: FilePreimage | None) -> bytes:

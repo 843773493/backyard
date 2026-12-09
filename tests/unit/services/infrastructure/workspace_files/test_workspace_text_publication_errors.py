@@ -127,7 +127,7 @@ def test_publication_failures_leave_original_and_remove_temporary(source, monkey
             patch.setattr(Path, "unlink", fail_path(Path.unlink))
         with pytest.raises(type(original)) as caught:
             if stage == "delete":
-                text_publication.delete_file_content(target, before=before, reference=uri)
+                text_publication.delete_file_content(target, reference=uri)
             else:
                 text_publication.publish_file_content(target, b"replacement", before=before, reference=uri)
     error = caught.value

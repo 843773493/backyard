@@ -3150,9 +3150,12 @@ async def test_replay_and_manual_compaction_http_keep_catalog_main_owner(
     owner = saver.forks.source.resolve_main_thread_owner(session_id)
     assert owner.thread_id != session_id
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
-        original = await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
-    assert original is not None
-    original_messages = original.checkpoint["channel_values"]["messages"]
+        head = await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
+        assert head is not None
+        # 历史检查点与执行 head 的投影不同；回退前后均固定同一 checkpoint。
+        original = await saver.aget_tuple(head.config)
+        assert original is not None
+        original_messages = await acheckpoint_messages(saver, original)
 
     edited = await case.client.post(
         f"/api/v1/sessions/{session_id}/messages/{first['message_id']}/replay",
@@ -3179,10 +3182,10 @@ async def test_replay_and_manual_compaction_http_keep_catalog_main_owner(
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
         latest = await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
         frozen = await saver.aget_tuple(original.config)
-    assert latest is not None and frozen is not None
-    messages = latest.checkpoint["channel_values"]["messages"]
+        assert latest is not None and frozen is not None
+        messages = await acheckpoint_messages(saver, latest)
+        assert await acheckpoint_messages(saver, frozen) == original_messages
     assert [message.content for message in messages if message.type == "human"] == ["replay-edited-private"]
-    assert frozen.checkpoint["channel_values"]["messages"] == original_messages
     assemblies = [saver.get_context_assembly(session_id, owner.thread_id, assembly_id=row[0])
                   for row in case.sql(session_id, owner.thread_id,
                       "SELECT assembly_id FROM context_assemblies ORDER BY created_at,assembly_id")]
@@ -3197,27 +3200,41 @@ async def test_replay_and_manual_compaction_http_keep_catalog_main_owner(
         assert guidance[0].source_revision == guidance_revision
         applied = [source for source in snapshot.seal_binding.source_revisions
                    if source.source_id == MCP_GUIDANCE_SOURCE_ID]
-        assert len(applied) == (1 if ordinal == 0 else 0)
+        assert guidance[0].source_tracking_at_seal == "tracked"
+        if ordinal == 0:
+            assert len(applied) == 1
+        elif ordinal == 1:
+            assert applied == []
     assert case.sql(session_id, owner.thread_id,
-        "SELECT COUNT(*) FROM context_source_control_states WHERE source_id=?", (MCP_GUIDANCE_SOURCE_ID,))[0][0] == 0
+        "SELECT tracking_status,latest_visible_committed_revision FROM context_source_control_states WHERE source_id=?",
+        (MCP_GUIDANCE_SOURCE_ID,)) == [("tracked", guidance_revision)]
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         for snapshot in assemblies:
             restored = cold.get_context_assembly(session_id, owner.thread_id, assembly_id=snapshot.assembly_id)
             assert canonical_json_bytes(restored.to_dict()) == canonical_json_bytes(snapshot.to_dict())
+
+    # 回退后只剩一轮；追加完整问答，使最新输入之前存在可摘要的闭合历史。
+    await case.plan(session_id, [{"content": "摘要前的最新回答"}, {"content": "已回退并重新生成。"}])
+    tail = await _send(case, session_id, "摘要前的最新输入")
+    await _job(case, tail["job_id"])
+    with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
+        latest = await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
+        assert latest is not None
+        messages = await acheckpoint_messages(saver, latest)
     before_execution_count = case.sql(session_id, owner.thread_id, "SELECT COUNT(*) FROM executions")[0][0]
 
     compact = await case.client.post(f"/api/v1/sessions/{session_id}/compact")
     assert compact.status_code == 200, compact.text
-    assert compact.json()["data"]["status"] == "scheduled"
+    assert compact.json()["data"]["status"] == "scheduled", compact.text
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
         scheduled = await saver.aget_tuple(build_checkpoint_config(owner.thread_id))
-    assert scheduled is not None
+        assert scheduled is not None
+        assert await acheckpoint_messages(saver, scheduled) == messages
     assert scheduled.config == latest.config
     assert case.sql(
         session_id, owner.thread_id,
         "SELECT task_id,apply_on_next_request FROM context_compaction_candidates",
     ) == [(compact.json()["data"]["task_id"], 1)]
-    assert scheduled.checkpoint["channel_values"]["messages"] == messages
     assert case.sql(session_id, owner.thread_id, "SELECT COUNT(*) FROM executions")[0][0] == before_execution_count
     assert case.sql(session_id, owner.thread_id,
         "SELECT DISTINCT session_id,thread_id FROM executions") == [(session_id, owner.thread_id)]

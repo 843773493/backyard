@@ -304,7 +304,10 @@ async def test_real_run_mode_reload_rebuilds_r03_registration_and_preserves_old_
                           if ref.source_identity == revision.source_id and ref.source_revision == revision.revision]
                 assert len(blocks) == 1
                 assert blocks[0].body == content
-                assert revision.source_id not in control
+                assert blocks[0].source_tracking_at_seal == "tracked"
+                assert revision.expected_control_revision is not None
+                assert control[revision.source_id].tracking_status == "tracked"
+                assert control[revision.source_id].latest_visible_committed_revision == revision.revision
             elif revision.source_id in TEAM_SOURCE_IDS.values():
                 facet = next(facet for facet, source_id in TEAM_SOURCE_IDS.items()
                              if source_id == revision.source_id)

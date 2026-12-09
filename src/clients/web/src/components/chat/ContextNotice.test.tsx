@@ -56,29 +56,35 @@ test("展开与菜单不读取正文，选择一条只打开该来源", async ()
 test("来源列表只显示可读名称，不暴露版本指纹、内部 ID 或裸长度", async () => {
   const kinds = ["csm_protocol", "agent_instructions", "runtime_identity", "todo-list",
     "filesystem-rules", "compact-tool-usage", "skill_catalog_metadata", "mcp_tool_catalog",
-    "workspace_agents", "goal_control_policy", "goal_state", "goal_advance", "unrecognized-kind"];
+    "workspace_agents", "goal_control_policy", "goal_state", "goal_advance", "unrecognized-kind",
+    "persistent_task_policy", "skill", "skill"];
   const names = ["上下文来源规则", "Agent 指令", "运行身份", "任务列表规则",
     "文件操作规则", "上下文压缩规则", "Skill 目录", "扩展工具目录",
-    "工作区指令", "Goal 控制规则", "Goal 状态快照", "Goal 推进指令", "运行时上下文"];
+    "工作区指令", "Goal 控制规则", "Goal 状态快照", "Goal 推进指令", "运行时上下文",
+    "持久任务说明", "Skill 正文（第 15 项）", "Skill 正文（第 16 项）"];
   const notices: TurnResponseItem[] = kinds.map((kind, index) => ({ ...notice,
     id: `context:${index}`, context_kind: kind, context_source_id: `instruction:${kind}`,
     context_source_revision: `sha256:jcs:v1:${"a".repeat(64)}`, context_content_length: 2693,
+    context_source_tracking_at_seal: [7, 12, 13, 14].includes(index) ? "tracked" : index === 15 ? "untracked" : undefined,
   }));
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(<ContextNotice notices={notices} />); });
   try {
     const marker = renderer.root.findByType("button");
-    expect(marker.props["aria-label"]).toBe("上下文来源 · 13 项");
+    expect(marker.props["aria-label"]).toBe("上下文来源 · 16 项");
     expect(marker.props.title).toBeUndefined();
     const tooltip = renderer.root.findByType(TooltipButton).props.tooltip;
-    expect(tooltip).toContain("上下文来源 · 13 项 · 上下文来源规则 · Agent 指令");
+    expect(tooltip).toContain("上下文来源 · 16 项 · 上下文来源规则 · Agent 指令");
     expect(tooltip).not.toContain(names[2]);
     await act(async () => marker.props.onClick());
     expect(renderer.root.findByType(TooltipButton).props.tooltip).toBeUndefined();
     expect(renderer.root.findAllByProps({ className: "chat-source-name" })
       .map(heading => heading.children.join(""))).toEqual(names);
-    expect(renderer.root.findAllByProps({ className: "chat-source-detail" })
-      .map(detail => detail.children.join(""))).toEqual(Array(7).fill("CSM 跟踪"));
+    expect(renderer.root.findAllByProps({ className: "chat-context-source" })
+      .filter(row => row.findAllByProps({ className: "chat-source-detail" }).length > 0)
+      .map(row => [row.findByProps({ className: "chat-source-name" }).children.join(""),
+        row.findByProps({ className: "chat-source-detail" }).children.join("")]))
+      .toEqual([7, 12, 13, 14].map(index => [names[index], "CSM 跟踪"]));
     const rendered = JSON.stringify(renderer.toJSON());
     for (const internal of ["sha256:", "instruction:", "2693", ...kinds]) {
       expect(tooltip).not.toContain(internal);

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from types import EllipsisType
 
+from app.domain.itemized.epoch.root_compilation import RETIRED_INSTRUCTION_SOURCE_IDS
 from app.services.infrastructure.events.channel_events import ContextSourceEvent
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceControlState,
@@ -138,6 +139,8 @@ class ContextSourceManager(
         for stored in rebuild.states:
             if stored.owner != owner:
                 raise RuntimeError("context-source-rebuild-conflict: 目标控制状态 owner 不一致")
+            if stored.source_id in RETIRED_INSTRUCTION_SOURCE_IDS:
+                continue
             old = self._sources.get(stored.source_id)
             if old is not None and old.latest_revision is not None and old.latest_content is not None:
                 self._published_source_revisions[stored.source_id] = PublishedContextSourceRevision(

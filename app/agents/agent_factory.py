@@ -47,7 +47,7 @@ from app.agents.middleware_assembly import (
     build_deep_agent_tool_middleware,
 )
 from app.agents.middleware_prompts import (
-    GOAL_CONTROL_SYSTEM_PROMPT,
+    PERSISTENT_TASK_SYSTEM_PROMPT,
     TEAM_COORDINATION_SYSTEM_PROMPT,
 )
 from app.agents.model_call_execution import ModelCallExecution
@@ -853,27 +853,27 @@ def assemble_deep_agent(
     )
     # routing 和所有 request producer 的真实 attempt 直接调用唯一执行 owner。
     prepare_task_context = None
-    goal_policy_revision = None
+    task_policy_revision = None
+    if persistent_task_service is not None:
+        task_policy_revision = sha256_jcs(PERSISTENT_TASK_SYSTEM_PROMPT)
+        register_instruction_producer(context_source_manager, InstructionProducerSpec(
+            producer_id="R12", source_id="instruction:persistent-tasks", source_kind="persistent_task_policy",
+            name="持久任务说明", root_placement="root_eligible", content=PERSISTENT_TASK_SYSTEM_PROMPT,
+            revision=task_policy_revision, policy_key="persistent_tasks",
+            update_binding=InstructionUpdateBinding("software_release", task_policy_revision, "epoch"),
+        ))
+
     if goal_runtime is not None:
         from app.services.orchestration.persistent_tasks.goal import (
             prepare_goal_context,
         )
-
-        # 角色资格属于不可变来源版本；旧 tail 封存保留，不能复用其 revision。
-        goal_policy_revision = sha256_jcs({"content": GOAL_CONTROL_SYSTEM_PROMPT, "root_placement": "root_eligible"})
-        register_instruction_producer(context_source_manager, InstructionProducerSpec(
-            producer_id="R12", source_id="instruction:goal-control", source_kind="goal_control_policy",
-            name="Goal 控制规则", root_placement="root_eligible", content=GOAL_CONTROL_SYSTEM_PROMPT,
-            revision=goal_policy_revision, policy_key="goal_control",
-            update_binding=InstructionUpdateBinding("software_release", goal_policy_revision, "epoch"),
-        ))
 
         async def prepare_task_context(admission) -> bool:
             return await prepare_goal_context(goal_runtime, admission)
 
     tool_set_producer = RegisteredToolSetProducer(
         agent_id=agent_id, selection_reader=tool_selection_reader,
-        policy_resolver=capability_resolver, tools=registered_tools, goal_policy_revision=goal_policy_revision,
+        policy_resolver=capability_resolver, tools=registered_tools, task_policy_revision=task_policy_revision,
         metadata={
             tool_definition_name(tool): metadata_for_tool(tool, origin="builtin")
             for tool in registered_tools

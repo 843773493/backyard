@@ -138,6 +138,7 @@
   "chat.contextNotice.interruption": "执行恢复提示",
   "chat.contextNotice.retry": "重试与纠偏提示",
   "chat.contextNotice.goalAdvance": "Goal 推进指令",
+  "chat.contextNotice.persistentTaskRules": "持久任务说明",
   "chat.contextNotice.goalRules": "Goal 控制规则",
   "chat.contextNotice.goalState": "Goal 状态快照",
   "chat.contextNotice.task": "任务输入",

@@ -4,13 +4,10 @@ RUNTIME_IDENTITY_HEADER = "## 当前运行时身份与路径边界（系统权�
 RUNTIME_WORKSPACE_SCOPE_FIELD = "- workspace 根目录（exec_command 未提供 workdir 时的 cwd）："
 RUNTIME_IDENTITY_PROTOCOL = "boxteam-runtime-identity:v1"
 
-GOAL_CONTROL_SYSTEM_PROMPT = (
-    "Goal 是跨轮次持续的目标。以当前线程的最新控制状态和用户意图为准，不把历史续跑当成当前授权。"
-    "用户明确要求暂停时，如果控制工具可用就直接暂停，不需要先查状态或等待工作完成；"
-    "只有实际收到成功回执才答复已暂停。如果无法操作，说明原因，不假称成功。"
-    "保持目标的完整范围，用现状和可核实证据确认完成；等待外部操作时核对确有未结束的操作，不无进展空转。"
-    "仅当同一阻塞连续至少三轮，且必须依赖用户输入或外部状态变化才可推进时标记阻塞；"
-    "恢复后重新计数。困难、缓慢或预算即将耗尽都不是完成或阻塞。"
+PERSISTENT_TASK_SYSTEM_PROMPT = (
+    "持久任务包括 Goal 和自动化，由任务运行时跨轮次管理。"
+    "任务触发的输入是运行时上下文，不是用户发言；历史任务、旧状态和续跑记录不代表当前授权。"
+    "以当前任务状态和用户意图为准，不把接收触发、开始执行或执行结果未知误报为任务完成。"
 )
 
 TODO_SYSTEM_PROMPT = (
@@ -110,7 +107,7 @@ __all__ = [
     "COMPACT_CONVERSATION_SYSTEM_PROMPT",
     "FILESYSTEM_SYSTEM_PROMPT",
     "FILESYSTEM_TOOL_DESCRIPTIONS",
-    "GOAL_CONTROL_SYSTEM_PROMPT",
+    "PERSISTENT_TASK_SYSTEM_PROMPT",
     "SKILLS_SYSTEM_PROMPT",
     "TEAM_COORDINATION_SYSTEM_PROMPT",
     "TODO_SYSTEM_PROMPT",

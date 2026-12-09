@@ -209,8 +209,9 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
         用户要求修改现有 Goal 时用 edit，不要重新创建。
         pause 只需 kind=goal、action=pause，可直接暂停进行中的目标，返回提交后的状态。
         edit、resume、delete 需要当前控制版本；resume 前先处理已耗尽的预算。delete 清除当前目标并保留历史。
-        目标实际完成且无遗留工作才可 complete。有预算的 Goal 完成后，报告工具返回的最终 token 用量。
-        block 报告符合当前线程规则的阻塞状态。
+        验证完整目标确已完成且无遗留工作才可 complete。有预算的 Goal 完成后，报告工具返回的最终 token 用量。
+        仅当同一阻塞连续至少三轮且必须依赖用户输入或外部变化才能推进时，才可 block；恢复后重新计数。
+        困难、缓慢或预算即将耗尽不是完成或阻塞；等待外部操作时确认确有未结束的操作，不空转。
 
         kind=automation 管理以当前 Thread 为动作目标的任务。list 返回目标 thread_uri 和已有任务；用 task_id 调用 get 查看完整配置和状态。
         只有用户明确要求时，才可 create、edit、pause、resume 或 delete。create 和 edit 提供完整 configuration，动作目标须为当前 Thread。

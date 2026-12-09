@@ -218,6 +218,7 @@ class TurnResponseItemDTO(BaseModel):
     context_before_item_id: str | None = None
     context_content_ref: ContextContentReference | None = None
     context_source_revision: str | None = None
+    context_source_tracking_at_seal: Literal["tracked", "untracked"] | None = None
     context_content_length: int | None = Field(default=None, ge=0)
     context_availability: str | None = None
     context_anchor: Literal["before_user_message", "before_model_call"] | None = None

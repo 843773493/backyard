@@ -34,12 +34,12 @@ class RegisteredToolSetProducer:
         policy_resolver: ToolPolicyResolver,
         tools: Sequence[ToolDefinitionLike],
         metadata: Mapping[str, ToolMetadata],
-        goal_policy_revision: str | None = None,
+        task_policy_revision: str | None = None,
     ) -> None:
         self._agent_id = agent_id
         self._selection_reader = selection_reader
         self._policy_resolver = policy_resolver
-        self._goal_policy_revision = goal_policy_revision
+        self._task_policy_revision = task_policy_revision
         names = [tool_definition_name(tool) for tool in tools]
         if (
             not all(names)
@@ -138,7 +138,7 @@ class RegisteredToolSetProducer:
         visible_tool_schemas.sort(key=lambda schema: schema["function"]["name"])
         policy_keys = build_toolset_policy_keys(
             [schema["function"]["name"] for schema in visible_tool_schemas],
-            goal_control=self._goal_policy_revision is not None,
+            persistent_tasks=self._task_policy_revision is not None,
         )
         if include_structured_output:
             # 输出 schema 不属于可执行工具 policy，沿用图注册顺序与框架策略。
@@ -148,7 +148,7 @@ class RegisteredToolSetProducer:
             tools=visible_tool_schemas,
             policy_keys=policy_keys,
             # 软件规则升级只在原 ToolSet epoch 边界生效，不作为 user-role 增量。
-            policy_version=f"v1/goal-control:{self._goal_policy_revision}" if "goal_control" in policy_keys else "v1",
+            policy_version=f"v1/persistent-tasks:{self._task_policy_revision}" if "persistent_tasks" in policy_keys else "v1",
         )
         self._last_snapshot = (snapshot_key, snapshot)
         return snapshot

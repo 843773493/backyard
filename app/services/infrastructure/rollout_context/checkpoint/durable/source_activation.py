@@ -8,6 +8,7 @@ from functools import cache
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.epoch.prefix_epoch import SourceFrames, restore_source_text
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
@@ -25,8 +26,6 @@ from app.services.business.resource_derivations.team import (
     team_facet_payload,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
-    MCP_GUIDANCE_SOURCE_ID,
-    MCP_TOOL_CATALOG_RESOURCE_ID,
     extension_schema_hash,
 )
 from app.services.infrastructure.rollout_context.checkpoint.durable.context_source_control import (
@@ -35,9 +34,7 @@ from app.services.infrastructure.rollout_context.checkpoint.durable.context_sour
     _state_from_row,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
-    SourceFrames,
     index_source_frames,
-    restore_source_text,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
     definition_source_values,
@@ -47,7 +44,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     require_historical_scope,
 )
 
-_GUIDANCE_SOURCE_IDS = frozenset((MCP_GUIDANCE_SOURCE_ID, *TEAM_SOURCE_IDS.values()))
+_TEAM_GUIDANCE_SOURCE_IDS = frozenset(TEAM_SOURCE_IDS.values())
 
 
 def _team_observation_hashes(session_id: str, thread_id: str, ledger_revision: int,
@@ -62,18 +59,18 @@ def _team_observation_hashes(session_id: str, thread_id: str, ledger_revision: i
     }).decode()
 
 
-def _guidance_frames(
+def _team_guidance_frames(
     snapshot: ContextAssemblySnapshot | None,
 ) -> dict[str, SourceFrames]:
     frames = () if snapshot is None or snapshot.seal_binding is None else snapshot.seal_binding.prefix.state.frames
-    return index_source_frames(frames, _GUIDANCE_SOURCE_IDS)
+    return index_source_frames(frames, _TEAM_GUIDANCE_SOURCE_IDS)
 
 
-def _validate_activation_guidance(
+def _validate_team_activation_guidance(
     connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot,
     frames: dict[str, SourceFrames],
     previous_frames: dict[str, SourceFrames],
-    *, resource_id: str = MCP_TOOL_CATALOG_RESOURCE_ID, source_id: str = MCP_GUIDANCE_SOURCE_ID,
+    *, resource_id: str, source_id: str,
 ) -> None:
     """同一 assembly 事务核 exact guidance 与唯一 activation 父行，不更新 CSM 控制行。"""
     rows = connection.execute(
@@ -84,7 +81,7 @@ def _validate_activation_guidance(
         (snapshot.assembly_id, snapshot.session_id, snapshot.thread_id, resource_id),
     ).fetchall()
     if len(rows) > 1:
-        raise ItemSchemaError("context-source-seal-conflict: MCP activation parent 不唯一")
+        raise ItemSchemaError("context-source-seal-conflict: team activation parent 不唯一")
     binding = snapshot.seal_binding
     selected = frames.get(source_id)
     previous_selected = previous_frames.get(source_id)
@@ -299,21 +296,20 @@ class ContextSourceActivationMixin:
                 raise ItemSchemaError("context-seal-epoch-conflict: rebuild ordinal 必须连续")
         elif binding.prefix.state.epoch.ordinal != 1 or binding.prefix.parent is not None:
             raise ItemSchemaError("context-seal-epoch-conflict: 首个 assembly 必须是 initial epoch")
-        # 当前与前驱前缀在同次 seal 内不可变，MCP/团队 facet 共用一次身份扫描。
+        # 当前与前驱前缀在同次 seal 内不可变，团队 facet 共用一次身份扫描。
         # 这里只缓存定位；正文、版本、activation 父行与回执仍逐 facet 完整校验。
-        guidance_frames = _guidance_frames(snapshot)
-        previous_guidance_frames = _guidance_frames(previous)
-        _validate_activation_guidance(connection, snapshot, guidance_frames, previous_guidance_frames)
+        guidance_frames = _team_guidance_frames(snapshot)
+        previous_guidance_frames = _team_guidance_frames(previous)
         _validate_definition_sources(connection, snapshot, previous)
         for facet in TEAM_FACETS:
-            _validate_activation_guidance(connection, snapshot, guidance_frames, previous_guidance_frames,
+            _validate_team_activation_guidance(connection, snapshot, guidance_frames, previous_guidance_frames,
                                           resource_id=TEAM_RESOURCE_IDS[facet], source_id=TEAM_SOURCE_IDS[facet])
         latest_skill_selections: dict[str, int] | None = None
         selected_source_versions: set[tuple[str | None, str | None]] | None = None
         selected_frames_indexed = False
         for source in binding.source_revisions:
             if (is_tool_definition_source(source.source_id)
-                    or source.source_id in _GUIDANCE_SOURCE_IDS):
+                    or source.source_id in _TEAM_GUIDANCE_SOURCE_IDS):
                 continue
             row = connection.execute(
                 f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "

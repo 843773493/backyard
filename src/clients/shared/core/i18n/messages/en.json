@@ -138,6 +138,7 @@
   "chat.contextNotice.interruption": "Execution recovery",
   "chat.contextNotice.retry": "Retry guidance",
   "chat.contextNotice.goalAdvance": "Goal advancement instruction",
+  "chat.contextNotice.persistentTaskRules": "Persistent task instructions",
   "chat.contextNotice.goalRules": "Goal control rules",
   "chat.contextNotice.goalState": "Goal status snapshot",
   "chat.contextNotice.task": "Task input",

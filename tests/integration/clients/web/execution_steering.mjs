@@ -334,7 +334,7 @@ try {
       const turn = turnFor(page, active);
       const { items } = await api(`${threadRoot}/history`, { direction: 'tail' });
       const notices = items.find(item => item.turn_id === active.turn_id).response_items;
-      const policy = notices.find(item => item.context_source_id === 'instruction:goal-control');
+      const policy = notices.find(item => item.context_source_id === 'instruction:persistent-tasks');
       const state = notices.find(item => item.context_source_id === 'persistent-task:goal-control'
         && item.context_model_call_id === policy.context_model_call_id);
       expect(policy.context_anchor).toBe('before_user_message');
@@ -342,8 +342,8 @@ try {
       const marker = notice => turn.locator(`[data-context-marker~="${notice.id}"]`);
       const root = marker(policy);
       await root.locator('.chat-context-marker').click();
-      const goals = root.locator('.chat-context-heading').filter({ hasText: /Goal/ });
-      await expect(goals).toHaveText(['Goal 控制规则', 'Goal 推进指令']);
+      const goals = root.locator('.chat-source-name').filter({ hasText: /持久任务说明|Goal 推进指令/ });
+      await expect(goals).toHaveText(['持久任务说明', 'Goal 推进指令']);
       const stateMarker = marker(state);
       if (!await stateMarker.isVisible()) {
         const process = processHeader(page, active);
@@ -353,7 +353,7 @@ try {
       await stateMarker.locator('.chat-context-marker').click();
       await expect(stateMarker.getByText('Goal 状态快照', { exact: true })).toBeVisible();
       const outbound = (await modelRequest(original)).messages;
-      const withPolicy = outbound.filter(message => String(message.content).includes('instruction:goal-control'));
+      const withPolicy = outbound.filter(message => String(message.content).includes('instruction:persistent-tasks'));
       expect(withPolicy).toHaveLength(1);
       expect(withPolicy[0].role).toBe('system');
       result.goalExplicitControl = { active, queued, steer, paused, cleared, contextLabels: await goals.allTextContents(),

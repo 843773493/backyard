@@ -200,12 +200,23 @@ try {
   const firstPage = await history(), initial = markers(firstPage);
   result.initial = initial;
   expect(initial.map(part => part.context_source_id)).toEqual(expect.arrayContaining([
-    'instruction:agent-instructions', 'mcp-tool-guidance:v1', 'agents:workspace', 'instruction:goal-control',
+    'instruction:agent-instructions', 'mcp-tool-guidance:v1', 'agents:workspace', 'instruction:persistent-tasks',
   ]));
   expect(initial.every(part => part.turn_id === first.turn_id)).toBe(true);
   expect(initial.every(part => part.context_anchor === 'before_user_message')).toBe(true);
   await markerLatency(initial[0], 3000);
-  await beforeUser(initial.find(part => part.context_source_id === 'instruction:goal-control'));
+  for (const source of ['instruction:persistent-tasks', 'mcp-tool-guidance:v1', 'agents:workspace']) {
+    expect(initial.find(part => part.context_source_id === source).context_source_tracking_at_seal).toBe('tracked');
+  }
+  const taskPolicy = initial.find(part => part.context_source_id === 'instruction:persistent-tasks');
+  await beforeUser(taskPolicy);
+  const initialMarker = markerElement(taskPolicy);
+  await initialMarker.locator('.chat-context-marker').click();
+  for (const name of ['持久任务说明', '扩展工具目录', '工作区指令']) {
+    const row = initialMarker.locator('.chat-context-source').filter({ hasText: name });
+    await expect(row.locator('.chat-source-detail')).toHaveText('CSM 跟踪');
+  }
+  await initialMarker.locator('.chat-context-marker').click();
   await verifyOrder(initial[0]);
   expect(result.reads).toHaveLength(0);
   await page.screenshot({ path: join(artifacts, '01-first-running.png') });

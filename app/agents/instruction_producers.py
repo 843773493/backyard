@@ -184,7 +184,7 @@ def assert_toolset_policy_binding(
 def build_toolset_policy_keys(
     enabled_tool_names: Sequence[str],
     *,
-    goal_control: bool = False,
+    persistent_tasks: bool = False,
 ) -> tuple[SourcePolicyKey, ...]:
     """从最终可见工具名解析条件化 policy key。
 
@@ -201,8 +201,8 @@ def build_toolset_policy_keys(
         keys.append("compact_conversation")
     if names & {"read_file", "write_file", "edit_file", "glob", "grep"}:
         keys.append("filesystem_rules")
-    if goal_control and "manage_task" in names:
-        keys.append("goal_control")
+    if persistent_tasks and "manage_task" in names:
+        keys.append("persistent_tasks")
     return tuple(keys)
 
 

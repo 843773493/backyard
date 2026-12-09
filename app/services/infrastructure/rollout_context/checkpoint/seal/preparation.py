@@ -34,9 +34,11 @@ from app.domain.itemized.compaction import (
 from app.domain.itemized.epoch.prefix_epoch import (
     EpochReason,
     PendingPrefixEpochTransition,
+    restore_source_text,
 )
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
+from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
@@ -64,13 +66,10 @@ from app.services.business.resource_derivations.team import (
     team_guidance_content,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
-    MCP_GUIDANCE_SOURCE_ID,
-    MCP_TOOL_CATALOG_RESOURCE_ID,
     ExtensionCatalogUnavailableError,
 )
 from app.services.infrastructure.mcp.frozen_catalog import (
     FrozenToolDefinition,
-    mcp_guidance_content,
     restore_frozen_tool_catalog,
 )
 from app.services.infrastructure.rollout_context.assembly.manifest import (
@@ -115,7 +114,10 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
     frozen_source_delta,
     index_source_frames,
-    restore_source_text,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.mcp_context import (
+    frozen_mcp_guidance,
+    install_frozen_mcp_guidance,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceDescriptor,
@@ -225,19 +227,17 @@ def _project_prepared_context(
     )
 
 
-def _activation_guidance_batch(
+def _team_guidance_batch(
     read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
     activation: ResourceActivationSnapshotRef, previous: ContextAssemblySnapshot | None,
     batch: PendingContextSourceBatch, *, model_call_id: str,
 ) -> PendingContextSourceBatch:
     """来源正文只由本次冻结 activation 派生，不登记第二个 CSM owner。"""
-    specs = ((MCP_TOOL_CATALOG_RESOURCE_ID, MCP_GUIDANCE_SOURCE_ID, "mcp_tool_catalog", "MCP 工具指引", mcp_guidance_content),
-             *((TEAM_RESOURCE_IDS[facet], TEAM_SOURCE_IDS[facet], "team_state", f"团队{facet}", team_guidance_content)
-               for facet in TEAM_FACETS))
+    specs = tuple((TEAM_RESOURCE_IDS[facet], TEAM_SOURCE_IDS[facet], f"团队{facet}") for facet in TEAM_FACETS)
     previous_frames = () if previous is None or previous.seal_binding is None else previous.seal_binding.prefix.state.frames
-    by_source = index_source_frames(previous_frames, {source_id for _, source_id, *_ in specs})
+    by_source = index_source_frames(previous_frames, {source_id for _, source_id, _ in specs})
     sources, deltas = list(batch.sources), list(batch.deltas)
-    for resource_id, source_id, source_kind, name, read_content in specs:
+    for resource_id, source_id, name in specs:
         if any(source.descriptor.source_id == source_id for source in batch.sources):
             raise ValueError("context-source-owner-conflict: activation guidance 不得登记为 CSM source")
         parents = tuple(binding for binding in activation.bindings if binding.resource_id == resource_id)
@@ -247,12 +247,12 @@ def _activation_guidance_batch(
         previous_revision = history[-1][1].source_revision if history else None
         if not parents and previous_revision is None:
             continue
-        content = read_content(read_payload(activation, parents[0])) if parents else ""
+        content = team_guidance_content(read_payload(activation, parents[0])) if parents else ""
         if previous_revision is None and not content:
             continue
         revision = parents[0].revision if parents else sha256_jcs({"content": ""})
         source = ContextSourceSnapshot(
-            descriptor=ContextSourceDescriptor(source_id=source_id, source_kind=source_kind, name=name,
+            descriptor=ContextSourceDescriptor(source_id=source_id, source_kind="team_state", name=name,
                                                description="本次冻结的来源正文", internal_locator=resource_id,
                                                root_placement="tail_only"),
             revision=revision, content=content, applied_revision=previous_revision, tracked=False,
@@ -447,22 +447,23 @@ def freeze_registered_context(
                     raise TypeError("Tool producer 必须返回正向 ToolSetSnapshot")
                 # context-control gate 内先接受权威 tracking/CAS，再消费本次冻结来源。
                 context_source_manager.refresh_control_states()
-                with ExitStack() as skill_reads:
-                    skill_read_snapshot = None
+                with ExitStack() as activation_reads:
+                    activation_read_snapshot = None
 
-                    def read_skill_payload(frozen, binding):
-                        nonlocal skill_read_snapshot
-                        # 同次目录恢复共用事务，逐正文仍核归属和摘要；无 Skill 时不打开快照。
-                        if skill_read_snapshot is None:
-                            skill_read_snapshot = skill_reads.enter_context(owner._context_reader.open_snapshot(
+                    def read_catalog_payload(frozen: ResourceActivationSnapshotRef, binding: ResourceProvenanceRef) -> object:
+                        nonlocal activation_read_snapshot
+                        # 同次目录恢复共用事务，逐正文仍核归属和摘要。
+                        if activation_read_snapshot is None:
+                            activation_read_snapshot = activation_reads.enter_context(owner._context_reader.open_snapshot(
                                 session_id, thread_id, checkpoint_ns,
                             ))
                         return owner.read_resource_activation_payload(
                             frozen, binding, checkpoint_ns=checkpoint_ns,
-                            storage_owner=(session_id, thread_id), read_snapshot=skill_read_snapshot,
+                            storage_owner=(session_id, thread_id), read_snapshot=activation_read_snapshot,
                         )
 
-                    frozen_skills = skill_catalog_from_activation(activation_snapshot, read_skill_payload)
+                    frozen_skills = skill_catalog_from_activation(activation_snapshot, read_catalog_payload)
+                    guidance_content, guidance_revision = frozen_mcp_guidance(activation_snapshot, read_catalog_payload)
                     pending_catalog = None
                     if frozen_skills is not None and previous is not None and context_source_manager.pending_skill_selection_ids():
                         # 待封存的显式选择来自上一已封存调用，新目录不能覆盖原选择。
@@ -472,7 +473,7 @@ def freeze_registered_context(
                             plan_hash=previous.plan_hash, request_hash=previous.request_hash,
                             checkpoint_ns=checkpoint_ns,
                         )
-                        pending_catalog = skill_catalog_from_activation(original, read_skill_payload)
+                        pending_catalog = skill_catalog_from_activation(original, read_catalog_payload)
                 # 关闭正文读取快照后才安装 CSM 状态，避免持读锁进入控制状态写事务。
                 if frozen_skills is not None:
                     install_frozen_skill_catalog(
@@ -487,23 +488,27 @@ def freeze_registered_context(
                 context_source_manager.refresh_context_rebuild_state(rebuild)
                 owner.install_runtime_context_sources(session_id, thread_id, context_source_manager)
 
-                def read_agents_committed_activation() -> ResourceActivationSnapshotRef:
+                def read_committed_activation() -> ResourceActivationSnapshotRef:
                     source_assembly = rebuild.source_assembly if rebuild is not None else previous
                     if source_assembly is None:
-                        raise RuntimeError("resource-activation-unavailable: 已 applied AGENTS chain 缺少封存前驱")
+                        raise RuntimeError("resource-activation-unavailable: 已 applied 的来源缺少封存前驱")
                     return owner.load_sealed_resource_activation(
                         session_id, thread_id=thread_id, assembly_id=source_assembly.assembly_id,
                         plan_hash=source_assembly.plan_hash, request_hash=source_assembly.request_hash,
                         checkpoint_ns=checkpoint_ns,
                     )
 
+                def read_source_payload(frozen: ResourceActivationSnapshotRef, binding: ResourceProvenanceRef) -> object:
+                    return owner.read_resource_activation_payload(
+                        frozen, binding, checkpoint_ns=checkpoint_ns, storage_owner=(session_id, thread_id),
+                    )
+
                 install_frozen_agents_md_chain(
-                    context_source_manager, activation_snapshot,
-                    lambda frozen, binding: owner.read_resource_activation_payload(
-                        frozen, binding, checkpoint_ns=checkpoint_ns,
-                        storage_owner=(session_id, thread_id),
-                    ),
-                    read_agents_committed_activation,
+                    context_source_manager, activation_snapshot, read_source_payload, read_committed_activation,
+                )
+                install_frozen_mcp_guidance(
+                    context_source_manager, guidance_content, guidance_revision, read_source_payload, read_committed_activation,
+                    rebuild=rebuild,
                 )
                 frozen = context_source_manager.prepare_sources(rebuild)
                 allowed = {
@@ -565,7 +570,7 @@ def freeze_registered_context(
                         (ref_id, identity[1]) for ref_id, identity in _frozen_source_refs(retained)[0].items()
                     ) if retained is not None else frozenset()
                     rewind_refs = rebuild.rewind_source_refs if rebuild is not None else frozenset()
-                    batch = _activation_guidance_batch(
+                    batch = _team_guidance_batch(
                         read_payload, activation_snapshot, previous, batch, model_call_id=model_call_id,
                     )
                     def resolve_discoveries(
@@ -601,9 +606,7 @@ def freeze_registered_context(
                             resolved[ref] = definition
                         return resolved
 
-                    guidance = next((source.content for source in batch.sources
-                                     if source.descriptor.source_id == MCP_GUIDANCE_SOURCE_ID), None)
-                    automatic = frozenset(entry["tool_name"] for entry in json.loads(guidance)["automatic_definitions"]) if guidance else frozenset()
+                    automatic = frozenset(entry["tool_name"] for entry in json.loads(guidance_content)["automatic_definitions"]) if guidance_content else frozenset()
                     batch = tool_definition_batch(
                         batch, catalog_supplier=lambda tool_ids: restore_frozen_tool_catalog(
                             activation_snapshot, read_payload, tool_ids=tool_ids,
@@ -883,6 +886,12 @@ def seal_prepared_context(owner, prepared: PreparedProviderContext, *,
                           replacing_revision: int | None = None) -> dict[str, object]:
     """只提交上一步冻结的计划；原 writer 仍核 CAS、来源与容量。"""
     with owner._lock:
+        if prepared.source_batch is not None and prepared.source_batch.deltas:
+            revisions = {receipt.source_id: (receipt.revision, receipt.previous_revision)
+                         for receipt in prepared.preparation.source_revisions}
+            for delta in prepared.source_batch.deltas:
+                if revisions.get(delta.source_id) != (delta.revision, delta.previous_revision):
+                    raise ItemSchemaError("context-source-seal-receipt-conflict: 缺少冻结 CSM delta 的 applied 回执")
         plan = replace(prepared.plan, plan_creation_idempotency_key=prepared.creation_key)
         if replacing_revision is None:
             registered = owner.create_context_plan(prepared.session_id, plan, checkpoint_ns=prepared.checkpoint_ns)

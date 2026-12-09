@@ -78,7 +78,8 @@ async def test_fork_retains_context_metadata_and_frozen_body_after_source_deleti
     page_request = TurnHistoryLoadRequest(direction="tail")
     original = container.checkpointer.load_history(source.session_id, source_thread, page_request)
     markers = [part for turn in original.items for part in turn.response_items if part.kind == "context_notice"]
-    assert markers
+    workspace_marker = next(part for part in markers if part.context_source_id == "agents:workspace")
+    assert workspace_marker.context_source_tracking_at_seal == "tracked"
     frozen = {}
     for marker in markers:
         reference = marker.context_content_ref
@@ -134,7 +135,12 @@ async def test_inspect_frozen_contribution_from_real_dispatched_request(
         assert all(part["context_model_call_id"] == snapshot.model_call_id for part in parts)
         turn = history.json()["data"]["items"][0]
         marker = next(part for part in parts if part["context_source_id"] == "agents:workspace")
-        goal = next(part for part in parts if part["context_source_id"] == "instruction:goal-control")
+        goal = next(part for part in parts if part["context_source_id"] == "instruction:persistent-tasks")
+        assert marker["context_source_tracking_at_seal"] == "tracked"
+        assert goal["context_source_tracking_at_seal"] == "tracked"
+        assert next(part for part in parts if part["context_source_id"] == "mcp-tool-guidance:v1")[
+            "context_source_tracking_at_seal"] == "tracked"
+        assert not any(part["context_source_id"] == "instruction:goal-control" for part in parts)
         assert marker["context_anchor"] == "before_user_message"
         assert marker["context_anchor_ordinal"] == turn["root_logical_item_ordinal"]
         assert goal["context_anchor"] == "before_user_message"

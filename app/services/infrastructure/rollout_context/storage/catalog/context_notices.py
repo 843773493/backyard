@@ -2,7 +2,7 @@
 
 import sqlite3
 from time import thread_time
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 
 class ContextNoticeMetadata(NamedTuple):
@@ -28,6 +28,7 @@ class ContextNoticeMetadata(NamedTuple):
     plan_ordinal: int
     call_order: int
     call_upper_bound: int
+    source_tracking_at_seal: Literal["tracked", "untracked"] | None
     truncated: bool = False
 
 
@@ -124,6 +125,7 @@ def _notice_query(scope: str) -> str:
             selected.ref_thread_id, selected.contribution_id, selected.source_revision,
             COALESCE(selected.content_length, item.payload_length) AS content_length,
             selected.content_hash, selected.availability, selected.base_delta_role,
+            json_extract(source.binding_manifest_json,'$.source_tracking_at_seal') AS source_tracking_at_seal,
             item.item_id, item.item_sequence,
             CASE WHEN selected.ref_type='canonical_item'
                  THEN json_extract(item.producer_ref_json,'$.producer_id')
@@ -239,7 +241,7 @@ def _notice_query(scope: str) -> str:
                (SELECT MIN(position.logical_item_ordinal) FROM item_catalog carrier
                 CROSS JOIN context_view_items position WHERE carrier.execution_id=candidate.execution_id
                   AND position.item_id=carrier.item_id AND position.view_id=:view_id AND position.visible=1)) END,
-        candidate.plan_ordinal,candidate.call_order,candidate.call_upper_bound
+        candidate.plan_ordinal,candidate.call_order,candidate.call_upper_bound,candidate.source_tracking_at_seal
     FROM positioned candidate
     WHERE (:anchor IS NULL OR notice_anchor=:anchor)
     ORDER BY candidate.call_order,candidate.plan_ordinal LIMIT :limit

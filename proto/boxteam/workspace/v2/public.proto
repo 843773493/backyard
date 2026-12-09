@@ -3541,6 +3541,8 @@ message TurnResponseItemDTO {
   optional string context_before_item_id = 20;
   optional ContextContentReferenceDTO context_content_ref = 21;
   optional string context_source_revision = 22;
+  // 当次封存时的来源跟踪状态；缺失表示没有可投影的已封存事实。
+  optional string context_source_tracking_at_seal = 37;
   optional int64 context_content_length = 23;
   optional string context_availability = 24;
   optional string context_anchor = 25;

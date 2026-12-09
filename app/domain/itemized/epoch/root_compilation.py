@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from app.domain.itemized.epoch.prefix_epoch import (
     REBUILD_EPOCH_REASONS,
@@ -42,11 +42,13 @@ from app.domain.itemized.hashing import (
 from app.domain.itemized.validation import _non_empty_string
 
 SourcePolicyKey = Literal[
-    "team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "goal_control",
+    "team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "persistent_tasks",
+    # 已封存 ToolSet 的原 key 仍参与原哈希，不再用于新请求。
+    "goal_control",
 ]
-SOURCE_POLICY_KEYS: frozenset[str] = frozenset(
-    {"team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "goal_control"}
-)
+SOURCE_POLICY_KEYS: frozenset[str] = frozenset(get_args(SourcePolicyKey))
+# 历史仍可检查和重放，但新 epoch 不复活已被持久任务说明取代的旧来源。
+RETIRED_INSTRUCTION_SOURCE_IDS = frozenset({"instruction:goal-control"})
 
 RootPlacement = Literal["root_eligible", "tail_only"]
 """source owner 声明的根资格;默认外部内容与未受信指引恒为 tail_only。"""

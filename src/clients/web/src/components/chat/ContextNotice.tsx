@@ -10,43 +10,41 @@ import { ContextNoticeContinuationContext } from "./itemContextMenu";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 
-function noticePresentation(notice: TurnResponseItem, taskTrigger: ConversationView["taskTrigger"]) {
+function noticeName(notice: TurnResponseItem, taskTrigger: ConversationView["taskTrigger"]) {
   const kind = notice.context_kind ?? "";
-  // 这些内置来源由 CSM 持续维护。协议正文、按次冻结的目录和可选跟踪的 Skill 不是这个展示类别。
-  const tracked = (name: string) => ({ name, tracked: true });
-  const named = (name: string) => ({ name, tracked: false });
   switch (kind) {
-    case "csm_protocol": return named(t("chat.contextNotice.sourceProtocol"));
-    case "agent_instructions": return tracked(t("chat.contextNotice.agentInstructions"));
-    case "runtime_identity": return tracked(t("chat.contextNotice.runtimeIdentity"));
+    case "csm_protocol": return t("chat.contextNotice.sourceProtocol");
+    case "agent_instructions": return t("chat.contextNotice.agentInstructions");
+    case "runtime_identity": return t("chat.contextNotice.runtimeIdentity");
     case "todo-list":
-    case "todo_list": return tracked(t("chat.contextNotice.todoRules"));
+    case "todo_list": return t("chat.contextNotice.todoRules");
     case "filesystem-rules":
-    case "filesystem_rules": return tracked(t("chat.contextNotice.filesystemRules"));
+    case "filesystem_rules": return t("chat.contextNotice.filesystemRules");
     case "compact-tool-usage":
-    case "compact_tool_usage": return tracked(t("chat.contextNotice.compactionRules"));
-    case "skill_catalog_metadata": return tracked(t("chat.contextNotice.skillCatalog"));
-    case "mcp_tool_catalog": return named(t("chat.contextNotice.toolCatalog"));
-    case "workspace_agents": return tracked(t("chat.contextNotice.workspaceInstructions"));
-    case "team_coordination_policy": return tracked(t("chat.contextNotice.teamRules"));
-    case "skill": return named(t("chat.contextNotice.skill"));
-    case "goal_control_policy": return named(t("chat.contextNotice.goalRules"));
+    case "compact_tool_usage": return t("chat.contextNotice.compactionRules");
+    case "skill_catalog_metadata": return t("chat.contextNotice.skillCatalog");
+    case "mcp_tool_catalog": return t("chat.contextNotice.toolCatalog");
+    case "workspace_agents": return t("chat.contextNotice.workspaceInstructions");
+    case "team_coordination_policy": return t("chat.contextNotice.teamRules");
+    case "skill": return t("chat.contextNotice.skill");
+    case "persistent_task_policy": return t("chat.contextNotice.persistentTaskRules");
+    case "goal_control_policy": return t("chat.contextNotice.goalRules");
     case "goal_state":
     case "goal_objective_updated":
-    case "goal_budget_limited": return named(t("chat.contextNotice.goalState"));
+    case "goal_budget_limited": return t("chat.contextNotice.goalState");
     case "goal_advance":
-    case "goal_continuation": return named(t("chat.contextNotice.goalAdvance"));
-    case "task_input": return named(t(taskTrigger === "goal" ? "chat.contextNotice.goalAdvance" : "chat.contextNotice.task"));
+    case "goal_continuation": return t("chat.contextNotice.goalAdvance");
+    case "task_input": return t(taskTrigger === "goal" ? "chat.contextNotice.goalAdvance" : "chat.contextNotice.task");
     case "runtime_state":
-      if (notice.context_source_id === "persistent-task:goal-control") return named(t("chat.contextNotice.goalState"));
+      if (notice.context_source_id === "persistent-task:goal-control") return t("chat.contextNotice.goalState");
       break;
   }
-  if (kind === "checkpoint_reminder") return named(t("chat.contextNotice.interruption"));
-  if (kind.endsWith("_retry")) return named(t("chat.contextNotice.retry"));
-  if (kind.startsWith("persistent_task")) return named(t("chat.contextNotice.task"));
-  if (kind === "terminal_execution_completed" || kind === "mcp_connection_completed") return named(t("chat.contextNotice.connection"));
-  if (kind.startsWith("team_") || kind === "session_message") return named(t("chat.contextNotice.team"));
-  return named(t("chat.contextNotice.runtimeNotice"));
+  if (kind === "checkpoint_reminder") return t("chat.contextNotice.interruption");
+  if (kind.endsWith("_retry")) return t("chat.contextNotice.retry");
+  if (kind.startsWith("persistent_task")) return t("chat.contextNotice.task");
+  if (kind === "terminal_execution_completed" || kind === "mcp_connection_completed") return t("chat.contextNotice.connection");
+  if (kind.startsWith("team_") || kind === "session_message") return t("chat.contextNotice.team");
+  return t("chat.contextNotice.runtimeNotice");
 }
 
 interface LeadingContextProps {
@@ -95,7 +93,8 @@ export default function ContextNotice({ notices, parentNode, taskTrigger }: {
   const entries = notices.map(notice => {
     const reference = notice.context_content_ref;
     if (!reference) throw new Error(t("chat.contextNotice.unavailable"));
-    const { name, tracked } = noticePresentation(notice, taskTrigger);
+    const name = noticeName(notice, taskTrigger);
+    const tracked = notice.context_source_tracking_at_seal === "tracked";
     // CSM 封存更新的身份明确区分 delta、首次激活及重建；不从哈希变化推断。
     const updateId = `source-update:${notice.context_source_id}:${notice.context_source_revision}:delta`;
     const updated = reference.kind === "sealed_contribution" &&

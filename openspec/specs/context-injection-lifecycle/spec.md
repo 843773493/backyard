@@ -245,7 +245,7 @@ R01/R02持续更新 SHALL复用现有配置reload和runtime generation发布链�
 
 系统 SHALL以固定的`invoke_extension_tool(tool_name, arguments)`作为全部非直接工具的唯一Provider信封，不保留`invoke_custom_tool`兼容别名。ExtensionToolCatalog SHALL把内置扩展、自定义及MCP target规范化为稳定identity、schema hash、目录revision和可审计权限策略；Provider ToolSetRef不得包含这些target的清单。McpCatalogOwner SHALL在启动、MCP `tools/list_changed`、重连和配置candidate切换时完整分页读取并验证`tools/list`，按语义变化发布不可变目录snapshot与独立channel通知；不具备变化通知的server只在显式刷新/重连或配置的有界轮询后承诺刷新，不得在model-call preparation执行网络请求。McpToolGuidanceProducer SHALL只从已验证目录派生有界、确定性的名称/描述/参数指引与删除tombstone，并明确注册为`root_placement=tail_only`的CSM source；原始MCP prompt/resource/instructions不得被动提升为指令。
 
-Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使用既有`turn|model_call`策略且默认为`turn`。目录binding与对应指引revision SHALL在同一边界一起冻结并进入sealed assembly；后续变化只在下一允许的边界以user-role增量生效，不得硬改前缀或令模型看到与dispatcher绑定不一致的目标。每个调用 SHALL用产生它的model-call已封存`ExtensionCatalogBindingRef`解析精确target，记录target/schema revision、调用与结果provenance；执行点重新执行最新权限校验，撤权/缺失返回原`tool_call_id`的明确terminal失败。配置candidate或连接刷新失败不得半发布目录或指引，已在flight的调用持有旧generation lease并按真实结果收敛。Provider可见信封始终存在，即使目录为空。
+Workspace配置`context.resource_activation.overrides.mcp_tool_catalog` SHALL使用既有`turn|model_call`策略且默认为`turn`。目录binding与对应指引revision SHALL在同一边界一起冻结并进入sealed assembly。目录 owner 保持可执行目录及指引正文的权威；CSM SHALL 观察该冻结指引并管理其已应用版本、增量与恢复，不得另由 seal 层维护指引版本链。后续变化只在下一允许的边界以user-role增量生效，不得硬改前缀或令模型看到与dispatcher绑定不一致的目标。每个调用 SHALL用产生它的model-call已封存`ExtensionCatalogBindingRef`解析精确target，记录target/schema revision、调用与结果provenance；执行点重新执行最新权限校验，撤权/缺失返回原`tool_call_id`的明确terminal失败。配置candidate或连接刷新失败不得半发布目录或指引，已在flight的调用持有旧generation lease并按真实结果收敛。Provider可见信封始终存在，即使目录为空。
 
 同名target解析 MUST以稳定server identity与规范公共名称为键；跨server或内置扩展的公共名称冲突必须在candidate发布前显式拒绝或按已声明的确定性命名空间区分，不能依赖列表顺序/最近连接覆盖。工具指引只描述已验证schema所需的最小调用形式，外部description作为不可信数据经长度、转义和注入隔离后成为`tail_only`内容；其文本不得更改授权、工具schema、source根资格或Provider信封description。目录条目缺少可执行schema、分页不完整或协议revision冲突时不发布半目录。
 
@@ -855,9 +855,9 @@ published Skill descriptor MUST绑定catalog revision、entry/resource/source id
 - **WHEN** history API 读取一个 Provider 中投影为 user role 的 CSM source item
 - **THEN** history 只返回策略允许的 source provenance/安全摘要，不把它列为用户消息或新 Turn
 
-### Requirement: Sealed assembly 内同一 source revision 只能选择一次
+### Requirement: 同一有效 source revision 不得重复激活
 
-系统 SHALL 以 source reference、source revision、history view revision、prefix epoch 和 assembly identity确定一次注入选择。一个 sealed assembly 中同一逻辑 source revision 至多有一个 included body；重复 prepare、seal、tool retry 或 projector retry必须复用相同选择和字节。系统不得维护跨 view 的可变注入次数。
+系统 SHALL 以 source reference、source revision、history view revision、prefix epoch 和 assembly identity确定一次注入选择。同一有效逻辑 source revision 不得重复激活；若同 epoch 中权威内容确实从 A 变到 B 再回到 A，允许追加显式替代 B 的更新，恢复后的 A 正文必须与原 A 完全相同。重复 prepare、seal、tool retry 或 projector retry必须复用相同选择和字节。系统不得维护跨 view 的可变注入次数。
 
 #### Scenario: 同一 assembly 重复准备
 
@@ -868,6 +868,11 @@ published Skill descriptor MUST绑定catalog revision、entry/resource/source id
 
 - **WHEN** 两个 producer 以相同 source identity 和 revision 贡献同一 source
 - **THEN** 系统按稳定 identity 选择一份；若正文、revision 或 hash 不一致，则返回 source identity conflict，不按文本相似度静默去重
+
+#### Scenario: 同一目录来源回到以前的版本
+
+- **WHEN** 同一 epoch 中已应用的目录指引依次从 A 更新到 B，再更新回 A
+- **THEN** 保留既有前缀，只追加一份以 B 为基准的更新；恢复后的正文必须等于原 A，不能复用旧更新事件的身份
 
 ### Requirement: Rewind 与 compaction 必须遵守模式和恢复 role
 

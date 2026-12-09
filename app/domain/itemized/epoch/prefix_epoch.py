@@ -25,10 +25,12 @@ from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Literal
 
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.enums import PayloadKind
 from app.domain.itemized.epoch.source_protocol import (
     SOURCE_PROTOCOLS,
     SourceProtocolVersion,
+    parse_source_blocks,
 )
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import (
@@ -498,28 +500,78 @@ def toolset_compatibility_key(tool_ref: ToolSetRef, *, policy_hash: str) -> str:
     )
 
 
-def _check_source_conflicts(frames: Sequence[ProviderProfileItemFrame]) -> None:
-    """同一 prefix epoch 内同一 tracked source revision 至多一个 body。"""
-    seen: dict[tuple[str, str], ProviderProfileItemFrame] = {}
-    for frame in frames:
+SourceFrames = list[tuple[ProviderProfileItemFrame, AppendedItemRef]]
+
+
+def restore_source_text(frames: SourceFrames) -> str:
+    """从最后一个完整封存块向前重放同一来源的更新。"""
+    patches: list[str] = []
+    expected_revision = frames[-1][1].source_revision
+    for frame, ref in reversed(frames):
+        if (frame.role != "user" or frame.payload_kind != "text"
+                or not isinstance(frame.content, str) or ref.source_revision != expected_revision):
+            raise ItemSchemaError("context-source-seal-conflict: 来源帧身份或基准版本不一致")
+        if frame.source_protocol is None:
+            content = frame.content
+            break
+        blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+        matches = [block for block in blocks if block.source_identity == ref.source_identity]
+        if len(matches) != 1 or matches[0].revision != ref.source_revision or not isinstance(matches[0].body, str):
+            raise ItemSchemaError("context-source-seal-conflict: 来源块正文或版本不一致")
+        block = matches[0]
+        if block.representation == "full":
+            content = block.body
+            break
+        patches.append(block.body)
+        expected_revision = block.base_revision
+    else:
+        raise ItemSchemaError("context-source-seal-conflict: 来源增量缺少完整基准")
+    for patch in reversed(patches):
+        try:
+            content = apply_source_unified_diff(content, patch)
+        except ValueError as exc:
+            raise ItemSchemaError(f"context-source-seal-conflict: {exc}") from exc
+    return content
+
+
+def _check_source_conflicts(
+    inherited: tuple[ProviderProfileItemFrame, ...], additions: tuple[ProviderProfileItemFrame, ...],
+) -> None:
+    """已验证前缀不重播；A→B→A 只允许显式替换当前 B 且恢复同一份 A。"""
+    changed = {ref.source_identity for frame in additions for ref in frame.item_refs
+               if ref.source_tracking_at_seal == "tracked"}
+    if not changed:
+        return
+    inherited_end = inherited[-1].ordinal if inherited else 0
+    history: dict[str, SourceFrames] = {}
+    seen: dict[tuple[str, str], int] = {}
+    for frame in (*inherited, *additions):
         for ref in frame.item_refs:
-            if ref.ref_type != "source_item" or ref.source_tracking_at_seal != "tracked":
+            identity, revision = ref.source_identity, ref.source_revision
+            if identity not in changed or identity is None or revision is None:
                 continue
-            key = (ref.source_identity or "", ref.source_revision or "")
+            frames = history.setdefault(identity, [])
+            key = (identity, revision)
             prior = seen.get(key)
-            if prior is None:
-                seen[key] = frame
+            previous = frames[-1][1].source_revision if frames else None
+            frames.append((frame, ref))
+            if ref.source_tracking_at_seal != "tracked":
                 continue
-            # 唯一来源只需登记身份；发生重复时才计算正文摘要，保留两种冲突报错。
-            # frame 已冻结，避免正常追加为每个来源反复 hash 整块正文。
-            if prior.frame_hash() != frame.frame_hash():
-                raise SourceIdentityConflictError(
-                    f"source identity {key[0]!r} revision {key[1]!r} 被以不一致正文"
-                    "重复贡献,返回 source identity conflict"
-                )
+            if prior is None:
+                seen[key] = len(frames)
+                continue
+            if frame.ordinal <= inherited_end:
+                continue
+            if (
+                frame.source_protocol is not None and previous is not None and previous != revision
+                and any(block.source_identity == identity and block.revision == revision
+                        and block.base_revision == previous and block.operation in {"update", "replace"}
+                        for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol))
+                and restore_source_text(frames[:prior]) == restore_source_text(frames)
+            ):
+                continue
             raise SourceIdentityConflictError(
-                f"source identity {key[0]!r} revision {key[1]!r} 在同一 prefix epoch"
-                "内被重复选择"
+                f"source identity {identity!r} revision {revision!r} 在同一 prefix epoch 重复或正文冲突"
             )
 
 
@@ -650,7 +702,7 @@ def append_items(
             )
         max_ordinal = frame.ordinal
     combined = state.frames + new_frames
-    _check_source_conflicts(combined)
+    _check_source_conflicts(state.frames, new_frames)
     return replace(
         state,
         frames=combined,

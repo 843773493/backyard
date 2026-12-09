@@ -106,8 +106,8 @@ async def test_interrupt_continue_and_reopen_context_markers(
     assert injected["mcp-tool-guidance:v1"][0] == "user"
     assert "CONTEXT_MARKER_FROZEN_GUIDANCE" in injected["agents:workspace"][1]
     first_input = next(i for i, message in enumerate(first_wire) if message["content"] == "U1：检查初始上下文后停止")
-    assert injected["instruction:goal-control"][0] == "system"
-    assert source_positions["agents:workspace"] == source_positions["instruction:goal-control"] < first_input
+    assert injected["instruction:persistent-tasks"][0] == "system"
+    assert source_positions["agents:workspace"] == source_positions["instruction:persistent-tasks"] < first_input
     second_call = actual["updated"]["context_model_call_id"]
     second_wire = json.loads((replay.artifacts / f"{second_call}.json").read_text())["request"]["messages"]
     user_index = next(i for i, message in enumerate(second_wire)

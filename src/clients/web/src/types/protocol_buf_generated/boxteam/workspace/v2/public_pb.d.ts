@@ -15350,6 +15350,13 @@ export declare type TurnResponseItemDTO = Message<"boxteam.workspace.v2.TurnResp
   contextSourceRevision?: string | undefined;
 
   /**
+   * 当次封存时的来源跟踪状态；缺失表示没有可投影的已封存事实。
+   *
+   * @generated from field: optional string context_source_tracking_at_seal = 37;
+   */
+  contextSourceTrackingAtSeal?: string | undefined;
+
+  /**
    * @generated from field: optional int64 context_content_length = 23;
    */
   contextContentLength?: bigint | undefined;

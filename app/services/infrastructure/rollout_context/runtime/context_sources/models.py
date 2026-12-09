@@ -153,7 +153,9 @@ def source_delta_id(delta: ContextSourceDelta) -> str:
     identity = f"source-update:{delta.source_id}:{delta.revision}:{delta.kind}"
     if delta.update_key is not None:
         return f"{identity}:{delta.update_key}"
-    return f"{identity}:{delta.selection_sequence}:{delta.control_revision}" if delta.source_kind == "skill" else identity
+    if delta.source_kind in {"skill", "mcp_tool_catalog"}:
+        return f"{identity}:{delta.selection_sequence}:{delta.control_revision}"
+    return identity
 
 
 class ContextSourceTrackingStateConflict(RuntimeError):

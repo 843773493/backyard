@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
+from typing import Literal
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.identity.refs import selection_ref_identity
 from app.domain.itemized.serialization import ordered_selection
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
@@ -36,7 +38,8 @@ def validate_sealed_selection(entries: Iterable[object]) -> tuple[object, ...]:
 
 
 def _frozen_source_refs(
-    snapshot: ContextAssemblySnapshot,
+    snapshot: ContextAssemblySnapshot, *,
+    tracking_by_contribution: dict[str, Literal["tracked", "untracked"]] | None = None,
 ) -> tuple[dict[str, tuple[str, str]], frozenset[str]]:
     """只冻结实时来源 cut；候选正文由独立的 canonical provenance 审计。"""
     binding = snapshot.seal_binding
@@ -61,6 +64,11 @@ def _frozen_source_refs(
             root_refs.setdefault((*identity, source.source_kind), []).append(ref_id)
     sources: dict[str, tuple[str, str]] = {}
     roots = set()
+    root = binding.root
+    root_tracking = {} if tracking_by_contribution is None or root is None or root.source_protocol is None else {
+        (block.source_identity, block.revision): block.source_tracking_at_seal
+        for block in parse_source_blocks(root.content, expected_version=root.source_protocol)
+    }
     for provenance in (() if binding.root is None else binding.root.sources):
         # A→B→A 的通知可复用内容版本；root 只对应完整 prompt，不对应 notice。
         matches = root_refs.get((provenance.source_identity, provenance.revision, provenance.source_kind), ())
@@ -68,6 +76,9 @@ def _frozen_source_refs(
             raise RuntimeError("source-cut-frontier-conflict: root 缺少唯一冻结 source selection")
         roots.add(matches[0])
         sources[matches[0]] = selected[matches[0]]
+        tracking = root_tracking.get(sources[matches[0]])
+        if tracking_by_contribution is not None and tracking is not None:
+            tracking_by_contribution[selected_sources[matches[0]][1].contribution_id] = tracking
     for frame in binding.prefix.state.frames:
         for ref in frame.item_refs:
             if ref.ref_type != "source_item" or frame.role == "system":
@@ -76,6 +87,8 @@ def _frozen_source_refs(
             if frame.role != "user" or selected.get(ref.ref_id) != identity or ref.ref_id in sources:
                 raise RuntimeError("source-cut-frontier-conflict: source frame 与冻结 selection 不一致")
             sources[ref.ref_id] = selected[ref.ref_id]
+            if tracking_by_contribution is not None and ref.source_tracking_at_seal is not None:
+                tracking_by_contribution[selected_sources[ref.ref_id][1].contribution_id] = ref.source_tracking_at_seal
     if set(sources) != set(selected):
         raise RuntimeError("source-cut-frontier-conflict: 存在没有真实注入的 source selection")
     # 不同来源之间的 root 排序可以改变，但同一来源的历次 revision
@@ -152,6 +165,7 @@ class ContextAssemblyManifestMixin:
         snapshot: ContextAssemblySnapshot,
         *,
         checkpoint_ns: str,
+        tracking_by_contribution: dict[str, Literal["tracked", "untracked"]],
     ) -> dict[str, tuple[str, str | None]]:
         """seal 冻结 source 与 canonical 输入边界；恢复只核验已写的同行字段。
 
@@ -159,7 +173,7 @@ class ContextAssemblyManifestMixin:
         canonical 输入前沿；已有精确 ref/revision 和提升 root 的精确 revision
         继承已封存 selection 的语义位置，绝不按 source ordinal 重定位。
         """
-        sources, roots = _frozen_source_refs(snapshot)
+        sources, roots = _frozen_source_refs(snapshot, tracking_by_contribution=tracking_by_contribution)
         if not sources:
             return {}
         canonical_ids = {
@@ -290,7 +304,15 @@ class ContextAssemblyManifestMixin:
                 ),
             )
             self._require_manifest_insert(cursor, "assembly item ref")
+        tracking_by_contribution: dict[str, Literal["tracked", "untracked"]] = {}
+        source_frontiers = self._context_source_cut_frontiers(
+            connection, snapshot, checkpoint_ns=checkpoint_ns, tracking_by_contribution=tracking_by_contribution,
+        )
         for ordinal, contribution in enumerate(snapshot.contributions):
+            manifest = contribution.binding_manifest()
+            if (tracking := tracking_by_contribution.get(contribution.contribution_id)) is not None:
+                # 只扩展现有派生索引，不改变封存贡献／请求 hash，历史无此项时不猜测。
+                manifest["source_tracking_at_seal"] = tracking
             cursor = connection.execute(
                 'INSERT INTO context_assembly_contributions(assembly_id, contribution_ordinal, contribution_id, source_kind, source_revision, content_hash, content_length, request_only, contribution_kind, visibility, protection, binding_manifest_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (
@@ -307,13 +329,11 @@ class ContextAssemblyManifestMixin:
                     contribution.contribution_kind,
                     contribution.visibility,
                     contribution.protection,
-                    _json(contribution.binding_manifest()),
+                    _json(manifest),
                 ),
             )
             self._require_manifest_insert(cursor, "assembly contribution")
-        source_frontiers = self._context_source_cut_frontiers(
-            connection, snapshot, checkpoint_ns=checkpoint_ns,
-        )
+
         for entry in snapshot.selection:
             cursor = connection.execute(
                 'INSERT INTO context_assembly_selections(assembly_id, plan_ordinal, selection_kind, ref_type, ref_id, ref_thread_id, included, omission_reason, loss_json, source_revision, content_length, content_hash, visibility, protection, availability, base_delta_role, source_overlay_epoch, overlay_from_revision, overlay_to_revision, overlay_diff_hash, detail_ref, contribution_id, contribution_ordinal, source_cut_position_kind, source_cut_item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -415,8 +435,12 @@ class ContextAssemblyManifestMixin:
             field=f"context assembly refs manifest: {snapshot.assembly_id}",
         )
 
+        tracking_by_contribution: dict[str, Literal["tracked", "untracked"]] = {}
+        source_frontiers = self._context_source_cut_frontiers(
+            connection, snapshot, checkpoint_ns=checkpoint_ns, tracking_by_contribution=tracking_by_contribution,
+        )
         contribution_rows = connection.execute(
-            'SELECT contribution_ordinal, contribution_id, source_kind, source_revision, content_hash, content_length, request_only, contribution_kind, visibility, protection, binding_manifest_json FROM context_assembly_contributions WHERE assembly_id = ? ORDER BY contribution_ordinal',
+            "SELECT contribution_ordinal, contribution_id, source_kind, source_revision, content_hash, content_length, request_only, contribution_kind, visibility, protection, json_remove(binding_manifest_json, '$.source_tracking_at_seal'), json_extract(binding_manifest_json, '$.source_tracking_at_seal') FROM context_assembly_contributions WHERE assembly_id = ? ORDER BY contribution_ordinal",
             (snapshot.assembly_id,),
         ).fetchall()
         expected_contributions = []
@@ -446,14 +470,15 @@ class ContextAssemblyManifestMixin:
                     _json(contribution.binding_manifest()),
                 )
             )
+        for row in contribution_rows:
+            if row[-1] is not None:
+                exact_row(row[-1], tracking_by_contribution.get(row[1]), field="context assembly source tracking")
         exact_row(
-            tuple(contribution_rows),
+            tuple(row[:-1] for row in contribution_rows),
             tuple(expected_contributions),
             field=f"context assembly contribution manifest: {snapshot.assembly_id}",
         )
-        source_frontiers = self._context_source_cut_frontiers(
-            connection, snapshot, checkpoint_ns=checkpoint_ns,
-        )
+
         selection_rows = connection.execute(
             'SELECT plan_ordinal, selection_kind, ref_type, ref_id, ref_thread_id, included, omission_reason, loss_json, source_revision, content_length, content_hash, visibility, protection, availability, base_delta_role, source_overlay_epoch, overlay_from_revision, overlay_to_revision, overlay_diff_hash, detail_ref, contribution_id, contribution_ordinal, source_cut_position_kind, source_cut_item_id FROM context_assembly_selections WHERE assembly_id = ? ORDER BY plan_ordinal',
             (snapshot.assembly_id,),

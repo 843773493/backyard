@@ -765,7 +765,7 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
             for entry in native if entry.get("role") in {"system", "user"}
             for part in entry["content"] if part.get("text", "").startswith("<context_sources ")
             for block in parse_source_blocks(part["text"])
-            if block.source_identity == "instruction:goal-control"
+            if block.source_identity == "instruction:persistent-tasks"
         ]
         (role, policy), = sources
         assert role == "system" and policy.root_placement == "root_eligible"
@@ -789,29 +789,31 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     assert case.container.persistent_task_runtime._worker is None
 
 
-async def test_goal_policy_moves_legacy_tail_to_system_at_toolset_boundary(
+async def test_persistent_task_policy_retires_legacy_goal_prompt_at_toolset_boundary(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
     session, thread, _ = await _target(case)
     register = agent_factory.register_instruction_producer
     policy_keys = tool_set_producer.build_toolset_policy_keys
-    source_id = "instruction:goal-control"
+    old_id = "instruction:goal-control"
+    source_id = "instruction:persistent-tasks"
 
     def register_legacy(manager, spec):
         if spec.source_id == source_id:
             revision = sha256_jcs({"content": spec.content})
-            spec = replace(spec, root_placement="tail_only", policy_key=None, revision=revision,
+            spec = replace(spec, source_id=old_id, source_kind="goal_control_policy", name="Goal 控制规则",
+                           root_placement="tail_only", policy_key=None, revision=revision,
                            update_binding=replace(spec.update_binding, publication_revision=revision))
         register(manager, spec)
 
-    def goal_policy_frames(call):
+    def policy_frames(call, identity=source_id):
         return [
             (message["role"], block)
             for message in case.request(call)["messages"]
             if message["role"] in {"system", "user"} and message["content"].startswith("<context_sources ")
             for block in parse_source_blocks(message["content"])
-            if block.source_identity == source_id
+            if block.source_identity == identity
         ]
 
     def assembly(call):
@@ -823,7 +825,7 @@ async def test_goal_policy_moves_legacy_tail_to_system_at_toolset_boundary(
         old_release.setattr(tool_set_producer, "build_toolset_policy_keys", lambda names, **_: policy_keys(names))
         old_call, = await case.plan(session, [{"content": "旧版正常结束"}], thread_id=thread)
         await _job(case, (await _send(case, session, "旧版用户消息"))["job_id"])
-    (role, old_policy), = goal_policy_frames(old_call)
+    (role, old_policy), = policy_frames(old_call, old_id)
     assert role == "user" and old_policy.root_placement == "tail_only"
     old_seal = assembly(old_call).to_dict()
     await case.container.agent_execution_service._residency_tracker.close(session_id=session)
@@ -835,10 +837,11 @@ async def test_goal_policy_moves_legacy_tail_to_system_at_toolset_boundary(
     )):
         if index == 2:
             await case.container.agent_execution_service._residency_tracker.close(session_id=session)
-            monkeypatch.setattr(agent_factory, "GOAL_CONTROL_SYSTEM_PROMPT", body)
+            monkeypatch.setattr(agent_factory, "PERSISTENT_TASK_SYSTEM_PROMPT", body)
         call, = await case.plan(session, [{"content": "新版正常结束"}], thread_id=thread)
         await _job(case, (await _send(case, session, prompt))["job_id"])
-        (role, policy), = goal_policy_frames(call)
+        (role, policy), = policy_frames(call)
+        assert not policy_frames(call, old_id)
         assert role == "system" and policy.root_placement == "root_eligible"
         assert policy.revision != old_policy.revision and policy.body == body
         messages = case.request(call)["messages"]

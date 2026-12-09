@@ -3607,7 +3607,11 @@ export interface TurnResponseItemDTO {
   context_model_call_id?: string | undefined;
   context_before_item_id?: string | undefined;
   context_content_ref?: ContextContentReferenceDTO | undefined;
-  context_source_revision?: string | undefined;
+  context_source_revision?:
+    | string
+    | undefined;
+  /** 当次封存时的来源跟踪状态；缺失表示没有可投影的已封存事实。 */
+  context_source_tracking_at_seal?: string | undefined;
   context_content_length?: number | undefined;
   context_availability?: string | undefined;
   context_anchor?: string | undefined;
@@ -27316,6 +27320,7 @@ function createBaseTurnResponseItemDTO(): TurnResponseItemDTO {
     context_before_item_id: undefined,
     context_content_ref: undefined,
     context_source_revision: undefined,
+    context_source_tracking_at_seal: undefined,
     context_content_length: undefined,
     context_availability: undefined,
     context_anchor: undefined,
@@ -27364,6 +27369,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
         : undefined,
       context_source_revision: isSet(object.context_source_revision)
         ? globalThis.String(object.context_source_revision)
+        : undefined,
+      context_source_tracking_at_seal: isSet(object.context_source_tracking_at_seal)
+        ? globalThis.String(object.context_source_tracking_at_seal)
         : undefined,
       context_content_length: isSet(object.context_content_length)
         ? globalThis.Number(object.context_content_length)
@@ -27459,6 +27467,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     if (message.context_source_revision !== undefined) {
       obj.context_source_revision = message.context_source_revision;
     }
+    if (message.context_source_tracking_at_seal !== undefined) {
+      obj.context_source_tracking_at_seal = message.context_source_tracking_at_seal;
+    }
     if (message.context_content_length !== undefined) {
       obj.context_content_length = Math.round(message.context_content_length);
     }
@@ -27532,6 +27543,7 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
       ? ContextContentReferenceDTO.fromPartial(object.context_content_ref)
       : undefined;
     message.context_source_revision = object.context_source_revision ?? undefined;
+    message.context_source_tracking_at_seal = object.context_source_tracking_at_seal ?? undefined;
     message.context_content_length = object.context_content_length ?? undefined;
     message.context_availability = object.context_availability ?? undefined;
     message.context_anchor = object.context_anchor ?? undefined;

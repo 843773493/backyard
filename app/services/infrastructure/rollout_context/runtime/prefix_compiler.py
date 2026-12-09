@@ -17,6 +17,7 @@ from app.domain.itemized.epoch.prefix_epoch import (
     open_rebuild_epoch,
 )
 from app.domain.itemized.epoch.root_compilation import (
+    RETIRED_INSTRUCTION_SOURCE_IDS,
     RootCandidateSource,
     compile_root_item,
 )
@@ -262,7 +263,7 @@ def compile_prefix_context(
     frames: list[ProviderProfileItemFrame] = []
     if rebuilding:
         candidates: dict[str, tuple[RootCandidateSource, tuple[str, ...]]] = {}
-        observed = {source.descriptor.source_id for source in batch.sources} | deselected_source_ids
+        observed = {source.descriptor.source_id for source in batch.sources} | deselected_source_ids | RETIRED_INSTRUCTION_SOURCE_IDS
         if retained_source_assembly is not None:
             retained_binding = retained_source_assembly.seal_binding
             if retained_binding is None:
@@ -353,10 +354,14 @@ def compile_prefix_context(
     if rewind_binding is not None:
         # 来源当前仍处于回退目标的版本时，完整保留其已选基准与后续增量。
         # 这样旧增量在回退点之前的原帧仍可参与逐字节前缀复用。
-        owner_sources = {identity for identity, source in source_by_id.items() if source.replaces_retained_history}
+        owner_sources = {identity for identity, source in source_by_id.items()
+                         if source.replaces_retained_history or identity == MCP_GUIDANCE_SOURCE_ID}
         for identity, history in index_source_frames(rewind_binding.prefix.state.frames, owner_sources).items():
             source_refs = frozenset((ref.ref_id, ref.source_revision) for _, ref in history)
-            if history[-1][1].source_revision == source_by_id[identity].revision and source_refs <= rewind_source_refs:
+            if (history[-1][1].source_revision == source_by_id[identity].revision and source_refs <= rewind_source_refs
+                    and history[-1][1].source_tracking_at_seal == (
+                        "tracked" if source_by_id[identity].tracked else "untracked"
+                    )):
                 rewind_sources.add(identity)
                 retained_source_refs |= source_refs
     tail_values: list[tuple[str, ContextSourceSnapshot, str, Literal["activate", "update", "replace", "restore"], str | None]] = (
@@ -436,7 +441,7 @@ def compile_prefix_context(
         root_revisions = {source.source_identity: source.revision for source in (() if root is None else root.sources)}
         materialized = set(root_revisions) & set(source_by_id)
         materialized.update(source.descriptor.source_id for _, source, _, _, _ in tail_values
-                            if source.replaces_retained_history)
+                            if source.replaces_retained_history or source.descriptor.source_id == MCP_GUIDANCE_SOURCE_ID)
         retained_frames = retained_source_assembly.seal_binding.prefix.state.frames
         # 旧 root 只物化自身版本，晚于该版本的历史 delta 仍构成有效状态；
         # owner 本次提供的完整版本才覆盖此前全部更新，不能按 source ID 一刀切。
@@ -465,6 +470,7 @@ def compile_prefix_context(
                 identity = ref.source_identity
                 if (is_tool_definition_source(identity)
                         or identity in deselected_source_ids
+                        or identity in RETIRED_INSTRUCTION_SOURCE_IDS
                         or identity in skill_cutoffs and frame.ordinal < skill_cutoffs[identity]
                         or identity in materialized
                         or identity in root_cutoffs and frame.ordinal <= root_cutoffs[identity]):
@@ -482,9 +488,11 @@ def compile_prefix_context(
                         raise RuntimeError("source-identity-conflict: 同一 tail source revision 的完整正文不一致")
                     continue
                 selected_identities.append(ref_identity)
-                kept_refs.append(replace(ref, source_tracking_at_seal="untracked"))
+                # 已由当前 CSM 确认且保留完整链的回退来源，不降格为历史快照。
+                tracking = ref.source_tracking_at_seal if identity in rewind_sources else "untracked"
+                kept_refs.append(replace(ref, source_tracking_at_seal=tracking))
                 if blocks:
-                    kept_blocks.append(replace(blocks[index], source_tracking_at_seal="untracked"))
+                    kept_blocks.append(replace(blocks[index], source_tracking_at_seal=tracking))
             if kept_refs:
                 if blocks:
                     assert frame.source_protocol is not None

@@ -114,7 +114,7 @@ class NodeDebugLifecycleEntryMixin:
         catalog 已进入 ``deleting``。这里不重入普通 mutation admission，
         从 Session control thread catalog 读取
         main 与已发布 child owners，逐一验证 catalog 路径、停止在册 runtime，
-        再核实并结清各自的 durable launch claim。任何 ``reconcile_required``
+        并结清各自的 durable launch claim。任何 ``reconcile_required``
         或残留 active claim 都向上抛错，让共享删除流保持源目录和 deleting
         record，禁止伪成功；不扫描物理 thread 目录，也不凭 PID/端口猜测 owner。
         """
@@ -130,6 +130,13 @@ class NodeDebugLifecycleEntryMixin:
             if thread_id is not None and owner[1] != thread_id:
                 continue
             async with self._owner_lock(owner):
+                # 删除重试可以重新向原插件核实旧 claim；不能仅凭本地未知状态放行。
+                decision = await self._lifecycle.reconcile_persisted_claim(owner, retry_lost=True)
+                if decision is not None and decision.outcome == "execution_lost":
+                    raise RuntimeError(
+                        "删除 Session 前无法核实 Node 调试 claim，阻断物理隔离: "
+                        f"session_id={owner[0]}, thread_id={owner[1]}, reason={decision.reason}"
+                    )
                 runtime = self._runtimes.get(owner)
                 if runtime is not None:
                     outcome = await self._lifecycle.stop_runtime(
@@ -152,17 +159,6 @@ class NodeDebugLifecycleEntryMixin:
                         self._session_state.write_session_manifest, *owner
                     )
 
-                # runtime 缺失时按 durable claim 恢复合同定点核实旧实例；若
-                # claim 仍不可核实，必须阻断删除，而不能把内存缺项当成 stopped。
-                decision = await self._lifecycle.reconcile_persisted_claim(owner)
-                if decision is not None and decision.outcome == "reconcile_required":
-                    raise RuntimeError(
-                        "删除 Session 前无法核实 Node 调试 claim，"
-                        "保持 reconcile_required 并阻断删除: "
-                        f"session_id={owner[0]}, thread_id={owner[1]}, "
-                        f"reason={decision.reason}"
-                    )
-                self._agent_run_selections.pop(owner, None)
                 claim = await run_sync_shielded(self._claim_runtime.active_claim, *owner)
                 if claim is not None:
                     raise RuntimeError(
@@ -171,6 +167,7 @@ class NodeDebugLifecycleEntryMixin:
                         f"session_id={owner[0]}, thread_id={owner[1]}, "
                         f"phase={claim.phase}"
                     )
+                self._agent_run_selections.pop(owner, None)
                 if runtime is not None:
                     # 删除后catalog不再定位该节点；只有全部结清才能移除已停止投影。
                     async with self._runtimes_lock:

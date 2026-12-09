@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from app.core.failures import failure_detail
-from app.core.identifier import create_prefixed_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.node_debug import (
     NodeDebugActionRecordDTO,
@@ -354,7 +353,7 @@ class NodeDebugLaunchOrchestrator:
                 binding=runtime.debugger_binding,
                 workspace_id=context.workspace_id,
                 connection=context.gateway_connection,
-                request_id=request.request_id or create_prefixed_id("req"),
+                request_id=request.request_id,
                 run_id=runtime.run_id,
             )
             runtime.plugin_runtime = plugin_runtime

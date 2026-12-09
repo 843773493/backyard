@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import GATEWAY_ID_HEADER
@@ -250,7 +249,6 @@ class NodeDebugService(
             binding=claim.debugger_binding,
             workspace_id=claim.debugger_binding.workspace_id,
             connection=self._gateway_connection,
-            request_id=require_current_request_id("Node Debug run 恢复"),
             run_id=claim.run_id,
         )
         attached = False

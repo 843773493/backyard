@@ -750,7 +750,8 @@ async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
         stopped.append(owner)
         return "stopped"
 
-    async def reconcile(candidate_owner: tuple[str, str]) -> None:
+    async def reconcile(candidate_owner: tuple[str, str], *, retry_lost: bool) -> None:
+        assert retry_lost
         reconciled.append(candidate_owner)
 
     monkeypatch.setattr(service._lifecycle, "stop_runtime", stop_runtime)
@@ -785,11 +786,12 @@ async def test_drain_session_blocks_when_child_claim_cannot_be_verified(
     service = _service(workspace_root, resolver)
     reconciled: list[tuple[str, str]] = []
 
-    async def reconcile(owner: tuple[str, str]) -> object | None:
+    async def reconcile(owner: tuple[str, str], *, retry_lost: bool) -> object | None:
+        assert retry_lost
         reconciled.append(owner)
         if owner[1] == child_thread_id:
             return SimpleNamespace(
-                outcome="reconcile_required",
+                outcome="execution_lost",
                 reason="claim identity is unknown",
             )
         return None
@@ -797,7 +799,7 @@ async def test_drain_session_blocks_when_child_claim_cannot_be_verified(
     monkeypatch.setattr(service._lifecycle, "reconcile_persisted_claim", reconcile)
     monkeypatch.setattr(service._claim_runtime, "active_claim", lambda *_args: None)
 
-    with pytest.raises(RuntimeError, match="保持 reconcile_required 并阻断删除"):
+    with pytest.raises(RuntimeError, match="阻断物理隔离:.*reason=claim identity is unknown"):
         await service.drain_session(_PARENT_SESSION_ID)
 
     assert reconciled == [

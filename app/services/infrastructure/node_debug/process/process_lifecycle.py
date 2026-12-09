@@ -69,22 +69,17 @@ class NodeDebugProcessLifecycle:
             )
 
     async def reconcile_persisted_claim(
-        self, owner: NodeDebugRunOwner,
+        self, owner: NodeDebugRunOwner, *, retry_lost: bool = False,
     ) -> NodeDebugClaimRecoveryDecision | None:
         if self._runtimes.get(owner) is not None:
             return None
         claim = await run_sync_shielded(self._read_launch_claim, owner)
         if claim is None or claim.phase == "settled":
             return None
-        if claim.phase == "execution_lost":
+        if claim.phase == "execution_lost" and not retry_lost:
             return NodeDebugClaimRecoveryDecision("execution_lost", claim.reconcile_reason or "原 Debug run 已失效")
-        try:
-            decision = await self._recover_run(claim)
-        except Exception as error:  # noqa: BLE001 - 冷恢复失败必须结算为明确 execution_lost
-            decision = NodeDebugClaimRecoveryDecision(
-                "execution_lost",
-                f"无法连接原 Debug run 查询状态: {type(error).__name__}: {error}",
-            )
+        # 本地初始化或通信失败不属于原插件给出的运行事实，不能改写持久 claim。
+        decision = await self._recover_run(claim)
         if decision.outcome == "running":
             return decision
         if decision.outcome == "settled":
@@ -95,12 +90,13 @@ class NodeDebugProcessLifecycle:
             await self._write_launch_claim(claim_marked(claim, phase="settled"))
             await self._record_claim_action(owner, "execution_settled", decision.reason)
             return decision
-        await self._write_launch_claim(
-            claim_marked(claim, phase="execution_lost", reason=decision.reason)
-        )
-        await self._record_claim_action(
-            owner, "execution_lost", decision.reason, result="error",
-        )
+        if claim.phase != "execution_lost" or claim.reconcile_reason != decision.reason:
+            await self._write_launch_claim(
+                claim_marked(claim, phase="execution_lost", reason=decision.reason)
+            )
+            await self._record_claim_action(
+                owner, "execution_lost", decision.reason, result="error",
+            )
         return decision
 
     async def _record_claim_action(

@@ -172,10 +172,6 @@ async def test_failed_recovery_closes_backend_connection_without_stopping_target
     monkeypatch: pytest.MonkeyPatch,
     failure_stage: str,
 ) -> None:
-    from app.services.infrastructure.node_debug import (
-        service as node_debug_service_module,
-    )
-
     fixture = debug_launch_context
     binding = node_debug_binding_snapshot().model_copy(
         update={"workspace_id": fixture.workspace.workspace_id}
@@ -225,9 +221,6 @@ async def test_failed_recovery_closes_backend_connection_without_stopping_target
 
     monkeypatch.setattr(
         NodeDebugPluginRuntime, "connect", classmethod(connect),
-    )
-    monkeypatch.setattr(
-        node_debug_service_module, "require_current_request_id", lambda _label: "request_test",
     )
     if failure_stage == "inspector":
         monkeypatch.setattr(fixture.service._inspector, "connect", fail_inspector)

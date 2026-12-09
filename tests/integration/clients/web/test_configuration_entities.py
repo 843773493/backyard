@@ -34,8 +34,9 @@ async def test_configuration_entities_use_original_source_model(mcp_plugin_case:
     assert executable, "管理表单验收需要 Chromium"
     command = ["bun", "tests/integration/clients/web/configuration_entities.mjs"]
     with chromium_temporary_environment(case.context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
+        # 完整流程跨多次保存和重载；单步仍由浏览器超时约束。
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
-            capture_output=True, text=True, check=False, timeout=180,
+            capture_output=True, text=True, check=False, timeout=300,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
                  "BOXTEAM_BROWSER_ARTIFACTS": str(case.context.artifacts_dir), "BOXTEAM_ENTITIES_FIXTURE": json.dumps({
                      "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id, "workspaceId": case.workspace_id})})

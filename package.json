@@ -16,6 +16,7 @@
     "dev:backend": "bun run scripts/launch/dev.mjs --service=backend",
     "dev:gateway": "bun run scripts/launch/dev.mjs --service=gateway",
     "test:matrix": "bun tests/runner/run-tests.mjs",
+    "check:theme-contrast": "node scripts/check_theme_contrast.mjs",
     "plugin:pack:mcp-stdio": "bun scripts/plugins/pack-mcp-stdio.mjs",
     "plugin:pack:gateway-channels": "bun scripts/plugins/pack-gateway-channels.mjs",
     "test:integration:web:anchored-overlay": "bun tests/integration/clients/web/components/anchored_overlay_positioning.mjs",
@@ -43,6 +44,7 @@
     "postinstall": "node sdk/node/build.mjs && node scripts/build-ripgrep.mjs && node scripts/build-browser-window-client.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@bufbuild/buf": "^1.72.0",
     "@bufbuild/protobuf": "^2.14.0",
     "@bufbuild/protoc-gen-es": "^2.14.0",

@@ -120,14 +120,36 @@ async def realtime(websocket: WebSocket) -> None:
     send_lock = asyncio.Lock()
     connection = asyncio.current_task()
     assert connection is not None
+    closing = False
+
+    async def close_connection(code: int, reason: str) -> None:
+        nonlocal closing
+        async with send_lock:
+            # 先关出站准入，避免原订阅在 ASGI close 发出后再发送事件。
+            closing = True
+            await websocket.close(code=code, reason=reason)
 
     async def send_text(text: str, before_write=None) -> None:
+        nonlocal closing
         async with send_lock:
+            if closing:
+                raise asyncio.CancelledError
             if before_write is not None:
                 before_write()
             try:
                 async with asyncio.timeout(REALTIME_STALL_SECONDS):
                     await websocket.send_text(text)
+            except (WebSocketDisconnect, RuntimeError) as error:
+                # Uvicorn 的 legacy websockets transport 在读端先见到关闭时不会抛出 OSError。
+                if isinstance(error, RuntimeError) and str(error) != (
+                    "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' "
+                    "or response already completed."
+                ):
+                    raise
+                closing = True
+                if asyncio.current_task() is not connection:
+                    connection.cancel()
+                raise asyncio.CancelledError from error
             except TimeoutError:
                 connection.cancel()
                 raise
@@ -251,7 +273,7 @@ async def realtime(websocket: WebSocket) -> None:
             identity = command.subscription_id
             if command.type == "subscribe":
                 if subscription_scope.state != "open":
-                    await websocket.close(code=1012, reason="gateway_shutdown")
+                    await close_connection(1012, "gateway_shutdown")
                     return
                 if identity in subscriptions:
                     raise ValueError("实时订阅 ID 重复")
@@ -289,8 +311,9 @@ async def realtime(websocket: WebSocket) -> None:
         detail = public_error(error, stage="realtime-connection")
         await send({"type": "error", "status": error.status_code if isinstance(error, HTTPException) else 400,
                     "message": detail["message"], "detail": detail, "request_id": get_request_id(websocket)})
-        await websocket.close(code=1008, reason="realtime_protocol_error")
+        await close_connection(1008, "realtime_protocol_error")
     finally:
+        closing = True
         tasks = [state.task for state in subscriptions.values() if state.task is not None]
         for task in tasks:
             task.cancel()

@@ -1,5 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { stopLauncher } from "./stop.mjs";
 
@@ -38,6 +43,41 @@ function stoppingFixture() {
 }
 
 describe("Launcher 停止", () => {
+  test.skipIf(process.platform !== "linux")("原进程退出后不等待父进程回收 PID", async () => {
+    // 暂停一个隔离父进程，让测试稳定观察实际退出但尚未 wait 的子进程。
+    const parent = spawn(process.execPath, ["-e", `
+      import { spawn } from "node:child_process";
+      const child = spawn("sleep", ["5"], { stdio: "ignore" });
+      child.once("spawn", () => console.log(child.pid));
+    `], { stdio: ["ignore", "pipe", "inherit"] });
+    const closed = once(parent, "close");
+    const lines = createInterface({ input: parent.stdout });
+    try {
+      const [line] = await once(lines, "line", { signal: AbortSignal.timeout(1500) });
+      const pid = Number(line);
+      expect(Number.isInteger(pid) && pid > 0).toBe(true);
+      parent.kill("SIGSTOP");
+      const deadline = performance.now() + 1000;
+      while (!/^\d+ \([^\n]*\) T /.test(readFileSync(`/proc/${parent.pid}/stat`, "utf8"))) {
+        if (performance.now() >= deadline) throw new Error("测试父进程未暂停");
+        await sleep(10);
+      }
+      const lock = activeLock();
+      lock.value.pid = pid;
+      const result = await stopLauncher({
+        boxteamHome: fixtureHome, readLockImpl: () => lock, removeLockImpl: () => {},
+        allowForce: false, timeoutMs: 1000,
+      });
+      expect(result).toEqual({ status: "stopped", pid });
+      expect(readFileSync(`/proc/${pid}/stat`, "utf8")).toMatch(/^\d+ \([^\n]*\) Z /);
+      expect(process.kill(pid, 0)).toBe(true);
+    } finally {
+      parent.kill("SIGCONT");
+      lines.close();
+      await closed;
+    }
+  }, 10_000);
+
   test("升级预检后的新实例不能被旧停止请求结束", async () => {
     const { state, options } = stoppingFixture();
     await expect(stopLauncher({ ...options, expectedToken: "previous-instance" }))

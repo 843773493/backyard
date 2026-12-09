@@ -16,6 +16,18 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
+function isLinuxZombie(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // comm 可含空格或括号；状态位在最后一个右括号之后。
+    return stat[stat.lastIndexOf(") ") + 2] === "Z";
+  } catch (error) {
+    // procfs 不可见或 PID 刚被回收时，仍沿原探针判断，不凭读失败确认退出。
+    if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error?.code)) return false;
+    throw error;
+  }
+}
+
 function lockHasTargetToken(current, target) {
   return current?.value?.token === target.value?.token;
 }
@@ -75,9 +87,10 @@ export async function stopLauncher({
   expectedToken,
   readLockImpl = readLauncherLock,
   removeLockImpl = removeLauncherLock,
-  isAliveImpl = processIsAlive,
-  killImpl = process.kill,
   platform = process.platform,
+  // Linux 的 kill(pid, 0) 也接受尚未被父进程 wait 的已退出进程。
+  isAliveImpl = (pid) => processIsAlive(pid) && (platform !== "linux" || !isLinuxZombie(pid)),
+  killImpl = process.kill,
   requestStopImpl = requestLauncherStop,
   sleepImpl = delay,
   nowImpl = performance.now.bind(performance),

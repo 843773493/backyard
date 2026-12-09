@@ -183,17 +183,24 @@ def _posix_group_is_alive(
         raise RuntimeError(
             f"核实 owned group 是否存活失败: pid={pid}: {error}"
         ) from error
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdecimal():
+    for entry in os.listdir("/proc"):
+        if not entry.isdecimal():
             continue
-        identity = _read_linux_process_identity(int(entry.name))
+        member_pid = int(entry)
+        try:
+            # 整机只比较组号；仅本组候选读取 stat，再核实组号、会话和僵尸状态。
+            if os.getpgid(member_pid) != pid:
+                continue
+        except ProcessLookupError:
+            continue
+        identity = _read_linux_process_identity(member_pid)
         if identity is None:
             continue
         if identity.process_group_id != pid or identity.state in {"Z", "X", "x"}:
             continue
         if leader_start_marker is None or identity.process_session_id != pid:
             raise RuntimeError(
-                f"无法证明进程属于原 owned group: pid={entry.name}, pgid={pid}"
+                f"无法证明进程属于原 owned group: pid={member_pid}, pgid={pid}"
             )
         return True
     return False

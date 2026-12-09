@@ -21,11 +21,14 @@ from app.gateway.runtime.process_lifecycle import (
 
 
 @pytest.fixture
-def exit_notification_process(monkeypatch: pytest.MonkeyPatch):
+def exit_notification_process(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
     # 固定发行 Python 未编译 os.pidfd_open，仍须得到真正的内核退出通知。
     if sys.platform == "linux":
         monkeypatch.delattr(os, "pidfd_open", raising=False)
-    process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.buffer.read()"], stdin=subprocess.PIPE)
+    code = getattr(request, "param", 0)
+    process = subprocess.Popen([
+        sys.executable, "-c", "import sys; sys.stdin.buffer.read(); sys.exit(int(sys.argv[1]))", str(code),
+    ], stdin=subprocess.PIPE, start_new_session=os.name == "posix")
     try:
         yield process
     finally:
@@ -334,10 +337,11 @@ def test_adopted_process_linux_treats_zombie_only_group_as_exited(
         if pid == 4321 else None,
     )
     monkeypatch.setattr(process_groups.os, "killpg", lambda *_: None)
+    monkeypatch.setattr(process_groups.os, "getpgid", lambda _pid: 4321)
     monkeypatch.setattr(
-        process_groups.Path,
-        "iterdir",
-        lambda _path: [process_groups.Path("/proc/4321")],
+        process_groups.os,
+        "listdir",
+        lambda _path: ["4321"],
     )
 
     assert AdoptedManagedProcess(pid=4321).is_alive() is False
@@ -441,7 +445,12 @@ def test_native_shutdown_transport_is_requested_once_and_still_waits_for_owned_e
         process = managed_process_stub_factory(timeout_once=False)
         handle = ManagedProcess(process, _LogFile())
         monkeypatch.setattr(ManagedProcess, "_close_target_is_alive", lambda self: "wait" not in calls)
-        monkeypatch.setattr(ManagedProcess, "_wait_closed", lambda self, timeout: calls.append("wait"))
+
+        def wait_closed(_handle, timeout):
+            process.wait(timeout)
+            calls.append("wait")
+
+        monkeypatch.setattr(ManagedProcess, "_wait_closed", wait_closed)
     contract = ManagedBackendContract(
         gateway_id="gateway_00000000000040008000000000000001",
         owner_id="backend-owner", generation="backend-generation",
@@ -461,6 +470,28 @@ def test_native_shutdown_transport_is_requested_once_and_still_waits_for_owned_e
     handle.request_terminate()
     handle.close()
     assert calls == ["request", "wait"]
+
+
+@pytest.mark.parametrize("exit_notification_process", [3], indirect=True)
+def test_accepted_shutdown_reports_nonzero_process_exit(exit_notification_process) -> None:
+    process = exit_notification_process
+    log_file = _LogFile()
+    requests = []
+
+    def request_shutdown() -> None:
+        requests.append(process.pid)
+        # 先接受请求，再由原进程返回清理失败；重试不能把它当成成功关闭。
+        assert process.stdin is not None
+        process.stdin.close()
+        process.stdin = None
+
+    handle = ManagedProcess(process, log_file, shutdown_request=request_shutdown)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="Backend 关闭失败: .*exit=3"):
+            handle.close(timeout_seconds=3)
+    assert requests == [process.pid]
+    assert process.poll() == 3
+    assert not log_file.closed
 
 
 @pytest.mark.parametrize("adopted", [False, True])

@@ -261,8 +261,6 @@ class ManagedProcessHandle(Protocol):
     def detach(self) -> None: ...
 
 
-# TODO: 原句柄目前只核操作系统进程退出；Backend 非零退出码及接管进程的 lifespan
-# 结果尚未统一上报。关闭 ACK 只表示接受请求，不证明应用清理成功。
 @dataclass(slots=True)
 class ManagedProcess:
     process: subprocess.Popen[str]
@@ -360,6 +358,10 @@ class ManagedProcess:
                 self._kill_group()
                 self._wait_closed(timeout_seconds)
                 raise self.close_failure from error
+        # 原生信号停止的辅助进程可以按信号退出；只有接受应用关闭请求的 Backend
+        # 必须报告成功退出。真正的退出码不能被 HTTP ACK 或重试覆盖。
+        if self._shutdown_requested and (exit_code := self.process.poll()) != 0:
+            raise RuntimeError(f"受管 Backend 关闭失败: pid={self.pid}, exit={exit_code}")
         # 关闭失败仍由原 owner 持有进程与日志句柄，避免重试丢失诊断输出。
         close = getattr(self.log_file, "close", None)
         if callable(close):
@@ -443,6 +445,7 @@ class ManagedProcess:
 class AdoptedManagedProcess:
     """新 Gateway 通过已验证的健康接口重新接管存活的辅助服务。"""
 
+    # TODO: 接管没有当前进程的原始等待句柄；系统退出可核实，应用关闭结果仍需由原 owner 交付。
     pid: int
     log_ownership: ProcessLogOwnership | None = None
     shutdown_request: Callable[[], None] | None = field(default=None, repr=False)

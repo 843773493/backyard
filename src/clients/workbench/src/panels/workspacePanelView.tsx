@@ -181,7 +181,7 @@ function WorkspacePanelView({ editors, kind, visible, commands, notifications, r
     const listener = editors.onDidActiveEditorChange(() => setActiveEditor(editors.activeEditor));
     return () => listener.dispose();
   }, [editors]);
-  useEffect(() => { if (visible) void workspaceContext.refresh(); }, [visible]);
+  useEffect(() => { if (visible) void workspaceContext.refresh().catch(cause => notifications.error(cause)); }, [visible, notifications]);
   let current: GatewayWorkspace | undefined, scopeError: string | undefined;
   if (snapshot.gatewayId) {
     try {

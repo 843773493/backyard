@@ -125,10 +125,15 @@ class WorkspacePluginBindings:
 
     async def close(self) -> None:
         self.registry.remove_commit_observer(self._on_commit)
-        if self._task is not None:
-            self._task.cancel()
-            results = await asyncio.gather(self._task, return_exceptions=True)
+        # 已发给 Backend 的配置写入仍可能回调 Gateway 校验。先让原交接结清，
+        # 再取消空闲观察者，否则 Backend 排空时会等被关停占住的拓扑锁。
+        async with self._handoff_lock:
+            task = self._task
             self._task = None
+            if task is not None:
+                task.cancel()
+        if task is not None:
+            results = await asyncio.gather(task, return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                     raise result
@@ -136,9 +141,9 @@ class WorkspacePluginBindings:
     async def reconcile(self) -> None:
         """显式 owner 交接用于重试；普通状态读取不进行网络发现。"""
         # 启动恢复也会调用 controller 回调；先完成旧实例接管，才处理绑定。
-        if self._task is None:
-            return
         async with self._handoff_lock:
+            if self._task is None:
+                return
             # 初始化经过 Workspace 的原候选验证，会回到 Gateway 核包；不能持拓扑锁等待它。
             # 冻结创建 intent 在此期间保护包版本，验证后由工作区 active/pending 接替。
             async with self.registry.backend_topology_lock:

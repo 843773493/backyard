@@ -371,6 +371,49 @@ async def test_creation_handoff_waits_for_original_managed_runtime() -> None:
     coordinator._refresh.assert_awaited_once()
 
 
+async def test_shutdown_finishes_accepted_creation_before_backend_topology_is_closed() -> None:
+    target = WorkspaceTarget(gateway_id="gateway_" + "a" * 32,
+        workspace_id="12345678-1234-5678-1234-567812345678", name="new", root_path="/new",
+        backend_url="http://127.0.0.1:49152", connection_kind="local", managed=True, desired_running=True,
+        plugin_creation={"intent_id": "create-original", "revision": "template-v1", "bindings": []})
+    registry = Mock(spec=GatewayWorkspaceRegistry)
+    registry.gateway_id = target.gateway_id
+    registry.backend_topology_lock = asyncio.Lock()
+    registry.targets.return_value = (target,)
+    registry.backend_owner.return_value = None
+    registry.has_runtime.return_value = True
+    runtime = Mock(spec=GatewayPluginRuntime)
+    runtime.slots = {}
+    coordinator = WorkspacePluginBindings(registry, runtime)
+    accepted, closing, validate = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    completed: list[str] = []
+    registry.remove_commit_observer.side_effect = lambda _observer: closing.set()
+
+    async def initialize(_target, intent):
+        accepted.set()
+        await validate.wait()
+        # 原 Backend 的配置请求还会回调 Gateway，在拓扑锁下校验安装引用。
+        async with registry.backend_topology_lock:
+            completed.append(intent.intent_id)
+
+    coordinator._initialize_creation = AsyncMock(side_effect=initialize)
+    coordinator._refresh = AsyncMock()
+    coordinator.start()
+    try:
+        await accepted.wait()
+        shutdown = asyncio.create_task(coordinator.close())
+        await closing.wait()
+        validate.set()
+        await shutdown
+        async with registry.backend_topology_lock:
+            assert completed == ["create-original"]
+        await coordinator.reconcile()
+        coordinator._initialize_creation.assert_awaited_once()
+    finally:
+        validate.set()
+        await coordinator.close()
+
+
 @pytest.fixture
 def startup_plugin_handoff():
     target = WorkspaceTarget(gateway_id="gateway_" + "a" * 32,
